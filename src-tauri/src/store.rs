@@ -187,6 +187,30 @@ impl Store {
         Ok(removed)
     }
 
+    pub fn set_addon_pinned(
+        &self,
+        addons_path: &str,
+        provider: crate::models::ProviderKind,
+        external_id: &str,
+        pinned: bool,
+    ) -> Result<bool, String> {
+        let mut state = self.load_state();
+        let norm = Self::normalize_client_key(addons_path);
+        for (k, list) in state.clients.iter_mut() {
+            if Self::normalize_client_key(k) == norm {
+                if let Some(a) = list
+                    .iter_mut()
+                    .find(|a| a.provider == provider && a.external_id == external_id)
+                {
+                    a.pinned = pinned;
+                    self.save_state(&state)?;
+                    return Ok(pinned);
+                }
+            }
+        }
+        Err("Addon is not tracked yet".to_string())
+    }
+
     /// The user's own CurseForge key (Settings, then `CURSEFORGE_API_KEY` env var),
     /// used as a fallback when the cf.polymc.org proxied key is unavailable or rejected.
     pub fn user_cf_api_key(&self) -> Option<(String, &'static str)> {
@@ -239,6 +263,7 @@ mod tests {
             website_url: None,
             thumbnail_url: None,
             release_channel: ReleaseChannel::Release,
+            pinned: false,
         };
         store
             .upsert_tracked_addon(r"\\?\C:\Games\WoW\__forever__\Interface\AddOns\", addon)
@@ -270,6 +295,7 @@ mod tests {
                     website_url: None,
                     thumbnail_url: None,
                     release_channel: ReleaseChannel::Release,
+                    pinned: false,
                 },
             )
             .unwrap();
@@ -289,6 +315,7 @@ mod tests {
                     website_url: None,
                     thumbnail_url: None,
                     release_channel: ReleaseChannel::Release,
+                    pinned: false,
                 },
             )
             .unwrap();

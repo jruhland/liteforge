@@ -12,9 +12,12 @@ export interface DeepLinkInstall {
 }
 import type {
   AddonDetails,
+  AddonProgressEvent,
   ApiKeyStatus,
   AppConfig,
   AvailableAppUpdate,
+  BackupInfo,
+  ExportedAddonPack,
   InstalledAddonView,
   ProviderKind,
   SearchResult,
@@ -75,12 +78,14 @@ export const api = {
     provider: ProviderKind,
     externalId: string,
     fileId: string | null,
+    progressKey?: string,
   ) =>
     invoke<InstalledAddonView>("install_addon", {
       client,
       provider,
       externalId,
       fileId,
+      progressKey: progressKey ?? null,
     }),
   installLocalZip: (client: WowClient, zipPath: string) =>
     invoke<string[]>("install_local_zip", { client, zipPath }),
@@ -96,9 +101,48 @@ export const api = {
       externalId,
       folders,
     }),
+  togglePinAddon: (
+    client: WowClient,
+    provider: ProviderKind,
+    externalId: string,
+    pinned: boolean,
+  ) =>
+    invoke<boolean>("toggle_pin_addon", {
+      client,
+      provider,
+      externalId,
+      pinned,
+    }),
+  rollbackAddon: (
+    client: WowClient,
+    provider: ProviderKind,
+    externalId: string,
+  ) =>
+    invoke<string[]>("rollback_addon", { client, provider, externalId }),
+  createWtfBackup: (client: WowClient, label: string | null) =>
+    invoke<BackupInfo>("create_wtf_backup", { client, label }),
+  listWtfBackups: (client: WowClient) =>
+    invoke<BackupInfo[]>("list_wtf_backups", { client }),
+  restoreWtfBackup: (client: WowClient, backupId: string) =>
+    invoke<void>("restore_wtf_backup", { client, backupId }),
+  deleteWtfBackup: (backupId: string) =>
+    invoke<void>("delete_wtf_backup", { backupId }),
+  exportAddonList: (client: WowClient) =>
+    invoke<string>("export_addon_list", { client }),
+  parseAddonPack: (payload: string) =>
+    invoke<ExportedAddonPack>("parse_addon_pack", { payload }),
+  isWowRunning: () => invoke<boolean>("is_wow_running"),
   launchUninstaller: () => invoke<string>("launch_uninstaller"),
   onTrayCheckUpdates: (cb: () => void) =>
     listen<void>("tray-check-updates", () => cb()).catch(() => () => {}),
+  onAddonProgress: (cb: (ev: AddonProgressEvent) => void) =>
+    listen<AddonProgressEvent>("addon-progress", (e) => cb(e.payload)).catch(
+      () => () => {},
+    ),
+  onBackgroundUpdateTick: (cb: (wowRunning: boolean) => void) =>
+    listen<boolean>("background-update-tick", (e) => cb(e.payload)).catch(
+      () => () => {},
+    ),
 
   pickFolder: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });

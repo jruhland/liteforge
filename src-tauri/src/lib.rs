@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod deeplink;
 pub mod discovery;
 pub mod fingerprint;
@@ -8,9 +9,12 @@ pub mod store;
 pub mod toc;
 pub mod updater;
 
+use base64::Engine;
+use futures_util::StreamExt;
 use models::{
-    AddonDetails, ApiKeyStatus, AppConfig, InstalledAddonView, ProviderKind, ReleaseChannel,
-    SearchResult, TrackedAddon, UpdateStatus, WowClient,
+    AddonDetails, AddonProgressEvent, ApiKeyStatus, AppConfig, ExportedAddonEntry,
+    ExportedAddonPack, InstalledAddonView, ProviderKind, ReleaseChannel, SearchResult,
+    TrackedAddon, UpdateStatus, WowClient,
 };
 use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
 use providers::github_catalog;
@@ -254,6 +258,8 @@ async fn scan_installed_addons(
 
     // Build views for tracked addons
     for t in active_tracked {
+        let has_rollback =
+            backup::has_rollback_snapshot(&client.addons_path, t.provider, &t.external_id);
         let mut view = InstalledAddonView {
             id: format!("{:?}:{}", t.provider, t.external_id),
             provider: t.provider,
@@ -264,12 +270,18 @@ async fn scan_installed_addons(
             installed_version: t.installed_version.clone(),
             latest_version: None,
             latest_file_id: None,
-            status: UpdateStatus::Unknown,
+            status: if t.pinned {
+                UpdateStatus::Pinned
+            } else {
+                UpdateStatus::Unknown
+            },
             folders: t.folders.clone(),
             website_url: t.website_url.clone(),
             manual_download_url: None,
             thumbnail_url: t.thumbnail_url.clone(),
             game_version: None,
+            pinned: t.pinned,
+            has_rollback,
         };
 
         if check_remote {
@@ -350,6 +362,9 @@ async fn scan_installed_addons(
             }
         }
 
+        if t.pinned {
+            view.status = UpdateStatus::Pinned;
+        }
         views.push(view);
     }
 
@@ -422,6 +437,12 @@ async fn scan_installed_addons(
             manual_download_url: None,
             thumbnail_url: None,
             game_version: first.interface.clone(),
+            pinned: false,
+            has_rollback: backup::has_rollback_snapshot(
+                &client.addons_path,
+                ProviderKind::CurseForge,
+                &mid.to_string(),
+            ),
         };
 
         if let Some(m) = cf_mods.get(&mid) {
@@ -473,6 +494,7 @@ async fn scan_installed_addons(
                 website_url: view.website_url.clone(),
                 thumbnail_url: view.thumbnail_url.clone(),
                 release_channel: cfg.default_channel,
+                pinned: false,
             },
         );
         views.push(view);
@@ -517,6 +539,8 @@ async fn scan_installed_addons(
                 manual_download_url: None,
                 thumbnail_url: None,
                 game_version: f.interface.clone(),
+                pinned: false,
+                has_rollback: false,
             });
             continue;
         }
@@ -548,6 +572,8 @@ async fn scan_installed_addons(
                 manual_download_url: None,
                 thumbnail_url: None,
                 game_version: f.interface.clone(),
+                pinned: false,
+                has_rollback: false,
             });
             continue;
         }
@@ -568,16 +594,19 @@ async fn scan_installed_addons(
             manual_download_url: None,
             thumbnail_url: None,
             game_version: f.interface.clone(),
+            pinned: false,
+            has_rollback: false,
         });
     }
 
-    // Sort: Updates available first, then Manual required, then alphabetically
+    // Sort: Updates available first, then Manual required, then Up to date, then Pinned, then Unknown
     views.sort_by(|a, b| {
         let rank = |s: UpdateStatus| match s {
             UpdateStatus::UpdateAvailable => 0,
             UpdateStatus::ManualDownloadRequired => 1,
             UpdateStatus::UpToDate => 2,
-            UpdateStatus::Unknown => 3,
+            UpdateStatus::Pinned => 3,
+            UpdateStatus::Unknown => 4,
         };
         rank(a.status)
             .cmp(&rank(b.status))
@@ -757,24 +786,40 @@ async fn get_addon_details(
 
 #[tauri::command]
 async fn install_addon(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     client: WowClient,
     provider: ProviderKind,
     external_id: String,
     file_id: Option<String>,
+    progress_key: Option<String>,
 ) -> Result<InstalledAddonView, String> {
     let cfg = state.store.load_config();
     let addons_dir = Path::new(&client.addons_path);
+    let pkey = progress_key.unwrap_or_else(|| format!("{:?}:{}", provider, external_id));
+
+    let emit_progress = |stage: &str, percent: Option<u8>| {
+        let _ = app.emit(
+            "addon-progress",
+            AddonProgressEvent {
+                key: pkey.clone(),
+                stage: stage.to_string(),
+                percent,
+            },
+        );
+    };
 
     let owned_by_others =
         state
             .store
             .folders_owned_by_others(&client.addons_path, provider, Some(&external_id));
-    let old_folders: Vec<String> = state
+    let existing_tracked = state
         .store
         .get_tracked_addons(&client.addons_path)
         .into_iter()
-        .find(|a| a.provider == provider && a.external_id == external_id)
+        .find(|a| a.provider == provider && a.external_id == external_id);
+    let was_pinned = existing_tracked.as_ref().map(|a| a.pinned).unwrap_or(false);
+    let old_folders: Vec<String> = existing_tracked
         .map(|a| {
             a.folders
                 .into_iter()
@@ -783,7 +828,12 @@ async fn install_addon(
         })
         .unwrap_or_default();
 
-    match provider {
+    // Save rollback snapshot of currently installed folders before overwriting
+    if !old_folders.is_empty() {
+        let _ = backup::save_rollback_snapshot(addons_dir, provider, &external_id, &old_folders);
+    }
+
+    let result: Result<InstalledAddonView, String> = match provider {
         ProviderKind::CurseForge => {
             let cf = state.cf_client();
             let mod_id: u32 = external_id
@@ -812,8 +862,6 @@ async fn install_addon(
 
             let cf_file = cf.get_file(mod_id, resolved_file_id).await?;
             let Some(download_url) = cf_file.download_url else {
-                // Author opted out of third-party API distribution on CurseForge.
-                // Try installing the exact same addon from WoWInterface if available for this flavor.
                 if let Ok(catalog) = state.get_wowi_catalog().await {
                     let target_name = cf_mod.name.trim().to_ascii_lowercase();
                     if let Some(wowi_match) = catalog.iter().find(|e| {
@@ -828,7 +876,10 @@ async fn install_addon(
                             &wowi_match.id.to_string(),
                         )
                         .await?;
-                        let bytes = download_bytes(&state.http, &detail.download_uri).await?;
+                        let bytes =
+                            download_bytes_with_progress(&state.http, &detail.download_uri, &emit_progress)
+                                .await?;
+                        emit_progress("extracting", None);
                         let folders =
                             installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
                         let website_url = Some(format!(
@@ -846,10 +897,12 @@ async fn install_addon(
                             website_url: website_url.clone(),
                             thumbnail_url: None,
                             release_channel: ReleaseChannel::Release,
+                            pinned: was_pinned,
                         };
                         state
                             .store
                             .upsert_tracked_addon(&client.addons_path, tracked)?;
+                        emit_progress("done", Some(100));
                         return Ok(InstalledAddonView {
                             id: format!("wow_interface:{}", detail.id),
                             provider: ProviderKind::WowInterface,
@@ -866,6 +919,8 @@ async fn install_addon(
                             manual_download_url: None,
                             thumbnail_url: None,
                             game_version: None,
+                            pinned: was_pinned,
+                            has_rollback: !old_folders.is_empty(),
                         });
                     }
                 }
@@ -876,7 +931,9 @@ async fn install_addon(
                 ));
             };
 
-            let bytes = download_bytes(&state.http, &download_url).await?;
+            let bytes =
+                download_bytes_with_progress(&state.http, &download_url, &emit_progress).await?;
+            emit_progress("extracting", None);
             let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
 
             let author = cf_mod
@@ -898,6 +955,7 @@ async fn install_addon(
                 website_url: website_url.clone(),
                 thumbnail_url: thumbnail_url.clone(),
                 release_channel: cfg.default_channel,
+                pinned: was_pinned,
             };
             state
                 .store
@@ -919,11 +977,20 @@ async fn install_addon(
                 manual_download_url: None,
                 thumbnail_url,
                 game_version: cf_file.game_versions.first().cloned(),
+                pinned: was_pinned,
+                has_rollback: backup::has_rollback_snapshot(
+                    &client.addons_path,
+                    ProviderKind::CurseForge,
+                    &mod_id.to_string(),
+                ),
             })
         }
         ProviderKind::WowInterface => {
             let detail = open_sources::fetch_wowi_file_detail(&state.http, &external_id).await?;
-            let bytes = download_bytes(&state.http, &detail.download_uri).await?;
+            let bytes =
+                download_bytes_with_progress(&state.http, &detail.download_uri, &emit_progress)
+                    .await?;
+            emit_progress("extracting", None);
             let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
             let website_url = Some(format!(
                 "https://www.wowinterface.com/downloads/info{}.html",
@@ -941,6 +1008,7 @@ async fn install_addon(
                 website_url: website_url.clone(),
                 thumbnail_url: None,
                 release_channel: ReleaseChannel::Release,
+                pinned: was_pinned,
             };
             state
                 .store
@@ -962,11 +1030,19 @@ async fn install_addon(
                 manual_download_url: None,
                 thumbnail_url: None,
                 game_version: None,
+                pinned: was_pinned,
+                has_rollback: backup::has_rollback_snapshot(
+                    &client.addons_path,
+                    ProviderKind::WowInterface,
+                    &detail.id.to_string(),
+                ),
             })
         }
         ProviderKind::TukUi => {
             let entry = open_sources::fetch_tukui_addon(&state.http, &external_id).await?;
-            let bytes = download_bytes(&state.http, &entry.url).await?;
+            let bytes =
+                download_bytes_with_progress(&state.http, &entry.url, &emit_progress).await?;
+            emit_progress("extracting", None);
             let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
             let author = entry.author.unwrap_or_else(|| "Tukui".to_string());
             let website_url = entry
@@ -984,6 +1060,7 @@ async fn install_addon(
                 website_url: website_url.clone(),
                 thumbnail_url: None,
                 release_channel: ReleaseChannel::Release,
+                pinned: was_pinned,
             };
             state
                 .store
@@ -992,7 +1069,7 @@ async fn install_addon(
             Ok(InstalledAddonView {
                 id: format!("tuk_ui:{}", external_id),
                 provider: ProviderKind::TukUi,
-                external_id: Some(external_id),
+                external_id: Some(external_id.clone()),
                 name: entry.name,
                 author,
                 summary: String::new(),
@@ -1005,13 +1082,22 @@ async fn install_addon(
                 manual_download_url: None,
                 thumbnail_url: None,
                 game_version: None,
+                pinned: was_pinned,
+                has_rollback: backup::has_rollback_snapshot(
+                    &client.addons_path,
+                    ProviderKind::TukUi,
+                    &external_id,
+                ),
             })
         }
         ProviderKind::GitHub => {
             let rel =
                 open_sources::resolve_github_latest(&state.http, &external_id, client.flavor)
                     .await?;
-            let bytes = download_bytes(&state.http, &rel.download_url).await?;
+            let bytes =
+                download_bytes_with_progress(&state.http, &rel.download_url, &emit_progress)
+                    .await?;
+            emit_progress("extracting", None);
             let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
             let name = external_id
                 .split('/')
@@ -1031,6 +1117,7 @@ async fn install_addon(
                 website_url: Some(rel.html_url.clone()),
                 thumbnail_url: None,
                 release_channel: ReleaseChannel::Release,
+                pinned: was_pinned,
             };
             state
                 .store
@@ -1039,7 +1126,7 @@ async fn install_addon(
             Ok(InstalledAddonView {
                 id: format!("git_hub:{}", external_id),
                 provider: ProviderKind::GitHub,
-                external_id: Some(external_id),
+                external_id: Some(external_id.clone()),
                 name,
                 author,
                 summary: rel.summary,
@@ -1052,10 +1139,19 @@ async fn install_addon(
                 manual_download_url: None,
                 thumbnail_url: None,
                 game_version: None,
+                pinned: was_pinned,
+                has_rollback: backup::has_rollback_snapshot(
+                    &client.addons_path,
+                    ProviderKind::GitHub,
+                    &external_id,
+                ),
             })
         }
         ProviderKind::Local => Err("Cannot remotely install a local-only addon".to_string()),
-    }
+    };
+
+    emit_progress("done", Some(100));
+    result
 }
 
 #[tauri::command]
@@ -1095,6 +1191,183 @@ fn uninstall_addon(
         .filter(|f| !owned_by_others.contains(&f.to_ascii_lowercase()))
         .collect();
     installer::remove_addon_folders(Path::new(&client.addons_path), &safe_to_remove)
+}
+
+#[tauri::command]
+fn toggle_pin_addon(
+    state: State<'_, AppState>,
+    client: WowClient,
+    provider: ProviderKind,
+    external_id: String,
+    pinned: bool,
+) -> Result<bool, String> {
+    state
+        .store
+        .set_addon_pinned(&client.addons_path, provider, &external_id, pinned)
+}
+
+#[tauri::command]
+fn rollback_addon(
+    state: State<'_, AppState>,
+    client: WowClient,
+    provider: ProviderKind,
+    external_id: String,
+) -> Result<Vec<String>, String> {
+    let bytes = backup::read_rollback_snapshot(&client.addons_path, provider, &external_id)?;
+    let owned_by_others =
+        state
+            .store
+            .folders_owned_by_others(&client.addons_path, provider, Some(&external_id));
+    let old_folders: Vec<String> = state
+        .store
+        .get_tracked_addons(&client.addons_path)
+        .into_iter()
+        .find(|a| a.provider == provider && a.external_id == external_id)
+        .map(|a| {
+            a.folders
+                .into_iter()
+                .filter(|f| !owned_by_others.contains(&f.to_ascii_lowercase()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let folders = installer::extract_addon_zip(&bytes, Path::new(&client.addons_path), &old_folders)?;
+    // Pin the rolled-back addon so Auto-Update / Update All doesn't immediately re-apply the broken version
+    let _ = state
+        .store
+        .set_addon_pinned(&client.addons_path, provider, &external_id, true);
+    Ok(folders)
+}
+
+#[tauri::command]
+fn create_wtf_backup(
+    client: WowClient,
+    label: Option<String>,
+) -> Result<backup::BackupInfo, String> {
+    backup::create_wtf_backup(&client, label)
+}
+
+#[tauri::command]
+fn list_wtf_backups(client: WowClient) -> Vec<backup::BackupInfo> {
+    backup::list_wtf_backups(&client)
+}
+
+#[tauri::command]
+fn restore_wtf_backup(client: WowClient, backup_id: String) -> Result<(), String> {
+    if is_wow_running() {
+        return Err("Close World of Warcraft before restoring a WTF backup.".to_string());
+    }
+    backup::restore_wtf_backup(&client, &backup_id)
+}
+
+#[tauri::command]
+fn delete_wtf_backup(backup_id: String) -> Result<(), String> {
+    backup::delete_wtf_backup(&backup_id)
+}
+
+#[tauri::command]
+fn export_addon_list(state: State<'_, AppState>, client: WowClient) -> Result<String, String> {
+    let tracked = state.store.get_tracked_addons(&client.addons_path);
+    let entries: Vec<ExportedAddonEntry> = tracked
+        .into_iter()
+        .filter(|a| a.provider != ProviderKind::Local)
+        .map(|a| ExportedAddonEntry {
+            provider: a.provider,
+            external_id: a.external_id,
+            name: a.name,
+        })
+        .collect();
+    let pack = ExportedAddonPack {
+        version: 1,
+        flavor: client.flavor,
+        addons: entries,
+    };
+    let json = serde_json::to_vec(&pack)
+        .map_err(|e| format!("Failed serializing addon pack: {}", e))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(json);
+    Ok(format!("LF1:{}", encoded))
+}
+
+#[tauri::command]
+fn parse_addon_pack(payload: String) -> Result<ExportedAddonPack, String> {
+    let trimmed = payload.trim();
+    if let Some(b64) = trimmed.strip_prefix("LF1:") {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("Invalid LiteForge share code: {}", e))?;
+        serde_json::from_slice::<ExportedAddonPack>(&bytes)
+            .map_err(|e| format!("Invalid share code contents: {}", e))
+    } else {
+        serde_json::from_str::<ExportedAddonPack>(trimmed)
+            .map_err(|e| format!("Invalid addon pack JSON: {}", e))
+    }
+}
+
+#[tauri::command]
+fn is_wow_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        for exe in ["Wow.exe", "WowClassic.exe", "WowB.exe", "WowT.exe"] {
+            if let Ok(out) = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("IMAGENAME eq {}", exe), "/NH"])
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if text.to_ascii_lowercase().contains(&exe.to_ascii_lowercase()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(out) = std::process::Command::new("pgrep")
+            .args(["-i", "World of Warcraft|Wow\\.exe|WowClassic\\.exe"])
+            .output()
+        {
+            return out.status.success();
+        }
+        false
+    }
+}
+
+async fn download_bytes_with_progress<F>(
+    http: &Client,
+    url: &str,
+    on_progress: &F,
+) -> Result<Vec<u8>, String>
+where
+    F: Fn(&str, Option<u8>),
+{
+    on_progress("downloading", Some(0));
+    let resp = http
+        .get(url)
+        .header("User-Agent", "LiteForge/0.4.0")
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download returned HTTP {}", resp.status()));
+    }
+    let total = resp.content_length();
+    let mut buf = Vec::with_capacity(total.unwrap_or(0) as usize);
+    let mut stream = resp.bytes_stream();
+    let mut last_pct: u8 = 0;
+
+    while let Some(chunk) = stream.next().await {
+        let data = chunk.map_err(|e| format!("Failed reading download stream: {}", e))?;
+        buf.extend_from_slice(&data);
+        if let Some(len) = total.filter(|&l| l > 0) {
+            let pct = ((buf.len() as u64 * 100) / len).min(99) as u8;
+            if pct >= last_pct.saturating_add(5) || pct == 99 {
+                last_pct = pct;
+                on_progress("downloading", Some(pct));
+            }
+        }
+    }
+    Ok(buf)
 }
 
 #[tauri::command]
@@ -1170,22 +1443,6 @@ fn versions_look_same(installed: &str, remote: &str) -> bool {
         .trim_start_matches(['v', 'V'])
         .to_ascii_lowercase();
     a == b || b.contains(&a)
-}
-
-async fn download_bytes(http: &Client, url: &str) -> Result<Vec<u8>, String> {
-    let resp = http
-        .get(url)
-        .header("User-Agent", "LiteForge/0.1.0")
-        .send()
-        .await
-        .map_err(|e| format!("Download failed: {}", e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Download returned HTTP {}", resp.status()));
-    }
-    resp.bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("Failed reading download body: {}", e))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1270,6 +1527,30 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             let _ = tray.build(app);
+
+            // Background update check loop (respects `background_check_minutes` and skips when WoW is running)
+            let bg_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut elapsed_mins: u32 = 0;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let interval = {
+                        let st = bg_handle.state::<AppState>();
+                        st.store.load_config().background_check_minutes
+                    };
+                    if interval == 0 {
+                        elapsed_mins = 0;
+                        continue;
+                    }
+                    elapsed_mins += 1;
+                    if elapsed_mins >= interval {
+                        elapsed_mins = 0;
+                        let wow_running = is_wow_running();
+                        let _ = bg_handle.emit("background-update-tick", wow_running);
+                    }
+                }
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1298,6 +1579,15 @@ pub fn run() {
             install_addon,
             install_local_zip,
             uninstall_addon,
+            toggle_pin_addon,
+            rollback_addon,
+            create_wtf_backup,
+            list_wtf_backups,
+            restore_wtf_backup,
+            delete_wtf_backup,
+            export_addon_list,
+            parse_addon_pack,
+            is_wow_running,
             launch_uninstaller,
         ])
         .run(tauri::generate_context!())

@@ -8,15 +8,21 @@ import {
   GridIcon,
   ListIcon,
   PackageIcon,
+  PinIcon,
   RefreshIcon,
   SearchIcon,
   SettingsIcon,
+  ShareIcon,
+  ShieldIcon,
   TrashIcon,
+  UndoIcon,
 } from "./icons";
 import type {
   AddonDetails,
+  AddonProgressEvent,
   ApiKeyStatus,
   AppConfig,
+  BackupInfo,
   InstalledAddonView,
   ProviderKind,
   ReleaseChannel,
@@ -77,6 +83,12 @@ function formatDownloads(n: number): string {
   return n > 0 ? String(n) : "";
 }
 
+function formatBytes(n: number): string {
+  if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${n} B`;
+}
+
 function formatUpdated(raw: string | null): string {
   if (!raw) return "";
   const ts = raw.startsWith("ms:") ? Number(raw.slice(3)) : Date.parse(raw);
@@ -89,12 +101,30 @@ function formatUpdated(raw: string | null): string {
   return `${Math.floor(days / 365)}y ago`;
 }
 
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+) {
+  let cursor = 0;
+  const runners = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (cursor < items.length) {
+        const item = items[cursor++];
+        await worker(item);
+      }
+    },
+  );
+  await Promise.all(runners);
+}
+
 export function App() {
   const [clients, setClients] = useState<WowClient[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>("");
-  const [pageView, setPageView] = useState<"installed" | "search" | "settings">(
-    "installed",
-  );
+  const [pageView, setPageView] = useState<
+    "installed" | "search" | "backups" | "settings"
+  >("installed");
 
   const [installed, setInstalled] = useState<InstalledAddonView[]>([]);
   const [loadingInstalled, setLoadingInstalled] = useState(false);
@@ -109,12 +139,25 @@ export function App() {
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
 
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [backupLabel, setBackupLabel] = useState("");
+  const [busyBackup, setBusyBackup] = useState(false);
+  const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
+
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [exportCode, setExportCode] = useState("");
+  const [importInput, setImportInput] = useState("");
+  const [importing, setImporting] = useState(false);
+
   const [detailTarget, setDetailTarget] = useState<SearchResult | null>(null);
   const [detailData, setDetailData] = useState<AddonDetails | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [activeShot, setActiveShot] = useState(0);
 
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const [progressMap, setProgressMap] = useState<
+    Record<string, AddonProgressEvent>
+  >({});
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -125,6 +168,9 @@ export function App() {
   const [closeToTrayDraft, setCloseToTrayDraft] = useState(true);
   const [preferredDraft, setPreferredDraft] =
     useState<ProviderKind>("curse_forge");
+  const [autoBackupDraft, setAutoBackupDraft] = useState(false);
+  const [bgMinutesDraft, setBgMinutesDraft] = useState(0);
+  const [bgAutoUpdateDraft, setBgAutoUpdateDraft] = useState(false);
   const [confirmUninstallApp, setConfirmUninstallApp] = useState(false);
 
   const [appVersion, setAppVersion] = useState("");
@@ -134,10 +180,11 @@ export function App() {
   const activeClient = clients.find((c) => c.id === selectedClientId) ?? null;
   const activeClientRef = useRef<WowClient | null>(null);
   activeClientRef.current = activeClient;
+  const configRef = useRef<AppConfig | null>(null);
+  configRef.current = config;
   const pendingDeeplinksRef = useRef<DeepLinkInstall[]>([]);
   const searchSeqRef = useRef(0);
 
-  // Auto-dismiss non-error toast after 4.5s
   useEffect(() => {
     if (!statusMsg) return;
     const t = setTimeout(() => setStatusMsg(null), 4500);
@@ -171,13 +218,13 @@ export function App() {
   useEffect(() => {
     let cleanupDl = () => {};
     let cleanupTray = () => {};
+    let cleanupProgress = () => {};
+    let cleanupBg = () => {};
+
     void api
-      .subscribeDeeplinks((dl) => {
-        void processDeeplink(dl);
-      })
-      .then((fn) => {
-        cleanupDl = fn;
-      });
+      .subscribeDeeplinks((dl) => void processDeeplink(dl))
+      .then((fn) => (cleanupDl = fn));
+
     void api
       .onTrayCheckUpdates(() => {
         const c = activeClientRef.current;
@@ -186,12 +233,60 @@ export function App() {
           void refreshInstalled(c, true);
         }
       })
-      .then((fn) => {
-        cleanupTray = fn;
-      });
+      .then((fn) => (cleanupTray = fn));
+
+    void api
+      .onAddonProgress((ev) => {
+        setProgressMap((prev) => {
+          if (ev.stage === "done") {
+            const next = { ...prev };
+            delete next[ev.key];
+            return next;
+          }
+          return { ...prev, [ev.key]: ev };
+        });
+      })
+      .then((fn) => (cleanupProgress = fn));
+
+    void api
+      .onBackgroundUpdateTick(async (wowRunning) => {
+        const c = activeClientRef.current;
+        const cfg = configRef.current;
+        if (!c || !cfg) return;
+        const list = await api.scanInstalled(c, true).catch(() => null);
+        if (!list) return;
+        setInstalled(list);
+        const pending = list.filter(
+          (a) => a.status === "update_available" && !a.pinned && a.externalId,
+        );
+        if (pending.length > 0 && cfg.autoUpdateInBackground && !wowRunning) {
+          if (cfg.autoBackupWtf) {
+            await api.createWtfBackup(c, "auto-update").catch(() => {});
+          }
+          await runWithConcurrency(pending, 4, async (addon) => {
+            await api
+              .installAddon(
+                c,
+                addon.provider,
+                addon.externalId!,
+                addon.latestFileId,
+                addon.id,
+              )
+              .catch(() => {});
+          });
+          await refreshInstalled(c, true);
+          setStatusMsg(
+            `Background auto-updated ${pending.length} addon(s) for ${c.name}`,
+          );
+        }
+      })
+      .then((fn) => (cleanupBg = fn));
+
     return () => {
       cleanupDl();
       cleanupTray();
+      cleanupProgress();
+      cleanupBg();
     };
   }, []);
 
@@ -219,6 +314,9 @@ export function App() {
         setChannelDraft(cfg.defaultChannel);
         setCloseToTrayDraft(cfg.closeToTray);
         setPreferredDraft(cfg.preferredProvider);
+        setAutoBackupDraft(cfg.autoBackupWtf);
+        setBgMinutesDraft(cfg.backgroundCheckMinutes);
+        setBgAutoUpdateDraft(cfg.autoUpdateInBackground);
         setApiKeyStatus(keyStat);
         setClients(found);
 
@@ -246,8 +344,10 @@ export function App() {
   useEffect(() => {
     if (activeClient) {
       refreshInstalled(activeClient, true);
+      refreshBackups(activeClient);
     } else {
       setInstalled([]);
+      setBackups([]);
     }
   }, [selectedClientId]);
 
@@ -260,12 +360,8 @@ export function App() {
   }
 
   useEffect(() => {
-    if (pageView !== "search" || !activeClient) {
-      return;
-    }
-    if (searchProvider === "curseforge" && !apiKeyStatus?.configured) {
-      return;
-    }
+    if (pageView !== "search" || !activeClient) return;
+    if (searchProvider === "curseforge" && !apiKeyStatus?.configured) return;
     const timer = setTimeout(() => {
       runSearch(
         activeClient,
@@ -338,6 +434,15 @@ export function App() {
     }
   }
 
+  async function refreshBackups(client: WowClient) {
+    try {
+      const list = await api.listWtfBackups(client);
+      setBackups(list);
+    } catch {
+      setBackups([]);
+    }
+  }
+
   async function openDetail(item: SearchResult) {
     if (!activeClient) return;
     setDetailTarget(item);
@@ -352,7 +457,7 @@ export function App() {
       );
       setDetailData(details);
     } catch {
-      // Keep card summary visible if remote details fail
+      // Keep card summary visible
     } finally {
       setLoadingDetail(false);
     }
@@ -412,6 +517,7 @@ export function App() {
     externalId: string,
     fileId: string | null,
     key: string,
+    skipRefresh = false,
   ) {
     if (!activeClient) return;
     setBusyIds((b) => ({ ...b, [key]: true }));
@@ -422,8 +528,11 @@ export function App() {
         provider,
         externalId,
         fileId,
+        key,
       );
-      setStatusMsg(`Installed ${view.name} (${view.installedVersion})`);
+      if (!skipRefresh) {
+        setStatusMsg(`Installed ${view.name} (${view.installedVersion})`);
+      }
       setSearchResults((prev) =>
         prev.map((r) =>
           r.provider === provider && r.externalId === externalId
@@ -438,7 +547,9 @@ export function App() {
       ) {
         setDetailTarget({ ...detailTarget, installed: true });
       }
-      await refreshInstalled(activeClient, true);
+      if (!skipRefresh) {
+        await refreshInstalled(activeClient, true);
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -449,15 +560,146 @@ export function App() {
   async function handleUpdateAll() {
     if (!activeClient) return;
     const pending = installed.filter(
-      (a) => a.status === "update_available" && a.externalId,
+      (a) => a.status === "update_available" && !a.pinned && a.externalId,
     );
-    for (const addon of pending) {
+    if (pending.length === 0) return;
+
+    if (config?.autoBackupWtf) {
+      await api
+        .createWtfBackup(activeClient, "pre-update")
+        .then(() => refreshBackups(activeClient))
+        .catch(() => {});
+    }
+
+    await runWithConcurrency(pending, 4, async (addon) => {
       await handleInstall(
         addon.provider,
         addon.externalId!,
         addon.latestFileId,
         addon.id,
+        true,
       );
+    });
+    await refreshInstalled(activeClient, true);
+    setStatusMsg(`Updated ${pending.length} addon(s) in parallel`);
+  }
+
+  async function handleTogglePin(addon: InstalledAddonView) {
+    if (!activeClient || !addon.externalId) return;
+    try {
+      const next = await api.togglePinAddon(
+        activeClient,
+        addon.provider,
+        addon.externalId,
+        !addon.pinned,
+      );
+      setStatusMsg(
+        next
+          ? `Pinned ${addon.name} (skipped by Update All)`
+          : `Unpinned ${addon.name}`,
+      );
+      await refreshInstalled(activeClient, true);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleRollback(addon: InstalledAddonView) {
+    if (!activeClient || !addon.externalId) return;
+    setBusyIds((b) => ({ ...b, [addon.id]: true }));
+    setError(null);
+    try {
+      await api.rollbackAddon(activeClient, addon.provider, addon.externalId);
+      setStatusMsg(`Rolled back ${addon.name} and pinned it`);
+      await refreshInstalled(activeClient, true);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusyIds((b) => ({ ...b, [addon.id]: false }));
+    }
+  }
+
+  async function handleOpenShareModal() {
+    if (!activeClient) return;
+    setShowShareModal(true);
+    setImportInput("");
+    try {
+      const code = await api.exportAddonList(activeClient);
+      setExportCode(code);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleImportPack() {
+    if (!activeClient || !importInput.trim()) return;
+    setImporting(true);
+    setError(null);
+    try {
+      const pack = await api.parseAddonPack(importInput);
+      if (pack.addons.length === 0) {
+        setStatusMsg("Share code contains no remote addons.");
+        return;
+      }
+      setShowShareModal(false);
+      setStatusMsg(`Importing ${pack.addons.length} addon(s)...`);
+      await runWithConcurrency(pack.addons, 4, async (entry) => {
+        const key = `${entry.provider}:${entry.externalId}`;
+        await handleInstall(entry.provider, entry.externalId, null, key, true);
+      });
+      await refreshInstalled(activeClient, true);
+      setStatusMsg(`Imported ${pack.addons.length} addon(s)`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function handleCreateBackup() {
+    if (!activeClient) return;
+    setBusyBackup(true);
+    setError(null);
+    try {
+      const info = await api.createWtfBackup(
+        activeClient,
+        backupLabel.trim() || null,
+      );
+      setBackupLabel("");
+      await refreshBackups(activeClient);
+      setStatusMsg(
+        `Saved WTF backup (${formatBytes(info.sizeBytes)}) for ${activeClient.name}`,
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyBackup(false);
+    }
+  }
+
+  async function handleRestoreBackup(backupId: string) {
+    if (!activeClient) return;
+    setBusyBackup(true);
+    setError(null);
+    try {
+      await api.restoreWtfBackup(activeClient, backupId);
+      setConfirmRestoreId(null);
+      setStatusMsg(`Restored WTF snapshot cleanly for ${activeClient.name}`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyBackup(false);
+    }
+  }
+
+  async function handleDeleteBackup(backupId: string) {
+    if (!activeClient) return;
+    try {
+      await api.deleteWtfBackup(backupId);
+      await refreshBackups(activeClient);
+      setStatusMsg("Deleted backup snapshot");
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -503,6 +745,9 @@ export function App() {
       defaultChannel: channelDraft,
       closeToTray: closeToTrayDraft,
       preferredProvider: preferredDraft,
+      autoBackupWtf: autoBackupDraft,
+      backgroundCheckMinutes: bgMinutesDraft,
+      autoUpdateInBackground: bgAutoUpdateDraft,
     };
     await api.saveConfig(next);
     setConfig(next);
@@ -549,16 +794,35 @@ export function App() {
   }
 
   const updatesCount = installed.filter(
-    (a) => a.status === "update_available",
+    (a) => a.status === "update_available" && !a.pinned,
   ).length;
 
   const detailShots = detailData?.screenshots.length
     ? detailData.screenshots
     : detailTarget?.screenshots ?? [];
 
+  function renderProgress(key: string) {
+    const p = progressMap[key];
+    if (!p) return null;
+    const pct = p.stage === "extracting" ? 100 : (p.percent ?? 15);
+    return (
+      <div class="progress-wrap">
+        <div class="progress-track">
+          <div class="progress-fill" style={{ width: `${pct}%` }} />
+        </div>
+        <span class="progress-label">
+          {p.stage === "extracting"
+            ? "Extracting..."
+            : p.percent != null
+              ? `${p.percent}%`
+              : "Downloading..."}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div class="app-shell">
-      {/* Left Navigation Sidebar */}
       <aside class="sidebar">
         <div class="brand-row">
           <BrandMark />
@@ -586,6 +850,19 @@ export function App() {
           >
             <CompassIcon />
             <span>Browse &amp; Install</span>
+          </button>
+          <button
+            class={`nav-item ${pageView === "backups" ? "active" : ""}`}
+            onClick={() => {
+              setPageView("backups");
+              if (activeClient) void refreshBackups(activeClient);
+            }}
+          >
+            <ShieldIcon />
+            <span>WTF Backups</span>
+            {backups.length > 0 && (
+              <span class="nav-badge">{backups.length}</span>
+            )}
           </button>
           <button
             class={`nav-item ${pageView === "settings" ? "active" : ""}`}
@@ -631,7 +908,6 @@ export function App() {
         </div>
       </aside>
 
-      {/* Main Content Stage */}
       <main class="main-stage">
         {appUpdate && (
           <div class="update-banner">
@@ -670,8 +946,8 @@ export function App() {
               <div class="stage-title-group">
                 <h1 class="stage-title">Settings</h1>
                 <div class="stage-subtitle">
-                  Configure your preferred addon source, CurseForge key, and
-                  desktop behavior
+                  Preferred addon source, background updates, and desktop
+                  behavior
                 </div>
               </div>
               <div class="header-actions">
@@ -689,8 +965,7 @@ export function App() {
                     <div class="field">
                       <label>
                         Default source for browsing and adopting newly detected
-                        addons (reinstalling from another source automatically
-                        hands off ownership cleanly)
+                        addons
                       </label>
                       <select
                         value={preferredDraft}
@@ -742,7 +1017,7 @@ export function App() {
                   </div>
 
                   <div class="settings-card">
-                    <h4>Desktop &amp; Background Mode</h4>
+                    <h4>Background Mode &amp; Safety</h4>
                     <label class="checkbox-row">
                       <input
                         type="checkbox"
@@ -753,7 +1028,47 @@ export function App() {
                       />
                       <span>
                         Close to system tray (keep running in background for
-                        quick access &amp; deeplinks)
+                        deeplinks &amp; checks)
+                      </span>
+                    </label>
+                    <label class="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={autoBackupDraft}
+                        onChange={(e) =>
+                          setAutoBackupDraft(e.currentTarget.checked)
+                        }
+                      />
+                      <span>
+                        Auto-backup <code>WTF/</code> before Update All
+                      </span>
+                    </label>
+                    <div class="field">
+                      <label>Background Update Check Schedule</label>
+                      <select
+                        value={bgMinutesDraft}
+                        onChange={(e) =>
+                          setBgMinutesDraft(Number(e.currentTarget.value))
+                        }
+                      >
+                        <option value={0}>Off (Manual only)</option>
+                        <option value={60}>Every 1 hour</option>
+                        <option value={120}>Every 2 hours</option>
+                        <option value={360}>Every 6 hours</option>
+                      </select>
+                    </div>
+                    <label class="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={bgAutoUpdateDraft}
+                        disabled={bgMinutesDraft === 0}
+                        onChange={(e) =>
+                          setBgAutoUpdateDraft(e.currentTarget.checked)
+                        }
+                      />
+                      <span>
+                        Auto-update unpinned addons in background (only when WoW
+                        is not running)
                       </span>
                     </label>
                   </div>
@@ -842,6 +1157,108 @@ export function App() {
               </button>
             </div>
           </div>
+        ) : pageView === "backups" ? (
+          <>
+            <div class="stage-header">
+              <div class="stage-title-group">
+                <h1 class="stage-title">WTF Backups</h1>
+                <div class="stage-subtitle">
+                  SavedVariables &amp; UI profile snapshots for{" "}
+                  <strong>{activeClient.name}</strong> (keeps last 10)
+                </div>
+              </div>
+              <div class="header-actions">
+                <input
+                  type="text"
+                  placeholder="Optional label (e.g. pre-patch)"
+                  value={backupLabel}
+                  onInput={(e) => setBackupLabel(e.currentTarget.value)}
+                  style={{ width: "200px" }}
+                />
+                <button
+                  class="primary"
+                  disabled={busyBackup}
+                  onClick={handleCreateBackup}
+                >
+                  <ShieldIcon />
+                  <span>{busyBackup ? "Working..." : "Create Snapshot"}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="stage-content">
+              {backups.length === 0 ? (
+                <div class="empty-card">
+                  <ShieldIcon />
+                  <h4>No WTF backups yet</h4>
+                  <p>
+                    Create a 1-click snapshot of your <code>WTF/</code> folder
+                    to safeguard ElvUI profiles, WeakAuras, and addon settings.
+                  </p>
+                  <button
+                    class="primary"
+                    disabled={busyBackup}
+                    onClick={handleCreateBackup}
+                  >
+                    Create First Snapshot
+                  </button>
+                </div>
+              ) : (
+                <div class="addon-list">
+                  {backups.map((b) => (
+                    <div class="addon-row" key={b.id}>
+                      <div class="thumb-placeholder">WTF</div>
+                      <div class="info">
+                        <div class="title-line">
+                          <span class="addon-name">{b.label}</span>
+                          <span class="pill">{formatBytes(b.sizeBytes)}</span>
+                        </div>
+                        <div class="meta">
+                          {new Date(b.createdAt * 1000).toLocaleString()} •{" "}
+                          {b.id}
+                        </div>
+                      </div>
+                      <div class="actions">
+                        {confirmRestoreId === b.id ? (
+                          <>
+                            <button
+                              class="primary"
+                              disabled={busyBackup}
+                              onClick={() => handleRestoreBackup(b.id)}
+                            >
+                              Confirm Restore
+                            </button>
+                            <button
+                              class="ghost"
+                              onClick={() => setConfirmRestoreId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            disabled={busyBackup}
+                            onClick={() => setConfirmRestoreId(b.id)}
+                          >
+                            <UndoIcon />
+                            <span>Restore</span>
+                          </button>
+                        )}
+                        <button
+                          class="ghost"
+                          disabled={busyBackup}
+                          onClick={() => handleDeleteBackup(b.id)}
+                          title="Delete snapshot"
+                        >
+                          <TrashIcon />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
         ) : pageView === "installed" ? (
           <>
             <div class="stage-header">
@@ -850,6 +1267,10 @@ export function App() {
                 <div class="stage-subtitle">{activeClient.addonsPath}</div>
               </div>
               <div class="header-actions">
+                <button onClick={handleOpenShareModal}>
+                  <ShareIcon />
+                  <span>Share / Import</span>
+                </button>
                 <button onClick={handleInstallLocalZip}>
                   <DownloadIcon />
                   <span>Install .zip</span>
@@ -859,7 +1280,9 @@ export function App() {
                   disabled={loadingInstalled}
                 >
                   <RefreshIcon />
-                  <span>{loadingInstalled ? "Checking..." : "Check Updates"}</span>
+                  <span>
+                    {loadingInstalled ? "Checking..." : "Check Updates"}
+                  </span>
                 </button>
                 <button
                   class="primary"
@@ -920,6 +1343,9 @@ export function App() {
                           <span class="pill">
                             {providerLabel(addon.provider)}
                           </span>
+                          {addon.status === "pinned" && (
+                            <span class="pill gold">Pinned</span>
+                          )}
                           {addon.status === "up_to_date" && (
                             <span class="pill ok">Up to date</span>
                           )}
@@ -937,10 +1363,12 @@ export function App() {
                             ? ` • ${addon.folders.length} folders`
                             : ""}
                         </div>
+                        {renderProgress(addon.id)}
                       </div>
                       <div class="actions">
                         {addon.status === "update_available" &&
-                          addon.externalId && (
+                          addon.externalId &&
+                          !addon.pinned && (
                             <button
                               class="primary"
                               disabled={!!busyIds[addon.id]}
@@ -956,6 +1384,30 @@ export function App() {
                               {busyIds[addon.id] ? "Updating..." : "Update"}
                             </button>
                           )}
+                        {addon.hasRollback && addon.externalId && (
+                          <button
+                            class="ghost"
+                            disabled={!!busyIds[addon.id]}
+                            onClick={() => handleRollback(addon)}
+                            title="Roll back to previous version"
+                          >
+                            <UndoIcon />
+                          </button>
+                        )}
+                        {addon.externalId && addon.provider !== "local" && (
+                          <button
+                            class={addon.pinned ? "" : "ghost"}
+                            disabled={!!busyIds[addon.id]}
+                            onClick={() => handleTogglePin(addon)}
+                            title={
+                              addon.pinned
+                                ? "Unpin version (allow updates)"
+                                : "Pin version (ignore updates)"
+                            }
+                          >
+                            <PinIcon />
+                          </button>
+                        )}
                         <button
                           class="ghost"
                           disabled={!!busyIds[addon.id]}
@@ -1160,6 +1612,7 @@ export function App() {
                               ))}
                             </div>
                           )}
+                          {renderProgress(key)}
                           <div
                             class="card-footer"
                             onClick={(e) => e.stopPropagation()}
@@ -1232,6 +1685,7 @@ export function App() {
                             {item.author ? `by ${item.author} — ` : ""}
                             {item.summary}
                           </div>
+                          {renderProgress(key)}
                         </div>
                         <div
                           class="actions"
@@ -1286,7 +1740,6 @@ export function App() {
           </>
         )}
 
-        {/* Floating Toast */}
         {(error || statusMsg) && (
           <div class={`toast ${error ? "error" : ""}`}>
             <span style={{ flex: 1 }}>{error ?? statusMsg}</span>
@@ -1302,6 +1755,56 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* Export / Import Share Code Modal */}
+      {showShareModal && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setShowShareModal(false)}
+        >
+          <div class="detail-modal" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+              Share &amp; Import Addon List
+            </h3>
+            <div class="field">
+              <label>
+                Export your current {activeClient?.name} addon list (paste in
+                Discord or another PC)
+              </label>
+              <textarea readOnly value={exportCode} />
+              <div>
+                <button
+                  onClick={() => {
+                    void navigator.clipboard.writeText(exportCode);
+                    setStatusMsg("Copied share code to clipboard!");
+                  }}
+                >
+                  Copy Share Code
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Import a LiteForge share code (`LF1:...` or JSON)</label>
+              <textarea
+                placeholder="Paste LF1:... share code here to bulk-install addons into this client"
+                value={importInput}
+                onInput={(e) => setImportInput(e.currentTarget.value)}
+              />
+            </div>
+            <div class="modal-footer">
+              <div class="spacer" />
+              <button onClick={() => setShowShareModal(false)}>Close</button>
+              <button
+                class="primary"
+                disabled={importing || !importInput.trim()}
+                onClick={handleImportPack}
+              >
+                {importing ? "Importing..." : "Import & Install All"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Addon Detail & Screenshot Gallery Modal */}
       {detailTarget && (

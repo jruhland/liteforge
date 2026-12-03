@@ -68,14 +68,14 @@ jobs:
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+          HAS_AZURE_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' }}
         run: |
           EXTRA=""
           if [ "$HAS_SIGNING_KEY" != "true" ]; then
             EXTRA='--config {"bundle":{"createUpdaterArtifacts":false}}'
           fi
           echo "args=${{ matrix.args }} $EXTRA" >> "$GITHUB_OUTPUT"
-          echo "has_signpath=$HAS_SIGNPATH" >> "$GITHUB_OUTPUT"
+          echo "has_azure_signing=$HAS_AZURE_SIGNING" >> "$GITHUB_OUTPUT"
 
       - name: Build and publish Tauri binaries
         uses: tauri-apps/tauri-action@v0
@@ -96,30 +96,25 @@ jobs:
           prerelease: false
           args: ${{ steps.build_args.outputs.args }}
 
-      - name: Upload unsigned Windows installers for SignPath
-        id: upload-unsigned-windows
-        if: matrix.platform == 'windows-latest'
-        uses: actions/upload-artifact@v4
+      - name: Sign Windows installers via Azure Trusted Signing
+        if: matrix.platform == 'windows-latest' && steps.build_args.outputs.has_azure_signing == 'true'
+        uses: azure/trusted-signing-action@v0.5.1
         with:
-          name: windows-unsigned
-          path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: src-tauri/target/release/bundle
+          files-folder-filter: exe,msi
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
 
-      - name: Sign Windows installers via SignPath Foundation
-        if: matrix.platform == 'windows-latest' && steps.build_args.outputs.has_signpath == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'liteforge' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.upload-unsigned-windows.outputs.artifact-id }}
-          wait-for-completion: true
-          output-artifact-directory: signed-windows
-
-      - name: Replace release Windows installers with SignPath-signed binaries
-        if: matrix.platform == 'windows-latest' && steps.build_args.outputs.has_signpath == 'true'
+      - name: Replace release Windows installers with Azure-signed binaries
+        if: matrix.platform == 'windows-latest' && steps.build_args.outputs.has_azure_signing == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -128,7 +123,7 @@ jobs:
             $ver = (Get-Content package.json | ConvertFrom-Json).version
             "v$ver"
           }
-          $files = Get-ChildItem -Path signed-windows -Recurse -Include *.exe,*.msi
+          $files = Get-ChildItem -Path src-tauri/target/release/bundle -Recurse -Include *.exe,*.msi
           foreach ($f in $files) {
             gh release upload $tag $f.FullName --clobber
           }

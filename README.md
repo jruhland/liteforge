@@ -57,10 +57,11 @@ sudo apt install ./LiteForge_*_amd64.deb
    - `TAURI_SIGNING_PRIVATE_KEY` (contents of `~/.tauri/liteforge.key`)
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (if set)
 
-### Windows Code Signing (SignPath Foundation)
-Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+### Windows Code Signing (Azure Trusted Signing)
+To sign Windows `.exe`/`.msi` releases in GitHub Actions with Microsoft's cloud HSM (**Azure Trusted Signing**, ~$9.99/mo, no USB token required), add these GitHub Repository Secrets:
+- `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`
+- `AZURE_SIGNING_ENDPOINT` (e.g. `https://eus.codesigning.azure.net/`)
+- `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_CERT_PROFILE`
 
-- **Code Signing Policy**: Only official tagged releases built via GitHub Actions from the `jruhland/liteforge` repository are submitted for signing.
-- **Privacy Policy**: LiteForge collects **zero** telemetry, analytics, or personal data. Network requests are made solely to World of Warcraft addon providers (CurseForge, WoWInterface, TukUI, GitHub) and GitHub Releases for app updates.
-- **Setup**: After approval at [signpath.org](https://signpath.org/), add `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` to your GitHub Repository Secrets (and optionally set `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` repository variables; defaults are `liteforge` and `release-signing`).
+Releases build and publish automatically even before these secrets are configured.
 

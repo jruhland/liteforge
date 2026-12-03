@@ -1042,3 +1042,59 @@ input:focus {
 .spacer {
   flex: 1;
 }
+
+/* Inline Progress Bar & Share Textarea */
+.progress-wrap {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.progress-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #c8963e 0%, #f3d58c 100%);
+  transition: width 0.14s ease;
+}
+
+.progress-label {
+  font-size: 10.5px;
+  color: var(--gold-bright);
+  font-weight: 600;
+  min-width: 74px;
+  text-align: right;
+}
+
+textarea {
+  width: 100%;
+  min-height: 92px;
+  background: #120f0d;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 9px 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  resize: vertical;
+  outline: none;
+  user-select: text;
+}
+
+textarea:focus {
+  border-color: var(--gold);
+}
+
+.pill.gold {
+  color: var(--gold-bright);
+  border-color: var(--border-gold);
+  background: var(--gold-soft);
+}

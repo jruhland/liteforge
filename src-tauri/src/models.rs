@@ -149,6 +149,7 @@ impl ReleaseChannel {
 pub enum UpdateStatus {
     UpToDate,
     UpdateAvailable,
+    Pinned,
     ManualDownloadRequired,
     Unknown,
 }
@@ -166,6 +167,8 @@ pub struct TrackedAddon {
     pub website_url: Option<String>,
     pub thumbnail_url: Option<String>,
     pub release_channel: ReleaseChannel,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +189,10 @@ pub struct InstalledAddonView {
     pub manual_download_url: Option<String>,
     pub thumbnail_url: Option<String>,
     pub game_version: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub has_rollback: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +265,12 @@ pub struct AppConfig {
     pub close_to_tray: bool,
     #[serde(default = "default_preferred_provider")]
     pub preferred_provider: ProviderKind,
+    #[serde(default)]
+    pub auto_backup_wtf: bool,
+    #[serde(default)]
+    pub background_check_minutes: u32,
+    #[serde(default)]
+    pub auto_update_in_background: bool,
 }
 
 impl Default for AppConfig {
@@ -269,8 +282,35 @@ impl Default for AppConfig {
             default_channel: ReleaseChannel::Release,
             close_to_tray: default_close_to_tray(),
             preferred_provider: default_preferred_provider(),
+            auto_backup_wtf: false,
+            background_check_minutes: 0,
+            auto_update_in_background: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddonProgressEvent {
+    pub key: String,
+    pub stage: String,
+    pub percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedAddonEntry {
+    pub provider: ProviderKind,
+    pub external_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedAddonPack {
+    pub version: u32,
+    pub flavor: WowFlavor,
+    pub addons: Vec<ExportedAddonEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

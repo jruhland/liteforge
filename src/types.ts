@@ -31,6 +31,7 @@ export type ReleaseChannel = "release" | "beta" | "alpha";
 export type UpdateStatus =
   | "up_to_date"
   | "update_available"
+  | "pinned"
   | "manual_download_required"
   | "unknown";
 
@@ -50,6 +51,8 @@ export interface InstalledAddonView {
   manualDownloadUrl: string | null;
   thumbnailUrl: string | null;
   gameVersion: string | null;
+  pinned: boolean;
+  hasRollback: boolean;
 }
 
 export interface Screenshot {
@@ -103,6 +106,36 @@ export interface AppConfig {
   defaultChannel: ReleaseChannel;
   closeToTray: boolean;
   preferredProvider: ProviderKind;
+  autoBackupWtf: boolean;
+  backgroundCheckMinutes: number;
+  autoUpdateInBackground: boolean;
+}
+
+export interface BackupInfo {
+  id: string;
+  label: string;
+  flavorDir: string;
+  createdAt: number;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface AddonProgressEvent {
+  key: string;
+  stage: "downloading" | "extracting" | "done";
+  percent: number | null;
+}
+
+export interface ExportedAddonEntry {
+  provider: ProviderKind;
+  externalId: string;
+  name: string;
+}
+
+export interface ExportedAddonPack {
+  version: number;
+  flavor: WowFlavor;
+  addons: ExportedAddonEntry[];
 }
 
 export interface ApiKeyStatus {
