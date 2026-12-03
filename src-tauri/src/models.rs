@@ -44,12 +44,15 @@ impl WowFlavor {
         }
     }
 
-    pub fn default_cf_version_type_id(&self) -> u32 {
+    pub fn default_cf_version_type_id(&self) -> Option<u32> {
         match self {
-            Self::Retail | Self::RetailPtr | Self::RetailBeta | Self::Unknown => 517,
-            Self::ClassicEra | Self::ClassicAnniversary | Self::Forever => 67408,
+            Self::Retail | Self::RetailPtr | Self::RetailBeta | Self::Unknown => Some(517),
+            Self::ClassicEra | Self::ClassicAnniversary => Some(67408),
             // Cataclysm / MoP Classic progression
-            Self::Classic | Self::ClassicPtr => 77522,
+            Self::Classic | Self::ClassicPtr => Some(77522),
+            // WoW Forever must be resolved dynamically from CurseForge `/v1/games/1/version-types`
+            // and must NEVER silently fall back to Classic Era (67408).
+            Self::Forever => None,
         }
     }
 
@@ -235,6 +238,11 @@ pub struct AddonDetails {
     pub latest_file_id: Option<String>,
 }
 
+fn default_close_to_tray() -> bool {
+    // Background close-to-tray is idiomatic on Windows & Linux; macOS apps stay in Dock by default
+    !cfg!(target_os = "macos")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -242,6 +250,8 @@ pub struct AppConfig {
     pub custom_paths: Vec<String>,
     pub selected_client_id: Option<String>,
     pub default_channel: ReleaseChannel,
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
 }
 
 impl Default for AppConfig {
@@ -251,6 +261,7 @@ impl Default for AppConfig {
             custom_paths: Vec::new(),
             selected_client_id: None,
             default_channel: ReleaseChannel::Release,
+            close_to_tray: default_close_to_tray(),
         }
     }
 }

@@ -18,7 +18,11 @@ use reqwest::Client;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use store::Store;
-use tauri::{Emitter, Manager, State};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, State, WindowEvent,
+};
 use tokio::sync::Mutex;
 
 pub struct AppState {
@@ -205,10 +209,10 @@ async fn scan_installed_addons(
 
     // Fetch CurseForge metadata in one batch call
     let mut cf_mods: HashMap<u32, curseforge::CfMod> = HashMap::new();
-    let mut cf_vt_id = client.flavor.default_cf_version_type_id();
+    let mut cf_vt_id: Option<u32> = client.flavor.default_cf_version_type_id();
     if check_remote {
         if let Some(cf) = &cf_client {
-            cf_vt_id = cf.resolve_version_type_id(client.flavor).await;
+            cf_vt_id = cf.resolve_version_type_id(client.flavor).await.ok();
             let ids: Vec<u32> = cf_mod_ids_to_query.into_iter().collect();
             if let Ok(mods) = cf.get_mods_batch(&ids).await {
                 for m in mods {
@@ -269,24 +273,28 @@ async fn scan_installed_addons(
                                 m.logo.as_ref().and_then(|l| l.thumbnail_url.clone());
                             view.website_url =
                                 m.links.as_ref().and_then(|l| l.website_url.clone());
-                            if let Some(best) = curseforge::pick_best_index(
-                                &m.latest_files_indexes,
-                                cf_vt_id,
-                                client.flavor,
-                                t.release_channel,
-                            ) {
-                                view.latest_version = Some(best.filename.clone());
-                                view.latest_file_id = Some(best.file_id.to_string());
-                                view.game_version = Some(best.game_version.clone());
-                                let is_same = t
-                                    .installed_file_id
-                                    .as_deref()
-                                    .map(|id| id == best.file_id.to_string())
-                                    .unwrap_or(false);
-                                if is_same {
-                                    view.status = UpdateStatus::UpToDate;
-                                } else {
-                                    view.status = UpdateStatus::UpdateAvailable;
+                            if let Some(vt) = cf_vt_id {
+                                if let Some(best) = curseforge::pick_best_index(
+                                    &m.latest_files_indexes,
+                                    vt,
+                                    client.flavor,
+                                    t.release_channel,
+                                ) {
+                                    view.latest_version = Some(best.filename.clone());
+                                    view.latest_file_id = Some(best.file_id.to_string());
+                                    view.game_version = Some(best.game_version.clone());
+                                    let is_same = t
+                                        .installed_file_id
+                                        .as_deref()
+                                        .map(|id| id == best.file_id.to_string())
+                                        .unwrap_or_else(|| {
+                                            versions_look_same(&t.installed_version, &best.filename)
+                                        });
+                                    if is_same {
+                                        view.status = UpdateStatus::UpToDate;
+                                    } else {
+                                        view.status = UpdateStatus::UpdateAvailable;
+                                    }
                                 }
                             }
                         }
@@ -413,19 +421,26 @@ async fn scan_installed_addons(
             view.thumbnail_url = m.logo.as_ref().and_then(|l| l.thumbnail_url.clone());
             view.website_url = m.links.as_ref().and_then(|l| l.website_url.clone());
 
-            if let Some(best) = curseforge::pick_best_index(
-                &m.latest_files_indexes,
-                cf_vt_id,
-                client.flavor,
-                cfg.default_channel,
-            ) {
-                view.latest_version = Some(best.filename.clone());
-                view.latest_file_id = Some(best.file_id.to_string());
-                view.game_version = Some(best.game_version.clone());
-                if installed_file_id == Some(best.file_id) {
-                    view.status = UpdateStatus::UpToDate;
-                } else {
-                    view.status = UpdateStatus::UpdateAvailable;
+            if let Some(vt) = cf_vt_id {
+                if let Some(best) = curseforge::pick_best_index(
+                    &m.latest_files_indexes,
+                    vt,
+                    client.flavor,
+                    cfg.default_channel,
+                ) {
+                    view.latest_version = Some(best.filename.clone());
+                    view.latest_file_id = Some(best.file_id.to_string());
+                    view.game_version = Some(best.game_version.clone());
+                    let is_same = installed_file_id == Some(best.file_id)
+                        || (installed_file_id.is_none()
+                            && versions_look_same(&view.installed_version, &best.filename));
+                    if is_same {
+                        view.status = UpdateStatus::UpToDate;
+                    } else if installed_file_id.is_some() || !view.installed_version.is_empty() {
+                        view.status = UpdateStatus::UpdateAvailable;
+                    } else {
+                        view.status = UpdateStatus::Unknown;
+                    }
                 }
             }
         }
@@ -726,12 +741,21 @@ async fn install_addon(
     let cfg = state.store.load_config();
     let addons_dir = Path::new(&client.addons_path);
 
+    let owned_by_others =
+        state
+            .store
+            .folders_owned_by_others(&client.addons_path, provider, Some(&external_id));
     let old_folders: Vec<String> = state
         .store
         .get_tracked_addons(&client.addons_path)
         .into_iter()
         .find(|a| a.provider == provider && a.external_id == external_id)
-        .map(|a| a.folders)
+        .map(|a| {
+            a.folders
+                .into_iter()
+                .filter(|f| !owned_by_others.contains(&f.to_ascii_lowercase()))
+                .collect()
+        })
         .unwrap_or_default();
 
     match provider {
@@ -746,7 +770,7 @@ async fn install_addon(
                 .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
 
             let cf_mod = cf.get_mod(mod_id).await?;
-            let vt_id = cf.resolve_version_type_id(client.flavor).await;
+            let vt_id = cf.resolve_version_type_id(client.flavor).await?;
             let resolved_file_id: u32 = match file_id.and_then(|s| s.parse::<u32>().ok()) {
                 Some(id) => id,
                 None => curseforge::pick_best_index(
@@ -1027,6 +1051,10 @@ fn uninstall_addon(
     external_id: Option<String>,
     folders: Vec<String>,
 ) -> Result<(), String> {
+    let owned_by_others =
+        state
+            .store
+            .folders_owned_by_others(&client.addons_path, provider, external_id.as_deref());
     let mut to_remove = folders;
     if let Some(ext_id) = external_id {
         if let Ok(Some(removed)) =
@@ -1041,7 +1069,86 @@ fn uninstall_addon(
             }
         }
     }
-    installer::remove_addon_folders(Path::new(&client.addons_path), &to_remove)
+    let safe_to_remove: Vec<String> = to_remove
+        .into_iter()
+        .filter(|f| !owned_by_others.contains(&f.to_ascii_lowercase()))
+        .collect();
+    installer::remove_addon_folders(Path::new(&client.addons_path), &safe_to_remove)
+}
+
+#[tauri::command]
+fn launch_uninstaller(app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let nsis_uninstaller = dir.join("uninstall.exe");
+                if nsis_uninstaller.is_file() {
+                    std::process::Command::new(&nsis_uninstaller)
+                        .spawn()
+                        .map_err(|e| format!("Failed launching uninstall.exe: {}", e))?;
+                    app.exit(0);
+                    return Ok("Launched LiteForge uninstaller.".to_string());
+                }
+            }
+        }
+        // Fallback for MSI installs: open Windows Apps & Features settings
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "ms-settings:appsfeatures"])
+            .spawn()
+            .map_err(|e| format!("Failed opening Windows Apps & Features: {}", e))?;
+        return Ok("Opened Windows Apps & Features — select LiteForge to uninstall.".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        if let Ok(exe) = std::env::current_exe() {
+            // Walk up from `LiteForge.app/Contents/MacOS/liteforge` to `LiteForge.app`
+            let bundle = exe
+                .ancestors()
+                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+                .unwrap_or(&exe);
+            let _ = std::process::Command::new("open")
+                .args(["-R", &bundle.to_string_lossy()])
+                .spawn();
+            return Ok(
+                "Revealed LiteForge.app in Finder — drag it to Trash to uninstall.".to_string(),
+            );
+        }
+        return Ok("Drag LiteForge.app from Applications to Trash to uninstall.".to_string());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        if let Ok(appimage) = std::env::var("APPIMAGE") {
+            return Ok(format!(
+                "LiteForge is running as a portable AppImage. Close the app and delete: {}",
+                appimage
+            ));
+        }
+        return Ok(
+            "Installed as a system package. Run `sudo apt remove liteforge` to uninstall."
+                .to_string(),
+        );
+    }
+}
+
+fn versions_look_same(installed: &str, remote: &str) -> bool {
+    let a = installed
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_ascii_lowercase();
+    if a.is_empty() {
+        return false;
+    }
+    let b = remote
+        .trim()
+        .trim_end_matches(".zip")
+        .trim_start_matches(['v', 'V'])
+        .to_ascii_lowercase();
+    a == b || b.contains(&a)
 }
 
 async fn download_bytes(http: &Client, url: &str) -> Result<Vec<u8>, String> {
@@ -1091,8 +1198,67 @@ pub fn run() {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let _ = app.deep_link().register_all();
             }
-            let _ = app;
+
+            // System tray icon & menu for background mode
+            let show_item = MenuItem::with_id(app, "tray_show", "Open LiteForge", true, None::<&str>)?;
+            let check_item =
+                MenuItem::with_id(app, "tray_check", "Check Addon Updates", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", "Quit LiteForge", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &check_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("LiteForge — WoW Addon Manager")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "tray_check" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                        let _ = app.emit("tray-check-updates", ());
+                    }
+                    "tray_quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            let _ = tray.build(app);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.app_handle().state::<AppState>();
+                if state.store.load_config().close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
@@ -1111,6 +1277,7 @@ pub fn run() {
             install_addon,
             install_local_zip,
             uninstall_addon,
+            launch_uninstaller,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LiteForge");

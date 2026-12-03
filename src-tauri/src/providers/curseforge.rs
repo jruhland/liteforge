@@ -151,7 +151,7 @@ impl CurseForgeClient {
         Self { http, api_key }
     }
 
-    pub async fn resolve_version_type_id(&self, flavor: WowFlavor) -> u32 {
+    pub async fn resolve_version_type_id(&self, flavor: WowFlavor) -> Result<u32, String> {
         let url = format!("{}/games/{}/version-types", CF_API_BASE, WOW_GAME_ID);
         if let Ok(resp) = self
             .http
@@ -180,24 +180,25 @@ impl CurseForgeClient {
                         .iter()
                         .find(|v| v.slug.eq_ignore_ascii_case(slug))
                     {
-                        return vt.id;
+                        return Ok(vt.id);
                     }
                 }
                 if flavor == WowFlavor::Forever {
-                    if let Some(vt) = parsed
-                        .data
-                        .iter()
-                        .find(|v| {
-                            v.slug.to_ascii_lowercase().contains("forever")
-                                || v.name.to_ascii_lowercase().contains("forever")
-                        })
-                    {
-                        return vt.id;
+                    if let Some(vt) = parsed.data.iter().find(|v| {
+                        v.slug.to_ascii_lowercase().contains("forever")
+                            || v.name.to_ascii_lowercase().contains("forever")
+                    }) {
+                        return Ok(vt.id);
                     }
                 }
             }
         }
-        flavor.default_cf_version_type_id()
+        flavor.default_cf_version_type_id().ok_or_else(|| {
+            format!(
+                "Could not resolve CurseForge version type ID for {} (refusing to fall back to another WoW flavor)",
+                flavor.display_name()
+            )
+        })
     }
 
     pub async fn search(
@@ -210,7 +211,7 @@ impl CurseForgeClient {
         installed_ids: &HashSet<String>,
         channel: ReleaseChannel,
     ) -> Result<Vec<SearchResult>, String> {
-        let vt_id = self.resolve_version_type_id(flavor).await;
+        let vt_id = self.resolve_version_type_id(flavor).await?;
         let page_size: u32 = 24;
         let mut params = vec![
             ("gameId", WOW_GAME_ID.to_string()),
@@ -322,7 +323,7 @@ impl CurseForgeClient {
         channel: ReleaseChannel,
     ) -> Result<AddonDetails, String> {
         let m = self.get_mod(mod_id).await?;
-        let vt_id = self.resolve_version_type_id(flavor).await;
+        let vt_id = self.resolve_version_type_id(flavor).await?;
         let desc_resp = self
             .http
             .get(format!("{}/mods/{}/description", CF_API_BASE, mod_id))

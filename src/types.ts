@@ -101,6 +101,7 @@ export interface AppConfig {
   customPaths: string[];
   selectedClientId: string | null;
   defaultChannel: ReleaseChannel;
+  closeToTray: boolean;
 }
 
 export interface ApiKeyStatus {

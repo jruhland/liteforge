@@ -128,6 +128,24 @@ impl Store {
         self.save_state(&state)
     }
 
+    /// Returns the set of folder names (lowercased) owned by OTHER tracked addons
+    /// in this client, so updating or uninstalling one addon never deletes folders owned by another.
+    pub fn folders_owned_by_others(
+        &self,
+        addons_path: &str,
+        exclude_provider: crate::models::ProviderKind,
+        exclude_external_id: Option<&str>,
+    ) -> std::collections::HashSet<String> {
+        self.get_tracked_addons(addons_path)
+            .into_iter()
+            .filter(|a| {
+                !(a.provider == exclude_provider
+                    && exclude_external_id == Some(a.external_id.as_str()))
+            })
+            .flat_map(|a| a.folders.into_iter().map(|f| f.to_ascii_lowercase()))
+            .collect()
+    }
+
     pub fn remove_tracked_addon(
         &self,
         addons_path: &str,

@@ -96,6 +96,9 @@ export const api = {
       externalId,
       folders,
     }),
+  launchUninstaller: () => invoke<string>("launch_uninstaller"),
+  onTrayCheckUpdates: (cb: () => void) =>
+    listen<void>("tray-check-updates", () => cb()).catch(() => () => {}),
 
   pickFolder: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });

@@ -100,6 +100,8 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [cfKeyDraft, setCfKeyDraft] = useState("");
   const [channelDraft, setChannelDraft] = useState<ReleaseChannel>("release");
+  const [closeToTrayDraft, setCloseToTrayDraft] = useState(true);
+  const [confirmUninstallApp, setConfirmUninstallApp] = useState(false);
 
   const [appVersion, setAppVersion] = useState("");
   const [appUpdate, setAppUpdate] = useState<AppUpdateCheckResult | null>(null);
@@ -135,15 +137,30 @@ export function App() {
   }
 
   useEffect(() => {
-    let cleanup = () => {};
+    let cleanupDl = () => {};
+    let cleanupTray = () => {};
     void api
       .subscribeDeeplinks((dl) => {
         void processDeeplink(dl);
       })
       .then((fn) => {
-        cleanup = fn;
+        cleanupDl = fn;
       });
-    return () => cleanup();
+    void api
+      .onTrayCheckUpdates(() => {
+        const c = activeClientRef.current;
+        if (c) {
+          setTab("installed");
+          void refreshInstalled(c, true);
+        }
+      })
+      .then((fn) => {
+        cleanupTray = fn;
+      });
+    return () => {
+      cleanupDl();
+      cleanupTray();
+    };
   }, []);
 
   useEffect(() => {
@@ -168,6 +185,7 @@ export function App() {
         setConfig(cfg);
         setCfKeyDraft(cfg.curseforgeApiKey ?? "");
         setChannelDraft(cfg.defaultChannel);
+        setCloseToTrayDraft(cfg.closeToTray);
         setApiKeyStatus(keyStat);
         setClients(found);
 
@@ -410,15 +428,28 @@ export function App() {
       ...config,
       curseforgeApiKey: cfKeyDraft.trim() || null,
       defaultChannel: channelDraft,
+      closeToTray: closeToTrayDraft,
     };
     await api.saveConfig(next);
     setConfig(next);
     const keyStat = await api.getApiKeyStatus();
     setApiKeyStatus(keyStat);
     setShowSettings(false);
+    setConfirmUninstallApp(false);
     setStatusMsg("Settings saved");
     if (activeClient) {
       refreshInstalled(activeClient, true);
+    }
+  }
+
+  async function handleUninstallLiteForge() {
+    try {
+      const msg = await api.launchUninstaller();
+      setShowSettings(false);
+      setConfirmUninstallApp(false);
+      setStatusMsg(msg);
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -1041,6 +1072,17 @@ export function App() {
             </div>
 
             <div class="field">
+              <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", color: "var(--text)" }}>
+                <input
+                  type="checkbox"
+                  checked={closeToTrayDraft}
+                  onChange={(e) => setCloseToTrayDraft(e.currentTarget.checked)}
+                />
+                Close to system tray (keep running in background)
+              </label>
+            </div>
+
+            <div class="field">
               <label>Custom WoW Folders</label>
               {config.customPaths.length === 0 ? (
                 <div class="meta">No custom folders added.</div>
@@ -1073,8 +1115,30 @@ export function App() {
               >
                 Check for App Updates
               </button>
+              {!confirmUninstallApp ? (
+                <button
+                  class="danger"
+                  onClick={() => setConfirmUninstallApp(true)}
+                >
+                  Uninstall LiteForge
+                </button>
+              ) : (
+                <button
+                  class="danger"
+                  onClick={handleUninstallLiteForge}
+                >
+                  Confirm Uninstall
+                </button>
+              )}
               <div class="spacer" />
-              <button onClick={() => setShowSettings(false)}>Cancel</button>
+              <button
+                onClick={() => {
+                  setShowSettings(false);
+                  setConfirmUninstallApp(false);
+                }}
+              >
+                Cancel
+              </button>
               <button class="primary" onClick={handleSaveSettings}>
                 Save
               </button>
