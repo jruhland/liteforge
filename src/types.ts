@@ -80,6 +80,13 @@ export interface SearchResult {
   screenshots: Screenshot[];
 }
 
+export interface AddonFileInfo {
+  fileId: string;
+  displayName: string;
+  gameVersion: string;
+  releaseType: ReleaseChannel;
+}
+
 export interface AddonDetails {
   provider: ProviderKind;
   externalId: string;
@@ -97,6 +104,7 @@ export interface AddonDetails {
   allowModDistribution: boolean;
   latestVersion: string | null;
   latestFileId: string | null;
+  files: AddonFileInfo[];
 }
 
 export interface AppConfig {

@@ -751,7 +751,13 @@ async fn get_addon_details(
                 screenshots: Vec::new(),
                 allow_mod_distribution: true,
                 latest_version: Some(entry.version.clone()),
-                latest_file_id: Some(entry.version),
+                latest_file_id: Some(entry.version.clone()),
+                files: vec![models::AddonFileInfo {
+                    file_id: entry.version.clone(),
+                    display_name: format!("v{}", entry.version),
+                    game_version: String::new(),
+                    release_type: ReleaseChannel::Release,
+                }],
             })
         }
         ProviderKind::GitHub => {
@@ -778,7 +784,13 @@ async fn get_addon_details(
                 screenshots: Vec::new(),
                 allow_mod_distribution: true,
                 latest_version: Some(rel.version.clone()),
-                latest_file_id: Some(rel.version),
+                latest_file_id: Some(rel.version.clone()),
+                files: vec![models::AddonFileInfo {
+                    file_id: rel.version.clone(),
+                    display_name: rel.version,
+                    game_version: client.flavor.display_name().to_string(),
+                    release_type: ReleaseChannel::Release,
+                }],
             })
         }
         ProviderKind::Local => Err("No remote details available for local-only addons".to_string()),

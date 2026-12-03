@@ -480,7 +480,7 @@ impl CurseForgeClient {
             Ok(r) if r.status().is_success() => r
                 .json::<ApiResponse<String>>()
                 .await
-                .map(|b| strip_html_tags(&b.data))
+                .map(|b| b.data)
                 .unwrap_or_else(|_| m.summary.clone()),
             _ => m.summary.clone(),
         };
@@ -493,6 +493,40 @@ impl CurseForgeClient {
             .collect();
         game_versions.sort();
         game_versions.dedup();
+
+        let mut seen_file_ids = HashSet::new();
+        let mut files: Vec<crate::models::AddonFileInfo> = m
+            .latest_files_indexes
+            .iter()
+            .filter(|i| i.game_version_type_id == Some(vt_id))
+            .filter(|i| seen_file_ids.insert(i.file_id))
+            .map(|i| crate::models::AddonFileInfo {
+                file_id: i.file_id.to_string(),
+                display_name: i.filename.clone(),
+                game_version: i.game_version.clone(),
+                release_type: match i.release_type {
+                    2 => ReleaseChannel::Beta,
+                    3 => ReleaseChannel::Alpha,
+                    _ => ReleaseChannel::Release,
+                },
+            })
+            .collect();
+        if files.is_empty() {
+            for i in &m.latest_files_indexes {
+                if seen_file_ids.insert(i.file_id) {
+                    files.push(crate::models::AddonFileInfo {
+                        file_id: i.file_id.to_string(),
+                        display_name: i.filename.clone(),
+                        game_version: i.game_version.clone(),
+                        release_type: match i.release_type {
+                            2 => ReleaseChannel::Beta,
+                            3 => ReleaseChannel::Alpha,
+                            _ => ReleaseChannel::Release,
+                        },
+                    });
+                }
+            }
+        }
 
         Ok(AddonDetails {
             provider: ProviderKind::CurseForge,
@@ -528,6 +562,7 @@ impl CurseForgeClient {
             allow_mod_distribution: m.allow_mod_distribution.unwrap_or(true),
             latest_version: best_idx.map(|i| i.filename.clone()),
             latest_file_id: best_idx.map(|i| i.file_id.to_string()),
+            files,
         })
     }
 
@@ -668,33 +703,6 @@ pub fn manual_download_url(slug: &str, file_id: u32) -> String {
         "https://www.curseforge.com/wow/addons/{}/download/{}",
         slug, file_id
     )
-}
-
-fn strip_html_tags(html: &str) -> String {
-    let with_breaks = html
-        .replace("<br>", "\n")
-        .replace("<br/>", "\n")
-        .replace("<br />", "\n")
-        .replace("</p>", "\n\n")
-        .replace("</li>", "\n");
-    let mut out = String::with_capacity(with_breaks.len());
-    let mut in_tag = false;
-    for ch in with_breaks.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
-        .trim()
-        .to_string()
 }
 
 #[cfg(test)]

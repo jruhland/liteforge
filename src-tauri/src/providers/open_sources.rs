@@ -276,7 +276,7 @@ pub async fn get_wowi_details(http: &Client, id: &str) -> Result<AddonDetails, S
         name: detail.title,
         author: detail.author,
         summary: format!("WoWInterface addon — v{}", detail.version),
-        description: strip_bbcode(&detail.description),
+        description: bbcode_to_html(&detail.description),
         download_count: 0,
         thumbnail_url: None,
         website_url: Some(format!(
@@ -289,14 +289,100 @@ pub async fn get_wowi_details(http: &Client, id: &str) -> Result<AddonDetails, S
         screenshots,
         allow_mod_distribution: true,
         latest_version: Some(detail.version.clone()),
-        latest_file_id: Some(detail.version),
+        latest_file_id: Some(detail.version.clone()),
+        files: vec![crate::models::AddonFileInfo {
+            file_id: detail.version.clone(),
+            display_name: format!("v{}", detail.version),
+            game_version: String::new(),
+            release_type: crate::models::ReleaseChannel::Release,
+        }],
     })
 }
 
-fn strip_bbcode(input: &str) -> String {
-    static BB_RE: OnceLock<Regex> = OnceLock::new();
-    let re = BB_RE.get_or_init(|| Regex::new(r"\[/?[a-zA-Z0-9*]+(?:=[^\]]*)?\]").unwrap());
-    re.replace_all(input, "").trim().to_string()
+fn bbcode_to_html(input: &str) -> String {
+    static URL_NAMED: OnceLock<Regex> = OnceLock::new();
+    static URL_PLAIN: OnceLock<Regex> = OnceLock::new();
+    static IMG_RE: OnceLock<Regex> = OnceLock::new();
+    static SIMPLE_RE: OnceLock<Regex> = OnceLock::new();
+    static UNKNOWN_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mut out = input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+
+    // [url=https://...]label[/url]
+    let url_named = URL_NAMED.get_or_init(|| {
+        Regex::new(r"(?is)\[url=([^\]]+)\](.*?)\[/url\]").unwrap()
+    });
+    out = url_named
+        .replace_all(&out, |caps: &regex::Captures| {
+            let href = caps[1].trim().trim_matches('"');
+            let label = &caps[2];
+            format!("<a href=\"{}\">{}</a>", href, label)
+        })
+        .into_owned();
+
+    // [url]https://...[/url]
+    let url_plain = URL_PLAIN.get_or_init(|| {
+        Regex::new(r"(?is)\[url\](.*?)\[/url\]").unwrap()
+    });
+    out = url_plain
+        .replace_all(&out, |caps: &regex::Captures| {
+            let href = caps[1].trim();
+            format!("<a href=\"{}\">{}</a>", href, href)
+        })
+        .into_owned();
+
+    // [img]https://...[/img]
+    let img_re = IMG_RE.get_or_init(|| {
+        Regex::new(r"(?is)\[img\](.*?)\[/img\]").unwrap()
+    });
+    out = img_re
+        .replace_all(&out, |caps: &regex::Captures| {
+            let src = caps[1].trim();
+            format!("<img src=\"{}\" alt=\"\" />", src)
+        })
+        .into_owned();
+
+    // Common formatting tags
+    let simple_re = SIMPLE_RE.get_or_init(|| {
+        Regex::new(r"(?i)\[(/?)(b|i|u|s|code|quote|list|\*)(=[^\]]*)?\]").unwrap()
+    });
+    out = simple_re
+        .replace_all(&out, |caps: &regex::Captures| {
+            let closing = !caps[1].is_empty();
+            let tag = caps[2].to_ascii_lowercase();
+            match (tag.as_str(), closing) {
+                ("b", false) => "<strong>",
+                ("b", true) => "</strong>",
+                ("i", false) => "<em>",
+                ("i", true) => "</em>",
+                ("u", false) => "<u>",
+                ("u", true) => "</u>",
+                ("s", false) => "<del>",
+                ("s", true) => "</del>",
+                ("code", false) => "<pre><code>",
+                ("code", true) => "</code></pre>",
+                ("quote", false) => "<blockquote>",
+                ("quote", true) => "</blockquote>",
+                ("list", false) => "<ul>",
+                ("list", true) => "</ul>",
+                ("*", false) => "<li>",
+                ("*", true) => "</li>",
+                _ => "",
+            }
+        })
+        .into_owned();
+
+    // Strip any remaining unknown BBCode tags like [color=...], [size=...], [center]
+    let unknown_re = UNKNOWN_RE.get_or_init(|| {
+        Regex::new(r"\[/?[a-zA-Z0-9*]+(?:=[^\]]*)?\]").unwrap()
+    });
+    out = unknown_re.replace_all(&out, "").into_owned();
+
+    // Preserve line breaks
+    out.trim().replace("\r\n", "\n").replace('\n', "<br />")
 }
 
 pub async fn fetch_tukui_addon(http: &Client, slug: &str) -> Result<TukuiEntry, String> {

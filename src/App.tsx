@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, type AppUpdateCheckResult, type DeepLinkInstall } from "./api";
+import { renderRichDescription } from "./richText";
 import {
   BrandMark,
   CheckIcon,
@@ -164,6 +165,9 @@ export function App() {
   const [detailTarget, setDetailTarget] = useState<SearchResult | null>(null);
   const [detailData, setDetailData] = useState<AddonDetails | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailTab, setDetailTab] = useState<
+    "description" | "gallery" | "files"
+  >("description");
   const [activeShot, setActiveShot] = useState(0);
 
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
@@ -550,6 +554,7 @@ export function App() {
     if (!activeClient) return;
     setDetailTarget(item);
     setDetailData(null);
+    setDetailTab("description");
     setActiveShot(0);
     setLoadingDetail(true);
     try {
@@ -905,6 +910,30 @@ export function App() {
   const detailShots = detailData?.screenshots.length
     ? detailData.screenshots
     : detailTarget?.screenshots ?? [];
+  const detailFiles = detailData?.files ?? [];
+  const detailCategories = detailData?.categories.length
+    ? detailData.categories
+    : detailTarget?.categories ?? [];
+  const detailGameVersions = detailData?.gameVersions.length
+    ? detailData.gameVersions
+    : detailTarget?.gameVersions ?? [];
+  const detailHtml = useMemo(
+    () =>
+      renderRichDescription(
+        detailData?.description || detailTarget?.summary || "",
+      ),
+    [detailData?.description, detailTarget?.summary],
+  );
+
+  function handleRichTextClick(e: MouseEvent) {
+    const anchor = (e.target as HTMLElement | null)?.closest("a");
+    if (!anchor) return;
+    const href = anchor.getAttribute("href");
+    if (href && /^https?:\/\//i.test(href)) {
+      e.preventDefault();
+      void api.openExternal(href);
+    }
+  }
 
   function renderProgress(key: string) {
     const p = progressMap[key];
@@ -1990,7 +2019,10 @@ export function App() {
           class="modal-backdrop"
           onClick={() => setShowShareModal(false)}
         >
-          <div class="detail-modal" onClick={(e) => e.stopPropagation()}>
+          <div
+            class="detail-modal share-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
             <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
               Share &amp; Import Addon List
             </h3>
@@ -2034,7 +2066,7 @@ export function App() {
         </div>
       )}
 
-      {/* Addon Detail & Screenshot Gallery Modal */}
+      {/* Addon Detail Modal (CurseForge-style Tabbed View) */}
       {detailTarget && (
         <div
           class="modal-backdrop"
@@ -2054,7 +2086,9 @@ export function App() {
               )}
               <div class="info">
                 <div class="title-line">
-                  <strong style={{ fontSize: "16px" }}>
+                  <strong
+                    style={{ fontSize: "18px", fontFamily: "var(--font-display)" }}
+                  >
                     {detailTarget.name}
                   </strong>
                   <span class="pill">
@@ -2068,44 +2102,173 @@ export function App() {
                 </div>
                 <div class="meta">
                   {detailTarget.author ? `by ${detailTarget.author}` : ""}
-                  {detailTarget.latestVersion
-                    ? ` • Latest: ${detailTarget.latestVersion}`
+                  {(detailData?.latestVersion ?? detailTarget.latestVersion)
+                    ? ` • Latest: ${detailData?.latestVersion ?? detailTarget.latestVersion}`
                     : ""}
-                  {detailTarget.lastUpdated
-                    ? ` • Updated ${formatUpdated(detailTarget.lastUpdated)}`
+                  {(detailData?.lastUpdated ?? detailTarget.lastUpdated)
+                    ? ` • Updated ${formatUpdated(detailData?.lastUpdated ?? detailTarget.lastUpdated)}`
                     : ""}
                 </div>
               </div>
             </div>
 
-            {detailShots.length > 0 && (
-              <div>
-                <div class="detail-hero">
-                  <img
-                    src={detailShots[activeShot]?.url ?? detailShots[0].url}
-                    alt={detailShots[activeShot]?.title ?? ""}
-                  />
-                </div>
-                {detailShots.length > 1 && (
-                  <div class="detail-thumbs">
-                    {detailShots.map((s, i) => (
-                      <img
-                        key={s.url}
-                        src={s.thumbnailUrl}
-                        alt={s.title}
-                        class={i === activeShot ? "active" : ""}
-                        onClick={() => setActiveShot(i)}
-                      />
-                    ))}
-                  </div>
+            <div class="detail-tabs">
+              <button
+                type="button"
+                class={`detail-tab ${detailTab === "description" ? "active" : ""}`}
+                onClick={() => setDetailTab("description")}
+              >
+                Description
+              </button>
+              <button
+                type="button"
+                class={`detail-tab ${detailTab === "gallery" ? "active" : ""}`}
+                onClick={() => setDetailTab("gallery")}
+              >
+                <span>Gallery</span>
+                {detailShots.length > 0 && (
+                  <span class="tab-count">{detailShots.length}</span>
                 )}
-              </div>
-            )}
+              </button>
+              <button
+                type="button"
+                class={`detail-tab ${detailTab === "files" ? "active" : ""}`}
+                onClick={() => setDetailTab("files")}
+              >
+                <span>Files</span>
+                {detailFiles.length > 0 && (
+                  <span class="tab-count">{detailFiles.length}</span>
+                )}
+              </button>
+            </div>
 
-            <div class="detail-desc">
-              {loadingDetail
-                ? "Loading full description & screenshots..."
-                : detailData?.description || detailTarget.summary}
+            <div class="detail-tab-body">
+              {detailTab === "description" ? (
+                <>
+                  {(detailCategories.length > 0 ||
+                    detailGameVersions.length > 0) && (
+                    <div class="detail-meta-tags">
+                      {detailCategories.map((c) => (
+                        <span class="pill" key={c}>
+                          {c}
+                        </span>
+                      ))}
+                      {detailGameVersions.slice(0, 6).map((gv) => (
+                        <span class="pill ok" key={gv}>
+                          {gv}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {loadingDetail ? (
+                    <div class="detail-desc">
+                      Loading full description &amp; files...
+                    </div>
+                  ) : (
+                    <div
+                      class="detail-desc"
+                      onClick={handleRichTextClick}
+                      dangerouslySetInnerHTML={{
+                        __html:
+                          detailHtml || "<p>No description provided.</p>",
+                      }}
+                    />
+                  )}
+                </>
+              ) : detailTab === "gallery" ? (
+                detailShots.length === 0 ? (
+                  <div class="detail-empty-tab">
+                    {loadingDetail
+                      ? "Loading screenshots..."
+                      : "No screenshots provided for this addon."}
+                  </div>
+                ) : (
+                  <div class="detail-gallery">
+                    <div class="detail-hero">
+                      <img
+                        src={detailShots[activeShot]?.url ?? detailShots[0].url}
+                        alt={detailShots[activeShot]?.title ?? ""}
+                      />
+                    </div>
+                    {detailShots[activeShot]?.title && (
+                      <div class="detail-caption">
+                        {detailShots[activeShot].title}
+                      </div>
+                    )}
+                    {detailShots.length > 1 && (
+                      <div class="detail-thumbs">
+                        {detailShots.map((s, i) => (
+                          <img
+                            key={s.url}
+                            src={s.thumbnailUrl}
+                            alt={s.title}
+                            class={i === activeShot ? "active" : ""}
+                            onClick={() => setActiveShot(i)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              ) : loadingDetail ? (
+                <div class="detail-empty-tab">Loading compatible files...</div>
+              ) : detailFiles.length === 0 ? (
+                <div class="detail-empty-tab">
+                  No individual file versions listed for this source. Use the
+                  Install button below to install the latest release.
+                </div>
+              ) : (
+                <div class="detail-files">
+                  {detailFiles.map((file) => {
+                    const fileKey = `${detailTarget.provider}:${detailTarget.externalId}:${file.fileId}`;
+                    const mainKey = `${detailTarget.provider}:${detailTarget.externalId}`;
+                    const isBusy = !!busyIds[fileKey] || !!busyIds[mainKey];
+                    return (
+                      <div class="detail-file-row" key={file.fileId}>
+                        <div class="detail-file-info">
+                          <div class="detail-file-name">
+                            {file.displayName}
+                          </div>
+                          <div class="detail-meta-tags">
+                            <span
+                              class={`pill ${
+                                file.releaseType === "release"
+                                  ? "ok"
+                                  : file.releaseType === "beta"
+                                    ? "gold"
+                                    : "warn"
+                              }`}
+                            >
+                              {file.releaseType === "release"
+                                ? "Release"
+                                : file.releaseType === "beta"
+                                  ? "Beta"
+                                  : "Alpha"}
+                            </span>
+                            {file.gameVersion && (
+                              <span class="pill">{file.gameVersion}</span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            handleInstall(
+                              detailTarget.provider,
+                              detailTarget.externalId,
+                              file.fileId,
+                              fileKey,
+                            )
+                          }
+                        >
+                          {busyIds[fileKey] ? "Installing..." : "Install"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div class="modal-footer">

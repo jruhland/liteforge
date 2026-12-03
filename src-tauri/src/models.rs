@@ -226,6 +226,15 @@ pub struct SearchResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AddonFileInfo {
+    pub file_id: String,
+    pub display_name: String,
+    pub game_version: String,
+    pub release_type: ReleaseChannel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AddonDetails {
     pub provider: ProviderKind,
     pub external_id: String,
@@ -243,6 +252,8 @@ pub struct AddonDetails {
     pub allow_mod_distribution: bool,
     pub latest_version: Option<String>,
     pub latest_file_id: Option<String>,
+    #[serde(default)]
+    pub files: Vec<AddonFileInfo>,
 }
 
 fn default_close_to_tray() -> bool {
