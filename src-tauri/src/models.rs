@@ -56,7 +56,8 @@ impl WowFlavor {
     pub fn toc_flavor_suffixes(&self) -> &'static [&'static str] {
         match self {
             Self::Retail | Self::RetailPtr | Self::RetailBeta => &["_Mainline", "-Mainline"],
-            Self::ClassicEra | Self::Forever => &["_Vanilla", "-Vanilla", "_Classic", "-Classic"],
+            Self::Forever => &["_Forever", "-Forever"],
+            Self::ClassicEra => &["_Vanilla", "-Vanilla", "_Classic", "-Classic"],
             Self::ClassicAnniversary => &["_TBC", "-TBC", "_BCC", "-BCC", "_Vanilla", "-Vanilla"],
             Self::Classic | Self::ClassicPtr => &[
                 "_Mists", "-Mists", "_Cata", "-Cata", "_Wrath", "-Wrath", "_Classic", "-Classic",
@@ -68,11 +69,34 @@ impl WowFlavor {
     pub fn packager_flavor_keys(&self) -> &'static [&'static str] {
         match self {
             Self::Retail | Self::RetailPtr | Self::RetailBeta => &["mainline", "retail"],
-            Self::ClassicEra | Self::Forever => &["classic", "vanilla"],
+            Self::Forever => &["forever"],
+            Self::ClassicEra => &["classic", "vanilla"],
             Self::ClassicAnniversary => &["tbc", "bcc", "classic"],
             Self::Classic | Self::ClassicPtr => &["mists", "cata", "wrath", "classic"],
             Self::Unknown => &["mainline", "retail"],
         }
+    }
+
+    /// Patch prefixes used by WoWInterface `gameVersions` and TukUI `patch` arrays
+    /// to ensure only addons built for the selected WoW client flavor are shown/installed.
+    pub fn patch_prefixes(&self) -> &'static [&'static str] {
+        match self {
+            Self::Retail | Self::RetailPtr | Self::RetailBeta => &["12.", "11."],
+            Self::Forever => &["1.60."],
+            Self::ClassicEra => &["1.15."],
+            Self::ClassicAnniversary => &["2.5."],
+            Self::Classic | Self::ClassicPtr => &["5.5.", "4.4."],
+            Self::Unknown => &[],
+        }
+    }
+
+    pub fn matches_game_version(&self, version: &str) -> bool {
+        let prefixes = self.patch_prefixes();
+        if prefixes.is_empty() {
+            return true;
+        }
+        let v = version.trim();
+        prefixes.iter().any(|p| v.starts_with(p))
     }
 }
 

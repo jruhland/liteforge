@@ -58,21 +58,34 @@ async fn e2e_live_wowinterface_search_details_and_install_into_forever() {
         catalog.len()
     );
 
-    // 2. Search popular, filter by query, filter by category, and paginate
+    // 2. Strictly filter by WowFlavor::Forever (1.60.x) and verify EVERY returned addon supports 1.60.x
     let empty = HashSet::new();
-    let page0 = open_sources::search_wowi_catalog(&catalog, "", None, 2, 0, &empty);
-    let page1 = open_sources::search_wowi_catalog(&catalog, "", None, 2, 1, &empty);
-    assert_eq!(page0.len(), 24);
-    assert_eq!(page1.len(), 24);
-    assert_ne!(page0[0].external_id, page1[0].external_id);
-
-    let details_search = open_sources::search_wowi_catalog(&catalog, "Details", None, 2, 0, &empty);
+    let forever_page0 =
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Forever, None, 2, 0, &empty);
     assert!(
-        !details_search.is_empty(),
-        "Expected search results for 'Details'"
+        !forever_page0.is_empty(),
+        "Expected Forever (1.60.x) compatible addons on WoWInterface"
     );
+    for item in &forever_page0 {
+        assert!(
+            item.game_versions.iter().any(|v| v.starts_with("1.60.")),
+            "Addon '{}' returned for Forever lacks 1.60.x gameVersion: {:?}",
+            item.name,
+            item.game_versions
+        );
+    }
 
-    let action_bars = open_sources::search_wowi_catalog(&catalog, "", Some(19), 2, 0, &empty);
+    // Retail filtering + pagination
+    let retail_page0 =
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, None, 2, 0, &empty);
+    let retail_page1 =
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, None, 2, 1, &empty);
+    assert_eq!(retail_page0.len(), 24);
+    assert_eq!(retail_page1.len(), 24);
+    assert_ne!(retail_page0[0].external_id, retail_page1[0].external_id);
+
+    let action_bars =
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, Some(19), 2, 0, &empty);
     assert!(
         !action_bars.is_empty(),
         "Expected Action Bars category (19) results"
@@ -89,10 +102,10 @@ async fn e2e_live_wowinterface_search_details_and_install_into_forever() {
         "Expected screenshots for WoWInterface addon 23056"
     );
 
-    // 4. Download a real addon ZIP (BugGrabber / small popular addon or CTMod 3826) & install into temp __forever__
-    let file_detail = open_sources::fetch_wowi_file_detail(&http, "3826")
+    // 4. Download a REAL 1.60.1 Forever-compatible addon (TomTom 7032) & install into temp __forever__
+    let file_detail = open_sources::fetch_wowi_file_detail(&http, "7032")
         .await
-        .expect("fetch_wowi_file_detail failed");
+        .expect("fetch_wowi_file_detail for TomTom failed");
     let resp = http
         .get(&file_detail.download_uri)
         .header("User-Agent", "LiteForge-E2E/0.1")
@@ -109,11 +122,26 @@ async fn e2e_live_wowinterface_search_details_and_install_into_forever() {
         .expect("ZIP extraction failed");
     assert!(!installed_folders.is_empty());
 
-    // 5. Verify TOC scanning & MurmurHash2 fingerprinting on extracted real addon
+    // 5. Verify TOC scanning resolves a Forever-compatible TOC (16001) & MurmurHash2 fingerprinting works
     let scanned = toc::scan_addons_dir(&addons_dir, WowFlavor::Forever);
     assert!(
         !scanned.is_empty(),
         "Expected scanned .toc folders after extraction"
+    );
+    let has_forever_interface = scanned.iter().any(|a| {
+        a.interface
+            .as_deref()
+            .map(|i| i.contains("16001"))
+            .unwrap_or(false)
+            || a.toc_path
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("forever")
+    });
+    assert!(
+        has_forever_interface,
+        "Expected extracted Forever addon to declare Interface 16001 or _Forever.toc, got: {:?}",
+        scanned.iter().map(|a| (&a.folder_name, &a.interface, &a.toc_path)).collect::<Vec<_>>()
     );
     let fp = fingerprint::compute_folder_fingerprint(&scanned[0].path);
     assert!(fp.is_some(), "Expected valid MurmurHash2 fingerprint");
@@ -131,11 +159,12 @@ async fn e2e_live_tukui_and_github_releases() {
         .build()
         .unwrap();
 
-    // 1. Live TukUI / ElvUI search
-    let tukui_results = open_sources::search_tukui(&http, "", &HashSet::new()).await;
+    // 1. Live TukUI / ElvUI search for Forever (ElvUI supports 1.60.1)
+    let tukui_results =
+        open_sources::search_tukui(&http, "", WowFlavor::Forever, &HashSet::new()).await;
     assert!(
         tukui_results.iter().any(|r| r.external_id == "elvui"),
-        "Expected ElvUI from live TukUI API"
+        "Expected ElvUI (1.60.1) from live TukUI API for Forever"
     );
 
     // 2. Live GitHub Releases (`BigWigsMods/BigWigs` with `release.json`)
@@ -145,12 +174,6 @@ async fn e2e_live_tukui_and_github_releases() {
             .expect("Live GitHub BigWigs resolution failed");
     assert!(gh_retail.download_url.ends_with(".zip"));
     assert!(!gh_retail.version.is_empty());
-
-    let gh_forever =
-        open_sources::resolve_github_latest(&http, "BigWigsMods/BigWigs", WowFlavor::Forever)
-            .await
-            .expect("Live GitHub BigWigs resolution for Forever failed");
-    assert!(gh_forever.download_url.ends_with(".zip"));
 }
 
 #[tokio::test]

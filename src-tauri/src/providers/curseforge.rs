@@ -166,7 +166,8 @@ impl CurseForgeClient {
                     WowFlavor::Retail | WowFlavor::RetailPtr | WowFlavor::RetailBeta => {
                         &["wow_retail"]
                     }
-                    WowFlavor::ClassicEra | WowFlavor::Forever => &["wow_classic"],
+                    WowFlavor::Forever => &["wow_forever"],
+                    WowFlavor::ClassicEra => &["wow_classic"],
                     WowFlavor::ClassicAnniversary => &["wow_burning_crusade", "wow_classic"],
                     WowFlavor::Classic | WowFlavor::ClassicPtr => {
                         &["wow_mists_of_pandaria", "wow_cataclysm", "wow_wrath"]
@@ -178,6 +179,18 @@ impl CurseForgeClient {
                         .data
                         .iter()
                         .find(|v| v.slug.eq_ignore_ascii_case(slug))
+                    {
+                        return vt.id;
+                    }
+                }
+                if flavor == WowFlavor::Forever {
+                    if let Some(vt) = parsed
+                        .data
+                        .iter()
+                        .find(|v| {
+                            v.slug.to_ascii_lowercase().contains("forever")
+                                || v.name.to_ascii_lowercase().contains("forever")
+                        })
                     {
                         return vt.id;
                     }
@@ -474,30 +487,24 @@ impl CurseForgeClient {
     }
 }
 
+/// Strictly selects the latest file matching the requested WoW flavor (`version_type_id`).
+/// Never falls back to a different flavor (e.g. installing a Retail file into WoW Forever).
 pub fn pick_best_index(
     indexes: &[CfFileIndex],
     version_type_id: u32,
     channel: ReleaseChannel,
 ) -> Option<&CfFileIndex> {
     let max_release_type = channel.cf_release_type();
-    // Prefer exact gameVersionTypeId + allowed release channel
+    // 1. Exact flavor + preferred release channel (Release / Beta / Alpha)
     if let Some(found) = indexes.iter().find(|i| {
         i.game_version_type_id == Some(version_type_id) && i.release_type <= max_release_type
     }) {
         return Some(found);
     }
-    // Fallback: exact gameVersionTypeId with any release type
-    if let Some(found) = indexes
-        .iter()
-        .find(|i| i.game_version_type_id == Some(version_type_id))
-    {
-        return Some(found);
-    }
-    // Final fallback: first matching release channel
+    // 2. Exact flavor with any release type (e.g., Forever addon currently in Beta)
     indexes
         .iter()
-        .find(|i| i.release_type <= max_release_type)
-        .or_else(|| indexes.first())
+        .find(|i| i.game_version_type_id == Some(version_type_id))
 }
 
 pub fn manual_download_url(slug: &str, file_id: u32) -> String {
@@ -532,4 +539,28 @@ fn strip_html_tags(html: &str) -> String {
         .replace("&nbsp;", " ")
         .trim()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_best_index_never_falls_back_to_wrong_flavor() {
+        let indexes = vec![CfFileIndex {
+            game_version: "12.1.5".to_string(),
+            file_id: 999,
+            filename: "Addon-Retail.zip".to_string(),
+            release_type: 1,
+            game_version_type_id: Some(517), // Retail only
+        }];
+
+        // Asking for Retail (517) succeeds
+        assert_eq!(
+            pick_best_index(&indexes, 517, ReleaseChannel::Release).map(|i| i.file_id),
+            Some(999)
+        );
+        // Asking for Forever (different version_type_id) MUST return None, never Retail!
+        assert!(pick_best_index(&indexes, 99999, ReleaseChannel::Release).is_none());
+    }
 }

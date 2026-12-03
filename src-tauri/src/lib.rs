@@ -583,13 +583,16 @@ async fn search_addons(
             Ok(open_sources::search_wowi_catalog(
                 &catalog,
                 &query,
+                client.flavor,
                 category_id,
                 sort_field,
                 page,
                 &installed_ids,
             ))
         }
-        "tukui" => Ok(open_sources::search_tukui(&state.http, &query, &installed_ids).await),
+        "tukui" => {
+            Ok(open_sources::search_tukui(&state.http, &query, client.flavor, &installed_ids).await)
+        }
         _ => {
             let (api_key, _) = state.store.resolve_cf_api_key().ok_or_else(|| {
                 "CurseForge API key not configured. Add one in Settings, or switch source to WoWInterface / TukUI / GitHub.".to_string()

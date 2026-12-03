@@ -188,6 +188,7 @@ pub fn wowi_category_name(id: u32) -> Option<&'static str> {
 pub fn search_wowi_catalog(
     catalog: &[WowiEntry],
     query: &str,
+    flavor: WowFlavor,
     category_id: Option<u32>,
     sort_field: u32,
     page: u32,
@@ -197,11 +198,13 @@ pub fn search_wowi_catalog(
     let mut matches: Vec<&WowiEntry> = catalog
         .iter()
         .filter(|e| {
+            let flavor_ok = flavor.patch_prefixes().is_empty()
+                || e.game_versions.iter().any(|v| flavor.matches_game_version(v));
             let cat_ok = category_id.map(|cid| e.category_id == cid).unwrap_or(true);
             let q_ok = q.is_empty()
                 || e.title.to_ascii_lowercase().contains(&q)
                 || e.author.to_ascii_lowercase().contains(&q);
-            cat_ok && q_ok
+            flavor_ok && cat_ok && q_ok
         })
         .collect();
 
@@ -316,6 +319,7 @@ pub async fn fetch_tukui_addon(http: &Client, slug: &str) -> Result<TukuiEntry, 
 pub async fn search_tukui(
     http: &Client,
     query: &str,
+    flavor: WowFlavor,
     installed_ids: &HashSet<String>,
 ) -> Vec<SearchResult> {
     let q = query.trim().to_ascii_lowercase();
@@ -323,6 +327,12 @@ pub async fn search_tukui(
     for slug in ["elvui", "tukui"] {
         if q.is_empty() || slug.contains(&q) || q.contains(slug) {
             if let Ok(entry) = fetch_tukui_addon(http, slug).await {
+                let flavor_ok = flavor.patch_prefixes().is_empty()
+                    || entry.patch.is_empty()
+                    || entry.patch.iter().any(|v| flavor.matches_game_version(v));
+                if !flavor_ok {
+                    continue;
+                }
                 out.push(SearchResult {
                     provider: ProviderKind::TukUi,
                     external_id: slug.to_string(),
@@ -422,7 +432,12 @@ pub async fn resolve_github_latest(
         {
             if let Ok(manifest) = rj_resp.json::<PackagerReleaseJson>().await {
                 let target_flavors = flavor.packager_flavor_keys();
-                // Prefer non-nolib matching flavor
+                // Strictly match the requested flavor when release.json declares flavors
+                let has_flavor_metadata = manifest
+                    .releases
+                    .iter()
+                    .any(|r| !r.metadata.is_empty());
+
                 let chosen = manifest
                     .releases
                     .iter()
@@ -434,8 +449,34 @@ pub async fn resolve_github_latest(
                                     .any(|tf| m.flavor.eq_ignore_ascii_case(tf))
                             })
                     })
-                    .or_else(|| manifest.releases.iter().find(|r| !r.nolib))
-                    .or_else(|| manifest.releases.first());
+                    .or_else(|| {
+                        manifest.releases.iter().find(|r| {
+                            r.metadata.iter().any(|m| {
+                                target_flavors
+                                    .iter()
+                                    .any(|tf| m.flavor.eq_ignore_ascii_case(tf))
+                            })
+                        })
+                    })
+                    .or_else(|| {
+                        if has_flavor_metadata {
+                            None
+                        } else {
+                            manifest
+                                .releases
+                                .iter()
+                                .find(|r| !r.nolib)
+                                .or_else(|| manifest.releases.first())
+                        }
+                    });
+
+                if has_flavor_metadata && chosen.is_none() {
+                    return Err(format!(
+                        "GitHub repo '{}' does not have a {} build in its latest release",
+                        repo,
+                        flavor.display_name()
+                    ));
+                }
 
                 if let Some(entry) = chosen {
                     if let Some(asset) = release.assets.iter().find(|a| a.name == entry.filename) {
