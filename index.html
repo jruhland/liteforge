@@ -295,13 +295,7 @@ sudo apt update &amp;&amp; sudo apt install liteforge</code></pre>
       </section>
 
       <section id="code-signing">
-        <h2>Code Signing Policy</h2>
-        <div class="callout">
-          Free code signing provided by
-          <a href="https://signpath.io/" target="_blank" rel="noreferrer">SignPath.io</a>,
-          certificate by
-          <a href="https://signpath.org/" target="_blank" rel="noreferrer">SignPath Foundation</a>.
-        </div>
+        <h2>Build &amp; Release Integrity</h2>
         <ul>
           <li>
             <strong>License</strong>: LiteForge is free and open-source software licensed under the
@@ -310,19 +304,13 @@ sudo apt update &amp;&amp; sudo apt install liteforge</code></pre>
             </a>.
           </li>
           <li>
-            <strong>Build &amp; Release Integrity</strong>: Only official tagged releases built
+            <strong>Reproducible CI Builds</strong>: Official tagged releases are built
             automatically from the public <code>jruhland/liteforge</code> repository via GitHub
-            Actions (<a href="https://github.com/jruhland/liteforge/blob/main/.github/workflows/release.yml" target="_blank" rel="noreferrer">release.yml</a>)
-            are submitted to SignPath for signing. No locally built or modified binaries are signed.
+            Actions (<a href="https://github.com/jruhland/liteforge/blob/main/.github/workflows/release.yml" target="_blank" rel="noreferrer">release.yml</a>).
           </li>
           <li>
-            <strong>Team Roles</strong>: Project maintainer, committer, and release approver:
-            <strong>Jarrod Ruhland</strong>
-            (<a href="https://github.com/jruhland" target="_blank" rel="noreferrer">@jruhland</a>).
-          </li>
-          <li>
-            <strong>Self-Updates</strong>: In-app update packages are cryptographically verified via
-            Ed25519 signatures before installation.
+            <strong>Self-Updates</strong>: In-app update packages support cryptographic Ed25519
+            signature verification before installation.
           </li>
         </ul>
       </section>
@@ -348,8 +336,7 @@ sudo apt update &amp;&amp; sudo apt install liteforge</code></pre>
     <footer>
       <span>LiteForge — MIT Licensed Open Source Software</span>
       <span>
-        Code signing by <a href="https://signpath.io/" target="_blank" rel="noreferrer">SignPath.io</a>
-        / <a href="https://signpath.org/" target="_blank" rel="noreferrer">SignPath Foundation</a>
+        <a href="https://github.com/jruhland/liteforge" target="_blank" rel="noreferrer">github.com/jruhland/liteforge</a>
       </span>
     </footer>
   </body>
