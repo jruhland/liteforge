@@ -1052,7 +1052,7 @@ export function App() {
               </label>
               <input
                 type="password"
-                placeholder="Optional override (leave blank to use built-in release key)"
+                placeholder="Optional fallback if the cf.polymc.org key is unavailable or rejected"
                 value={cfKeyDraft}
                 onInput={(e) => setCfKeyDraft(e.currentTarget.value)}
               />

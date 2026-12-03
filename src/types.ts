@@ -106,7 +106,7 @@ export interface AppConfig {
 
 export interface ApiKeyStatus {
   configured: boolean;
-  source: "settings" | "env" | "polymc" | "none";
+  source: string;
 }
 
 export interface AvailableAppUpdate {
