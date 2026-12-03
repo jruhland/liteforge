@@ -14,6 +14,7 @@ import {
   SettingsIcon,
   ShareIcon,
   ShieldIcon,
+  StarIcon,
   TrashIcon,
   UndoIcon,
 } from "./icons";
@@ -122,6 +123,8 @@ async function runWithConcurrency<T>(
 export function App() {
   const [clients, setClients] = useState<WowClient[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>("");
+  const [draggingClientId, setDraggingClientId] = useState<string | null>(null);
+  const [dragOverClientId, setDragOverClientId] = useState<string | null>(null);
   const [pageView, setPageView] = useState<
     "installed" | "search" | "backups" | "settings"
   >("installed");
@@ -176,6 +179,57 @@ export function App() {
   const [appVersion, setAppVersion] = useState("");
   const [appUpdate, setAppUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
+
+  function orderClients(found: WowClient[], order: string[]): WowClient[] {
+    if (!order || order.length === 0) return found;
+    const rank = new Map(order.map((id, i) => [id, i]));
+    return [...found].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+      const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+      return ra - rb || a.name.localeCompare(b.name);
+    });
+  }
+
+  async function handleToggleFavoriteClient(id: string, e: Event) {
+    e.stopPropagation();
+    if (!config) return;
+    const nextFav = config.favoriteClientId === id ? null : id;
+    const next: AppConfig = { ...config, favoriteClientId: nextFav };
+    setConfig(next);
+    await api.saveConfig(next);
+    const clientName = clients.find((c) => c.id === id)?.name ?? "Client";
+    setStatusMsg(
+      nextFav
+        ? `Set ${clientName} as default favorite`
+        : `Cleared default favorite`,
+    );
+  }
+
+  async function handleDropClient(targetId: string) {
+    if (!draggingClientId || draggingClientId === targetId || !config) {
+      setDraggingClientId(null);
+      setDragOverClientId(null);
+      return;
+    }
+    const ids = clients.map((c) => c.id);
+    const fromIdx = ids.indexOf(draggingClientId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const reordered = [...clients];
+    const [moved] = reordered.splice(fromIdx, 1);
+    reordered.splice(toIdx, 0, moved);
+    setClients(reordered);
+    setDraggingClientId(null);
+    setDragOverClientId(null);
+
+    const next: AppConfig = {
+      ...config,
+      clientOrder: reordered.map((c) => c.id),
+    };
+    setConfig(next);
+    await api.saveConfig(next);
+  }
 
   const activeClient = clients.find((c) => c.id === selectedClientId) ?? null;
   const activeClientRef = useRef<WowClient | null>(null);
@@ -318,11 +372,13 @@ export function App() {
         setBgMinutesDraft(cfg.backgroundCheckMinutes);
         setBgAutoUpdateDraft(cfg.autoUpdateInBackground);
         setApiKeyStatus(keyStat);
-        setClients(found);
+        const ordered = orderClients(found, cfg.clientOrder ?? []);
+        setClients(ordered);
 
         const initial =
-          found.find((c) => c.id === cfg.selectedClientId)?.id ??
-          found[0]?.id ??
+          ordered.find((c) => c.id === cfg.favoriteClientId)?.id ??
+          ordered.find((c) => c.id === cfg.selectedClientId)?.id ??
+          ordered[0]?.id ??
           "";
         setSelectedClientId(initial);
 
@@ -477,11 +533,12 @@ export function App() {
     if (!folder) return;
     try {
       const updated = await api.addCustomPath(folder);
-      setClients(updated);
       const cfg = await api.getConfig();
       setConfig(cfg);
-      if (!selectedClientId && updated.length > 0) {
-        handleSelectClient(updated[0].id);
+      const ordered = orderClients(updated, cfg.clientOrder ?? []);
+      setClients(ordered);
+      if (!selectedClientId && ordered.length > 0) {
+        handleSelectClient(ordered[0].id);
       }
       setStatusMsg(`Added folder: ${folder}`);
     } catch (e) {
@@ -491,11 +548,12 @@ export function App() {
 
   async function handleRescanClients() {
     const found = await api.discoverClients();
-    setClients(found);
-    if (found.length > 0 && !found.some((c) => c.id === selectedClientId)) {
-      handleSelectClient(found[0].id);
+    const ordered = orderClients(found, config?.clientOrder ?? []);
+    setClients(ordered);
+    if (ordered.length > 0 && !ordered.some((c) => c.id === selectedClientId)) {
+      handleSelectClient(ordered[0].id);
     }
-    setStatusMsg(`Found ${found.length} WoW client(s)`);
+    setStatusMsg(`Found ${ordered.length} WoW client(s)`);
   }
 
   async function handleSearchSubmit(e?: Event) {
@@ -881,17 +939,49 @@ export function App() {
                 No installs detected
               </div>
             ) : (
-              clients.map((c) => (
-                <button
-                  key={c.id}
-                  class={`client-item ${c.id === selectedClientId ? "active" : ""}`}
-                  onClick={() => handleSelectClient(c.id)}
-                  title={c.path}
-                >
-                  <span class={`flavor-dot ${c.flavor}`} />
-                  <span class="client-name">{c.name}</span>
-                </button>
-              ))
+              clients.map((c) => {
+                const isFav = config?.favoriteClientId === c.id;
+                return (
+                  <div
+                    key={c.id}
+                    draggable
+                    onDragStart={() => setDraggingClientId(c.id)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverClientId(c.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverClientId === c.id) setDragOverClientId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      void handleDropClient(c.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingClientId(null);
+                      setDragOverClientId(null);
+                    }}
+                    class={`client-item ${c.id === selectedClientId ? "active" : ""} ${dragOverClientId === c.id && draggingClientId !== c.id ? "drag-over" : ""}`}
+                    onClick={() => handleSelectClient(c.id)}
+                    title={`${c.path} (drag to reorder)`}
+                  >
+                    <span class={`flavor-dot ${c.flavor}`} />
+                    <span class="client-name">{c.name}</span>
+                    <button
+                      type="button"
+                      class={`star-btn ${isFav ? "starred" : ""}`}
+                      onClick={(e) => void handleToggleFavoriteClient(c.id, e)}
+                      title={
+                        isFav
+                          ? "Default favorite client (click to clear)"
+                          : "Set as default favorite client"
+                      }
+                    >
+                      <StarIcon filled={isFav} />
+                    </button>
+                  </div>
+                );
+              })
             )}
           </div>
         </div>

@@ -194,17 +194,26 @@ body,
 .client-item {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 7px 8px 7px 10px;
   border-radius: var(--radius);
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-secondary);
   font-size: 12.5px;
-  cursor: pointer;
+  cursor: grab;
   text-align: left;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.client-item:active {
+  cursor: grabbing;
+}
+
+.client-item.drag-over {
+  border-top: 2px solid var(--gold);
+  background: rgba(212, 168, 83, 0.1);
 }
 
 .client-item:hover {
@@ -218,6 +227,40 @@ body,
   color: var(--text);
   font-weight: 600;
   box-shadow: inset 3px 0 0 var(--gold);
+}
+
+.client-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.star-btn {
+  margin-left: auto;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.client-item:hover .star-btn,
+.star-btn.starred {
+  opacity: 1;
+}
+
+.star-btn.starred {
+  color: var(--gold-bright);
+}
+
+.star-btn:hover {
+  background: rgba(212, 168, 83, 0.14);
+  border-color: transparent;
+  color: var(--gold-bright);
 }
 
 .flavor-dot {

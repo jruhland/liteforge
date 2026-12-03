@@ -109,6 +109,8 @@ export interface AppConfig {
   autoBackupWtf: boolean;
   backgroundCheckMinutes: number;
   autoUpdateInBackground: boolean;
+  clientOrder: string[];
+  favoriteClientId: string | null;
 }
 
 export interface BackupInfo {

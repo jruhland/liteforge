@@ -33,14 +33,14 @@ impl WowFlavor {
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::Retail => "Retail",
-            Self::Classic => "Classic Progression",
+            Self::Classic => "Classic: Mists of Pandaria",
             Self::ClassicEra => "Classic Era",
-            Self::ClassicAnniversary => "Classic Anniversary",
+            Self::ClassicAnniversary => "Classic: Burning Crusade",
             Self::Forever => "WoW Forever",
             Self::RetailPtr => "Retail PTR",
             Self::RetailBeta => "Retail Beta",
             Self::ClassicPtr => "Classic PTR",
-            Self::Unknown => "Custom",
+            Self::Unknown => "World of Warcraft",
         }
     }
 
@@ -271,6 +271,10 @@ pub struct AppConfig {
     pub background_check_minutes: u32,
     #[serde(default)]
     pub auto_update_in_background: bool,
+    #[serde(default)]
+    pub client_order: Vec<String>,
+    #[serde(default)]
+    pub favorite_client_id: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -285,6 +289,8 @@ impl Default for AppConfig {
             auto_backup_wtf: false,
             background_check_minutes: 0,
             auto_update_in_background: false,
+            client_order: Vec::new(),
+            favorite_client_id: None,
         }
     }
 }

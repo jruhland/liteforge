@@ -39,8 +39,11 @@ fn e2e_discovers_forever_and_dynamic_flavors() {
 
     let forever = clients.iter().find(|c| c.flavor_dir == "__forever__").unwrap();
     assert_eq!(forever.flavor, WowFlavor::Forever);
-    assert_eq!(forever.name, "WoW Forever (__forever__)");
+    assert_eq!(forever.name, "WoW Forever");
     assert!(std::path::Path::new(&forever.addons_path).is_dir());
+
+    let classic = clients.iter().find(|c| c.flavor_dir == "_classic_").unwrap();
+    assert_eq!(classic.name, "Classic: Mists of Pandaria");
 }
 
 #[tokio::test]

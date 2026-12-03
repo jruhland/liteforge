@@ -191,16 +191,82 @@ fn build_client(
 
     let canonical_flavor = fs::canonicalize(flavor_path).unwrap_or_else(|_| flavor_path.to_path_buf());
     let id = canonical_addons.to_string_lossy().to_string();
+    let name = infer_client_display_name(flavor_path, flavor, flavor_dir);
 
     Some(WowClient {
         id,
-        name: format!("{} ({})", flavor.display_name(), flavor_dir),
+        name,
         flavor,
         flavor_dir: flavor_dir.to_string(),
         path: canonical_flavor.to_string_lossy().to_string(),
         addons_path: canonical_addons.to_string_lossy().to_string(),
         manual,
     })
+}
+
+/// Produce a clean, human-readable WoW client name without raw `_flavor_` directory clutter,
+/// inferring the exact Classic expansion from `.build.info` when available.
+fn infer_client_display_name(flavor_path: &Path, flavor: WowFlavor, flavor_dir: &str) -> String {
+    let lower_dir = flavor_dir.to_ascii_lowercase();
+    if lower_dir == "_classic_beta_" {
+        return "Classic Beta".to_string();
+    }
+    if lower_dir == "_classic_era_ptr_" {
+        return "Classic Era PTR".to_string();
+    }
+
+    if flavor == WowFlavor::Classic {
+        if let Some(exp) = infer_classic_expansion_from_build_info(flavor_path) {
+            return format!("Classic: {}", exp);
+        }
+        return "Classic: Mists of Pandaria".to_string();
+    }
+
+    if flavor == WowFlavor::Unknown {
+        let cleaned = flavor_dir.trim_matches('_').replace('_', " ");
+        if cleaned.is_empty() {
+            return "World of Warcraft".to_string();
+        }
+        let mut chars = cleaned.chars();
+        if let Some(first) = chars.next() {
+            return format!("{}{}", first.to_uppercase(), chars.as_str());
+        }
+    }
+
+    flavor.display_name().to_string()
+}
+
+/// Parse Blizzard's `.build.info` in the parent WoW root to infer the installed Classic expansion
+/// (e.g. `5.5.x` -> `Mists of Pandaria`, `4.4.x` -> `Cataclysm`, `3.4.x` -> `Wrath of the Lich King`).
+fn infer_classic_expansion_from_build_info(flavor_path: &Path) -> Option<&'static str> {
+    let build_info_path = flavor_path.parent()?.join(".build.info");
+    let content = fs::read_to_string(build_info_path).ok()?;
+    let mut lines = content.lines();
+    let header = lines.next()?;
+    let cols: Vec<&str> = header.split('|').collect();
+
+    let product_idx = cols.iter().position(|c| c.starts_with("Product!"))?;
+    let version_idx = cols.iter().position(|c| c.starts_with("Version!"))?;
+
+    for line in lines {
+        let parts: Vec<&str> = line.split('|').collect();
+        let product = parts.get(product_idx).copied().unwrap_or_default().trim();
+        if product == "wow_classic" {
+            let ver = parts.get(version_idx).copied().unwrap_or_default().trim();
+            if ver.starts_with("6.") {
+                return Some("Warlords of Draenor");
+            } else if ver.starts_with("5.") {
+                return Some("Mists of Pandaria");
+            } else if ver.starts_with("4.") {
+                return Some("Cataclysm");
+            } else if ver.starts_with("3.") {
+                return Some("Wrath of the Lich King");
+            } else if ver.starts_with("2.") {
+                return Some("Burning Crusade");
+            }
+        }
+    }
+    None
 }
 
 fn os_default_roots() -> Vec<PathBuf> {
