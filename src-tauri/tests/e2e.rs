@@ -66,7 +66,7 @@ async fn e2e_live_wowinterface_search_details_and_install_into_forever() {
     // 2. Strictly filter by WowFlavor::Forever (1.60.x) and verify EVERY returned addon supports 1.60.x
     let empty = HashSet::new();
     let forever_page0 =
-        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Forever, None, 2, 0, &empty);
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Forever, &[], 2, 0, &empty);
     assert!(
         !forever_page0.is_empty(),
         "Expected Forever (1.60.x) compatible addons on WoWInterface"
@@ -82,15 +82,15 @@ async fn e2e_live_wowinterface_search_details_and_install_into_forever() {
 
     // Retail filtering + pagination
     let retail_page0 =
-        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, None, 2, 0, &empty);
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, &[], 2, 0, &empty);
     let retail_page1 =
-        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, None, 2, 1, &empty);
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, &[], 2, 1, &empty);
     assert_eq!(retail_page0.len(), 24);
     assert_eq!(retail_page1.len(), 24);
     assert_ne!(retail_page0[0].external_id, retail_page1[0].external_id);
 
     let action_bars =
-        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, Some(19), 2, 0, &empty);
+        open_sources::search_wowi_catalog(&catalog, "", WowFlavor::Retail, &[19], 2, 0, &empty);
     assert!(
         !action_bars.is_empty(),
         "Expected Action Bars category (19) results"
@@ -251,7 +251,7 @@ async fn e2e_live_curseforge_forever_search_and_download_url() {
     // 2. Search popular WoW Forever addons on CurseForge
     let empty = HashSet::new();
     let results = cf
-        .search("", WowFlavor::Forever, 2, None, 0, &empty, ReleaseChannel::Release)
+        .search("", WowFlavor::Forever, 2, &[], 0, &empty, ReleaseChannel::Release)
         .await
         .expect("Live CurseForge Forever search failed");
     assert!(

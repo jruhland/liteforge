@@ -215,14 +215,14 @@ struct GhRepoOwner {
 
 pub fn search_curated_github(
     query: &str,
-    category_id: Option<u32>,
+    category_ids: &[u32],
     installed_ids: &HashSet<String>,
 ) -> Vec<SearchResult> {
     let q = query.trim().to_ascii_lowercase();
     CURATED_GITHUB_ADDONS
         .iter()
         .filter(|a| {
-            let cat_ok = category_id.map(|cid| a.category_id == cid).unwrap_or(true);
+            let cat_ok = category_ids.is_empty() || category_ids.contains(&a.category_id);
             let q_ok = q.is_empty()
                 || a.name.to_ascii_lowercase().contains(&q)
                 || a.repo.to_ascii_lowercase().contains(&q)
@@ -309,14 +309,18 @@ mod tests {
     #[test]
     fn curated_github_catalog_filters_by_query_and_category() {
         let empty = HashSet::new();
-        let all = search_curated_github("", None, &empty);
+        let all = search_curated_github("", &[], &empty);
         assert!(all.len() >= 20);
 
-        let bosses = search_curated_github("", Some(26), &empty);
+        let bosses = search_curated_github("", &[26], &empty);
         assert!(bosses.iter().any(|a| a.external_id == "BigWigsMods/BigWigs"));
         assert!(bosses.iter().any(|a| a.external_id == "DeadlyBossMods/DBM-Retail"));
 
-        let q = search_curated_github("weakauras", None, &empty);
+        let multi = search_curated_github("", &[26, 18], &empty);
+        assert!(multi.iter().any(|a| a.external_id == "BigWigsMods/BigWigs"));
+        assert!(multi.iter().any(|a| a.external_id == "Questie/Questie"));
+
+        let q = search_curated_github("weakauras", &[], &empty);
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].external_id, "WeakAuras/WeakAuras2");
     }

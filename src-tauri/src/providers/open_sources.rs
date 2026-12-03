@@ -189,7 +189,7 @@ pub fn search_wowi_catalog(
     catalog: &[WowiEntry],
     query: &str,
     flavor: WowFlavor,
-    category_id: Option<u32>,
+    category_ids: &[u32],
     sort_field: u32,
     page: u32,
     installed_ids: &HashSet<String>,
@@ -200,7 +200,7 @@ pub fn search_wowi_catalog(
         .filter(|e| {
             let flavor_ok = flavor.patch_prefixes().is_empty()
                 || e.game_versions.iter().any(|v| flavor.matches_game_version(v));
-            let cat_ok = category_id.map(|cid| e.category_id == cid).unwrap_or(true);
+            let cat_ok = category_ids.is_empty() || category_ids.contains(&e.category_id);
             let q_ok = q.is_empty()
                 || e.title.to_ascii_lowercase().contains(&q)
                 || e.author.to_ascii_lowercase().contains(&q);

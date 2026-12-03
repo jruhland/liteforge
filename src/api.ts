@@ -52,7 +52,7 @@ export const api = {
     query: string,
     provider: string,
     sortField: number,
-    categoryId: number | null,
+    categoryIds: number[],
     page: number,
   ) =>
     invoke<SearchResult[]>("search_addons", {
@@ -60,7 +60,7 @@ export const api = {
       query,
       provider,
       sortField,
-      categoryId,
+      categoryIds,
       page,
     }),
   getAddonDetails: (

@@ -341,7 +341,7 @@ impl CurseForgeClient {
         query: &str,
         flavor: WowFlavor,
         sort_field: u32,
-        category_id: Option<u32>,
+        category_ids: &[u32],
         page: u32,
         installed_ids: &HashSet<String>,
         channel: ReleaseChannel,
@@ -357,8 +357,15 @@ impl CurseForgeClient {
             ("pageSize", page_size.to_string()),
             ("index", (page * page_size).to_string()),
         ];
-        if let Some(cid) = category_id {
-            params.push(("categoryId", cid.to_string()));
+        if category_ids.len() == 1 {
+            params.push(("categoryId", category_ids[0].to_string()));
+        } else if category_ids.len() > 1 {
+            let joined = category_ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            params.push(("categoryIds", format!("[{}]", joined)));
         }
 
         let resp = self

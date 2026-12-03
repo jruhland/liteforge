@@ -623,10 +623,11 @@ async fn search_addons(
     query: String,
     provider: String,
     sort_field: u32,
-    category_id: Option<u32>,
+    category_ids: Option<Vec<u32>>,
     page: Option<u32>,
 ) -> Result<Vec<SearchResult>, String> {
     let page = page.unwrap_or(0);
+    let cats = category_ids.unwrap_or_default();
     let installed_ids: HashSet<String> = state
         .store
         .get_tracked_addons(&client.addons_path)
@@ -663,7 +664,7 @@ async fn search_addons(
     match provider.as_str() {
         "github" => {
             let mut curated =
-                github_catalog::search_curated_github(&query, category_id, &installed_ids);
+                github_catalog::search_curated_github(&query, &cats, &installed_ids);
             if !query.trim().is_empty() && curated.len() < 5 {
                 if let Ok(live) =
                     github_catalog::search_github_live(&state.http, &query, &installed_ids).await
@@ -687,7 +688,7 @@ async fn search_addons(
                 &catalog,
                 &query,
                 client.flavor,
-                category_id,
+                &cats,
                 sort_field,
                 page,
                 &installed_ids,
@@ -702,7 +703,7 @@ async fn search_addons(
                 &query,
                 client.flavor,
                 sort_field,
-                category_id,
+                &cats,
                 page,
                 &installed_ids,
                 cfg.default_channel,

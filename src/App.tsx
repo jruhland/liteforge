@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type AppUpdateCheckResult, type DeepLinkInstall } from "./api";
 import {
   BrandMark,
+  CheckIcon,
   CompassIcon,
   DownloadIcon,
+  FilterIcon,
   FolderPlusIcon,
   GridIcon,
   ListIcon,
@@ -14,6 +16,7 @@ import {
   SettingsIcon,
   ShareIcon,
   ShieldIcon,
+  SortIcon,
   StarIcon,
   TrashIcon,
   UndoIcon,
@@ -38,7 +41,6 @@ interface CategoryDef {
 }
 
 const CATEGORIES: CategoryDef[] = [
-  { label: "All", cfId: null, wowiId: null },
   { label: "Boss Encounters", cfId: 1008, wowiId: 26 },
   { label: "Action Bars", cfId: 1004, wowiId: 19 },
   { label: "Bags & Inventory", cfId: 1006, wowiId: 20 },
@@ -48,6 +50,12 @@ const CATEGORIES: CategoryDef[] = [
   { label: "Quests", cfId: 1020, wowiId: 18 },
   { label: "Classic", cfId: null, wowiId: 160 },
   { label: "UI & Misc", cfId: 1017, wowiId: 27 },
+];
+
+const SORT_OPTIONS = [
+  { value: 2, label: "Popular" },
+  { value: 6, label: "Most Downloaded" },
+  { value: 3, label: "Recently Updated" },
 ];
 
 function providerToSearchKey(p: ProviderKind): string {
@@ -135,7 +143,8 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchProvider, setSearchProvider] = useState("github");
   const [sortField, setSortField] = useState(2);
-  const [selectedCategory, setSelectedCategory] = useState(0);
+  const [selectedCategories, setSelectedCategories] = useState<number[]>([]);
+  const [openMenu, setOpenMenu] = useState<"filter" | "sort" | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -238,6 +247,28 @@ export function App() {
   configRef.current = config;
   const pendingDeeplinksRef = useRef<DeepLinkInstall[]>([]);
   const searchSeqRef = useRef(0);
+  const toolbarControlsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        toolbarControlsRef.current &&
+        !toolbarControlsRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
 
   useEffect(() => {
     if (!statusMsg) return;
@@ -407,12 +438,28 @@ export function App() {
     }
   }, [selectedClientId]);
 
-  function currentCategoryId(provider: string, catIdx: number): number | null {
-    const cat = CATEGORIES[catIdx];
-    if (!cat) return null;
-    if (provider === "curseforge") return cat.cfId;
-    if (provider === "wowinterface" || provider === "github") return cat.wowiId;
-    return null;
+  function currentCategoryIds(provider: string, catIndices: number[]): number[] {
+    const ids: number[] = [];
+    for (const idx of catIndices) {
+      const cat = CATEGORIES[idx];
+      if (!cat) continue;
+      const id =
+        provider === "curseforge"
+          ? cat.cfId
+          : provider === "wowinterface" || provider === "github"
+            ? cat.wowiId
+            : null;
+      if (id != null && !ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  function toggleCategory(idx: number) {
+    setSelectedCategories((prev) =>
+      prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx],
+    );
   }
 
   useEffect(() => {
@@ -424,7 +471,7 @@ export function App() {
         searchQuery,
         searchProvider,
         sortField,
-        selectedCategory,
+        selectedCategories,
         0,
         false,
       );
@@ -435,7 +482,7 @@ export function App() {
     searchQuery,
     searchProvider,
     sortField,
-    selectedCategory,
+    selectedCategories,
     selectedClientId,
   ]);
 
@@ -444,7 +491,7 @@ export function App() {
     query: string,
     provider: string,
     sort: number,
-    catIdx: number,
+    catIndices: number[],
     targetPage: number,
     append: boolean,
   ) {
@@ -452,13 +499,13 @@ export function App() {
     setSearching(true);
     setError(null);
     try {
-      const catId = currentCategoryId(provider, catIdx);
+      const catIds = currentCategoryIds(provider, catIndices);
       const res = await api.searchAddons(
         client,
         query,
         provider,
         sort,
-        catId,
+        catIds,
         targetPage,
       );
       if (seq !== searchSeqRef.current) return;
@@ -564,7 +611,7 @@ export function App() {
       searchQuery,
       searchProvider,
       sortField,
-      selectedCategory,
+      selectedCategories,
       0,
       false,
     );
@@ -1535,7 +1582,8 @@ export function App() {
                       class={`seg-btn ${searchProvider === p.id ? "active" : ""}`}
                       onClick={() => {
                         setSearchProvider(p.id);
-                        setSelectedCategory(0);
+                        setSelectedCategories([]);
+                        setOpenMenu(null);
                         setSearchResults([]);
                       }}
                     >
@@ -1573,43 +1621,133 @@ export function App() {
                     </button>
                   ) : null}
                 </div>
-                {(searchProvider === "curseforge" ||
-                  searchProvider === "wowinterface") && (
-                  <select
-                    value={sortField}
-                    onChange={(e) => setSortField(Number(e.currentTarget.value))}
-                  >
-                    <option value={2}>Popular</option>
-                    <option value={6}>Most Downloaded</option>
-                    <option value={3}>Recently Updated</option>
-                  </select>
-                )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setViewMode((v) => (v === "grid" ? "list" : "grid"))
-                  }
-                  title="Toggle Grid / List view"
-                >
-                  {viewMode === "grid" ? <ListIcon /> : <GridIcon />}
-                </button>
-              </form>
+                <div class="toolbar-controls" ref={toolbarControlsRef}>
+                  {(searchProvider === "curseforge" ||
+                    searchProvider === "wowinterface" ||
+                    searchProvider === "github") && (
+                    <div class="dropdown-anchor">
+                      <button
+                        type="button"
+                        class={`icon-btn ${selectedCategories.length > 0 || openMenu === "filter" ? "active" : ""}`}
+                        onClick={() =>
+                          setOpenMenu((m) => (m === "filter" ? null : "filter"))
+                        }
+                        title="Filter by category"
+                      >
+                        <FilterIcon />
+                        {selectedCategories.length > 0 && (
+                          <span class="icon-count">
+                            ({selectedCategories.length})
+                          </span>
+                        )}
+                      </button>
+                      {openMenu === "filter" && (
+                        <div class="dropdown-menu">
+                          <div class="dropdown-header">
+                            <span>Categories</span>
+                            {selectedCategories.length > 0 && (
+                              <button
+                                type="button"
+                                class="dropdown-clear"
+                                onClick={() => setSelectedCategories([])}
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                          {CATEGORIES.map((cat, idx) => {
+                            const supported =
+                              searchProvider === "curseforge"
+                                ? cat.cfId != null
+                                : cat.wowiId != null;
+                            if (!supported) return null;
+                            const isSelected = selectedCategories.includes(idx);
+                            return (
+                              <button
+                                type="button"
+                                key={cat.label}
+                                class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                                onClick={() => toggleCategory(idx)}
+                              >
+                                <span class="dropdown-check">
+                                  {isSelected && <CheckIcon />}
+                                </span>
+                                <span>{cat.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-              {(searchProvider === "curseforge" ||
-                searchProvider === "wowinterface" ||
-                searchProvider === "github") && (
-                <div class="cat-bar">
-                  {CATEGORIES.map((cat, idx) => (
-                    <button
-                      key={cat.label}
-                      class={`cat-pill ${selectedCategory === idx ? "active" : ""}`}
-                      onClick={() => setSelectedCategory(idx)}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
+                  {(searchProvider === "curseforge" ||
+                    searchProvider === "wowinterface") && (
+                    <div class="dropdown-anchor">
+                      <button
+                        type="button"
+                        class={`icon-btn ${sortField !== 2 || openMenu === "sort" ? "active" : ""}`}
+                        onClick={() =>
+                          setOpenMenu((m) => (m === "sort" ? null : "sort"))
+                        }
+                        title="Sort addons"
+                      >
+                        <SortIcon />
+                        {sortField !== 2 && <span class="icon-count">(1)</span>}
+                      </button>
+                      {openMenu === "sort" && (
+                        <div class="dropdown-menu">
+                          <div class="dropdown-header">
+                            <span>Sort By</span>
+                            {sortField !== 2 && (
+                              <button
+                                type="button"
+                                class="dropdown-clear"
+                                onClick={() => {
+                                  setSortField(2);
+                                  setOpenMenu(null);
+                                }}
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                          {SORT_OPTIONS.map((opt) => {
+                            const isSelected = sortField === opt.value;
+                            return (
+                              <button
+                                type="button"
+                                key={opt.value}
+                                class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                                onClick={() => {
+                                  setSortField(opt.value);
+                                  setOpenMenu(null);
+                                }}
+                              >
+                                <span class="dropdown-check radio">
+                                  {isSelected && <CheckIcon />}
+                                </span>
+                                <span>{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    onClick={() =>
+                      setViewMode((v) => (v === "grid" ? "list" : "grid"))
+                    }
+                    title="Toggle Grid / List view"
+                  >
+                    {viewMode === "grid" ? <ListIcon /> : <GridIcon />}
+                  </button>
                 </div>
-              )}
+              </form>
             </div>
 
             <div class="stage-content">
@@ -1816,7 +1954,7 @@ export function App() {
                         searchQuery,
                         searchProvider,
                         sortField,
-                        selectedCategory,
+                        selectedCategories,
                         page + 1,
                         true,
                       )
