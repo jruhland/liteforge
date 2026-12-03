@@ -243,6 +243,10 @@ fn default_close_to_tray() -> bool {
     !cfg!(target_os = "macos")
 }
 
+fn default_preferred_provider() -> ProviderKind {
+    ProviderKind::CurseForge
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -252,6 +256,8 @@ pub struct AppConfig {
     pub default_channel: ReleaseChannel,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    #[serde(default = "default_preferred_provider")]
+    pub preferred_provider: ProviderKind,
 }
 
 impl Default for AppConfig {
@@ -262,6 +268,7 @@ impl Default for AppConfig {
             selected_client_id: None,
             default_channel: ReleaseChannel::Release,
             close_to_tray: default_close_to_tray(),
+            preferred_provider: default_preferred_provider(),
         }
     }
 }

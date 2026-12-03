@@ -114,6 +114,26 @@ impl Store {
         }
 
         let list = state.clients.entry(key).or_default();
+
+        // Cross-provider handoff: if another tracked addon previously owned any of these folders,
+        // transfer ownership cleanly so there are never duplicate entries for the same addon.
+        let new_folder_set: std::collections::HashSet<String> = addon
+            .folders
+            .iter()
+            .map(|f| f.to_ascii_lowercase())
+            .collect();
+        if !new_folder_set.is_empty() {
+            list.retain_mut(|other| {
+                if other.provider == addon.provider && other.external_id == addon.external_id {
+                    return true;
+                }
+                other
+                    .folders
+                    .retain(|f| !new_folder_set.contains(&f.to_ascii_lowercase()));
+                !other.folders.is_empty()
+            });
+        }
+
         if let Some(existing) = list
             .iter_mut()
             .find(|a| a.provider == addon.provider && a.external_id == addon.external_id)
@@ -227,5 +247,55 @@ mod tests {
         let loaded = store.get_tracked_addons(r"C:\Games\WoW\__forever__\Interface\AddOns");
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].external_id, "61284");
+    }
+
+    #[test]
+    fn cross_provider_install_hands_off_folder_ownership_cleanly() {
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().to_path_buf());
+        let path = "/WoW/_retail_/Interface/AddOns";
+
+        // 1. Install BigWigs from GitHub
+        store
+            .upsert_tracked_addon(
+                path,
+                TrackedAddon {
+                    provider: ProviderKind::GitHub,
+                    external_id: "BigWigsMods/BigWigs".to_string(),
+                    name: "BigWigs".to_string(),
+                    author: "BigWigsMods".to_string(),
+                    installed_version: "v429".to_string(),
+                    installed_file_id: Some("v429".to_string()),
+                    folders: vec!["BigWigs".to_string(), "BigWigs_Core".to_string()],
+                    website_url: None,
+                    thumbnail_url: None,
+                    release_channel: ReleaseChannel::Release,
+                },
+            )
+            .unwrap();
+
+        // 2. Later reinstall BigWigs from CurseForge -> should cleanly replace GitHub entry
+        store
+            .upsert_tracked_addon(
+                path,
+                TrackedAddon {
+                    provider: ProviderKind::CurseForge,
+                    external_id: "2382".to_string(),
+                    name: "BigWigs Bossmods".to_string(),
+                    author: "Funkydude".to_string(),
+                    installed_version: "v430".to_string(),
+                    installed_file_id: Some("99999".to_string()),
+                    folders: vec!["BigWigs".to_string(), "BigWigs_Core".to_string()],
+                    website_url: None,
+                    thumbnail_url: None,
+                    release_channel: ReleaseChannel::Release,
+                },
+            )
+            .unwrap();
+
+        let loaded = store.get_tracked_addons(path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].provider, ProviderKind::CurseForge);
+        assert_eq!(loaded[0].external_id, "2382");
     }
 }

@@ -102,6 +102,7 @@ export interface AppConfig {
   selectedClientId: string | null;
   defaultChannel: ReleaseChannel;
   closeToTray: boolean;
+  preferredProvider: ProviderKind;
 }
 
 export interface ApiKeyStatus {

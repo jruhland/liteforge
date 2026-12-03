@@ -362,7 +362,12 @@ async fn scan_installed_addons(
         if claimed_folders.contains(&key) {
             continue;
         }
-        if let Some((mid, _, _)) = fp_matches_by_folder.get(&key) {
+        // Respect the user's preferred provider when an untracked folder advertises multiple IDs
+        let prefer_wowi =
+            cfg.preferred_provider == ProviderKind::WowInterface && f.wowi_id.is_some();
+        if prefer_wowi {
+            untracked_singles.push(f);
+        } else if let Some((mid, _, _)) = fp_matches_by_folder.get(&key) {
             grouped_cf.entry(*mid).or_default().push(f);
         } else if let Some(mid) = f.curse_project_id {
             // ALWAYS treat folders declaring `## X-Curse-Project-ID` as CurseForge,
