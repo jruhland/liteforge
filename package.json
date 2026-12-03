@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "clean:stale": "find src-tauri/target -mindepth 4 -maxdepth 4 -path '*/build/*' -type d -mtime +14 -exec rm -rf {} + ; find src-tauri/target -mindepth 3 -maxdepth 3 -path '*/incremental/*' -type d -mtime +14 -exec rm -rf {} + ; du -sh src-tauri/target",
+    "clean:all": "cargo clean --manifest-path src-tauri/Cargo.toml && cargo clean gc"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
