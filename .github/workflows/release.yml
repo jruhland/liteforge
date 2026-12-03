@@ -68,12 +68,14 @@ jobs:
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
         run: |
           EXTRA=""
           if [ "$HAS_SIGNING_KEY" != "true" ]; then
             EXTRA='--config {"bundle":{"createUpdaterArtifacts":false}}'
           fi
           echo "args=${{ matrix.args }} $EXTRA" >> "$GITHUB_OUTPUT"
+          echo "has_signpath=$HAS_SIGNPATH" >> "$GITHUB_OUTPUT"
 
       - name: Build and publish Tauri binaries
         uses: tauri-apps/tauri-action@v0
@@ -107,7 +109,7 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
 
       - name: Sign Windows installers via SignPath Foundation
-        if: matrix.platform == 'windows-latest' && secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != ''
+        if: matrix.platform == 'windows-latest' && steps.build_args.outputs.has_signpath == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -119,7 +121,7 @@ jobs:
           output-artifact-directory: signed-windows
 
       - name: Replace release Windows installers with SignPath-signed binaries
-        if: matrix.platform == 'windows-latest' && secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != ''
+        if: matrix.platform == 'windows-latest' && steps.build_args.outputs.has_signpath == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
