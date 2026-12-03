@@ -1,7 +1,8 @@
 use liteforge_lib::discovery;
 use liteforge_lib::fingerprint;
 use liteforge_lib::installer;
-use liteforge_lib::models::WowFlavor;
+use liteforge_lib::models::{ReleaseChannel, WowFlavor};
+use liteforge_lib::providers::curseforge::CurseForgeClient;
 use liteforge_lib::providers::open_sources;
 use liteforge_lib::toc;
 use liteforge_lib::updater;
@@ -205,4 +206,60 @@ async fn e2e_live_github_app_update_detection() {
         .await
         .expect("GitHub release check failed for high version");
     assert!(none.is_none(), "v99.0.0 should not report an update");
+}
+
+#[tokio::test]
+async fn e2e_live_curseforge_forever_search_and_download_url() {
+    let Ok(api_key) = std::env::var("CURSEFORGE_API_KEY") else {
+        // Skips cleanly when CURSEFORGE_API_KEY is not set in the environment
+        return;
+    };
+    if api_key.trim().is_empty() {
+        return;
+    }
+
+    let http = Client::builder()
+        .user_agent("LiteForge-E2E/0.2")
+        .build()
+        .unwrap();
+    let cf = CurseForgeClient::new(http, api_key);
+
+    // 1. Verify exact live CurseForge version type IDs
+    assert_eq!(
+        cf.resolve_version_type_id(WowFlavor::Forever).await.unwrap(),
+        88568
+    );
+    assert_eq!(
+        cf.resolve_version_type_id(WowFlavor::Retail).await.unwrap(),
+        517
+    );
+    assert_eq!(
+        cf.resolve_version_type_id(WowFlavor::Classic).await.unwrap(),
+        79434
+    );
+
+    // 2. Search popular WoW Forever addons on CurseForge
+    let empty = HashSet::new();
+    let results = cf
+        .search("", WowFlavor::Forever, 2, None, 0, &empty, ReleaseChannel::Release)
+        .await
+        .expect("Live CurseForge Forever search failed");
+    assert!(
+        !results.is_empty(),
+        "Expected distributable WoW Forever addons on CurseForge"
+    );
+
+    // 3. Verify top result has a real downloadable file URL
+    let first = &results[0];
+    let mod_id: u32 = first.external_id.parse().unwrap();
+    let file_id: u32 = first.latest_file_id.as_ref().unwrap().parse().unwrap();
+    let cf_file = cf
+        .get_file(mod_id, file_id)
+        .await
+        .expect("Live CurseForge get_file failed");
+    assert!(
+        cf_file.download_url.is_some(),
+        "Expected direct download URL for '{}'",
+        first.name
+    );
 }

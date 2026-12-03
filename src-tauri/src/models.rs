@@ -47,12 +47,12 @@ impl WowFlavor {
     pub fn default_cf_version_type_id(&self) -> Option<u32> {
         match self {
             Self::Retail | Self::RetailPtr | Self::RetailBeta | Self::Unknown => Some(517),
-            Self::ClassicEra | Self::ClassicAnniversary => Some(67408),
-            // Cataclysm / MoP Classic progression
-            Self::Classic | Self::ClassicPtr => Some(77522),
-            // WoW Forever must be resolved dynamically from CurseForge `/v1/games/1/version-types`
-            // and must NEVER silently fall back to Classic Era (67408).
-            Self::Forever => None,
+            Self::ClassicEra => Some(67408),
+            Self::ClassicAnniversary => Some(73246),
+            // Mists of Pandaria Classic progression
+            Self::Classic | Self::ClassicPtr => Some(79434),
+            // WoW Forever (verified live ID from CurseForge /v1/games/1/version-types)
+            Self::Forever => Some(88568),
         }
     }
 

@@ -164,15 +164,21 @@ impl CurseForgeClient {
             if let Ok(parsed) = resp.json::<ApiResponse<Vec<CfVersionType>>>().await {
                 let target_slugs: &[&str] = match flavor {
                     WowFlavor::Retail | WowFlavor::RetailPtr | WowFlavor::RetailBeta => {
-                        &["wow_retail"]
+                        &["game", "wow-retail", "wow_retail"]
                     }
-                    WowFlavor::Forever => &["wow_forever"],
-                    WowFlavor::ClassicEra => &["wow_classic"],
-                    WowFlavor::ClassicAnniversary => &["wow_burning_crusade", "wow_classic"],
-                    WowFlavor::Classic | WowFlavor::ClassicPtr => {
-                        &["wow_mists_of_pandaria", "wow_cataclysm", "wow_wrath"]
-                    }
-                    WowFlavor::Unknown => &["wow_retail"],
+                    WowFlavor::Forever => &["wow-forever", "wow_forever"],
+                    WowFlavor::ClassicEra => &["wow-classic", "wow_classic"],
+                    WowFlavor::ClassicAnniversary => &[
+                        "wow-burning-crusade-classic",
+                        "wow_burning_crusade",
+                        "wow-classic",
+                    ],
+                    WowFlavor::Classic | WowFlavor::ClassicPtr => &[
+                        "wow-mists-of-pandaria-classic",
+                        "wow-cataclysm-classic",
+                        "wow-wrath-classic",
+                    ],
+                    WowFlavor::Unknown => &["game"],
                 };
                 for slug in target_slugs {
                     if let Some(vt) = parsed
