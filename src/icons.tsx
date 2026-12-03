@@ -1,24 +1,24 @@
 export function BrandMark() {
   return (
-    <svg width="24" height="24" viewBox="0 0 32 32" fill="none">
-      <rect width="32" height="32" rx="8" fill="url(#lf_bg)" />
-      <path d="M8 20.5h16l-2 4.5H10l-2-4.5z" fill="#94a3b8" />
+    <svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect width="32" height="32" rx="8" fill="url(#lf_bg)" stroke="#d4a853" stroke-opacity="0.45" />
+      <path d="M8 20.5h16l-2 4.5H10l-2-4.5z" fill="#b4a796" />
       <path
-        d="M16 6c3 3.6 5.5 6.4 5.5 9.7a5.5 5.5 0 0 1-11 0C10.5 12.4 13 9.6 16 6z"
+        d="M16 5.5c3.2 3.8 5.6 6.6 5.6 9.9a5.6 5.6 0 0 1-11.2 0C10.4 12.1 12.8 9.3 16 5.5z"
         fill="url(#lf_flame)"
       />
       <path
-        d="M16 11c1.4 1.8 2.6 3.2 2.6 4.8a2.6 2.6 0 0 1-5.2 0c0-1.6 1.2-3 2.6-4.8z"
+        d="M16 11c1.4 1.8 2.5 3.1 2.5 4.7a2.5 2.5 0 0 1-5 0c0-1.6 1.1-2.9 2.5-4.7z"
         fill="#fef3c7"
       />
       <defs>
         <linearGradient id="lf_bg" x1="0" y1="0" x2="32" y2="32">
-          <stop stop-color="#1e293b" />
-          <stop offset="1" stop-color="#0f172a" />
+          <stop stop-color="#2a211b" />
+          <stop offset="1" stop-color="#120e0c" />
         </linearGradient>
-        <linearGradient id="lf_flame" x1="16" y1="6" x2="16" y2="21">
-          <stop stop-color="#fbbf24" />
-          <stop offset="1" stop-color="#ea580c" />
+        <linearGradient id="lf_flame" x1="16" y1="5.5" x2="16" y2="21">
+          <stop stop-color="#f5d78e" />
+          <stop offset="1" stop-color="#c87d28" />
         </linearGradient>
       </defs>
     </svg>
