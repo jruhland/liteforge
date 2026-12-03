@@ -1,0 +1,986 @@
+pub mod discovery;
+pub mod fingerprint;
+pub mod installer;
+pub mod models;
+pub mod providers;
+pub mod store;
+pub mod toc;
+
+use models::{
+    AddonDetails, ApiKeyStatus, AppConfig, InstalledAddonView, ProviderKind, ReleaseChannel,
+    SearchResult, TrackedAddon, UpdateStatus, WowClient,
+};
+use providers::curseforge::{self, CurseForgeClient};
+use providers::open_sources::{self, WowiEntry};
+use reqwest::Client;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use store::Store;
+use tauri::State;
+use tokio::sync::Mutex;
+
+pub struct AppState {
+    http: Client,
+    store: Store,
+    wowi_cache: Mutex<Option<Vec<WowiEntry>>>,
+}
+
+impl AppState {
+    fn new() -> Result<Self, String> {
+        let http = Client::builder()
+            .user_agent("LiteForge/0.1.0")
+            .build()
+            .map_err(|e| format!("Failed creating HTTP client: {}", e))?;
+        let store = Store::new()?;
+        Ok(Self {
+            http,
+            store,
+            wowi_cache: Mutex::new(None),
+        })
+    }
+
+    async fn get_wowi_catalog(&self) -> Result<Vec<WowiEntry>, String> {
+        let mut guard = self.wowi_cache.lock().await;
+        if let Some(cached) = guard.as_ref() {
+            return Ok(cached.clone());
+        }
+        let catalog = open_sources::fetch_wowi_catalog(&self.http).await?;
+        *guard = Some(catalog.clone());
+        Ok(catalog)
+    }
+}
+
+#[tauri::command]
+fn discover_wow_clients(state: State<'_, AppState>) -> Vec<WowClient> {
+    let cfg = state.store.load_config();
+    discovery::discover_clients(&cfg.custom_paths)
+}
+
+#[tauri::command]
+fn add_custom_wow_path(state: State<'_, AppState>, path: String) -> Result<Vec<WowClient>, String> {
+    let mut cfg = state.store.load_config();
+    if !cfg.custom_paths.contains(&path) {
+        cfg.custom_paths.push(path);
+        state.store.save_config(&cfg)?;
+    }
+    Ok(discovery::discover_clients(&cfg.custom_paths))
+}
+
+#[tauri::command]
+fn remove_custom_wow_path(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<WowClient>, String> {
+    let mut cfg = state.store.load_config();
+    cfg.custom_paths.retain(|p| p != &path);
+    state.store.save_config(&cfg)?;
+    Ok(discovery::discover_clients(&cfg.custom_paths))
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, AppState>) -> AppConfig {
+    state.store.load_config()
+}
+
+#[tauri::command]
+fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<(), String> {
+    state.store.save_config(&config)
+}
+
+#[tauri::command]
+fn get_api_key_status(state: State<'_, AppState>) -> ApiKeyStatus {
+    state.store.cf_api_key_status()
+}
+
+#[tauri::command]
+async fn scan_installed_addons(
+    state: State<'_, AppState>,
+    client: WowClient,
+    check_remote: bool,
+) -> Result<Vec<InstalledAddonView>, String> {
+    let addons_dir = Path::new(&client.addons_path);
+    let local_folders = toc::scan_addons_dir(addons_dir, client.flavor);
+    let persisted = state.store.load_state();
+    let tracked_list = persisted
+        .clients
+        .get(&client.addons_path)
+        .cloned()
+        .unwrap_or_default();
+
+    let cfg = state.store.load_config();
+    let cf_client = state
+        .store
+        .resolve_cf_api_key()
+        .map(|(k, _)| CurseForgeClient::new(state.http.clone(), k));
+
+    let mut folder_by_name: HashMap<String, &toc::LocalAddonFolder> = HashMap::new();
+    for f in &local_folders {
+        folder_by_name.insert(f.folder_name.to_ascii_lowercase(), f);
+    }
+
+    let mut claimed_folders: HashSet<String> = HashSet::new();
+    let mut views: Vec<InstalledAddonView> = Vec::new();
+
+    // 1. Reconcile tracked addons that still exist on disk
+    let mut cf_mod_ids_to_query: HashSet<u32> = HashSet::new();
+    let mut active_tracked: Vec<TrackedAddon> = Vec::new();
+
+    for t in tracked_list {
+        let still_exists = t
+            .folders
+            .iter()
+            .any(|f| folder_by_name.contains_key(&f.to_ascii_lowercase()));
+        if !still_exists {
+            continue;
+        }
+        for f in &t.folders {
+            claimed_folders.insert(f.to_ascii_lowercase());
+        }
+        if t.provider == ProviderKind::CurseForge {
+            if let Ok(mid) = t.external_id.parse::<u32>() {
+                cf_mod_ids_to_query.insert(mid);
+            }
+        }
+        active_tracked.push(t);
+    }
+
+    // 2. For unclaimed folders, attempt CurseForge fingerprinting when checking remote
+    let mut fp_matches_by_folder: HashMap<String, (u32, u32, String)> = HashMap::new();
+    if check_remote {
+        if let Some(cf) = &cf_client {
+            let mut fp_to_folder: HashMap<u32, String> = HashMap::new();
+            let mut fps: Vec<u32> = Vec::new();
+
+            for f in &local_folders {
+                if claimed_folders.contains(&f.folder_name.to_ascii_lowercase()) {
+                    continue;
+                }
+                if let Some(fp) = fingerprint::compute_folder_fingerprint(&f.path) {
+                    fp_to_folder.insert(fp, f.folder_name.clone());
+                    fps.push(fp);
+                }
+            }
+
+            if !fps.is_empty() {
+                if let Ok(res) = cf.match_fingerprints(&fps).await {
+                    for m in res.exact_matches {
+                        for module in &m.file.modules {
+                            if let Some(folder_name) = fp_to_folder.get(&(module.fingerprint as u32))
+                            {
+                                fp_matches_by_folder.insert(
+                                    folder_name.to_ascii_lowercase(),
+                                    (m.id, m.file.id, m.file.display_name.clone()),
+                                );
+                                cf_mod_ids_to_query.insert(m.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Also gather any unclaimed `X-Curse-Project-ID` tags from `.toc`
+    for f in &local_folders {
+        if !claimed_folders.contains(&f.folder_name.to_ascii_lowercase()) {
+            if let Some(cid) = f.curse_project_id {
+                cf_mod_ids_to_query.insert(cid);
+            }
+        }
+    }
+
+    // Fetch CurseForge metadata in one batch call
+    let mut cf_mods: HashMap<u32, curseforge::CfMod> = HashMap::new();
+    let mut cf_vt_id = client.flavor.default_cf_version_type_id();
+    if check_remote {
+        if let Some(cf) = &cf_client {
+            cf_vt_id = cf.resolve_version_type_id(client.flavor).await;
+            let ids: Vec<u32> = cf_mod_ids_to_query.into_iter().collect();
+            if let Ok(mods) = cf.get_mods_batch(&ids).await {
+                for m in mods {
+                    cf_mods.insert(m.id, m);
+                }
+            }
+        }
+    }
+
+    // Fetch WoWInterface catalog only if needed
+    let needs_wowi = check_remote
+        && (active_tracked
+            .iter()
+            .any(|t| t.provider == ProviderKind::WowInterface)
+            || local_folders.iter().any(|f| {
+                !claimed_folders.contains(&f.folder_name.to_ascii_lowercase())
+                    && f.wowi_id.is_some()
+            }));
+    let wowi_map: HashMap<String, WowiEntry> = if needs_wowi {
+        state
+            .get_wowi_catalog()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| (e.id.to_string(), e))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
+    // Build views for tracked addons
+    for t in active_tracked {
+        let mut view = InstalledAddonView {
+            id: format!("{:?}:{}", t.provider, t.external_id),
+            provider: t.provider,
+            external_id: Some(t.external_id.clone()),
+            name: t.name.clone(),
+            author: t.author.clone(),
+            summary: String::new(),
+            installed_version: t.installed_version.clone(),
+            latest_version: None,
+            latest_file_id: None,
+            status: UpdateStatus::Unknown,
+            folders: t.folders.clone(),
+            website_url: t.website_url.clone(),
+            manual_download_url: None,
+            thumbnail_url: t.thumbnail_url.clone(),
+            game_version: None,
+        };
+
+        if check_remote {
+            match t.provider {
+                ProviderKind::CurseForge => {
+                    if let Ok(mid) = t.external_id.parse::<u32>() {
+                        if let Some(m) = cf_mods.get(&mid) {
+                            view.summary = m.summary.clone();
+                            view.thumbnail_url =
+                                m.logo.as_ref().and_then(|l| l.thumbnail_url.clone());
+                            view.website_url =
+                                m.links.as_ref().and_then(|l| l.website_url.clone());
+                            if let Some(best) = curseforge::pick_best_index(
+                                &m.latest_files_indexes,
+                                cf_vt_id,
+                                t.release_channel,
+                            ) {
+                                view.latest_version = Some(best.filename.clone());
+                                view.latest_file_id = Some(best.file_id.to_string());
+                                view.game_version = Some(best.game_version.clone());
+                                let is_same = t
+                                    .installed_file_id
+                                    .as_deref()
+                                    .map(|id| id == best.file_id.to_string())
+                                    .unwrap_or(false);
+                                if is_same {
+                                    view.status = UpdateStatus::UpToDate;
+                                } else if m.allow_mod_distribution == Some(false) {
+                                    view.status = UpdateStatus::ManualDownloadRequired;
+                                    view.manual_download_url =
+                                        Some(curseforge::manual_download_url(&m.slug, best.file_id));
+                                } else {
+                                    view.status = UpdateStatus::UpdateAvailable;
+                                }
+                            }
+                        }
+                    }
+                }
+                ProviderKind::WowInterface => {
+                    if let Some(entry) = wowi_map.get(&t.external_id) {
+                        view.latest_version = Some(entry.version.clone());
+                        view.latest_file_id = Some(entry.version.clone());
+                        view.status = if entry.version == t.installed_version {
+                            UpdateStatus::UpToDate
+                        } else {
+                            UpdateStatus::UpdateAvailable
+                        };
+                    }
+                }
+                ProviderKind::TukUi => {
+                    if let Ok(entry) = open_sources::fetch_tukui_addon(&state.http, &t.external_id).await
+                    {
+                        view.latest_version = Some(entry.version.clone());
+                        view.latest_file_id = Some(entry.version.clone());
+                        view.status = if entry.version == t.installed_version {
+                            UpdateStatus::UpToDate
+                        } else {
+                            UpdateStatus::UpdateAvailable
+                        };
+                    }
+                }
+                ProviderKind::GitHub => {
+                    if let Ok(rel) =
+                        open_sources::resolve_github_latest(&state.http, &t.external_id, client.flavor)
+                            .await
+                    {
+                        view.latest_version = Some(rel.version.clone());
+                        view.latest_file_id = Some(rel.version.clone());
+                        view.status = if rel.version == t.installed_version {
+                            UpdateStatus::UpToDate
+                        } else {
+                            UpdateStatus::UpdateAvailable
+                        };
+                    }
+                }
+                ProviderKind::Local => {}
+            }
+        }
+
+        views.push(view);
+    }
+
+    // 3. Group remaining untracked folders (merge multi-folder CurseForge matches by mod_id)
+    let mut grouped_cf: HashMap<u32, Vec<&toc::LocalAddonFolder>> = HashMap::new();
+    let mut untracked_singles: Vec<&toc::LocalAddonFolder> = Vec::new();
+
+    for f in &local_folders {
+        let key = f.folder_name.to_ascii_lowercase();
+        if claimed_folders.contains(&key) {
+            continue;
+        }
+        if let Some((mid, _, _)) = fp_matches_by_folder.get(&key) {
+            grouped_cf.entry(*mid).or_default().push(f);
+        } else if let Some(mid) = f.curse_project_id {
+            if cf_mods.contains_key(&mid) {
+                grouped_cf.entry(mid).or_default().push(f);
+            } else {
+                untracked_singles.push(f);
+            }
+        } else {
+            untracked_singles.push(f);
+        }
+    }
+
+    for (mid, folders) in grouped_cf {
+        let folder_names: Vec<String> = folders.iter().map(|f| f.folder_name.clone()).collect();
+        let first = folders[0];
+        let matched_file = folders
+            .iter()
+            .find_map(|f| fp_matches_by_folder.get(&f.folder_name.to_ascii_lowercase()));
+
+        let installed_file_id = matched_file.map(|(_, fid, _)| *fid);
+        let installed_ver = matched_file
+            .map(|(_, _, name)| name.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| first.version.clone());
+
+        let mut view = InstalledAddonView {
+            id: format!("cf:{}", mid),
+            provider: ProviderKind::CurseForge,
+            external_id: Some(mid.to_string()),
+            name: first.title.clone(),
+            author: first.author.clone(),
+            summary: first.notes.clone(),
+            installed_version: installed_ver,
+            latest_version: None,
+            latest_file_id: None,
+            status: UpdateStatus::Unknown,
+            folders: folder_names,
+            website_url: None,
+            manual_download_url: None,
+            thumbnail_url: None,
+            game_version: first.interface.clone(),
+        };
+
+        if let Some(m) = cf_mods.get(&mid) {
+            view.name = m.name.clone();
+            view.author = m
+                .authors
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| first.author.clone());
+            view.summary = m.summary.clone();
+            view.thumbnail_url = m.logo.as_ref().and_then(|l| l.thumbnail_url.clone());
+            view.website_url = m.links.as_ref().and_then(|l| l.website_url.clone());
+
+            if let Some(best) =
+                curseforge::pick_best_index(&m.latest_files_indexes, cf_vt_id, cfg.default_channel)
+            {
+                view.latest_version = Some(best.filename.clone());
+                view.latest_file_id = Some(best.file_id.to_string());
+                view.game_version = Some(best.game_version.clone());
+                if installed_file_id == Some(best.file_id) {
+                    view.status = UpdateStatus::UpToDate;
+                } else if m.allow_mod_distribution == Some(false) {
+                    view.status = UpdateStatus::ManualDownloadRequired;
+                    view.manual_download_url =
+                        Some(curseforge::manual_download_url(&m.slug, best.file_id));
+                } else {
+                    view.status = UpdateStatus::UpdateAvailable;
+                }
+            }
+        }
+        views.push(view);
+    }
+
+    for f in untracked_singles {
+        // Skip sub-modules that declare `X-Part-Of` pointing to another installed folder
+        if let Some(parent) = &f.part_of {
+            if folder_by_name.contains_key(&parent.to_ascii_lowercase()) {
+                continue;
+            }
+        }
+
+        // Check if it's ElvUI / Tukui
+        let lower_name = f.folder_name.to_ascii_lowercase();
+        if lower_name == "elvui" || lower_name == "tukui" {
+            let mut status = UpdateStatus::Unknown;
+            let mut latest_ver = None;
+            if check_remote {
+                if let Ok(entry) = open_sources::fetch_tukui_addon(&state.http, &lower_name).await {
+                    status = if entry.version == f.version {
+                        UpdateStatus::UpToDate
+                    } else {
+                        UpdateStatus::UpdateAvailable
+                    };
+                    latest_ver = Some(entry.version);
+                }
+            }
+            views.push(InstalledAddonView {
+                id: format!("tukui:{}", lower_name),
+                provider: ProviderKind::TukUi,
+                external_id: Some(lower_name),
+                name: f.title.clone(),
+                author: f.author.clone(),
+                summary: f.notes.clone(),
+                installed_version: f.version.clone(),
+                latest_version: latest_ver.clone(),
+                latest_file_id: latest_ver,
+                status,
+                folders: vec![f.folder_name.clone()],
+                website_url: Some("https://www.tukui.org".to_string()),
+                manual_download_url: None,
+                thumbnail_url: None,
+                game_version: f.interface.clone(),
+            });
+            continue;
+        }
+
+        // Check if it has an X-WoWI-ID
+        if let Some(wid) = &f.wowi_id {
+            let entry = wowi_map.get(wid);
+            let latest_ver = entry.map(|e| e.version.clone());
+            let status = match &latest_ver {
+                Some(lv) if lv == &f.version => UpdateStatus::UpToDate,
+                Some(_) => UpdateStatus::UpdateAvailable,
+                None => UpdateStatus::Unknown,
+            };
+            views.push(InstalledAddonView {
+                id: format!("wowi:{}", wid),
+                provider: ProviderKind::WowInterface,
+                external_id: Some(wid.clone()),
+                name: f.title.clone(),
+                author: f.author.clone(),
+                summary: f.notes.clone(),
+                installed_version: f.version.clone(),
+                latest_version: latest_ver.clone(),
+                latest_file_id: latest_ver,
+                status,
+                folders: vec![f.folder_name.clone()],
+                website_url: entry
+                    .map(|e| e.file_info_uri.clone())
+                    .filter(|s| !s.is_empty()),
+                manual_download_url: None,
+                thumbnail_url: None,
+                game_version: f.interface.clone(),
+            });
+            continue;
+        }
+
+        views.push(InstalledAddonView {
+            id: format!("local:{}", f.folder_name),
+            provider: ProviderKind::Local,
+            external_id: None,
+            name: f.title.clone(),
+            author: f.author.clone(),
+            summary: f.notes.clone(),
+            installed_version: f.version.clone(),
+            latest_version: None,
+            latest_file_id: None,
+            status: UpdateStatus::Unknown,
+            folders: vec![f.folder_name.clone()],
+            website_url: None,
+            manual_download_url: None,
+            thumbnail_url: None,
+            game_version: f.interface.clone(),
+        });
+    }
+
+    // Sort: Updates available first, then Manual required, then alphabetically
+    views.sort_by(|a, b| {
+        let rank = |s: UpdateStatus| match s {
+            UpdateStatus::UpdateAvailable => 0,
+            UpdateStatus::ManualDownloadRequired => 1,
+            UpdateStatus::UpToDate => 2,
+            UpdateStatus::Unknown => 3,
+        };
+        rank(a.status)
+            .cmp(&rank(b.status))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    Ok(views)
+}
+
+#[tauri::command]
+async fn search_addons(
+    state: State<'_, AppState>,
+    client: WowClient,
+    query: String,
+    provider: String,
+    sort_field: u32,
+    category_id: Option<u32>,
+    page: Option<u32>,
+) -> Result<Vec<SearchResult>, String> {
+    let page = page.unwrap_or(0);
+    let persisted = state.store.load_state();
+    let installed_ids: HashSet<String> = persisted
+        .clients
+        .get(&client.addons_path)
+        .map(|list| list.iter().map(|a| a.external_id.clone()).collect())
+        .unwrap_or_default();
+
+    let cfg = state.store.load_config();
+
+    // Direct GitHub repo URL or `owner/repo` lookup
+    if provider == "github" || (query.contains('/') && open_sources::parse_github_repo(&query).is_some())
+    {
+        let repo = open_sources::parse_github_repo(&query)
+            .ok_or_else(|| "Enter a GitHub repository as 'owner/repo' or full URL".to_string())?;
+        let rel = open_sources::resolve_github_latest(&state.http, &repo, client.flavor).await?;
+        return Ok(vec![SearchResult {
+            provider: ProviderKind::GitHub,
+            installed: installed_ids.contains(&repo),
+            external_id: repo.clone(),
+            name: repo.split('/').nth(1).unwrap_or(&repo).to_string(),
+            author: repo.split('/').next().unwrap_or_default().to_string(),
+            summary: rel.summary,
+            download_count: 0,
+            thumbnail_url: None,
+            website_url: Some(rel.html_url),
+            latest_version: Some(rel.version.clone()),
+            latest_file_id: Some(rel.version),
+            allow_mod_distribution: true,
+            categories: vec!["GitHub".to_string()],
+            game_versions: Vec::new(),
+            last_updated: None,
+            screenshots: Vec::new(),
+        }]);
+    }
+
+    match provider.as_str() {
+        "wowinterface" => {
+            let catalog = state.get_wowi_catalog().await?;
+            Ok(open_sources::search_wowi_catalog(
+                &catalog,
+                &query,
+                category_id,
+                sort_field,
+                page,
+                &installed_ids,
+            ))
+        }
+        "tukui" => Ok(open_sources::search_tukui(&state.http, &query, &installed_ids).await),
+        _ => {
+            let (api_key, _) = state.store.resolve_cf_api_key().ok_or_else(|| {
+                "CurseForge API key not configured. Add one in Settings, or switch source to WoWInterface / TukUI / GitHub.".to_string()
+            })?;
+            let cf = CurseForgeClient::new(state.http.clone(), api_key);
+            cf.search(
+                &query,
+                client.flavor,
+                sort_field,
+                category_id,
+                page,
+                &installed_ids,
+                cfg.default_channel,
+            )
+            .await
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_addon_details(
+    state: State<'_, AppState>,
+    client: WowClient,
+    provider: ProviderKind,
+    external_id: String,
+) -> Result<AddonDetails, String> {
+    let cfg = state.store.load_config();
+    match provider {
+        ProviderKind::CurseForge => {
+            let (api_key, _) = state
+                .store
+                .resolve_cf_api_key()
+                .ok_or_else(|| "CurseForge API key not configured".to_string())?;
+            let cf = CurseForgeClient::new(state.http.clone(), api_key);
+            let mod_id: u32 = external_id
+                .parse()
+                .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
+            cf.get_mod_details(mod_id, client.flavor, cfg.default_channel)
+                .await
+        }
+        ProviderKind::WowInterface => open_sources::get_wowi_details(&state.http, &external_id).await,
+        ProviderKind::TukUi => {
+            let entry = open_sources::fetch_tukui_addon(&state.http, &external_id).await?;
+            Ok(AddonDetails {
+                provider: ProviderKind::TukUi,
+                external_id: external_id.clone(),
+                name: entry.name,
+                author: entry.author.unwrap_or_else(|| "Tukui".to_string()),
+                summary: entry.small_desc.clone().unwrap_or_default(),
+                description: entry.desc.or(entry.small_desc).unwrap_or_default(),
+                download_count: 0,
+                thumbnail_url: None,
+                website_url: entry
+                    .web_url
+                    .or_else(|| Some(format!("https://www.tukui.org/{}", external_id))),
+                last_updated: entry.last_update,
+                categories: vec!["UI Suite".to_string()],
+                game_versions: entry.patch,
+                screenshots: Vec::new(),
+                allow_mod_distribution: true,
+                latest_version: Some(entry.version.clone()),
+                latest_file_id: Some(entry.version),
+            })
+        }
+        ProviderKind::GitHub => {
+            let rel =
+                open_sources::resolve_github_latest(&state.http, &external_id, client.flavor)
+                    .await?;
+            Ok(AddonDetails {
+                provider: ProviderKind::GitHub,
+                external_id: external_id.clone(),
+                name: external_id
+                    .split('/')
+                    .nth(1)
+                    .unwrap_or(&external_id)
+                    .to_string(),
+                author: external_id.split('/').next().unwrap_or_default().to_string(),
+                summary: rel.summary.clone(),
+                description: rel.summary,
+                download_count: 0,
+                thumbnail_url: None,
+                website_url: Some(rel.html_url),
+                last_updated: None,
+                categories: vec!["GitHub".to_string()],
+                game_versions: Vec::new(),
+                screenshots: Vec::new(),
+                allow_mod_distribution: true,
+                latest_version: Some(rel.version.clone()),
+                latest_file_id: Some(rel.version),
+            })
+        }
+        ProviderKind::Local => Err("No remote details available for local-only addons".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn install_addon(
+    state: State<'_, AppState>,
+    client: WowClient,
+    provider: ProviderKind,
+    external_id: String,
+    file_id: Option<String>,
+) -> Result<InstalledAddonView, String> {
+    let cfg = state.store.load_config();
+    let addons_dir = Path::new(&client.addons_path);
+
+    let old_folders: Vec<String> = state
+        .store
+        .load_state()
+        .clients
+        .get(&client.addons_path)
+        .and_then(|list| {
+            list.iter()
+                .find(|a| a.provider == provider && a.external_id == external_id)
+                .map(|a| a.folders.clone())
+        })
+        .unwrap_or_default();
+
+    match provider {
+        ProviderKind::CurseForge => {
+            let (api_key, _) = state
+                .store
+                .resolve_cf_api_key()
+                .ok_or_else(|| "CurseForge API key not configured".to_string())?;
+            let cf = CurseForgeClient::new(state.http.clone(), api_key);
+            let mod_id: u32 = external_id
+                .parse()
+                .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
+
+            let cf_mod = cf.get_mod(mod_id).await?;
+            let vt_id = cf.resolve_version_type_id(client.flavor).await;
+            let resolved_file_id: u32 = match file_id.and_then(|s| s.parse::<u32>().ok()) {
+                Some(id) => id,
+                None => curseforge::pick_best_index(
+                    &cf_mod.latest_files_indexes,
+                    vt_id,
+                    cfg.default_channel,
+                )
+                .map(|i| i.file_id)
+                .ok_or_else(|| "No compatible file found for this WoW flavor".to_string())?,
+            };
+
+            let cf_file = cf.get_file(mod_id, resolved_file_id).await?;
+            let Some(download_url) = cf_file.download_url else {
+                let manual_url = curseforge::manual_download_url(&cf_mod.slug, resolved_file_id);
+                return Err(format!(
+                    "Author disabled third-party downloads. Download manually at: {}",
+                    manual_url
+                ));
+            };
+
+            let bytes = download_bytes(&state.http, &download_url).await?;
+            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+
+            let author = cf_mod
+                .authors
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+            let website_url = cf_mod.links.and_then(|l| l.website_url);
+            let thumbnail_url = cf_mod.logo.and_then(|l| l.thumbnail_url);
+
+            let tracked = TrackedAddon {
+                provider: ProviderKind::CurseForge,
+                external_id: mod_id.to_string(),
+                name: cf_mod.name.clone(),
+                author: author.clone(),
+                installed_version: cf_file.display_name.clone(),
+                installed_file_id: Some(resolved_file_id.to_string()),
+                folders: folders.clone(),
+                website_url: website_url.clone(),
+                thumbnail_url: thumbnail_url.clone(),
+                release_channel: cfg.default_channel,
+            };
+            state
+                .store
+                .upsert_tracked_addon(&client.addons_path, tracked)?;
+
+            Ok(InstalledAddonView {
+                id: format!("curse_forge:{}", mod_id),
+                provider: ProviderKind::CurseForge,
+                external_id: Some(mod_id.to_string()),
+                name: cf_mod.name,
+                author,
+                summary: cf_mod.summary,
+                installed_version: cf_file.display_name.clone(),
+                latest_version: Some(cf_file.display_name),
+                latest_file_id: Some(resolved_file_id.to_string()),
+                status: UpdateStatus::UpToDate,
+                folders,
+                website_url,
+                manual_download_url: None,
+                thumbnail_url,
+                game_version: cf_file.game_versions.first().cloned(),
+            })
+        }
+        ProviderKind::WowInterface => {
+            let detail = open_sources::fetch_wowi_file_detail(&state.http, &external_id).await?;
+            let bytes = download_bytes(&state.http, &detail.download_uri).await?;
+            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+            let website_url = Some(format!(
+                "https://www.wowinterface.com/downloads/info{}.html",
+                detail.id
+            ));
+
+            let tracked = TrackedAddon {
+                provider: ProviderKind::WowInterface,
+                external_id: detail.id.to_string(),
+                name: detail.title.clone(),
+                author: detail.author.clone(),
+                installed_version: detail.version.clone(),
+                installed_file_id: Some(detail.version.clone()),
+                folders: folders.clone(),
+                website_url: website_url.clone(),
+                thumbnail_url: None,
+                release_channel: ReleaseChannel::Release,
+            };
+            state
+                .store
+                .upsert_tracked_addon(&client.addons_path, tracked)?;
+
+            Ok(InstalledAddonView {
+                id: format!("wow_interface:{}", detail.id),
+                provider: ProviderKind::WowInterface,
+                external_id: Some(detail.id.to_string()),
+                name: detail.title,
+                author: detail.author,
+                summary: String::new(),
+                installed_version: detail.version.clone(),
+                latest_version: Some(detail.version.clone()),
+                latest_file_id: Some(detail.version),
+                status: UpdateStatus::UpToDate,
+                folders,
+                website_url,
+                manual_download_url: None,
+                thumbnail_url: None,
+                game_version: None,
+            })
+        }
+        ProviderKind::TukUi => {
+            let entry = open_sources::fetch_tukui_addon(&state.http, &external_id).await?;
+            let bytes = download_bytes(&state.http, &entry.url).await?;
+            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+            let author = entry.author.unwrap_or_else(|| "Tukui".to_string());
+            let website_url = entry
+                .web_url
+                .or_else(|| Some(format!("https://www.tukui.org/{}", external_id)));
+
+            let tracked = TrackedAddon {
+                provider: ProviderKind::TukUi,
+                external_id: external_id.clone(),
+                name: entry.name.clone(),
+                author: author.clone(),
+                installed_version: entry.version.clone(),
+                installed_file_id: Some(entry.version.clone()),
+                folders: folders.clone(),
+                website_url: website_url.clone(),
+                thumbnail_url: None,
+                release_channel: ReleaseChannel::Release,
+            };
+            state
+                .store
+                .upsert_tracked_addon(&client.addons_path, tracked)?;
+
+            Ok(InstalledAddonView {
+                id: format!("tuk_ui:{}", external_id),
+                provider: ProviderKind::TukUi,
+                external_id: Some(external_id),
+                name: entry.name,
+                author,
+                summary: String::new(),
+                installed_version: entry.version.clone(),
+                latest_version: Some(entry.version.clone()),
+                latest_file_id: Some(entry.version),
+                status: UpdateStatus::UpToDate,
+                folders,
+                website_url,
+                manual_download_url: None,
+                thumbnail_url: None,
+                game_version: None,
+            })
+        }
+        ProviderKind::GitHub => {
+            let rel =
+                open_sources::resolve_github_latest(&state.http, &external_id, client.flavor)
+                    .await?;
+            let bytes = download_bytes(&state.http, &rel.download_url).await?;
+            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+            let name = external_id
+                .split('/')
+                .nth(1)
+                .unwrap_or(&external_id)
+                .to_string();
+            let author = external_id.split('/').next().unwrap_or_default().to_string();
+
+            let tracked = TrackedAddon {
+                provider: ProviderKind::GitHub,
+                external_id: external_id.clone(),
+                name: name.clone(),
+                author: author.clone(),
+                installed_version: rel.version.clone(),
+                installed_file_id: Some(rel.version.clone()),
+                folders: folders.clone(),
+                website_url: Some(rel.html_url.clone()),
+                thumbnail_url: None,
+                release_channel: ReleaseChannel::Release,
+            };
+            state
+                .store
+                .upsert_tracked_addon(&client.addons_path, tracked)?;
+
+            Ok(InstalledAddonView {
+                id: format!("git_hub:{}", external_id),
+                provider: ProviderKind::GitHub,
+                external_id: Some(external_id),
+                name,
+                author,
+                summary: rel.summary,
+                installed_version: rel.version.clone(),
+                latest_version: Some(rel.version.clone()),
+                latest_file_id: Some(rel.version),
+                status: UpdateStatus::UpToDate,
+                folders,
+                website_url: Some(rel.html_url),
+                manual_download_url: None,
+                thumbnail_url: None,
+                game_version: None,
+            })
+        }
+        ProviderKind::Local => Err("Cannot remotely install a local-only addon".to_string()),
+    }
+}
+
+#[tauri::command]
+fn install_local_zip(client: WowClient, zip_path: String) -> Result<Vec<String>, String> {
+    let bytes = installer::read_local_zip(Path::new(&zip_path))?;
+    installer::extract_addon_zip(&bytes, Path::new(&client.addons_path), &[])
+}
+
+#[tauri::command]
+fn uninstall_addon(
+    state: State<'_, AppState>,
+    client: WowClient,
+    provider: ProviderKind,
+    external_id: Option<String>,
+    folders: Vec<String>,
+) -> Result<(), String> {
+    let mut to_remove = folders;
+    if let Some(ext_id) = external_id {
+        if let Ok(Some(removed)) =
+            state
+                .store
+                .remove_tracked_addon(&client.addons_path, provider, &ext_id)
+        {
+            for f in removed.folders {
+                if !to_remove.contains(&f) {
+                    to_remove.push(f);
+                }
+            }
+        }
+    }
+    installer::remove_addon_folders(Path::new(&client.addons_path), &to_remove)
+}
+
+async fn download_bytes(http: &Client, url: &str) -> Result<Vec<u8>, String> {
+    let resp = http
+        .get(url)
+        .header("User-Agent", "LiteForge/0.1.0")
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download returned HTTP {}", resp.status()));
+    }
+    resp.bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("Failed reading download body: {}", e))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app_state = AppState::new().expect("Failed to initialize LiteForge state");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            discover_wow_clients,
+            add_custom_wow_path,
+            remove_custom_wow_path,
+            get_config,
+            save_config,
+            get_api_key_status,
+            scan_installed_addons,
+            search_addons,
+            get_addon_details,
+            install_addon,
+            install_local_zip,
+            uninstall_addon,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running LiteForge");
+}

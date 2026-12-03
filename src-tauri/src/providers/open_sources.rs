@@ -1,0 +1,510 @@
+use crate::models::{AddonDetails, ProviderKind, Screenshot, SearchResult, WowFlavor};
+use regex::Regex;
+use reqwest::Client;
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+const WOWI_FILELIST_URL: &str = "https://api.mmoui.com/v4/game/WOW/filelist.json";
+const WOWI_FILEDETAILS_BASE: &str = "https://api.mmoui.com/v4/game/WOW/filedetails";
+const TUKUI_API_BASE: &str = "https://api.tukui.org/v1/addon";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WowiEntry {
+    pub id: u64,
+    #[serde(default)]
+    pub category_id: u32,
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub last_update: Option<i64>,
+    #[serde(default)]
+    pub file_info_uri: String,
+    #[serde(default)]
+    pub downloads: u64,
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WowiFileDetail {
+    pub id: u64,
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub version: String,
+    pub download_uri: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub last_update: Option<i64>,
+    #[serde(default)]
+    pub images: Vec<WowiImage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WowiImage {
+    #[serde(default)]
+    pub thumb_url: String,
+    #[serde(default)]
+    pub image_url: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TukuiEntry {
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub web_url: Option<String>,
+    #[serde(default)]
+    pub small_desc: Option<String>,
+    #[serde(default)]
+    pub desc: Option<String>,
+    #[serde(default)]
+    pub last_update: Option<String>,
+    #[serde(default)]
+    pub patch: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PackagerReleaseJson {
+    #[serde(default)]
+    releases: Vec<PackagerReleaseEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PackagerReleaseEntry {
+    filename: String,
+    #[serde(default)]
+    nolib: bool,
+    #[serde(default)]
+    metadata: Vec<PackagerMetadata>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PackagerMetadata {
+    flavor: String,
+}
+
+pub async fn fetch_wowi_catalog(http: &Client) -> Result<Vec<WowiEntry>, String> {
+    let resp = http
+        .get(WOWI_FILELIST_URL)
+        .header("User-Agent", "LiteForge/0.1")
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("WoWInterface catalog request failed: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("WoWInterface returned HTTP {}", resp.status()));
+    }
+
+    resp.json::<Vec<WowiEntry>>()
+        .await
+        .map_err(|e| format!("Failed to parse WoWInterface catalog: {}", e))
+}
+
+pub async fn fetch_wowi_file_detail(http: &Client, id: &str) -> Result<WowiFileDetail, String> {
+    let url = format!("{}/{}.json", WOWI_FILEDETAILS_BASE, id);
+    let resp = http
+        .get(&url)
+        .header("User-Agent", "LiteForge/0.1")
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("WoWInterface filedetails request failed: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "WoWInterface filedetails returned HTTP {}",
+            resp.status()
+        ));
+    }
+
+    let mut list: Vec<WowiFileDetail> = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse WoWInterface filedetails: {}", e))?;
+    list.pop()
+        .ok_or_else(|| format!("WoWInterface addon {} not found", id))
+}
+
+pub fn wowi_category_name(id: u32) -> Option<&'static str> {
+    match id {
+        19 | 20 => Some("Suites"),
+        21 => Some("Action Bars"),
+        24 => Some("Bags & Inventory"),
+        26 => Some("Combat"),
+        28 => Some("Boss Encounters"),
+        30 => Some("Map & Minimap"),
+        42 => Some("PvP"),
+        44 => Some("Quests"),
+        47 => Some("Tooltip"),
+        55 => Some("Unit Frames"),
+        _ => None,
+    }
+}
+
+pub fn search_wowi_catalog(
+    catalog: &[WowiEntry],
+    query: &str,
+    category_id: Option<u32>,
+    sort_field: u32,
+    page: u32,
+    installed_ids: &HashSet<String>,
+) -> Vec<SearchResult> {
+    let q = query.trim().to_ascii_lowercase();
+    let mut matches: Vec<&WowiEntry> = catalog
+        .iter()
+        .filter(|e| {
+            let cat_ok = category_id.map(|cid| e.category_id == cid).unwrap_or(true);
+            let q_ok = q.is_empty()
+                || e.title.to_ascii_lowercase().contains(&q)
+                || e.author.to_ascii_lowercase().contains(&q);
+            cat_ok && q_ok
+        })
+        .collect();
+
+    if sort_field == 3 {
+        matches.sort_by(|a, b| b.last_update.cmp(&a.last_update));
+    } else {
+        matches.sort_by(|a, b| b.downloads.cmp(&a.downloads));
+    }
+
+    let page_size = 24usize;
+    let skip = (page as usize) * page_size;
+
+    matches
+        .into_iter()
+        .skip(skip)
+        .take(page_size)
+        .map(|e| {
+            let ext_id = e.id.to_string();
+            let categories = wowi_category_name(e.category_id)
+                .map(|c| vec![c.to_string()])
+                .unwrap_or_default();
+            let last_updated = e.last_update.map(|ms| format!("ms:{}", ms));
+            SearchResult {
+                provider: ProviderKind::WowInterface,
+                installed: installed_ids.contains(&ext_id),
+                external_id: ext_id,
+                name: e.title.clone(),
+                author: e.author.clone(),
+                summary: format!("WoWInterface addon — v{}", e.version),
+                download_count: e.downloads,
+                thumbnail_url: None,
+                website_url: if e.file_info_uri.is_empty() {
+                    None
+                } else {
+                    Some(e.file_info_uri.clone())
+                },
+                latest_version: Some(e.version.clone()),
+                latest_file_id: Some(e.version.clone()),
+                allow_mod_distribution: true,
+                categories,
+                game_versions: e.game_versions.iter().take(4).cloned().collect(),
+                last_updated,
+                screenshots: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+pub async fn get_wowi_details(http: &Client, id: &str) -> Result<AddonDetails, String> {
+    let detail = fetch_wowi_file_detail(http, id).await?;
+    let screenshots = detail
+        .images
+        .into_iter()
+        .filter(|img| !img.image_url.is_empty())
+        .map(|img| Screenshot {
+            title: img.description,
+            thumbnail_url: if img.thumb_url.is_empty() {
+                img.image_url.clone()
+            } else {
+                img.thumb_url
+            },
+            url: img.image_url,
+        })
+        .collect();
+
+    Ok(AddonDetails {
+        provider: ProviderKind::WowInterface,
+        external_id: detail.id.to_string(),
+        name: detail.title,
+        author: detail.author,
+        summary: format!("WoWInterface addon — v{}", detail.version),
+        description: strip_bbcode(&detail.description),
+        download_count: 0,
+        thumbnail_url: None,
+        website_url: Some(format!(
+            "https://www.wowinterface.com/downloads/info{}.html",
+            detail.id
+        )),
+        last_updated: detail.last_update.map(|ms| format!("ms:{}", ms)),
+        categories: Vec::new(),
+        game_versions: Vec::new(),
+        screenshots,
+        allow_mod_distribution: true,
+        latest_version: Some(detail.version.clone()),
+        latest_file_id: Some(detail.version),
+    })
+}
+
+fn strip_bbcode(input: &str) -> String {
+    static BB_RE: OnceLock<Regex> = OnceLock::new();
+    let re = BB_RE.get_or_init(|| Regex::new(r"\[/?[a-zA-Z0-9*]+(?:=[^\]]*)?\]").unwrap());
+    re.replace_all(input, "").trim().to_string()
+}
+
+pub async fn fetch_tukui_addon(http: &Client, slug: &str) -> Result<TukuiEntry, String> {
+    let resp = http
+        .get(format!("{}/{}", TUKUI_API_BASE, slug))
+        .header("User-Agent", "LiteForge/0.1")
+        .send()
+        .await
+        .map_err(|e| format!("TukUI request failed: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("TukUI API returned HTTP {}", resp.status()));
+    }
+
+    resp.json::<TukuiEntry>()
+        .await
+        .map_err(|e| format!("Failed to parse TukUI response: {}", e))
+}
+
+pub async fn search_tukui(
+    http: &Client,
+    query: &str,
+    installed_ids: &HashSet<String>,
+) -> Vec<SearchResult> {
+    let q = query.trim().to_ascii_lowercase();
+    let mut out = Vec::new();
+    for slug in ["elvui", "tukui"] {
+        if q.is_empty() || slug.contains(&q) || q.contains(slug) {
+            if let Ok(entry) = fetch_tukui_addon(http, slug).await {
+                out.push(SearchResult {
+                    provider: ProviderKind::TukUi,
+                    external_id: slug.to_string(),
+                    name: entry.name,
+                    author: entry.author.unwrap_or_else(|| "Tukui".to_string()),
+                    summary: entry
+                        .small_desc
+                        .unwrap_or_else(|| "Official UI replacement from Tukui.org".to_string()),
+                    download_count: 0,
+                    thumbnail_url: None,
+                    website_url: entry
+                        .web_url
+                        .or_else(|| Some(format!("https://www.tukui.org/{}", slug))),
+                    latest_version: Some(entry.version.clone()),
+                    latest_file_id: Some(entry.version),
+                    allow_mod_distribution: true,
+                    installed: installed_ids.contains(slug),
+                    categories: vec!["UI Suite".to_string()],
+                    game_versions: entry.patch.into_iter().take(4).collect(),
+                    last_updated: entry.last_update,
+                    screenshots: Vec::new(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Normalize `https://github.com/owner/repo` or `owner/repo` into `"owner/repo"`.
+pub fn parse_github_repo(input: &str) -> Option<String> {
+    let trimmed = input.trim().trim_end_matches('/').trim_end_matches(".git");
+    let stripped = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("github.com/"))
+        .unwrap_or(trimmed);
+
+    let parts: Vec<&str> = stripped.split('/').collect();
+    if parts.len() == 2
+        && !parts[0].is_empty()
+        && !parts[1].is_empty()
+        && parts
+            .iter()
+            .all(|p| p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    {
+        Some(format!("{}/{}", parts[0], parts[1]))
+    } else {
+        None
+    }
+}
+
+pub struct ResolvedGitHubRelease {
+    pub repo: String,
+    pub version: String,
+    pub download_url: String,
+    pub html_url: String,
+    pub summary: String,
+}
+
+/// Resolve the latest WoW addon ZIP from a GitHub repo's latest release.
+/// Supports `BigWigsMods/packager`'s `release.json` manifest for exact flavor matching,
+/// falling back to the best `.zip` asset.
+pub async fn resolve_github_latest(
+    http: &Client,
+    repo: &str,
+    flavor: WowFlavor,
+) -> Result<ResolvedGitHubRelease, String> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
+    let resp = http
+        .get(&url)
+        .header("User-Agent", "LiteForge/0.1")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("GitHub API request failed: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "GitHub repo '{}' latest release returned HTTP {}",
+            repo,
+            resp.status()
+        ));
+    }
+
+    let release: GhRelease = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub release: {}", e))?;
+
+    // 1. Check for BigWigsMods/packager `release.json`
+    if let Some(rj_asset) = release.assets.iter().find(|a| a.name == "release.json") {
+        if let Ok(rj_resp) = http
+            .get(&rj_asset.browser_download_url)
+            .header("User-Agent", "LiteForge/0.1")
+            .send()
+            .await
+        {
+            if let Ok(manifest) = rj_resp.json::<PackagerReleaseJson>().await {
+                let target_flavors = flavor.packager_flavor_keys();
+                // Prefer non-nolib matching flavor
+                let chosen = manifest
+                    .releases
+                    .iter()
+                    .find(|r| {
+                        !r.nolib
+                            && r.metadata.iter().any(|m| {
+                                target_flavors
+                                    .iter()
+                                    .any(|tf| m.flavor.eq_ignore_ascii_case(tf))
+                            })
+                    })
+                    .or_else(|| manifest.releases.iter().find(|r| !r.nolib))
+                    .or_else(|| manifest.releases.first());
+
+                if let Some(entry) = chosen {
+                    if let Some(asset) = release.assets.iter().find(|a| a.name == entry.filename) {
+                        return Ok(ResolvedGitHubRelease {
+                            repo: repo.to_string(),
+                            version: release.tag_name,
+                            download_url: asset.browser_download_url.clone(),
+                            html_url: release.html_url,
+                            summary: release
+                                .body
+                                .unwrap_or_default()
+                                .lines()
+                                .next()
+                                .unwrap_or("GitHub Release")
+                                .to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: pick first non-nolib `.zip` asset
+    let zip_asset = release
+        .assets
+        .iter()
+        .find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            lower.ends_with(".zip") && !lower.contains("nolib")
+        })
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+        })
+        .ok_or_else(|| format!("No .zip release asset found in GitHub repo '{}'", repo))?;
+
+    Ok(ResolvedGitHubRelease {
+        repo: repo.to_string(),
+        version: release.tag_name,
+        download_url: zip_asset.browser_download_url.clone(),
+        html_url: release.html_url,
+        summary: release
+            .body
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or("GitHub Release")
+            .to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_live_wowi_filelist_and_details_schema() {
+        let filelist_json = r#"[{"id":3826,"version":"11.0.2.3","title":"CTMod","author":"DahkCeles","fileInfoUri":"https://www.wowinterface.com/downloads/info3826-CTMod.html","downloads":598763}]"#;
+        let entries: Vec<WowiEntry> = serde_json::from_str(filelist_json).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, 3826);
+        assert_eq!(entries[0].downloads, 598763);
+
+        let detail_json = r#"[{"id":3826,"version":"11.0.2.3","title":"CTMod","author":"DahkCeles","downloadUri":"https://cdn.wowinterface.com/downloads/getfile.php?id=3826&d=1724089877&minion"}]"#;
+        let details: Vec<WowiFileDetail> = serde_json::from_str(detail_json).unwrap();
+        assert_eq!(details.len(), 1);
+        assert!(details[0].download_uri.starts_with("https://cdn.wowinterface.com/"));
+    }
+
+    #[test]
+    fn parses_github_repo_formats() {
+        assert_eq!(
+            parse_github_repo("https://github.com/BigWigsMods/BigWigs"),
+            Some("BigWigsMods/BigWigs".to_string())
+        );
+        assert_eq!(
+            parse_github_repo("BigWigsMods/BigWigs"),
+            Some("BigWigsMods/BigWigs".to_string())
+        );
+        assert_eq!(parse_github_repo("not a repo"), None);
+    }
+}

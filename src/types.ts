@@ -1,0 +1,108 @@
+export type WowFlavor =
+  | "retail"
+  | "classic"
+  | "classic_era"
+  | "classic_anniversary"
+  | "retail_ptr"
+  | "retail_beta"
+  | "classic_ptr"
+  | "unknown";
+
+export interface WowClient {
+  id: string;
+  name: string;
+  flavor: WowFlavor;
+  flavorDir: string;
+  path: string;
+  addonsPath: string;
+  manual: boolean;
+}
+
+export type ProviderKind =
+  | "curse_forge"
+  | "wow_interface"
+  | "tuk_ui"
+  | "git_hub"
+  | "local";
+
+export type ReleaseChannel = "release" | "beta" | "alpha";
+
+export type UpdateStatus =
+  | "up_to_date"
+  | "update_available"
+  | "manual_download_required"
+  | "unknown";
+
+export interface InstalledAddonView {
+  id: string;
+  provider: ProviderKind;
+  externalId: string | null;
+  name: string;
+  author: string;
+  summary: string;
+  installedVersion: string;
+  latestVersion: string | null;
+  latestFileId: string | null;
+  status: UpdateStatus;
+  folders: string[];
+  websiteUrl: string | null;
+  manualDownloadUrl: string | null;
+  thumbnailUrl: string | null;
+  gameVersion: string | null;
+}
+
+export interface Screenshot {
+  title: string;
+  thumbnailUrl: string;
+  url: string;
+}
+
+export interface SearchResult {
+  provider: ProviderKind;
+  externalId: string;
+  name: string;
+  author: string;
+  summary: string;
+  downloadCount: number;
+  thumbnailUrl: string | null;
+  websiteUrl: string | null;
+  latestVersion: string | null;
+  latestFileId: string | null;
+  allowModDistribution: boolean;
+  installed: boolean;
+  categories: string[];
+  gameVersions: string[];
+  lastUpdated: string | null;
+  screenshots: Screenshot[];
+}
+
+export interface AddonDetails {
+  provider: ProviderKind;
+  externalId: string;
+  name: string;
+  author: string;
+  summary: string;
+  description: string;
+  downloadCount: number;
+  thumbnailUrl: string | null;
+  websiteUrl: string | null;
+  lastUpdated: string | null;
+  categories: string[];
+  gameVersions: string[];
+  screenshots: Screenshot[];
+  allowModDistribution: boolean;
+  latestVersion: string | null;
+  latestFileId: string | null;
+}
+
+export interface AppConfig {
+  curseforgeApiKey: string | null;
+  customPaths: string[];
+  selectedClientId: string | null;
+  defaultChannel: ReleaseChannel;
+}
+
+export interface ApiKeyStatus {
+  configured: boolean;
+  source: "settings" | "env" | "builtin" | "none";
+}

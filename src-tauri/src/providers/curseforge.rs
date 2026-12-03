@@ -1,0 +1,525 @@
+use crate::models::{AddonDetails, ProviderKind, ReleaseChannel, Screenshot, SearchResult, WowFlavor};
+use reqwest::Client;
+use serde::Deserialize;
+use std::collections::HashSet;
+
+const CF_API_BASE: &str = "https://api.curseforge.com/v1";
+const WOW_GAME_ID: u32 = 1;
+
+#[derive(Debug, Deserialize)]
+struct ApiResponse<T> {
+    data: T,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfMod {
+    pub id: u32,
+    pub name: String,
+    pub slug: String,
+    pub summary: String,
+    pub download_count: f64,
+    #[serde(default)]
+    pub allow_mod_distribution: Option<bool>,
+    #[serde(default)]
+    pub links: Option<CfLinks>,
+    #[serde(default)]
+    pub logo: Option<CfLogo>,
+    #[serde(default)]
+    pub screenshots: Vec<CfScreenshot>,
+    #[serde(default)]
+    pub categories: Vec<CfCategory>,
+    #[serde(default)]
+    pub date_modified: Option<String>,
+    #[serde(default)]
+    pub authors: Vec<CfAuthor>,
+    #[serde(default)]
+    pub latest_files: Vec<CfFile>,
+    #[serde(default)]
+    pub latest_files_indexes: Vec<CfFileIndex>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfScreenshot {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub thumbnail_url: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CfCategory {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfLinks {
+    pub website_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfLogo {
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CfAuthor {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CfFile {
+    pub id: u32,
+    pub mod_id: u32,
+    pub display_name: String,
+    pub file_name: String,
+    pub release_type: u32,
+    pub download_url: Option<String>,
+    pub file_date: String,
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    #[serde(default)]
+    pub modules: Vec<CfModule>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CfModule {
+    pub name: String,
+    pub fingerprint: u64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CfFileIndex {
+    pub game_version: String,
+    pub file_id: u32,
+    pub filename: String,
+    pub release_type: u32,
+    pub game_version_type_id: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfFingerprintResult {
+    #[serde(default)]
+    pub exact_matches: Vec<CfFingerprintMatch>,
+    #[serde(default)]
+    pub partial_matches: Vec<CfFingerprintMatch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfFingerprintMatch {
+    pub id: u32,
+    pub file: CfFile,
+    #[serde(default)]
+    pub latest_files: Vec<CfFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CfVersionType {
+    pub id: u32,
+    pub slug: String,
+    pub name: String,
+}
+
+pub struct CurseForgeClient {
+    http: Client,
+    api_key: String,
+}
+
+impl CurseForgeClient {
+    pub fn new(http: Client, api_key: String) -> Self {
+        Self { http, api_key }
+    }
+
+    pub async fn resolve_version_type_id(&self, flavor: WowFlavor) -> u32 {
+        let url = format!("{}/games/{}/version-types", CF_API_BASE, WOW_GAME_ID);
+        if let Ok(resp) = self
+            .http
+            .get(&url)
+            .header("x-api-key", &self.api_key)
+            .header("Accept", "application/json")
+            .send()
+            .await
+        {
+            if let Ok(parsed) = resp.json::<ApiResponse<Vec<CfVersionType>>>().await {
+                let target_slugs: &[&str] = match flavor {
+                    WowFlavor::Retail | WowFlavor::RetailPtr | WowFlavor::RetailBeta => {
+                        &["wow_retail"]
+                    }
+                    WowFlavor::ClassicEra => &["wow_classic"],
+                    WowFlavor::ClassicAnniversary => &["wow_burning_crusade", "wow_classic"],
+                    WowFlavor::Classic | WowFlavor::ClassicPtr => {
+                        &["wow_mists_of_pandaria", "wow_cataclysm", "wow_wrath"]
+                    }
+                    WowFlavor::Unknown => &["wow_retail"],
+                };
+                for slug in target_slugs {
+                    if let Some(vt) = parsed
+                        .data
+                        .iter()
+                        .find(|v| v.slug.eq_ignore_ascii_case(slug))
+                    {
+                        return vt.id;
+                    }
+                }
+            }
+        }
+        flavor.default_cf_version_type_id()
+    }
+
+    pub async fn search(
+        &self,
+        query: &str,
+        flavor: WowFlavor,
+        sort_field: u32,
+        category_id: Option<u32>,
+        page: u32,
+        installed_ids: &HashSet<String>,
+        channel: ReleaseChannel,
+    ) -> Result<Vec<SearchResult>, String> {
+        let vt_id = self.resolve_version_type_id(flavor).await;
+        let page_size: u32 = 24;
+        let mut params = vec![
+            ("gameId", WOW_GAME_ID.to_string()),
+            ("gameVersionTypeId", vt_id.to_string()),
+            ("searchFilter", query.to_string()),
+            ("sortField", sort_field.to_string()),
+            ("sortOrder", "desc".to_string()),
+            ("pageSize", page_size.to_string()),
+            ("index", (page * page_size).to_string()),
+        ];
+        if let Some(cid) = category_id {
+            params.push(("categoryId", cid.to_string()));
+        }
+
+        let resp = self
+            .http
+            .get(format!("{}/mods/search", CF_API_BASE))
+            .header("x-api-key", &self.api_key)
+            .header("Accept", "application/json")
+            .query(&params)
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge request failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!(
+                "CurseForge API returned HTTP {} (check your API key)",
+                resp.status()
+            ));
+        }
+
+        let body: ApiResponse<Vec<CfMod>> = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse CurseForge search response: {}", e))?;
+
+        let results = body
+            .data
+            .into_iter()
+            .map(|m| {
+                let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, channel);
+                let latest_file_id = best_idx.map(|i| i.file_id.to_string());
+                let latest_version = best_idx.map(|i| i.filename.clone());
+                let mut game_versions: Vec<String> = m
+                    .latest_files_indexes
+                    .iter()
+                    .map(|i| i.game_version.clone())
+                    .collect();
+                game_versions.sort();
+                game_versions.dedup();
+                game_versions.truncate(4);
+
+                let screenshots = m
+                    .screenshots
+                    .into_iter()
+                    .filter(|s| !s.url.is_empty())
+                    .map(|s| Screenshot {
+                        title: s.title,
+                        thumbnail_url: if s.thumbnail_url.is_empty() {
+                            s.url.clone()
+                        } else {
+                            s.thumbnail_url
+                        },
+                        url: s.url,
+                    })
+                    .collect();
+
+                let categories = m
+                    .categories
+                    .into_iter()
+                    .map(|c| c.name)
+                    .take(3)
+                    .collect();
+
+                let ext_id = m.id.to_string();
+                SearchResult {
+                    provider: ProviderKind::CurseForge,
+                    installed: installed_ids.contains(&ext_id),
+                    external_id: ext_id,
+                    name: m.name,
+                    author: m
+                        .authors
+                        .first()
+                        .map(|a| a.name.clone())
+                        .unwrap_or_default(),
+                    summary: m.summary,
+                    download_count: m.download_count as u64,
+                    thumbnail_url: m.logo.and_then(|l| l.thumbnail_url),
+                    website_url: m.links.and_then(|l| l.website_url),
+                    latest_version,
+                    latest_file_id,
+                    allow_mod_distribution: m.allow_mod_distribution.unwrap_or(true),
+                    categories,
+                    game_versions,
+                    last_updated: m.date_modified,
+                    screenshots,
+                }
+            })
+            .collect();
+
+        Ok(results)
+    }
+
+    pub async fn get_mod_details(
+        &self,
+        mod_id: u32,
+        flavor: WowFlavor,
+        channel: ReleaseChannel,
+    ) -> Result<AddonDetails, String> {
+        let m = self.get_mod(mod_id).await?;
+        let vt_id = self.resolve_version_type_id(flavor).await;
+        let desc_resp = self
+            .http
+            .get(format!("{}/mods/{}/description", CF_API_BASE, mod_id))
+            .header("x-api-key", &self.api_key)
+            .header("Accept", "application/json")
+            .send()
+            .await;
+
+        let html_desc = match desc_resp {
+            Ok(r) if r.status().is_success() => r
+                .json::<ApiResponse<String>>()
+                .await
+                .map(|b| strip_html_tags(&b.data))
+                .unwrap_or_else(|_| m.summary.clone()),
+            _ => m.summary.clone(),
+        };
+
+        let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, channel);
+        let mut game_versions: Vec<String> = m
+            .latest_files_indexes
+            .iter()
+            .map(|i| i.game_version.clone())
+            .collect();
+        game_versions.sort();
+        game_versions.dedup();
+
+        Ok(AddonDetails {
+            provider: ProviderKind::CurseForge,
+            external_id: m.id.to_string(),
+            name: m.name,
+            author: m
+                .authors
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_default(),
+            summary: m.summary,
+            description: html_desc,
+            download_count: m.download_count as u64,
+            thumbnail_url: m.logo.and_then(|l| l.thumbnail_url),
+            website_url: m.links.and_then(|l| l.website_url),
+            last_updated: m.date_modified,
+            categories: m.categories.into_iter().map(|c| c.name).collect(),
+            game_versions,
+            screenshots: m
+                .screenshots
+                .into_iter()
+                .filter(|s| !s.url.is_empty())
+                .map(|s| Screenshot {
+                    title: s.title,
+                    thumbnail_url: if s.thumbnail_url.is_empty() {
+                        s.url.clone()
+                    } else {
+                        s.thumbnail_url
+                    },
+                    url: s.url,
+                })
+                .collect(),
+            allow_mod_distribution: m.allow_mod_distribution.unwrap_or(true),
+            latest_version: best_idx.map(|i| i.filename.clone()),
+            latest_file_id: best_idx.map(|i| i.file_id.to_string()),
+        })
+    }
+
+    pub async fn get_mods_batch(&self, mod_ids: &[u32]) -> Result<Vec<CfMod>, String> {
+        if mod_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let resp = self
+            .http
+            .post(format!("{}/mods", CF_API_BASE))
+            .header("x-api-key", &self.api_key)
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({ "modIds": mod_ids }))
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge batch mods failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("CurseForge batch mods HTTP {}", resp.status()));
+        }
+
+        let body: ApiResponse<Vec<CfMod>> = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse batch mods: {}", e))?;
+        Ok(body.data)
+    }
+
+    pub async fn get_mod(&self, mod_id: u32) -> Result<CfMod, String> {
+        let resp = self
+            .http
+            .get(format!("{}/mods/{}", CF_API_BASE, mod_id))
+            .header("x-api-key", &self.api_key)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge get_mod failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("CurseForge get_mod HTTP {}", resp.status()));
+        }
+
+        let body: ApiResponse<CfMod> = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse mod: {}", e))?;
+        Ok(body.data)
+    }
+
+    pub async fn get_file(&self, mod_id: u32, file_id: u32) -> Result<CfFile, String> {
+        let resp = self
+            .http
+            .get(format!("{}/mods/{}/files/{}", CF_API_BASE, mod_id, file_id))
+            .header("x-api-key", &self.api_key)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge get_file failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("CurseForge get_file HTTP {}", resp.status()));
+        }
+
+        let body: ApiResponse<CfFile> = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse file: {}", e))?;
+        Ok(body.data)
+    }
+
+    pub async fn match_fingerprints(
+        &self,
+        fingerprints: &[u32],
+    ) -> Result<CfFingerprintResult, String> {
+        if fingerprints.is_empty() {
+            return Ok(CfFingerprintResult {
+                exact_matches: Vec::new(),
+                partial_matches: Vec::new(),
+            });
+        }
+        let resp = self
+            .http
+            .post(format!("{}/fingerprints/{}", CF_API_BASE, WOW_GAME_ID))
+            .header("x-api-key", &self.api_key)
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({ "fingerprints": fingerprints }))
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge fingerprint lookup failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!(
+                "CurseForge fingerprint lookup HTTP {}",
+                resp.status()
+            ));
+        }
+
+        let body: ApiResponse<CfFingerprintResult> = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse fingerprint matches: {}", e))?;
+        Ok(body.data)
+    }
+}
+
+pub fn pick_best_index(
+    indexes: &[CfFileIndex],
+    version_type_id: u32,
+    channel: ReleaseChannel,
+) -> Option<&CfFileIndex> {
+    let max_release_type = channel.cf_release_type();
+    // Prefer exact gameVersionTypeId + allowed release channel
+    if let Some(found) = indexes.iter().find(|i| {
+        i.game_version_type_id == Some(version_type_id) && i.release_type <= max_release_type
+    }) {
+        return Some(found);
+    }
+    // Fallback: exact gameVersionTypeId with any release type
+    if let Some(found) = indexes
+        .iter()
+        .find(|i| i.game_version_type_id == Some(version_type_id))
+    {
+        return Some(found);
+    }
+    // Final fallback: first matching release channel
+    indexes
+        .iter()
+        .find(|i| i.release_type <= max_release_type)
+        .or_else(|| indexes.first())
+}
+
+pub fn manual_download_url(slug: &str, file_id: u32) -> String {
+    format!(
+        "https://www.curseforge.com/wow/addons/{}/download/{}",
+        slug, file_id
+    )
+}
+
+fn strip_html_tags(html: &str) -> String {
+    let with_breaks = html
+        .replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("</p>", "\n\n")
+        .replace("</li>", "\n");
+    let mut out = String::with_capacity(with_breaks.len());
+    let mut in_tag = false;
+    for ch in with_breaks.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .trim()
+        .to_string()
+}

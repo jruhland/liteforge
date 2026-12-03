@@ -1,0 +1,132 @@
+name: Release LiteForge
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin --bundles dmg,app"
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin --bundles dmg,app"
+          - platform: ubuntu-22.04
+            args: "--bundles deb,appimage"
+          - platform: windows-latest
+            args: "--bundles nsis,msi"
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            dpkg-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Determine Tauri build args
+        id: build_args
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          EXTRA=""
+          if [ "$HAS_SIGNING_KEY" != "true" ]; then
+            EXTRA='--config {"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+          echo "args=${{ matrix.args }} $EXTRA" >> "$GITHUB_OUTPUT"
+
+      - name: Build and publish Tauri binaries
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Prism Launcher pattern: optional app-level CurseForge key embedded at release build time
+          CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "LiteForge v__VERSION__"
+          releaseBody: |
+            ### Downloads
+            - **macOS (Apple Silicon)**: `LiteForge_*_aarch64.dmg`
+            - **macOS (Intel)**: `LiteForge_*_x64.dmg`
+            - **Windows**: `LiteForge_*_x64-setup.exe` or `.msi`
+            - **Linux (Ubuntu/Debian APT)**: `sudo apt install ./LiteForge_*_amd64.deb` (or portable `.AppImage`)
+          releaseDraft: false
+          prerelease: false
+          args: ${{ steps.build_args.outputs.args }}
+
+      - name: Upload Linux .deb for APT repository publishing
+        if: matrix.platform == 'ubuntu-22.04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+
+  publish-apt-repo:
+    needs: publish-tauri
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download .deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-deb
+          path: apt-repo
+
+      - name: Build APT repository index
+        run: |
+          sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils
+          cd apt-repo
+          dpkg-scanpackages --multiversion . > Packages
+          gzip -k -f Packages
+          apt-ftparchive release . > Release
+
+      - name: Publish APT repository to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./apt-repo
+          destination_dir: apt
+          keep_files: true

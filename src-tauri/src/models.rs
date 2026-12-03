@@ -1,0 +1,243 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WowFlavor {
+    Retail,
+    Classic,
+    ClassicEra,
+    ClassicAnniversary,
+    RetailPtr,
+    RetailBeta,
+    ClassicPtr,
+    Unknown,
+}
+
+impl WowFlavor {
+    pub fn from_dir_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "_retail_" => Some(Self::Retail),
+            "_classic_" => Some(Self::Classic),
+            "_classic_era_" => Some(Self::ClassicEra),
+            "_anniversary_" | "_classic_anniversary_" => Some(Self::ClassicAnniversary),
+            "_ptr_" | "_xptr_" => Some(Self::RetailPtr),
+            "_beta_" => Some(Self::RetailBeta),
+            "_classic_ptr_" | "_classic_beta_" | "_classic_era_ptr_" => Some(Self::ClassicPtr),
+            _ => None,
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Retail => "Retail",
+            Self::Classic => "Classic Progression",
+            Self::ClassicEra => "Classic Era",
+            Self::ClassicAnniversary => "Classic Anniversary",
+            Self::RetailPtr => "Retail PTR",
+            Self::RetailBeta => "Retail Beta",
+            Self::ClassicPtr => "Classic PTR",
+            Self::Unknown => "Custom",
+        }
+    }
+
+    pub fn default_cf_version_type_id(&self) -> u32 {
+        match self {
+            Self::Retail | Self::RetailPtr | Self::RetailBeta | Self::Unknown => 517,
+            Self::ClassicEra | Self::ClassicAnniversary => 67408,
+            // Cataclysm / MoP Classic progression
+            Self::Classic | Self::ClassicPtr => 77522,
+        }
+    }
+
+    pub fn toc_flavor_suffixes(&self) -> &'static [&'static str] {
+        match self {
+            Self::Retail | Self::RetailPtr | Self::RetailBeta => &["_Mainline", "-Mainline"],
+            Self::ClassicEra => &["_Vanilla", "-Vanilla"],
+            Self::ClassicAnniversary => &["_TBC", "-TBC", "_BCC", "-BCC", "_Vanilla", "-Vanilla"],
+            Self::Classic | Self::ClassicPtr => &[
+                "_Mists", "-Mists", "_Cata", "-Cata", "_Wrath", "-Wrath", "_Classic", "-Classic",
+            ],
+            Self::Unknown => &["_Mainline", "-Mainline"],
+        }
+    }
+
+    pub fn packager_flavor_keys(&self) -> &'static [&'static str] {
+        match self {
+            Self::Retail | Self::RetailPtr | Self::RetailBeta => &["mainline", "retail"],
+            Self::ClassicEra => &["classic", "vanilla"],
+            Self::ClassicAnniversary => &["tbc", "bcc", "classic"],
+            Self::Classic | Self::ClassicPtr => &["mists", "cata", "wrath", "classic"],
+            Self::Unknown => &["mainline", "retail"],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WowClient {
+    pub id: String,
+    pub name: String,
+    pub flavor: WowFlavor,
+    pub flavor_dir: String,
+    pub path: String,
+    pub addons_path: String,
+    pub manual: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    CurseForge,
+    WowInterface,
+    TukUi,
+    GitHub,
+    Local,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseChannel {
+    #[default]
+    Release,
+    Beta,
+    Alpha,
+}
+
+impl ReleaseChannel {
+    pub fn cf_release_type(&self) -> u32 {
+        match self {
+            Self::Release => 1,
+            Self::Beta => 2,
+            Self::Alpha => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStatus {
+    UpToDate,
+    UpdateAvailable,
+    ManualDownloadRequired,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackedAddon {
+    pub provider: ProviderKind,
+    pub external_id: String,
+    pub name: String,
+    pub author: String,
+    pub installed_version: String,
+    pub installed_file_id: Option<String>,
+    pub folders: Vec<String>,
+    pub website_url: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub release_channel: ReleaseChannel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAddonView {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub external_id: Option<String>,
+    pub name: String,
+    pub author: String,
+    pub summary: String,
+    pub installed_version: String,
+    pub latest_version: Option<String>,
+    pub latest_file_id: Option<String>,
+    pub status: UpdateStatus,
+    pub folders: Vec<String>,
+    pub website_url: Option<String>,
+    pub manual_download_url: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub game_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Screenshot {
+    pub title: String,
+    pub thumbnail_url: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub provider: ProviderKind,
+    pub external_id: String,
+    pub name: String,
+    pub author: String,
+    pub summary: String,
+    pub download_count: u64,
+    pub thumbnail_url: Option<String>,
+    pub website_url: Option<String>,
+    pub latest_version: Option<String>,
+    pub latest_file_id: Option<String>,
+    pub allow_mod_distribution: bool,
+    pub installed: bool,
+    pub categories: Vec<String>,
+    pub game_versions: Vec<String>,
+    pub last_updated: Option<String>,
+    pub screenshots: Vec<Screenshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddonDetails {
+    pub provider: ProviderKind,
+    pub external_id: String,
+    pub name: String,
+    pub author: String,
+    pub summary: String,
+    pub description: String,
+    pub download_count: u64,
+    pub thumbnail_url: Option<String>,
+    pub website_url: Option<String>,
+    pub last_updated: Option<String>,
+    pub categories: Vec<String>,
+    pub game_versions: Vec<String>,
+    pub screenshots: Vec<Screenshot>,
+    pub allow_mod_distribution: bool,
+    pub latest_version: Option<String>,
+    pub latest_file_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    pub curseforge_api_key: Option<String>,
+    pub custom_paths: Vec<String>,
+    pub selected_client_id: Option<String>,
+    pub default_channel: ReleaseChannel,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            curseforge_api_key: None,
+            custom_paths: Vec::new(),
+            selected_client_id: None,
+            default_channel: ReleaseChannel::Release,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedState {
+    /// Keyed by canonical client addons_path -> list of tracked addons
+    pub clients: HashMap<String, Vec<TrackedAddon>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiKeyStatus {
+    pub configured: bool,
+    pub source: String,
+}
