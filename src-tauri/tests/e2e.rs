@@ -195,9 +195,9 @@ async fn e2e_live_github_app_update_detection() {
         available.latest_version
     );
     assert!(
-        available.download_url.is_some(),
-        "Expected OS-specific installer asset URL for {}",
-        available.latest_version
+        available.release_url.contains("github.com/jruhland/liteforge/releases"),
+        "Expected GitHub release URL, got {}",
+        available.release_url
     );
 
     // Simulating an already up-to-date install

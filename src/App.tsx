@@ -1,5 +1,5 @@
-import { useEffect, useState } from "preact/hooks";
-import { api, type AppUpdateCheckResult } from "./api";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { api, type AppUpdateCheckResult, type DeepLinkInstall } from "./api";
 import type {
   AddonDetails,
   ApiKeyStatus,
@@ -106,6 +106,54 @@ export function App() {
   const [updatingApp, setUpdatingApp] = useState(false);
 
   const activeClient = clients.find((c) => c.id === selectedClientId) ?? null;
+  const activeClientRef = useRef<WowClient | null>(null);
+  activeClientRef.current = activeClient;
+  const pendingDeeplinksRef = useRef<DeepLinkInstall[]>([]);
+
+  async function processDeeplink(dl: DeepLinkInstall) {
+    const targetClient = activeClientRef.current;
+    if (!targetClient) {
+      pendingDeeplinksRef.current.push(dl);
+      return;
+    }
+    setStatusMsg(`Installing CurseForge addon #${dl.addonId} from link...`);
+    setError(null);
+    try {
+      const view = await api.installAddon(
+        targetClient,
+        "curse_forge",
+        dl.addonId,
+        dl.fileId,
+      );
+      setStatusMsg(
+        `Installed ${view.name} (${view.installedVersion}) into ${targetClient.name}`,
+      );
+      await refreshInstalled(targetClient, true);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  useEffect(() => {
+    let cleanup = () => {};
+    void api
+      .subscribeDeeplinks((dl) => {
+        void processDeeplink(dl);
+      })
+      .then((fn) => {
+        cleanup = fn;
+      });
+    return () => cleanup();
+  }, []);
+
+  useEffect(() => {
+    if (activeClient && pendingDeeplinksRef.current.length > 0) {
+      const queued = pendingDeeplinksRef.current.splice(0);
+      for (const dl of queued) {
+        void processDeeplink(dl);
+      }
+    }
+  }, [selectedClientId]);
 
   useEffect(() => {
     (async () => {
@@ -547,9 +595,6 @@ export function App() {
                       {addon.status === "update_available" && (
                         <span class="pill warn">Update</span>
                       )}
-                      {addon.status === "manual_download_required" && (
-                        <span class="pill warn">Manual</span>
-                      )}
                     </div>
                     <div class="meta">
                       {addon.installedVersion || "Unknown version"}
@@ -579,16 +624,6 @@ export function App() {
                         {busyIds[addon.id] ? "Updating..." : "Update"}
                       </button>
                     )}
-                    {addon.status === "manual_download_required" &&
-                      addon.manualDownloadUrl && (
-                        <button
-                          onClick={() =>
-                            api.openExternal(addon.manualDownloadUrl!)
-                          }
-                        >
-                          Download in Browser
-                        </button>
-                      )}
                     <button
                       class="danger"
                       disabled={!!busyIds[addon.id]}
@@ -737,32 +772,24 @@ export function App() {
                               ? `${item.screenshots.length} screenshot${item.screenshots.length > 1 ? "s" : ""}`
                               : "Click for details"}
                           </span>
-                          {!item.allowModDistribution && item.websiteUrl ? (
-                            <button
-                              onClick={() => api.openExternal(item.websiteUrl!)}
-                            >
-                              Website
-                            </button>
-                          ) : (
-                            <button
-                              class={item.installed ? "" : "primary"}
-                              disabled={!!busyIds[key]}
-                              onClick={() =>
-                                handleInstall(
-                                  item.provider,
-                                  item.externalId,
-                                  item.latestFileId,
-                                  key,
-                                )
-                              }
-                            >
-                              {busyIds[key]
-                                ? "Installing..."
-                                : item.installed
-                                  ? "Installed"
-                                  : "Install"}
-                            </button>
-                          )}
+                          <button
+                            class={item.installed ? "" : "primary"}
+                            disabled={!!busyIds[key]}
+                            onClick={() =>
+                              handleInstall(
+                                item.provider,
+                                item.externalId,
+                                item.latestFileId,
+                                key,
+                              )
+                            }
+                          >
+                            {busyIds[key]
+                              ? "Installing..."
+                              : item.installed
+                                ? "Installed"
+                                : "Install"}
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -811,32 +838,24 @@ export function App() {
                         class="actions"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        {!item.allowModDistribution && item.websiteUrl ? (
-                          <button
-                            onClick={() => api.openExternal(item.websiteUrl!)}
-                          >
-                            Open Website
-                          </button>
-                        ) : (
-                          <button
-                            class={item.installed ? "" : "primary"}
-                            disabled={!!busyIds[key]}
-                            onClick={() =>
-                              handleInstall(
-                                item.provider,
-                                item.externalId,
-                                item.latestFileId,
-                                key,
-                              )
-                            }
-                          >
-                            {busyIds[key]
-                              ? "Installing..."
-                              : item.installed
-                                ? "Reinstall"
-                                : "Install"}
-                          </button>
-                        )}
+                        <button
+                          class={item.installed ? "" : "primary"}
+                          disabled={!!busyIds[key]}
+                          onClick={() =>
+                            handleInstall(
+                              item.provider,
+                              item.externalId,
+                              item.latestFileId,
+                              key,
+                            )
+                          }
+                        >
+                          {busyIds[key]
+                            ? "Installing..."
+                            : item.installed
+                              ? "Reinstall"
+                              : "Install"}
+                        </button>
                       </div>
                     </div>
                   );
@@ -960,32 +979,28 @@ export function App() {
               >
                 Close
               </button>
-              {detailTarget.allowModDistribution && (
-                <button
-                  class="primary"
-                  disabled={
-                    !!busyIds[
-                      `${detailTarget.provider}:${detailTarget.externalId}`
-                    ]
-                  }
-                  onClick={() =>
-                    handleInstall(
-                      detailTarget.provider,
-                      detailTarget.externalId,
-                      detailData?.latestFileId ?? detailTarget.latestFileId,
-                      `${detailTarget.provider}:${detailTarget.externalId}`,
-                    )
-                  }
-                >
-                  {busyIds[
+              <button
+                class="primary"
+                disabled={
+                  !!busyIds[
                     `${detailTarget.provider}:${detailTarget.externalId}`
                   ]
-                    ? "Installing..."
-                    : detailTarget.installed
-                      ? "Reinstall"
-                      : "Install"}
-                </button>
-              )}
+                }
+                onClick={() =>
+                  handleInstall(
+                    detailTarget.provider,
+                    detailTarget.externalId,
+                    detailData?.latestFileId ?? detailTarget.latestFileId,
+                    `${detailTarget.provider}:${detailTarget.externalId}`,
+                  )
+                }
+              >
+                {busyIds[`${detailTarget.provider}:${detailTarget.externalId}`]
+                  ? "Installing..."
+                  : detailTarget.installed
+                    ? "Reinstall"
+                    : "Install"}
+              </button>
             </div>
           </div>
         </div>

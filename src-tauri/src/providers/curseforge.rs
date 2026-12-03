@@ -250,10 +250,11 @@ impl CurseForgeClient {
         let results = body
             .data
             .into_iter()
-            .map(|m| {
-                let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, channel);
-                let latest_file_id = best_idx.map(|i| i.file_id.to_string());
-                let latest_version = best_idx.map(|i| i.filename.clone());
+            .filter(|m| m.allow_mod_distribution != Some(false))
+            .filter_map(|m| {
+                let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, flavor, channel)?;
+                let latest_file_id = Some(best_idx.file_id.to_string());
+                let latest_version = Some(best_idx.filename.clone());
                 let mut game_versions: Vec<String> = m
                     .latest_files_indexes
                     .iter()
@@ -286,7 +287,7 @@ impl CurseForgeClient {
                     .collect();
 
                 let ext_id = m.id.to_string();
-                SearchResult {
+                Some(SearchResult {
                     provider: ProviderKind::CurseForge,
                     installed: installed_ids.contains(&ext_id),
                     external_id: ext_id,
@@ -302,12 +303,12 @@ impl CurseForgeClient {
                     website_url: m.links.and_then(|l| l.website_url),
                     latest_version,
                     latest_file_id,
-                    allow_mod_distribution: m.allow_mod_distribution.unwrap_or(true),
+                    allow_mod_distribution: true,
                     categories,
                     game_versions,
                     last_updated: m.date_modified,
                     screenshots,
-                }
+                })
             })
             .collect();
 
@@ -339,7 +340,7 @@ impl CurseForgeClient {
             _ => m.summary.clone(),
         };
 
-        let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, channel);
+        let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, flavor, channel);
         let mut game_versions: Vec<String> = m
             .latest_files_indexes
             .iter()
@@ -487,24 +488,30 @@ impl CurseForgeClient {
     }
 }
 
-/// Strictly selects the latest file matching the requested WoW flavor (`version_type_id`).
+/// Strictly selects the latest file matching the requested WoW flavor (`version_type_id` OR
+/// matching patch prefix such as `1.60.` for WoW Forever).
 /// Never falls back to a different flavor (e.g. installing a Retail file into WoW Forever).
 pub fn pick_best_index(
     indexes: &[CfFileIndex],
     version_type_id: u32,
+    flavor: WowFlavor,
     channel: ReleaseChannel,
 ) -> Option<&CfFileIndex> {
     let max_release_type = channel.cf_release_type();
+    let matches_flavor = |i: &&CfFileIndex| {
+        i.game_version_type_id == Some(version_type_id)
+            || (!flavor.patch_prefixes().is_empty() && flavor.matches_game_version(&i.game_version))
+    };
+
     // 1. Exact flavor + preferred release channel (Release / Beta / Alpha)
-    if let Some(found) = indexes.iter().find(|i| {
-        i.game_version_type_id == Some(version_type_id) && i.release_type <= max_release_type
-    }) {
+    if let Some(found) = indexes
+        .iter()
+        .find(|i| matches_flavor(i) && i.release_type <= max_release_type)
+    {
         return Some(found);
     }
     // 2. Exact flavor with any release type (e.g., Forever addon currently in Beta)
-    indexes
-        .iter()
-        .find(|i| i.game_version_type_id == Some(version_type_id))
+    indexes.iter().find(matches_flavor)
 }
 
 pub fn manual_download_url(slug: &str, file_id: u32) -> String {
@@ -557,10 +564,13 @@ mod tests {
 
         // Asking for Retail (517) succeeds
         assert_eq!(
-            pick_best_index(&indexes, 517, ReleaseChannel::Release).map(|i| i.file_id),
+            pick_best_index(&indexes, 517, WowFlavor::Retail, ReleaseChannel::Release)
+                .map(|i| i.file_id),
             Some(999)
         );
-        // Asking for Forever (different version_type_id) MUST return None, never Retail!
-        assert!(pick_best_index(&indexes, 99999, ReleaseChannel::Release).is_none());
+        // Asking for Forever MUST return None, never Retail!
+        assert!(
+            pick_best_index(&indexes, 99999, WowFlavor::Forever, ReleaseChannel::Release).is_none()
+        );
     }
 }

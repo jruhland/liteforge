@@ -58,14 +58,18 @@ pub fn compute_folder_fingerprint(folder: &Path) -> Option<u32> {
     let mut to_visit: Vec<PathBuf> = Vec::new();
     let mut visited: HashSet<PathBuf> = HashSet::new();
 
-    // Seed with all `.toc` files in the addon root (and any `.xml` if no `.toc` references exist)
+    // Seed with all `.toc` files and `Bindings.xml` in the addon root
     for entry in WalkDir::new(folder).max_depth(1).into_iter().flatten() {
         let p = entry.path();
         if p.is_file() {
-            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                if ext.eq_ignore_ascii_case("toc") {
-                    to_visit.push(p.to_path_buf());
-                }
+            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let is_toc = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("toc"))
+                .unwrap_or(false);
+            if is_toc || fname.eq_ignore_ascii_case("bindings.xml") {
+                to_visit.push(p.to_path_buf());
             }
         }
     }
@@ -96,16 +100,15 @@ pub fn compute_folder_fingerprint(folder: &Path) -> Option<u32> {
                     continue;
                 }
                 let rel = trimmed.replace('\\', "/");
-                let child = parent.join(rel);
-                if child.is_file() {
+                if let Some(child) = resolve_case_insensitive(parent, &rel) {
                     to_visit.push(child);
                 }
             }
         } else if ext.eq_ignore_ascii_case("xml") {
             let text = String::from_utf8_lossy(&bytes);
             for rel in extract_xml_file_refs(&text) {
-                let child = parent.join(rel.replace('\\', "/"));
-                if child.is_file() {
+                let rel_norm = rel.replace('\\', "/");
+                if let Some(child) = resolve_case_insensitive(parent, &rel_norm) {
                     to_visit.push(child);
                 }
             }
@@ -123,6 +126,36 @@ pub fn compute_folder_fingerprint(folder: &Path) -> Option<u32> {
     }
 
     Some(murmur2_normalized(combined.as_bytes()))
+}
+
+fn resolve_case_insensitive(base: &Path, rel: &str) -> Option<PathBuf> {
+    let direct = base.join(rel);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let mut current = base.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            current.pop();
+            continue;
+        }
+        let next = current.join(part);
+        if next.exists() {
+            current = next;
+            continue;
+        }
+        let found = fs::read_dir(&current).ok()?.flatten().find(|e| {
+            e.file_name()
+                .to_str()
+                .map(|n| n.eq_ignore_ascii_case(part))
+                .unwrap_or(false)
+        })?;
+        current = found.path();
+    }
+    current.is_file().then_some(current)
 }
 
 fn extract_xml_file_refs(xml: &str) -> Vec<String> {

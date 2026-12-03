@@ -1,8 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+
+export interface DeepLinkInstall {
+  addonId: string;
+  fileId: string | null;
+}
 import type {
   AddonDetails,
   ApiKeyStatus,
@@ -145,5 +152,47 @@ export const api = {
     } else if (result.fallback) {
       await openUrl(result.fallback.downloadUrl ?? result.fallback.releaseUrl);
     }
+  },
+
+  subscribeDeeplinks: async (
+    onInstall: (dl: DeepLinkInstall) => void,
+  ): Promise<() => void> => {
+    const parseAndDispatch = async (urls: string[] | null) => {
+      if (!urls) return;
+      for (const u of urls) {
+        try {
+          const parsed = await invoke<DeepLinkInstall | null>(
+            "parse_deeplink_url",
+            { url: u },
+          );
+          if (parsed) onInstall(parsed);
+        } catch {
+          // ignore malformed URLs
+        }
+      }
+    };
+
+    try {
+      const initial = await getCurrent();
+      await parseAndDispatch(initial);
+    } catch {
+      // ignore on platforms without initial deep link
+    }
+
+    const unlistenOpen = await onOpenUrl((urls) => {
+      void parseAndDispatch(urls);
+    }).catch(() => () => {});
+
+    const unlistenEvent = await listen<DeepLinkInstall>(
+      "deep-link-install",
+      (ev) => {
+        if (ev.payload?.addonId) onInstall(ev.payload);
+      },
+    ).catch(() => () => {});
+
+    return () => {
+      unlistenOpen();
+      unlistenEvent();
+    };
   },
 };

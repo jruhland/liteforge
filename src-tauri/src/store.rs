@@ -63,13 +63,60 @@ impl Store {
             .map_err(|e| format!("Failed to write state: {}", e))
     }
 
+    pub fn normalize_client_key(addons_path: &str) -> String {
+        let stripped = addons_path
+            .trim()
+            .trim_start_matches(r"\\?\")
+            .trim_end_matches(['/', '\\']);
+        #[cfg(target_os = "windows")]
+        {
+            stripped.replace('/', r"\").to_ascii_lowercase()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            stripped.to_string()
+        }
+    }
+
+    pub fn get_tracked_addons(&self, addons_path: &str) -> Vec<TrackedAddon> {
+        let state = self.load_state();
+        let norm = Self::normalize_client_key(addons_path);
+        if let Some(list) = state.clients.get(&norm) {
+            return list.clone();
+        }
+        if let Some(list) = state.clients.get(addons_path) {
+            return list.clone();
+        }
+        // Fallback: match any legacy un-normalized key
+        for (k, v) in &state.clients {
+            if Self::normalize_client_key(k) == norm {
+                return v.clone();
+            }
+        }
+        Vec::new()
+    }
+
     pub fn upsert_tracked_addon(
         &self,
         addons_path: &str,
         addon: TrackedAddon,
     ) -> Result<(), String> {
         let mut state = self.load_state();
-        let list = state.clients.entry(addons_path.to_string()).or_default();
+        let key = Self::normalize_client_key(addons_path);
+        // Migrate any legacy un-normalized key into the normalized key
+        let legacy_keys: Vec<String> = state
+            .clients
+            .keys()
+            .filter(|k| *k != &key && Self::normalize_client_key(k) == key)
+            .cloned()
+            .collect();
+        for lk in legacy_keys {
+            if let Some(mut old) = state.clients.remove(&lk) {
+                state.clients.entry(key.clone()).or_default().append(&mut old);
+            }
+        }
+
+        let list = state.clients.entry(key).or_default();
         if let Some(existing) = list
             .iter_mut()
             .find(|a| a.provider == addon.provider && a.external_id == addon.external_id)
@@ -88,18 +135,19 @@ impl Store {
         external_id: &str,
     ) -> Result<Option<TrackedAddon>, String> {
         let mut state = self.load_state();
-        let removed = if let Some(list) = state.clients.get_mut(addons_path) {
-            if let Some(idx) = list
-                .iter()
-                .position(|a| a.provider == provider && a.external_id == external_id)
-            {
-                Some(list.remove(idx))
-            } else {
-                None
+        let norm = Self::normalize_client_key(addons_path);
+        let mut removed = None;
+        for (k, list) in state.clients.iter_mut() {
+            if Self::normalize_client_key(k) == norm {
+                if let Some(idx) = list
+                    .iter()
+                    .position(|a| a.provider == provider && a.external_id == external_id)
+                {
+                    removed = Some(list.remove(idx));
+                    break;
+                }
             }
-        } else {
-            None
-        };
+        }
         self.save_state(&state)?;
         Ok(removed)
     }
@@ -142,5 +190,37 @@ impl Store {
                 source: "none".to_string(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ProviderKind, ReleaseChannel};
+    use tempfile::tempdir;
+
+    #[test]
+    fn tracked_addons_survive_unc_prefix_and_trailing_slash_differences() {
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().to_path_buf());
+        let addon = TrackedAddon {
+            provider: ProviderKind::CurseForge,
+            external_id: "61284".to_string(),
+            name: "Details!".to_string(),
+            author: "Tercioo".to_string(),
+            installed_version: "1.0".to_string(),
+            installed_file_id: Some("12345".to_string()),
+            folders: vec!["Details".to_string()],
+            website_url: None,
+            thumbnail_url: None,
+            release_channel: ReleaseChannel::Release,
+        };
+        store
+            .upsert_tracked_addon(r"\\?\C:\Games\WoW\__forever__\Interface\AddOns\", addon)
+            .unwrap();
+
+        let loaded = store.get_tracked_addons(r"C:\Games\WoW\__forever__\Interface\AddOns");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].external_id, "61284");
     }
 }
