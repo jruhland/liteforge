@@ -3,6 +3,7 @@ export type WowFlavor =
   | "classic"
   | "classic_era"
   | "classic_anniversary"
+  | "forever"
   | "retail_ptr"
   | "retail_beta"
   | "classic_ptr"

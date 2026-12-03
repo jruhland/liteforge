@@ -20,15 +20,15 @@ interface CategoryDef {
 
 const CATEGORIES: CategoryDef[] = [
   { label: "All", cfId: null, wowiId: null },
-  { label: "Action Bars", cfId: 1004, wowiId: 21 },
-  { label: "Bags & Inventory", cfId: 1006, wowiId: 24 },
-  { label: "Boss Encounters", cfId: 1008, wowiId: 28 },
-  { label: "Combat", cfId: 1011, wowiId: 26 },
-  { label: "Map & Minimap", cfId: 1016, wowiId: 30 },
-  { label: "PvP", cfId: 1019, wowiId: 42 },
-  { label: "Quests", cfId: 1020, wowiId: 44 },
-  { label: "Tooltip", cfId: 1025, wowiId: 47 },
-  { label: "Unit Frames", cfId: 1027, wowiId: 55 },
+  { label: "Action Bars", cfId: 1004, wowiId: 19 },
+  { label: "Bags & Inventory", cfId: 1006, wowiId: 20 },
+  { label: "Boss Encounters", cfId: 1008, wowiId: 26 },
+  { label: "Combat", cfId: 1011, wowiId: 25 },
+  { label: "Map & Minimap", cfId: 1016, wowiId: 24 },
+  { label: "Quests", cfId: 1020, wowiId: 18 },
+  { label: "Unit Frames", cfId: 1027, wowiId: 21 },
+  { label: "Classic", cfId: null, wowiId: 160 },
+  { label: "UI & Misc", cfId: 1017, wowiId: 27 },
 ];
 
 function providerLabel(p: ProviderKind): string {

@@ -57,3 +57,11 @@ sudo apt install ./LiteForge_*_amd64.deb
    - `TAURI_SIGNING_PRIVATE_KEY` (contents of `~/.tauri/liteforge.key`)
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (if set)
    - `CURSEFORGE_API_KEY` (optional: embedded at release build time so end users never need to sign in)
+
+### Windows Code Signing (SignPath Foundation)
+Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Code Signing Policy**: Only official tagged releases built via GitHub Actions from the `jruhland/liteforge` repository are submitted for signing.
+- **Privacy Policy**: LiteForge collects **zero** telemetry, analytics, or personal data. Network requests are made solely to World of Warcraft addon providers (CurseForge, WoWInterface, TukUI, GitHub) and GitHub Releases for app updates.
+- **Setup**: After approval at [signpath.org](https://signpath.org/), add `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` to your GitHub Repository Secrets (and optionally set `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` repository variables; defaults are `liteforge` and `release-signing`).
+

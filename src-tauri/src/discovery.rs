@@ -9,6 +9,8 @@ const KNOWN_FLAVOR_DIRS: &[&str] = &[
     "_classic_era_",
     "_anniversary_",
     "_classic_anniversary_",
+    "_forever_",
+    "__forever__",
     "_ptr_",
     "_xptr_",
     "_beta_",
@@ -81,12 +83,40 @@ fn collect_clients_from_path(
     }
 
     // Case B: Path is a WoW root containing known flavor subdirectories
+    // AND any dynamically discovered `_..._` / `__...__` flavor directory (future-proof!)
     let mut found_flavor_child = false;
+    let mut checked_dirs: HashSet<String> = HashSet::new();
+
     for flavor_dir in KNOWN_FLAVOR_DIRS {
         let sub = path.join(flavor_dir);
         if sub.is_dir() {
+            checked_dirs.insert(flavor_dir.to_ascii_lowercase());
             if let Some(flavor) = WowFlavor::from_dir_name(flavor_dir) {
                 if let Some(client) = build_client(&sub, flavor, flavor_dir, manual, seen) {
+                    out.push(client);
+                    found_flavor_child = true;
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let sub = entry.path();
+            if !sub.is_dir() {
+                continue;
+            }
+            let Some(name) = sub.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if checked_dirs.contains(&lower) {
+                continue;
+            }
+            // Blizzard flavor directories always wrap their name in underscores (e.g. `_retail_`, `__forever__`)
+            if name.len() >= 3 && name.starts_with('_') && name.ends_with('_') {
+                let flavor = WowFlavor::from_dir_name(name).unwrap_or(WowFlavor::Unknown);
+                if let Some(client) = build_client(&sub, flavor, name, manual, seen) {
                     out.push(client);
                     found_flavor_child = true;
                 }
@@ -131,13 +161,20 @@ fn build_client(
 ) -> Option<WowClient> {
     let addons_path = flavor_path.join("Interface").join("AddOns");
 
-    // Ensure it looks like a real WoW flavor install (either AddOns exists or WoW binary/WTF exists)
+    // Ensure it looks like a real WoW flavor install (AddOns/Interface/WTF or a WoW binary)
     let looks_valid = addons_path.is_dir()
+        || flavor_path.join("Interface").is_dir()
         || flavor_path.join("WTF").is_dir()
         || flavor_path.join("Wow.exe").is_file()
         || flavor_path.join("WowClassic.exe").is_file()
+        || flavor_path.join("WowB.exe").is_file()
+        || flavor_path.join("WowT.exe").is_file()
         || flavor_path.join("World of Warcraft.app").exists()
-        || flavor_path.join("World of Warcraft Classic.app").exists();
+        || flavor_path.join("World of Warcraft Classic.app").exists()
+        || flavor_path
+            .parent()
+            .map(|p| p.join(".build.info").is_file())
+            .unwrap_or(false);
 
     if !looks_valid {
         return None;

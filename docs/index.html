@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LiteForge — Lightweight, Ad-Free World of Warcraft Addon Manager</title>
+    <meta
+      name="description"
+      content="LiteForge is a tiny, open-source, ad-free World of Warcraft addon manager for Windows, macOS, and Linux."
+    />
+    <style>
+      :root {
+        --bg: #0f131a;
+        --surface: #161b24;
+        --border: #252e3d;
+        --text: #e6edf3;
+        --muted: #94a3b8;
+        --accent: #f59e0b;
+        --accent-hover: #fbbf24;
+        --ok: #22c55e;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+      a {
+        color: var(--accent-hover);
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      header {
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        position: sticky;
+        top: 0;
+        z-index: 10;
+      }
+      .nav {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 14px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      .brand {
+        font-weight: 800;
+        font-size: 18px;
+        color: var(--accent);
+        letter-spacing: 0.3px;
+      }
+      .nav-links {
+        display: flex;
+        gap: 18px;
+        font-size: 14px;
+      }
+      .nav-links a {
+        color: var(--muted);
+      }
+      .nav-links a:hover {
+        color: var(--text);
+        text-decoration: none;
+      }
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 40px 20px 72px;
+      }
+      .hero {
+        padding: 28px 0 36px;
+        border-bottom: 1px solid var(--border);
+      }
+      .hero h1 {
+        margin: 0 0 12px;
+        font-size: 36px;
+        line-height: 1.15;
+      }
+      .hero p {
+        margin: 0 0 22px;
+        color: var(--muted);
+        font-size: 16px;
+        max-width: 680px;
+      }
+      .cta-row {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .btn {
+        display: inline-block;
+        padding: 10px 18px;
+        border-radius: 7px;
+        font-weight: 600;
+        font-size: 14px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+      }
+      .btn:hover {
+        text-decoration: none;
+        border-color: #3f4d63;
+      }
+      .btn.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #111827;
+      }
+      .btn.primary:hover {
+        background: var(--accent-hover);
+      }
+      section {
+        padding: 34px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      section:last-child {
+        border-bottom: none;
+      }
+      h2 {
+        margin: 0 0 14px;
+        font-size: 22px;
+      }
+      h3 {
+        margin: 18px 0 8px;
+        font-size: 16px;
+        color: var(--text);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+        gap: 14px;
+        margin-top: 14px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 16px 18px;
+      }
+      .card h3 {
+        margin: 0 0 6px;
+        font-size: 15px;
+      }
+      .card p {
+        margin: 0;
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+      pre {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px 14px;
+        overflow-x: auto;
+        font-size: 13px;
+        color: #e2e8f0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.92em;
+      }
+      ul {
+        padding-left: 20px;
+        color: var(--muted);
+      }
+      li {
+        margin-bottom: 6px;
+      }
+      .callout {
+        background: rgba(245, 158, 11, 0.08);
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        border-radius: 8px;
+        padding: 14px 16px;
+        margin: 14px 0;
+        font-size: 14px;
+      }
+      footer {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 20px 20px 44px;
+        color: var(--muted);
+        font-size: 13px;
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav class="nav">
+        <span class="brand">LiteForge</span>
+        <div class="nav-links">
+          <a href="#features">Features</a>
+          <a href="#downloads">Downloads</a>
+          <a href="#code-signing">Code Signing Policy</a>
+          <a href="#privacy">Privacy Policy</a>
+          <a href="https://github.com/jruhland/liteforge" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </nav>
+    </header>
+
+    <main>
+      <div class="hero">
+        <h1>LiteForge</h1>
+        <p>
+          A tiny (~6&nbsp;MB), open-source, ad-free <strong>World of Warcraft</strong> addon manager
+          built with Rust and Tauri&nbsp;v2. Manage addons across Retail, Classic, Classic Era,
+          Anniversary, and WoW Forever on Windows, macOS, and Linux.
+        </p>
+        <div class="cta-row">
+          <a
+            class="btn primary"
+            href="https://github.com/jruhland/liteforge/releases/latest"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Download Latest Release
+          </a>
+          <a
+            class="btn"
+            href="https://github.com/jruhland/liteforge"
+            target="_blank"
+            rel="noreferrer"
+          >
+            View Source on GitHub
+          </a>
+        </div>
+      </div>
+
+      <section id="features">
+        <h2>Features</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Ultra-Lightweight Native App</h3>
+            <p>
+              Built with Tauri v2 and Rust using your OS native WebView (~6&nbsp;MB binary). No
+              Electron runtime, no Overwolf background services, no ads.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Automatic WoW Discovery</h3>
+            <p>
+              Detects <code>_retail_</code>, <code>_classic_</code>, <code>_classic_era_</code>,
+              <code>_anniversary_</code>, <code>__forever__</code>, and custom flavors on Windows,
+              macOS, and Linux (Wine / Lutris / Steam Proton / Bottles).
+            </p>
+          </div>
+          <div class="card">
+            <h3>Multi-Source Addon Gallery</h3>
+            <p>
+              Browse with categories, screenshots, and one-click installs from CurseForge,
+              WoWInterface, TukUI / ElvUI, and GitHub Releases (<code>release.json</code>).
+            </p>
+          </div>
+          <div class="card">
+            <h3>Safe Extraction &amp; Fingerprinting</h3>
+            <p>
+              MurmurHash2 folder fingerprinting reconciles existing addons automatically. Multi-folder
+              suites update cleanly with Zip-Slip protection while leaving <code>WTF/</code> untouched.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="downloads">
+        <h2>Downloads &amp; Installation</h2>
+        <p>
+          Pre-built binaries are published on
+          <a href="https://github.com/jruhland/liteforge/releases" target="_blank" rel="noreferrer">
+            GitHub Releases
+          </a>
+          for every tagged version:
+        </p>
+        <ul>
+          <li><strong>Windows (x64)</strong>: <code>.exe</code> (NSIS installer) and <code>.msi</code></li>
+          <li><strong>macOS</strong>: <code>.dmg</code> for Apple Silicon (<code>aarch64</code>) and Intel (<code>x64</code>)</li>
+          <li><strong>Linux (x64)</strong>: <code>.deb</code> (Debian/Ubuntu) and portable <code>.AppImage</code></li>
+        </ul>
+
+        <h3>Debian / Ubuntu APT Repository</h3>
+        <pre><code>echo "deb [trusted=yes] https://jruhland.github.io/liteforge/apt ./" | sudo tee /etc/apt/sources.list.d/liteforge.list
+sudo apt update &amp;&amp; sudo apt install liteforge</code></pre>
+      </section>
+
+      <section id="code-signing">
+        <h2>Code Signing Policy</h2>
+        <div class="callout">
+          Free code signing provided by
+          <a href="https://signpath.io/" target="_blank" rel="noreferrer">SignPath.io</a>,
+          certificate by
+          <a href="https://signpath.org/" target="_blank" rel="noreferrer">SignPath Foundation</a>.
+        </div>
+        <ul>
+          <li>
+            <strong>License</strong>: LiteForge is free and open-source software licensed under the
+            <a href="https://github.com/jruhland/liteforge/blob/main/LICENSE" target="_blank" rel="noreferrer">
+              MIT License
+            </a>.
+          </li>
+          <li>
+            <strong>Build &amp; Release Integrity</strong>: Only official tagged releases built
+            automatically from the public <code>jruhland/liteforge</code> repository via GitHub
+            Actions (<a href="https://github.com/jruhland/liteforge/blob/main/.github/workflows/release.yml" target="_blank" rel="noreferrer">release.yml</a>)
+            are submitted to SignPath for signing. No locally built or modified binaries are signed.
+          </li>
+          <li>
+            <strong>Team Roles</strong>: Project maintainer, committer, and release approver:
+            <strong>Jarrod Ruhland</strong>
+            (<a href="https://github.com/jruhland" target="_blank" rel="noreferrer">@jruhland</a>).
+          </li>
+          <li>
+            <strong>Self-Updates</strong>: In-app update packages are cryptographically verified via
+            Ed25519 signatures before installation.
+          </li>
+        </ul>
+      </section>
+
+      <section id="privacy">
+        <h2>Privacy Policy</h2>
+        <p>
+          LiteForge is designed to be completely private, ad-free, and telemetry-free:
+        </p>
+        <ul>
+          <li>LiteForge does <strong>not</strong> collect, store, or transmit analytics, crash telemetry, usage tracking, or personal data.</li>
+          <li>Configuration and tracked addon state are stored exclusively on your local machine.</li>
+          <li>
+            Network requests are made directly from your computer solely to the World of Warcraft
+            addon repositories you choose to query (CurseForge, WoWInterface, TukUI, GitHub) and to
+            GitHub Releases when checking for LiteForge app updates.
+          </li>
+          <li>No user accounts or sign-ins are required to use LiteForge.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer>
+      <span>LiteForge — MIT Licensed Open Source Software</span>
+      <span>
+        Code signing by <a href="https://signpath.io/" target="_blank" rel="noreferrer">SignPath.io</a>
+        / <a href="https://signpath.org/" target="_blank" rel="noreferrer">SignPath Foundation</a>
+      </span>
+    </footer>
+  </body>
+</html>

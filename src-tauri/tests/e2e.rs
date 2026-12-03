@@ -1,0 +1,153 @@
+use liteforge_lib::discovery;
+use liteforge_lib::fingerprint;
+use liteforge_lib::installer;
+use liteforge_lib::models::WowFlavor;
+use liteforge_lib::providers::open_sources;
+use liteforge_lib::toc;
+use reqwest::Client;
+use std::collections::HashSet;
+use std::fs;
+use tempfile::tempdir;
+
+#[test]
+fn e2e_discovers_forever_and_dynamic_flavors() {
+    let tmp = tempdir().unwrap();
+    let wow_root = tmp.path().join("World of Warcraft");
+    fs::create_dir_all(&wow_root).unwrap();
+    fs::write(wow_root.join(".build.info"), "Branch!STRING:0\n").unwrap();
+
+    // Standard flavors + new `__forever__` + future unknown `_future_branch_`
+    fs::create_dir_all(wow_root.join("_retail_/Interface/AddOns")).unwrap();
+    fs::create_dir_all(wow_root.join("_classic_/Interface/AddOns")).unwrap();
+    fs::create_dir_all(wow_root.join("__forever__")).unwrap(); // even before Interface/AddOns exists!
+    fs::create_dir_all(wow_root.join("_future_branch_/WTF")).unwrap();
+
+    let clients = discovery::discover_clients(&[wow_root.to_string_lossy().to_string()]);
+    let dir_names: Vec<String> = clients.iter().map(|c| c.flavor_dir.clone()).collect();
+
+    assert!(dir_names.contains(&"_retail_".to_string()), "missing _retail_: {:?}", dir_names);
+    assert!(dir_names.contains(&"_classic_".to_string()), "missing _classic_: {:?}", dir_names);
+    assert!(dir_names.contains(&"__forever__".to_string()), "missing __forever__: {:?}", dir_names);
+    assert!(
+        dir_names.contains(&"_future_branch_".to_string()),
+        "missing dynamic _future_branch_: {:?}",
+        dir_names
+    );
+
+    let forever = clients.iter().find(|c| c.flavor_dir == "__forever__").unwrap();
+    assert_eq!(forever.flavor, WowFlavor::Forever);
+    assert_eq!(forever.name, "WoW Forever (__forever__)");
+    assert!(std::path::Path::new(&forever.addons_path).is_dir());
+}
+
+#[tokio::test]
+async fn e2e_live_wowinterface_search_details_and_install_into_forever() {
+    let http = Client::builder()
+        .user_agent("LiteForge-E2E/0.1")
+        .build()
+        .unwrap();
+
+    // 1. Fetch & parse the ENTIRE live WoWInterface catalog (7,000+ entries)
+    let catalog = open_sources::fetch_wowi_catalog(&http)
+        .await
+        .expect("Live WoWInterface catalog must parse cleanly");
+    assert!(
+        catalog.len() > 1000,
+        "Expected >1000 WoWInterface addons, got {}",
+        catalog.len()
+    );
+
+    // 2. Search popular, filter by query, filter by category, and paginate
+    let empty = HashSet::new();
+    let page0 = open_sources::search_wowi_catalog(&catalog, "", None, 2, 0, &empty);
+    let page1 = open_sources::search_wowi_catalog(&catalog, "", None, 2, 1, &empty);
+    assert_eq!(page0.len(), 24);
+    assert_eq!(page1.len(), 24);
+    assert_ne!(page0[0].external_id, page1[0].external_id);
+
+    let details_search = open_sources::search_wowi_catalog(&catalog, "Details", None, 2, 0, &empty);
+    assert!(
+        !details_search.is_empty(),
+        "Expected search results for 'Details'"
+    );
+
+    let action_bars = open_sources::search_wowi_catalog(&catalog, "", Some(19), 2, 0, &empty);
+    assert!(
+        !action_bars.is_empty(),
+        "Expected Action Bars category (19) results"
+    );
+
+    // 3. Fetch live addon details + screenshots for Details! (23056)
+    let detail = open_sources::get_wowi_details(&http, "23056")
+        .await
+        .expect("Live WoWInterface details must parse cleanly");
+    assert!(!detail.name.is_empty());
+    assert!(!detail.description.is_empty());
+    assert!(
+        !detail.screenshots.is_empty(),
+        "Expected screenshots for WoWInterface addon 23056"
+    );
+
+    // 4. Download a real addon ZIP (BugGrabber / small popular addon or CTMod 3826) & install into temp __forever__
+    let file_detail = open_sources::fetch_wowi_file_detail(&http, "3826")
+        .await
+        .expect("fetch_wowi_file_detail failed");
+    let resp = http
+        .get(&file_detail.download_uri)
+        .header("User-Agent", "LiteForge-E2E/0.1")
+        .send()
+        .await
+        .expect("ZIP download failed");
+    assert!(resp.status().is_success(), "Download HTTP {}", resp.status());
+    let zip_bytes = resp.bytes().await.unwrap();
+    assert!(!zip_bytes.is_empty());
+
+    let tmp = tempdir().unwrap();
+    let addons_dir = tmp.path().join("__forever__/Interface/AddOns");
+    let installed_folders = installer::extract_addon_zip(&zip_bytes, &addons_dir, &[])
+        .expect("ZIP extraction failed");
+    assert!(!installed_folders.is_empty());
+
+    // 5. Verify TOC scanning & MurmurHash2 fingerprinting on extracted real addon
+    let scanned = toc::scan_addons_dir(&addons_dir, WowFlavor::Forever);
+    assert!(
+        !scanned.is_empty(),
+        "Expected scanned .toc folders after extraction"
+    );
+    let fp = fingerprint::compute_folder_fingerprint(&scanned[0].path);
+    assert!(fp.is_some(), "Expected valid MurmurHash2 fingerprint");
+
+    // 6. Verify clean uninstall removes all extracted folders
+    installer::remove_addon_folders(&addons_dir, &installed_folders).unwrap();
+    let after_remove = toc::scan_addons_dir(&addons_dir, WowFlavor::Forever);
+    assert!(after_remove.is_empty());
+}
+
+#[tokio::test]
+async fn e2e_live_tukui_and_github_releases() {
+    let http = Client::builder()
+        .user_agent("LiteForge-E2E/0.1")
+        .build()
+        .unwrap();
+
+    // 1. Live TukUI / ElvUI search
+    let tukui_results = open_sources::search_tukui(&http, "", &HashSet::new()).await;
+    assert!(
+        tukui_results.iter().any(|r| r.external_id == "elvui"),
+        "Expected ElvUI from live TukUI API"
+    );
+
+    // 2. Live GitHub Releases (`BigWigsMods/BigWigs` with `release.json`)
+    let gh_retail =
+        open_sources::resolve_github_latest(&http, "BigWigsMods/BigWigs", WowFlavor::Retail)
+            .await
+            .expect("Live GitHub BigWigs resolution failed");
+    assert!(gh_retail.download_url.ends_with(".zip"));
+    assert!(!gh_retail.version.is_empty());
+
+    let gh_forever =
+        open_sources::resolve_github_latest(&http, "BigWigsMods/BigWigs", WowFlavor::Forever)
+            .await
+            .expect("Live GitHub BigWigs resolution for Forever failed");
+    assert!(gh_forever.download_url.ends_with(".zip"));
+}

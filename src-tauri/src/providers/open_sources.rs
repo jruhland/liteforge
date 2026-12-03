@@ -1,9 +1,17 @@
 use crate::models::{AddonDetails, ProviderKind, Screenshot, SearchResult, WowFlavor};
 use regex::Regex;
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
 use std::sync::OnceLock;
+
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 const WOWI_FILELIST_URL: &str = "https://api.mmoui.com/v4/game/WOW/filelist.json";
 const WOWI_FILEDETAILS_BASE: &str = "https://api.mmoui.com/v4/game/WOW/filedetails";
@@ -13,20 +21,21 @@ const TUKUI_API_BASE: &str = "https://api.tukui.org/v1/addon";
 #[serde(rename_all = "camelCase")]
 pub struct WowiEntry {
     pub id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub category_id: u32,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub author: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub version: String,
     #[serde(default)]
     pub last_update: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub file_info_uri: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub downloads: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub game_versions: Vec<String>,
 }
 
@@ -34,28 +43,29 @@ pub struct WowiEntry {
 #[serde(rename_all = "camelCase")]
 pub struct WowiFileDetail {
     pub id: u64,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub author: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub version: String,
     pub download_uri: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub description: String,
     #[serde(default)]
     pub last_update: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub images: Vec<WowiImage>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WowiImage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub thumb_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub image_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub description: String,
 }
 
@@ -74,7 +84,7 @@ pub struct TukuiEntry {
     pub desc: Option<String>,
     #[serde(default)]
     pub last_update: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub patch: Vec<String>,
 }
 
@@ -159,16 +169,18 @@ pub async fn fetch_wowi_file_detail(http: &Client, id: &str) -> Result<WowiFileD
 
 pub fn wowi_category_name(id: u32) -> Option<&'static str> {
     match id {
-        19 | 20 => Some("Suites"),
-        21 => Some("Action Bars"),
-        24 => Some("Bags & Inventory"),
-        26 => Some("Combat"),
-        28 => Some("Boss Encounters"),
-        30 => Some("Map & Minimap"),
-        42 => Some("PvP"),
-        44 => Some("Quests"),
-        47 => Some("Tooltip"),
-        55 => Some("Unit Frames"),
+        17 | 27 => Some("UI"),
+        18 => Some("Quests"),
+        19 => Some("Action Bars"),
+        20 => Some("Bags & Inventory"),
+        21 => Some("Unit Frames"),
+        22 => Some("Buffs & Debuffs"),
+        24 => Some("Map & Minimap"),
+        25 => Some("Combat"),
+        26 => Some("Boss Encounters"),
+        40 => Some("Professions"),
+        112 => Some("Casting Bars"),
+        160 => Some("Classic"),
         _ => None,
     }
 }

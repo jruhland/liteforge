@@ -8,6 +8,7 @@ pub enum WowFlavor {
     Classic,
     ClassicEra,
     ClassicAnniversary,
+    Forever,
     RetailPtr,
     RetailBeta,
     ClassicPtr,
@@ -21,6 +22,7 @@ impl WowFlavor {
             "_classic_" => Some(Self::Classic),
             "_classic_era_" => Some(Self::ClassicEra),
             "_anniversary_" | "_classic_anniversary_" => Some(Self::ClassicAnniversary),
+            "_forever_" | "__forever__" => Some(Self::Forever),
             "_ptr_" | "_xptr_" => Some(Self::RetailPtr),
             "_beta_" => Some(Self::RetailBeta),
             "_classic_ptr_" | "_classic_beta_" | "_classic_era_ptr_" => Some(Self::ClassicPtr),
@@ -34,6 +36,7 @@ impl WowFlavor {
             Self::Classic => "Classic Progression",
             Self::ClassicEra => "Classic Era",
             Self::ClassicAnniversary => "Classic Anniversary",
+            Self::Forever => "WoW Forever",
             Self::RetailPtr => "Retail PTR",
             Self::RetailBeta => "Retail Beta",
             Self::ClassicPtr => "Classic PTR",
@@ -44,7 +47,7 @@ impl WowFlavor {
     pub fn default_cf_version_type_id(&self) -> u32 {
         match self {
             Self::Retail | Self::RetailPtr | Self::RetailBeta | Self::Unknown => 517,
-            Self::ClassicEra | Self::ClassicAnniversary => 67408,
+            Self::ClassicEra | Self::ClassicAnniversary | Self::Forever => 67408,
             // Cataclysm / MoP Classic progression
             Self::Classic | Self::ClassicPtr => 77522,
         }
@@ -53,7 +56,7 @@ impl WowFlavor {
     pub fn toc_flavor_suffixes(&self) -> &'static [&'static str] {
         match self {
             Self::Retail | Self::RetailPtr | Self::RetailBeta => &["_Mainline", "-Mainline"],
-            Self::ClassicEra => &["_Vanilla", "-Vanilla"],
+            Self::ClassicEra | Self::Forever => &["_Vanilla", "-Vanilla", "_Classic", "-Classic"],
             Self::ClassicAnniversary => &["_TBC", "-TBC", "_BCC", "-BCC", "_Vanilla", "-Vanilla"],
             Self::Classic | Self::ClassicPtr => &[
                 "_Mists", "-Mists", "_Cata", "-Cata", "_Wrath", "-Wrath", "_Classic", "-Classic",
@@ -65,7 +68,7 @@ impl WowFlavor {
     pub fn packager_flavor_keys(&self) -> &'static [&'static str] {
         match self {
             Self::Retail | Self::RetailPtr | Self::RetailBeta => &["mainline", "retail"],
-            Self::ClassicEra => &["classic", "vanilla"],
+            Self::ClassicEra | Self::Forever => &["classic", "vanilla"],
             Self::ClassicAnniversary => &["tbc", "bcc", "classic"],
             Self::Classic | Self::ClassicPtr => &["mists", "cata", "wrath", "classic"],
             Self::Unknown => &["mainline", "retail"],

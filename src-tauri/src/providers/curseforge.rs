@@ -1,7 +1,15 @@
 use crate::models::{AddonDetails, ProviderKind, ReleaseChannel, Screenshot, SearchResult, WowFlavor};
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
+
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 const CF_API_BASE: &str = "https://api.curseforge.com/v1";
 const WOW_GAME_ID: u32 = 1;
@@ -17,7 +25,9 @@ pub struct CfMod {
     pub id: u32,
     pub name: String,
     pub slug: String,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub summary: String,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub download_count: f64,
     #[serde(default)]
     pub allow_mod_distribution: Option<bool>,
@@ -25,28 +35,28 @@ pub struct CfMod {
     pub links: Option<CfLinks>,
     #[serde(default)]
     pub logo: Option<CfLogo>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub screenshots: Vec<CfScreenshot>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub categories: Vec<CfCategory>,
     #[serde(default)]
     pub date_modified: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub authors: Vec<CfAuthor>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub latest_files: Vec<CfFile>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub latest_files_indexes: Vec<CfFileIndex>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CfScreenshot {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub thumbnail_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub url: String,
 }
 
@@ -156,7 +166,7 @@ impl CurseForgeClient {
                     WowFlavor::Retail | WowFlavor::RetailPtr | WowFlavor::RetailBeta => {
                         &["wow_retail"]
                     }
-                    WowFlavor::ClassicEra => &["wow_classic"],
+                    WowFlavor::ClassicEra | WowFlavor::Forever => &["wow_classic"],
                     WowFlavor::ClassicAnniversary => &["wow_burning_crusade", "wow_classic"],
                     WowFlavor::Classic | WowFlavor::ClassicPtr => {
                         &["wow_mists_of_pandaria", "wow_cataclysm", "wow_wrath"]
