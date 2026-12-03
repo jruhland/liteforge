@@ -7,11 +7,18 @@ import type {
   AddonDetails,
   ApiKeyStatus,
   AppConfig,
+  AvailableAppUpdate,
   InstalledAddonView,
   ProviderKind,
   SearchResult,
   WowClient,
 } from "./types";
+
+export interface AppUpdateCheckResult {
+  version: string;
+  signedUpdate: Update | null;
+  fallback: AvailableAppUpdate | null;
+}
 
 export const api = {
   discoverClients: () => invoke<WowClient[]>("discover_wow_clients"),
@@ -22,6 +29,9 @@ export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => invoke<void>("save_config", { config }),
   getApiKeyStatus: () => invoke<ApiKeyStatus>("get_api_key_status"),
+  getAppVersion: () => invoke<string>("get_app_version"),
+  checkGithubAppUpdate: () =>
+    invoke<AvailableAppUpdate | null>("check_github_app_update"),
   scanInstalled: (client: WowClient, checkRemote: boolean) =>
     invoke<InstalledAddonView[]>("scan_installed_addons", {
       client,
@@ -95,16 +105,45 @@ export const api = {
 
   openExternal: (url: string) => openUrl(url),
 
-  checkAppUpdate: async (): Promise<Update | null> => {
+  checkAppUpdate: async (): Promise<AppUpdateCheckResult | null> => {
+    // 1. Try signed Tauri updater first (works once TAURI_SIGNING_PRIVATE_KEY & pubkey are configured)
     try {
-      return await check();
+      const signed = await check();
+      if (signed) {
+        return {
+          version: signed.version,
+          signedUpdate: signed,
+          fallback: null,
+        };
+      }
     } catch {
-      return null;
+      // Fall through to GitHub Releases check (e.g. unsigned release / no latest.json yet)
     }
+
+    // 2. Fallback: query GitHub Releases directly so unsigned releases & .deb installs still detect updates
+    try {
+      const gh = await invoke<AvailableAppUpdate | null>(
+        "check_github_app_update",
+      );
+      if (gh) {
+        return {
+          version: gh.latestVersion,
+          signedUpdate: null,
+          fallback: gh,
+        };
+      }
+    } catch {
+      // Network offline or rate-limited
+    }
+    return null;
   },
 
-  installAppUpdate: async (update: Update): Promise<void> => {
-    await update.downloadAndInstall();
-    await relaunch();
+  installAppUpdate: async (result: AppUpdateCheckResult): Promise<void> => {
+    if (result.signedUpdate) {
+      await result.signedUpdate.downloadAndInstall();
+      await relaunch();
+    } else if (result.fallback) {
+      await openUrl(result.fallback.downloadUrl ?? result.fallback.releaseUrl);
+    }
   },
 };

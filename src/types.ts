@@ -107,3 +107,11 @@ export interface ApiKeyStatus {
   configured: boolean;
   source: "settings" | "env" | "builtin" | "none";
 }
+
+export interface AvailableAppUpdate {
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  notes: string;
+}

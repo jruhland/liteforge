@@ -1,6 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import type { Update } from "@tauri-apps/plugin-updater";
-import { api } from "./api";
+import { api, type AppUpdateCheckResult } from "./api";
 import type {
   AddonDetails,
   ApiKeyStatus,
@@ -102,7 +101,8 @@ export function App() {
   const [cfKeyDraft, setCfKeyDraft] = useState("");
   const [channelDraft, setChannelDraft] = useState<ReleaseChannel>("release");
 
-  const [appUpdate, setAppUpdate] = useState<Update | null>(null);
+  const [appVersion, setAppVersion] = useState("");
+  const [appUpdate, setAppUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
 
   const activeClient = clients.find((c) => c.id === selectedClientId) ?? null;
@@ -110,11 +110,13 @@ export function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [cfg, keyStat, found] = await Promise.all([
+        const [cfg, keyStat, found, ver] = await Promise.all([
           api.getConfig(),
           api.getApiKeyStatus(),
           api.discoverClients(),
+          api.getAppVersion(),
         ]);
+        setAppVersion(ver);
         setConfig(cfg);
         setCfKeyDraft(cfg.curseforgeApiKey ?? "");
         setChannelDraft(cfg.defaultChannel);
@@ -386,6 +388,7 @@ export function App() {
       await api.installAppUpdate(appUpdate);
     } catch (e) {
       setError(`Self-update failed: ${e}`);
+    } finally {
       setUpdatingApp(false);
     }
   }
@@ -427,14 +430,28 @@ export function App() {
         <div class="banner update">
           <span>
             LiteForge <strong>v{appUpdate.version}</strong> is available!
+            {appVersion ? ` (installed: v${appVersion})` : ""}
           </span>
-          <button
-            class="primary"
-            disabled={updatingApp}
-            onClick={handleApplyAppUpdate}
-          >
-            {updatingApp ? "Updating..." : "Update & Restart"}
-          </button>
+          <div class="actions">
+            {appUpdate.fallback && (
+              <button
+                onClick={() => api.openExternal(appUpdate.fallback!.releaseUrl)}
+              >
+                Release Notes
+              </button>
+            )}
+            <button
+              class="primary"
+              disabled={updatingApp}
+              onClick={handleApplyAppUpdate}
+            >
+              {updatingApp
+                ? "Updating..."
+                : appUpdate.signedUpdate
+                  ? "Update & Restart"
+                  : "Download Installer"}
+            </button>
+          </div>
         </div>
       )}
 
@@ -977,7 +994,7 @@ export function App() {
       {showSettings && config && (
         <div class="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div class="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>LiteForge Settings</h3>
+            <h3>LiteForge Settings {appVersion ? `(v${appVersion})` : ""}</h3>
 
             <div class="field">
               <label>

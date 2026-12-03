@@ -4,6 +4,7 @@ use liteforge_lib::installer;
 use liteforge_lib::models::WowFlavor;
 use liteforge_lib::providers::open_sources;
 use liteforge_lib::toc;
+use liteforge_lib::updater;
 use reqwest::Client;
 use std::collections::HashSet;
 use std::fs;
@@ -150,4 +151,35 @@ async fn e2e_live_tukui_and_github_releases() {
             .await
             .expect("Live GitHub BigWigs resolution for Forever failed");
     assert!(gh_forever.download_url.ends_with(".zip"));
+}
+
+#[tokio::test]
+async fn e2e_live_github_app_update_detection() {
+    let http = Client::builder()
+        .user_agent("LiteForge-E2E/0.1.0")
+        .build()
+        .unwrap();
+
+    // Simulating an older v0.1.0 install checking against live jruhland/liteforge releases (v0.2.0+)
+    let available = updater::check_github_release(&http, "0.1.0")
+        .await
+        .expect("GitHub release update check failed")
+        .expect("v0.1.0 must detect v0.2.0+ as an available update");
+
+    assert!(
+        updater::is_newer_version("0.1.0", &available.latest_version),
+        "Expected version newer than 0.1.0, got {}",
+        available.latest_version
+    );
+    assert!(
+        available.download_url.is_some(),
+        "Expected OS-specific installer asset URL for {}",
+        available.latest_version
+    );
+
+    // Simulating an already up-to-date install
+    let none = updater::check_github_release(&http, "99.0.0")
+        .await
+        .expect("GitHub release check failed for high version");
+    assert!(none.is_none(), "v99.0.0 should not report an update");
 }

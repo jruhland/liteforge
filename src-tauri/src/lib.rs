@@ -5,6 +5,7 @@ pub mod models;
 pub mod providers;
 pub mod store;
 pub mod toc;
+pub mod updater;
 
 use models::{
     AddonDetails, ApiKeyStatus, AppConfig, InstalledAddonView, ProviderKind, ReleaseChannel,
@@ -90,6 +91,18 @@ fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<(), Stri
 #[tauri::command]
 fn get_api_key_status(state: State<'_, AppState>) -> ApiKeyStatus {
     state.store.cf_api_key_status()
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn check_github_app_update(
+    state: State<'_, AppState>,
+) -> Result<Option<updater::AvailableAppUpdate>, String> {
+    updater::check_github_release(&state.http, env!("CARGO_PKG_VERSION")).await
 }
 
 #[tauri::command]
@@ -974,6 +987,8 @@ pub fn run() {
             get_config,
             save_config,
             get_api_key_status,
+            get_app_version,
+            check_github_app_update,
             scan_installed_addons,
             search_addons,
             get_addon_details,
