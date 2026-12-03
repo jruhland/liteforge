@@ -19,7 +19,7 @@ A tiny (~6 MB), ad-free, cross-platform **World of Warcraft** addon manager buil
 pnpm install
 # Run in dev mode:
 pnpm tauri dev
-# Or with a CurseForge developer API key:
+# Or with your own CurseForge API key (default: fetched from cf.polymc.org):
 CURSEFORGE_API_KEY="your-key" pnpm tauri dev
 ```
 
@@ -56,7 +56,6 @@ sudo apt install ./LiteForge_*_amd64.deb
 3. Add GitHub Repository Secrets:
    - `TAURI_SIGNING_PRIVATE_KEY` (contents of `~/.tauri/liteforge.key`)
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (if set)
-   - `CURSEFORGE_API_KEY` (optional: embedded at release build time so end users never need to sign in)
 
 ### Windows Code Signing (SignPath Foundation)
 Free code signing for Windows releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

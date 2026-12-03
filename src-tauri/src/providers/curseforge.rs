@@ -1,7 +1,10 @@
 use crate::models::{AddonDetails, ProviderKind, ReleaseChannel, Screenshot, SearchResult, WowFlavor};
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -141,24 +144,150 @@ pub struct CfVersionType {
     pub name: String,
 }
 
+const PROXIED_KEY_URL: &str = "https://cf.polymc.org/api";
+const PROXIED_KEY_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+
+#[derive(Deserialize)]
+struct ProxiedKeyResponse {
+    token: Option<String>,
+}
+
+/// Shared CurseForge API key published by cf.polymc.org, cached until it expires or CurseForge rejects it.
+pub struct ProxiedCfKey {
+    http: Client,
+    cached: Mutex<Option<(String, Instant)>>,
+}
+
+impl ProxiedCfKey {
+    pub fn new(http: Client) -> Self {
+        Self {
+            http,
+            cached: Mutex::new(None),
+        }
+    }
+
+    async fn get(&self) -> Result<String, String> {
+        let mut cached = self.cached.lock().await;
+        if let Some((key, fetched_at)) = cached.as_ref() {
+            if fetched_at.elapsed() < PROXIED_KEY_TTL {
+                return Ok(key.clone());
+            }
+        }
+        let key = self.fetch().await?;
+        *cached = Some((key.clone(), Instant::now()));
+        Ok(key)
+    }
+
+    async fn refresh_rejected(&self, rejected: &str) -> Result<String, String> {
+        let mut cached = self.cached.lock().await;
+        if let Some((key, fetched_at)) = cached.as_ref() {
+            // Another request may already have refreshed it while we waited on the lock.
+            if key != rejected && fetched_at.elapsed() < PROXIED_KEY_TTL {
+                return Ok(key.clone());
+            }
+        }
+        *cached = None;
+        let key = self.fetch().await?;
+        *cached = Some((key.clone(), Instant::now()));
+        Ok(key)
+    }
+
+    async fn fetch(&self) -> Result<String, String> {
+        let resp: ProxiedKeyResponse = self
+            .http
+            .get(PROXIED_KEY_URL)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| {
+                format!(
+                    "Failed fetching CurseForge API key from cf.polymc.org: {}",
+                    e
+                )
+            })?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid key response from cf.polymc.org: {}", e))?;
+        resp.token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| "cf.polymc.org returned no CurseForge API key".to_string())
+    }
+}
+
+fn is_key_rejected(status: StatusCode) -> bool {
+    status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN
+}
+
 pub struct CurseForgeClient {
     http: Client,
-    api_key: String,
+    proxied_key: Option<Arc<ProxiedCfKey>>,
+    user_key: Option<String>,
 }
 
 impl CurseForgeClient {
     pub fn new(http: Client, api_key: String) -> Self {
-        Self { http, api_key }
+        Self {
+            http,
+            proxied_key: None,
+            user_key: Some(api_key),
+        }
+    }
+
+    /// Prefers the proxied key; falls back to the user's own key when the proxy is
+    /// unreachable or CurseForge rejects even a freshly fetched proxied key.
+    pub fn with_proxied_key(
+        http: Client,
+        proxied_key: Arc<ProxiedCfKey>,
+        user_key: Option<String>,
+    ) -> Self {
+        Self {
+            http,
+            proxied_key: Some(proxied_key),
+            user_key,
+        }
+    }
+
+    async fn send(&self, build: impl Fn(&str) -> RequestBuilder) -> Result<Response, String> {
+        let mut rejected: Option<Response> = None;
+        if let Some(proxied) = &self.proxied_key {
+            match proxied.get().await {
+                Ok(key) => {
+                    let resp = build(&key).send().await.map_err(|e| e.to_string())?;
+                    if !is_key_rejected(resp.status()) {
+                        return Ok(resp);
+                    }
+                    rejected = Some(resp);
+                    if let Ok(fresh) = proxied.refresh_rejected(&key).await {
+                        if fresh != key {
+                            let resp = build(&fresh).send().await.map_err(|e| e.to_string())?;
+                            if !is_key_rejected(resp.status()) {
+                                return Ok(resp);
+                            }
+                            rejected = Some(resp);
+                        }
+                    }
+                }
+                Err(e) if self.user_key.is_none() => return Err(e),
+                Err(_) => {}
+            }
+        }
+        match (&self.user_key, rejected) {
+            (Some(key), _) => build(key).send().await.map_err(|e| e.to_string()),
+            (None, Some(resp)) => Ok(resp),
+            (None, None) => Err("No CurseForge API key available".to_string()),
+        }
     }
 
     pub async fn resolve_version_type_id(&self, flavor: WowFlavor) -> Result<u32, String> {
         let url = format!("{}/games/{}/version-types", CF_API_BASE, WOW_GAME_ID);
         if let Ok(resp) = self
-            .http
-            .get(&url)
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
+            .send(|key| {
+                self.http
+                    .get(&url)
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+            })
             .await
         {
             if let Ok(parsed) = resp.json::<ApiResponse<Vec<CfVersionType>>>().await {
@@ -233,12 +362,13 @@ impl CurseForgeClient {
         }
 
         let resp = self
-            .http
-            .get(format!("{}/mods/search", CF_API_BASE))
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .query(&params)
-            .send()
+            .send(|key| {
+                self.http
+                    .get(format!("{}/mods/search", CF_API_BASE))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+                    .query(&params)
+            })
             .await
             .map_err(|e| format!("CurseForge request failed: {}", e))?;
 
@@ -331,11 +461,12 @@ impl CurseForgeClient {
         let m = self.get_mod(mod_id).await?;
         let vt_id = self.resolve_version_type_id(flavor).await?;
         let desc_resp = self
-            .http
-            .get(format!("{}/mods/{}/description", CF_API_BASE, mod_id))
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
+            .send(|key| {
+                self.http
+                    .get(format!("{}/mods/{}/description", CF_API_BASE, mod_id))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+            })
             .await;
 
         let html_desc = match desc_resp {
@@ -398,12 +529,13 @@ impl CurseForgeClient {
             return Ok(Vec::new());
         }
         let resp = self
-            .http
-            .post(format!("{}/mods", CF_API_BASE))
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .json(&serde_json::json!({ "modIds": mod_ids }))
-            .send()
+            .send(|key| {
+                self.http
+                    .post(format!("{}/mods", CF_API_BASE))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+                    .json(&serde_json::json!({ "modIds": mod_ids }))
+            })
             .await
             .map_err(|e| format!("CurseForge batch mods failed: {}", e))?;
 
@@ -420,11 +552,12 @@ impl CurseForgeClient {
 
     pub async fn get_mod(&self, mod_id: u32) -> Result<CfMod, String> {
         let resp = self
-            .http
-            .get(format!("{}/mods/{}", CF_API_BASE, mod_id))
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
+            .send(|key| {
+                self.http
+                    .get(format!("{}/mods/{}", CF_API_BASE, mod_id))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+            })
             .await
             .map_err(|e| format!("CurseForge get_mod failed: {}", e))?;
 
@@ -441,11 +574,12 @@ impl CurseForgeClient {
 
     pub async fn get_file(&self, mod_id: u32, file_id: u32) -> Result<CfFile, String> {
         let resp = self
-            .http
-            .get(format!("{}/mods/{}/files/{}", CF_API_BASE, mod_id, file_id))
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .send()
+            .send(|key| {
+                self.http
+                    .get(format!("{}/mods/{}/files/{}", CF_API_BASE, mod_id, file_id))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+            })
             .await
             .map_err(|e| format!("CurseForge get_file failed: {}", e))?;
 
@@ -471,12 +605,13 @@ impl CurseForgeClient {
             });
         }
         let resp = self
-            .http
-            .post(format!("{}/fingerprints/{}", CF_API_BASE, WOW_GAME_ID))
-            .header("x-api-key", &self.api_key)
-            .header("Accept", "application/json")
-            .json(&serde_json::json!({ "fingerprints": fingerprints }))
-            .send()
+            .send(|key| {
+                self.http
+                    .post(format!("{}/fingerprints/{}", CF_API_BASE, WOW_GAME_ID))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+                    .json(&serde_json::json!({ "fingerprints": fingerprints }))
+            })
             .await
             .map_err(|e| format!("CurseForge fingerprint lookup failed: {}", e))?;
 
@@ -558,6 +693,21 @@ fn strip_html_tags(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "live network: cf.polymc.org + api.curseforge.com"]
+    async fn rejected_cached_proxied_key_is_refetched_and_request_retried() {
+        let http = Client::new();
+        let proxied = Arc::new(ProxiedCfKey::new(http.clone()));
+        *proxied.cached.lock().await = Some(("revoked-key".to_string(), Instant::now()));
+        let cf = CurseForgeClient::with_proxied_key(http, proxied.clone(), None);
+
+        let details = cf.get_mod(61284).await.expect("retry with refetched key failed");
+
+        assert_eq!(details.id, 61284);
+        let cached = proxied.cached.lock().await.clone().unwrap().0;
+        assert_ne!(cached, "revoked-key");
+    }
 
     #[test]
     fn pick_best_index_never_falls_back_to_wrong_flavor() {

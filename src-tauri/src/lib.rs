@@ -12,11 +12,13 @@ use models::{
     AddonDetails, ApiKeyStatus, AppConfig, InstalledAddonView, ProviderKind, ReleaseChannel,
     SearchResult, TrackedAddon, UpdateStatus, WowClient,
 };
-use providers::curseforge::{self, CurseForgeClient};
+use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
+use providers::github_catalog;
 use providers::open_sources::{self, WowiEntry};
 use reqwest::Client;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use store::Store;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -29,6 +31,7 @@ pub struct AppState {
     http: Client,
     store: Store,
     wowi_cache: Mutex<Option<Vec<WowiEntry>>>,
+    cf_proxied_key: Arc<ProxiedCfKey>,
 }
 
 impl AppState {
@@ -39,6 +42,7 @@ impl AppState {
             .map_err(|e| format!("Failed creating HTTP client: {}", e))?;
         let store = Store::new()?;
         Ok(Self {
+            cf_proxied_key: Arc::new(ProxiedCfKey::new(http.clone())),
             http,
             store,
             wowi_cache: Mutex::new(None),
@@ -53,6 +57,14 @@ impl AppState {
         let catalog = open_sources::fetch_wowi_catalog(&self.http).await?;
         *guard = Some(catalog.clone());
         Ok(catalog)
+    }
+
+    fn cf_client(&self) -> CurseForgeClient {
+        CurseForgeClient::with_proxied_key(
+            self.http.clone(),
+            self.cf_proxied_key.clone(),
+            self.store.user_cf_api_key().map(|(k, _)| k),
+        )
     }
 }
 
@@ -126,10 +138,7 @@ async fn scan_installed_addons(
     let tracked_list = state.store.get_tracked_addons(&client.addons_path);
 
     let cfg = state.store.load_config();
-    let cf_client = state
-        .store
-        .resolve_cf_api_key()
-        .map(|(k, _)| CurseForgeClient::new(state.http.clone(), k));
+    let cf_client = Some(state.cf_client());
 
     let mut folder_by_name: HashMap<String, &toc::LocalAddonFolder> = HashMap::new();
     for f in &local_folders {
@@ -594,10 +603,8 @@ async fn search_addons(
     let cfg = state.store.load_config();
 
     // Direct GitHub repo URL or `owner/repo` lookup
-    if provider == "github" || (query.contains('/') && open_sources::parse_github_repo(&query).is_some())
-    {
-        let repo = open_sources::parse_github_repo(&query)
-            .ok_or_else(|| "Enter a GitHub repository as 'owner/repo' or full URL".to_string())?;
+    if query.contains('/') && open_sources::parse_github_repo(&query).is_some() {
+        let repo = open_sources::parse_github_repo(&query).unwrap();
         let rel = open_sources::resolve_github_latest(&state.http, &repo, client.flavor).await?;
         return Ok(vec![SearchResult {
             provider: ProviderKind::GitHub,
@@ -620,6 +627,26 @@ async fn search_addons(
     }
 
     match provider.as_str() {
+        "github" => {
+            let mut curated =
+                github_catalog::search_curated_github(&query, category_id, &installed_ids);
+            if !query.trim().is_empty() && curated.len() < 5 {
+                if let Ok(live) =
+                    github_catalog::search_github_live(&state.http, &query, &installed_ids).await
+                {
+                    let existing: HashSet<String> = curated
+                        .iter()
+                        .map(|r| r.external_id.to_ascii_lowercase())
+                        .collect();
+                    for item in live {
+                        if !existing.contains(&item.external_id.to_ascii_lowercase()) {
+                            curated.push(item);
+                        }
+                    }
+                }
+            }
+            Ok(curated)
+        }
         "wowinterface" => {
             let catalog = state.get_wowi_catalog().await?;
             Ok(open_sources::search_wowi_catalog(
@@ -636,10 +663,7 @@ async fn search_addons(
             Ok(open_sources::search_tukui(&state.http, &query, client.flavor, &installed_ids).await)
         }
         _ => {
-            let (api_key, _) = state.store.resolve_cf_api_key().ok_or_else(|| {
-                "CurseForge API key not configured. Add one in Settings, or switch source to WoWInterface / TukUI / GitHub.".to_string()
-            })?;
-            let cf = CurseForgeClient::new(state.http.clone(), api_key);
+            let cf = state.cf_client();
             cf.search(
                 &query,
                 client.flavor,
@@ -664,11 +688,7 @@ async fn get_addon_details(
     let cfg = state.store.load_config();
     match provider {
         ProviderKind::CurseForge => {
-            let (api_key, _) = state
-                .store
-                .resolve_cf_api_key()
-                .ok_or_else(|| "CurseForge API key not configured".to_string())?;
-            let cf = CurseForgeClient::new(state.http.clone(), api_key);
+            let cf = state.cf_client();
             let mod_id: u32 = external_id
                 .parse()
                 .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
@@ -760,11 +780,7 @@ async fn install_addon(
 
     match provider {
         ProviderKind::CurseForge => {
-            let (api_key, _) = state
-                .store
-                .resolve_cf_api_key()
-                .ok_or_else(|| "CurseForge API key not configured".to_string())?;
-            let cf = CurseForgeClient::new(state.http.clone(), api_key);
+            let cf = state.cf_client();
             let mod_id: u32 = external_id
                 .parse()
                 .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;

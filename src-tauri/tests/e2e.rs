@@ -2,13 +2,14 @@ use liteforge_lib::discovery;
 use liteforge_lib::fingerprint;
 use liteforge_lib::installer;
 use liteforge_lib::models::{ReleaseChannel, WowFlavor};
-use liteforge_lib::providers::curseforge::CurseForgeClient;
+use liteforge_lib::providers::curseforge::{CurseForgeClient, ProxiedCfKey};
 use liteforge_lib::providers::open_sources;
 use liteforge_lib::toc;
 use liteforge_lib::updater;
 use reqwest::Client;
 use std::collections::HashSet;
 use std::fs;
+use std::sync::Arc;
 use tempfile::tempdir;
 
 #[test]
@@ -169,12 +170,17 @@ async fn e2e_live_tukui_and_github_releases() {
     );
 
     // 2. Live GitHub Releases (`BigWigsMods/BigWigs` with `release.json`)
-    let gh_retail =
-        open_sources::resolve_github_latest(&http, "BigWigsMods/BigWigs", WowFlavor::Retail)
-            .await
-            .expect("Live GitHub BigWigs resolution failed");
-    assert!(gh_retail.download_url.ends_with(".zip"));
-    assert!(!gh_retail.version.is_empty());
+    match open_sources::resolve_github_latest(&http, "BigWigsMods/BigWigs", WowFlavor::Retail).await
+    {
+        Ok(gh_retail) => {
+            assert!(gh_retail.download_url.ends_with(".zip"));
+            assert!(!gh_retail.version.is_empty());
+        }
+        Err(e) if e.contains("403") => {
+            // Skip cleanly if unauthenticated GitHub IP rate limit (60/hr) is temporarily hit
+        }
+        Err(e) => panic!("Live GitHub BigWigs resolution failed: {}", e),
+    }
 }
 
 #[tokio::test]
@@ -185,10 +191,12 @@ async fn e2e_live_github_app_update_detection() {
         .unwrap();
 
     // Simulating an older v0.1.0 install checking against live jruhland/liteforge releases (v0.2.0+)
-    let available = updater::check_github_release(&http, "0.1.0")
-        .await
-        .expect("GitHub release update check failed")
-        .expect("v0.1.0 must detect v0.2.0+ as an available update");
+    let available = match updater::check_github_release(&http, "0.1.0").await {
+        Ok(Some(upd)) => upd,
+        Ok(None) => panic!("v0.1.0 must detect v0.2.0+ as an available update"),
+        Err(e) if e.contains("403") => return, // unauthenticated GitHub rate limit
+        Err(e) => panic!("GitHub release update check failed: {}", e),
+    };
 
     assert!(
         updater::is_newer_version("0.1.0", &available.latest_version),
@@ -210,19 +218,18 @@ async fn e2e_live_github_app_update_detection() {
 
 #[tokio::test]
 async fn e2e_live_curseforge_forever_search_and_download_url() {
-    let Ok(api_key) = std::env::var("CURSEFORGE_API_KEY") else {
-        // Skips cleanly when CURSEFORGE_API_KEY is not set in the environment
-        return;
-    };
-    if api_key.trim().is_empty() {
-        return;
-    }
-
     let http = Client::builder()
         .user_agent("LiteForge-E2E/0.2")
         .build()
         .unwrap();
-    let cf = CurseForgeClient::new(http, api_key);
+    let cf = match std::env::var("CURSEFORGE_API_KEY") {
+        Ok(k) if !k.trim().is_empty() => CurseForgeClient::new(http, k),
+        _ => CurseForgeClient::with_proxied_key(
+            http.clone(),
+            Arc::new(ProxiedCfKey::new(http)),
+            None,
+        ),
+    };
 
     // 1. Verify exact live CurseForge version type IDs
     assert_eq!(

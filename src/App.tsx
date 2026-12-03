@@ -196,7 +196,7 @@ export function App() {
         setSelectedClientId(initial);
 
         if (!keyStat.configured) {
-          setSearchProvider("wowinterface");
+          setSearchProvider("github");
         }
       } catch (e) {
         setError(String(e));
@@ -219,12 +219,12 @@ export function App() {
     const cat = CATEGORIES[catIdx];
     if (!cat) return null;
     if (provider === "curseforge") return cat.cfId;
-    if (provider === "wowinterface") return cat.wowiId;
+    if (provider === "wowinterface" || provider === "github") return cat.wowiId;
     return null;
   }
 
   useEffect(() => {
-    if (tab !== "search" || !activeClient || searchProvider === "github") {
+    if (tab !== "search" || !activeClient) {
       return;
     }
     if (searchProvider === "curseforge" && !apiKeyStatus?.configured) {
@@ -688,7 +688,7 @@ export function App() {
               type="text"
               placeholder={
                 searchProvider === "github"
-                  ? "Paste owner/repo (e.g. BigWigsMods/BigWigs)"
+                  ? "Search GitHub WoW addons or paste owner/repo..."
                   : "Filter World of Warcraft addons..."
               }
               value={searchQuery}
@@ -720,7 +720,8 @@ export function App() {
           </form>
 
           {(searchProvider === "curseforge" ||
-            searchProvider === "wowinterface") && (
+            searchProvider === "wowinterface" ||
+            searchProvider === "github") && (
             <div class="cat-bar">
               {CATEGORIES.map((cat, idx) => (
                 <button

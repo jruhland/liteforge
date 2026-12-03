@@ -2,9 +2,6 @@ use crate::models::{ApiKeyStatus, AppConfig, PersistedState, TrackedAddon};
 use std::fs;
 use std::path::PathBuf;
 
-/// Build-time CurseForge API key injected during release builds (Prism Launcher pattern).
-const BUILD_TIME_CF_KEY: Option<&str> = option_env!("CURSEFORGE_API_KEY");
-
 pub struct Store {
     config_path: PathBuf,
     state_path: PathBuf,
@@ -170,11 +167,9 @@ impl Store {
         Ok(removed)
     }
 
-    /// Resolves the CurseForge API key in order:
-    /// 1. User-provided key in Settings
-    /// 2. Runtime `CURSEFORGE_API_KEY` environment variable
-    /// 3. Compile-time `CURSEFORGE_API_KEY` embedded during official release builds
-    pub fn resolve_cf_api_key(&self) -> Option<(String, &'static str)> {
+    /// The user's own CurseForge key (Settings, then `CURSEFORGE_API_KEY` env var),
+    /// used as a fallback when the cf.polymc.org proxied key is unavailable or rejected.
+    pub fn user_cf_api_key(&self) -> Option<(String, &'static str)> {
         let cfg = self.load_config();
         if let Some(k) = cfg.curseforge_api_key {
             let trimmed = k.trim();
@@ -188,25 +183,17 @@ impl Store {
                 return Some((trimmed.to_string(), "env"));
             }
         }
-        if let Some(k) = BUILD_TIME_CF_KEY {
-            let trimmed = k.trim();
-            if !trimmed.is_empty() {
-                return Some((trimmed.to_string(), "builtin"));
-            }
-        }
         None
     }
 
     pub fn cf_api_key_status(&self) -> ApiKeyStatus {
-        match self.resolve_cf_api_key() {
-            Some((_, src)) => ApiKeyStatus {
-                configured: true,
-                source: src.to_string(),
-            },
-            None => ApiKeyStatus {
-                configured: false,
-                source: "none".to_string(),
-            },
+        let source = match self.user_cf_api_key() {
+            Some((_, src)) => format!("polymc, falling back to {}", src),
+            None => "polymc".to_string(),
+        };
+        ApiKeyStatus {
+            configured: true,
+            source,
         }
     }
 }
