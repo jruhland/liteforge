@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod fingerprint;
 pub mod installer;
 pub mod models;
+pub mod ota_ui;
 pub mod providers;
 pub mod store;
 pub mod toc;
@@ -12,9 +13,9 @@ pub mod updater;
 use base64::Engine;
 use futures_util::StreamExt;
 use models::{
-    AddonDetails, AddonProgressEvent, ApiKeyStatus, AppConfig, ExportedAddonEntry,
-    ExportedAddonPack, InstalledAddonView, ProviderKind, ReleaseChannel, SearchResult,
-    TrackedAddon, UpdateStatus, WowClient,
+    AddonDetails, AddonHealthIssue, AddonProgressEvent, ApiKeyStatus, AppConfig,
+    ExportedAddonEntry, ExportedAddonPack, InstalledAddonView, ProviderKind, ReleaseChannel,
+    SearchResult, TrackedAddon, UpdateStatus, WowClient,
 };
 use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
 use providers::github_catalog;
@@ -116,14 +117,36 @@ fn get_api_key_status(state: State<'_, AppState>) -> ApiKeyStatus {
 
 #[tauri::command]
 fn get_app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    ota_ui::active_ui_version()
+}
+
+#[tauri::command]
+fn get_active_ota_ui() -> Option<ota_ui::OtaUiPayload> {
+    ota_ui::get_active_ota_ui()
+}
+
+#[tauri::command]
+async fn check_ota_ui_update(
+    state: State<'_, AppState>,
+) -> Result<Option<ota_ui::OtaUiUpdateInfo>, String> {
+    ota_ui::check_ota_ui_update(&state.http).await
+}
+
+#[tauri::command]
+async fn install_ota_ui_update(state: State<'_, AppState>) -> Result<String, String> {
+    ota_ui::install_ota_ui_update(&state.http).await
+}
+
+#[tauri::command]
+fn clear_ota_ui() -> Result<(), String> {
+    ota_ui::clear_ota_ui()
 }
 
 #[tauri::command]
 async fn check_github_app_update(
     state: State<'_, AppState>,
 ) -> Result<Option<updater::AvailableAppUpdate>, String> {
-    updater::check_github_release(&state.http, env!("CARGO_PKG_VERSION")).await
+    updater::check_github_release(&state.http, &ota_ui::active_ui_version()).await
 }
 
 #[tauri::command]
@@ -798,6 +821,147 @@ async fn get_addon_details(
 }
 
 #[tauri::command]
+async fn get_addon_changelog(
+    state: State<'_, AppState>,
+    client: WowClient,
+    provider: ProviderKind,
+    external_id: String,
+    file_id: Option<String>,
+) -> Result<String, String> {
+    let cfg = state.store.load_config();
+    match provider {
+        ProviderKind::CurseForge => {
+            let cf = state.cf_client();
+            let mod_id: u32 = external_id
+                .parse()
+                .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
+            let resolved_file_id: u32 = match file_id.and_then(|s| s.parse::<u32>().ok()) {
+                Some(id) => id,
+                None => {
+                    let cf_mod = cf.get_mod(mod_id).await?;
+                    let vt_id = cf.resolve_version_type_id(client.flavor).await?;
+                    curseforge::pick_best_index(
+                        &cf_mod.latest_files_indexes,
+                        vt_id,
+                        client.flavor,
+                        cfg.default_channel,
+                    )
+                    .map(|i| i.file_id)
+                    .ok_or_else(|| "No compatible file found for changelog".to_string())?
+                }
+            };
+            cf.get_file_changelog(mod_id, resolved_file_id).await
+        }
+        ProviderKind::GitHub => {
+            let rel =
+                open_sources::resolve_github_latest(&state.http, &external_id, client.flavor)
+                    .await?;
+            Ok(rel.summary)
+        }
+        ProviderKind::WowInterface => {
+            let d = open_sources::get_wowi_details(&state.http, &external_id).await?;
+            Ok(d.description)
+        }
+        ProviderKind::TukUi => {
+            let entry = open_sources::fetch_tukui_addon(&state.http, &external_id).await?;
+            Ok(entry.desc.or(entry.small_desc).unwrap_or_default())
+        }
+        ProviderKind::Local => Ok(String::new()),
+    }
+}
+
+#[tauri::command]
+fn scan_addon_health(
+    state: State<'_, AppState>,
+    client: WowClient,
+) -> Result<Vec<AddonHealthIssue>, String> {
+    let addons_dir = Path::new(&client.addons_path);
+    if !addons_dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let tracked = state.store.get_tracked_addons(&client.addons_path);
+    let mut tracked_folders: HashSet<String> = HashSet::new();
+    for t in &tracked {
+        for f in &t.folders {
+            tracked_folders.insert(f.to_ascii_lowercase());
+        }
+    }
+
+    let mut issues = Vec::new();
+    let entries = std::fs::read_dir(addons_dir)
+        .map_err(|e| format!("Failed to read AddOns directory: {}", e))?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name.to_ascii_lowercase().starts_with("blizzard_") {
+            continue;
+        }
+
+        let mut file_count = 0usize;
+        let mut has_toc = false;
+        if let Ok(sub) = std::fs::read_dir(&path) {
+            for item in sub.flatten() {
+                file_count += 1;
+                if item
+                    .path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("toc"))
+                    .unwrap_or(false)
+                {
+                    has_toc = true;
+                }
+            }
+        }
+
+        if file_count == 0 {
+            issues.push(AddonHealthIssue {
+                folder_name: name,
+                kind: "empty_folder".to_string(),
+                reason: "Empty directory left behind in Interface/AddOns".to_string(),
+            });
+        } else if !has_toc && !tracked_folders.contains(&name.to_ascii_lowercase()) {
+            issues.push(AddonHealthIssue {
+                folder_name: name,
+                kind: "missing_toc".to_string(),
+                reason: "Untracked folder with no .toc file (WoW cannot load it)".to_string(),
+            });
+        }
+    }
+
+    issues.sort_by(|a, b| a.folder_name.to_lowercase().cmp(&b.folder_name.to_lowercase()));
+    Ok(issues)
+}
+
+#[tauri::command]
+fn clean_addon_folders(client: WowClient, folders: Vec<String>) -> Result<Vec<String>, String> {
+    let addons_dir = Path::new(&client.addons_path);
+    let mut removed = Vec::new();
+    for folder in folders {
+        if folder.is_empty()
+            || folder.contains('/')
+            || folder.contains('\\')
+            || folder.contains("..")
+            || folder.to_ascii_lowercase().starts_with("blizzard_")
+        {
+            continue;
+        }
+        let target = addons_dir.join(&folder);
+        if target.is_dir() {
+            std::fs::remove_dir_all(&target)
+                .map_err(|e| format!("Failed to remove '{}': {}", folder, e))?;
+            removed.push(folder);
+        }
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
 async fn install_addon(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -974,13 +1138,89 @@ async fn install_addon(
                 .store
                 .upsert_tracked_addon(&client.addons_path, tracked)?;
 
+            // Auto-install missing CurseForge Required Dependencies (relation_type == 3)
+            let tracked_cf_ids: HashSet<String> = state
+                .store
+                .get_tracked_addons(&client.addons_path)
+                .into_iter()
+                .filter(|a| a.provider == ProviderKind::CurseForge)
+                .map(|a| a.external_id)
+                .collect();
+            let mut installed_deps: Vec<String> = Vec::new();
+            for dep in cf_file.dependencies.iter().filter(|d| d.relation_type == 3) {
+                if dep.mod_id == mod_id || tracked_cf_ids.contains(&dep.mod_id.to_string()) {
+                    continue;
+                }
+                if let Ok(dep_mod) = cf.get_mod(dep.mod_id).await {
+                    if let Some(dep_idx) = curseforge::pick_best_index(
+                        &dep_mod.latest_files_indexes,
+                        vt_id,
+                        client.flavor,
+                        cfg.default_channel,
+                    ) {
+                        if let Ok(dep_file) = cf.get_file(dep.mod_id, dep_idx.file_id).await {
+                            if let Some(dep_url) = dep_file.download_url {
+                                if let Ok(dep_bytes) = download_bytes_with_progress(
+                                    &state.http,
+                                    &dep_url,
+                                    &|_, _| {},
+                                )
+                                .await
+                                {
+                                    if let Ok(dep_folders) =
+                                        installer::extract_addon_zip(&dep_bytes, addons_dir, &[])
+                                    {
+                                        let dep_tracked = TrackedAddon {
+                                            provider: ProviderKind::CurseForge,
+                                            external_id: dep.mod_id.to_string(),
+                                            name: dep_mod.name.clone(),
+                                            author: dep_mod
+                                                .authors
+                                                .first()
+                                                .map(|a| a.name.clone())
+                                                .unwrap_or_default(),
+                                            installed_version: dep_file.display_name,
+                                            installed_file_id: Some(dep_idx.file_id.to_string()),
+                                            folders: dep_folders,
+                                            website_url: dep_mod
+                                                .links
+                                                .and_then(|l| l.website_url),
+                                            thumbnail_url: dep_mod
+                                                .logo
+                                                .and_then(|l| l.thumbnail_url),
+                                            release_channel: cfg.default_channel,
+                                            pinned: false,
+                                        };
+                                        let _ = state.store.upsert_tracked_addon(
+                                            &client.addons_path,
+                                            dep_tracked,
+                                        );
+                                        installed_deps.push(dep_mod.name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let summary_with_deps = if installed_deps.is_empty() {
+                cf_mod.summary
+            } else {
+                format!(
+                    "{} (+ installed dependencies: {})",
+                    cf_mod.summary,
+                    installed_deps.join(", ")
+                )
+            };
+
             Ok(InstalledAddonView {
                 id: format!("curse_forge:{}", mod_id),
                 provider: ProviderKind::CurseForge,
                 external_id: Some(mod_id.to_string()),
                 name: cf_mod.name,
                 author,
-                summary: cf_mod.summary,
+                summary: summary_with_deps,
                 installed_version: cf_file.display_name.clone(),
                 latest_version: Some(cf_file.display_name),
                 latest_file_id: Some(resolved_file_id.to_string()),
@@ -1483,6 +1723,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             #[cfg(any(windows, target_os = "linux"))]
             {
@@ -1584,11 +1825,18 @@ pub fn run() {
             save_config,
             get_api_key_status,
             get_app_version,
+            get_active_ota_ui,
+            check_ota_ui_update,
+            install_ota_ui_update,
+            clear_ota_ui,
             check_github_app_update,
             parse_deeplink_url,
             scan_installed_addons,
             search_addons,
             get_addon_details,
+            get_addon_changelog,
+            scan_addon_health,
+            clean_addon_folders,
             install_addon,
             install_local_zip,
             uninstall_addon,

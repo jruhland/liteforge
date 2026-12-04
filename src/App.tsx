@@ -24,6 +24,7 @@ import {
 } from "./icons";
 import type {
   AddonDetails,
+  AddonHealthIssue,
   AddonProgressEvent,
   ApiKeyStatus,
   AppConfig,
@@ -140,6 +141,12 @@ export function App() {
 
   const [installed, setInstalled] = useState<InstalledAddonView[]>([]);
   const [loadingInstalled, setLoadingInstalled] = useState(false);
+  const [installedQuery, setInstalledQuery] = useState("");
+  const [installedFilters, setInstalledFilters] = useState<string[]>([]);
+  const [openInstalledFilter, setOpenInstalledFilter] = useState(false);
+  const [healthIssues, setHealthIssues] = useState<AddonHealthIssue[]>([]);
+  const [showDoctorModal, setShowDoctorModal] = useState(false);
+  const [cleaningHealth, setCleaningHealth] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchProvider, setSearchProvider] = useState("github");
@@ -166,8 +173,10 @@ export function App() {
   const [detailData, setDetailData] = useState<AddonDetails | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<
-    "description" | "gallery" | "files"
+    "description" | "gallery" | "files" | "changelog"
   >("description");
+  const [detailChangelog, setDetailChangelog] = useState<string | null>(null);
+  const [loadingChangelog, setLoadingChangelog] = useState(false);
   const [activeShot, setActiveShot] = useState(0);
 
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
@@ -192,6 +201,7 @@ export function App() {
   const [appVersion, setAppVersion] = useState("");
   const [appUpdate, setAppUpdate] = useState<AppUpdateCheckResult | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
+  const [appUpdatePercent, setAppUpdatePercent] = useState<number | null>(null);
 
   function orderClients(found: WowClient[], order: string[]): WowClient[] {
     if (!order || order.length === 0) return found;
@@ -252,19 +262,32 @@ export function App() {
   const pendingDeeplinksRef = useRef<DeepLinkInstall[]>([]);
   const searchSeqRef = useRef(0);
   const toolbarControlsRef = useRef<HTMLDivElement | null>(null);
+  const installedFilterRef = useRef<HTMLDivElement | null>(null);
+  const lastNotifiedSigRef = useRef<string>("");
 
   useEffect(() => {
-    if (!openMenu) return;
+    if (!openMenu && !openInstalledFilter) return;
     const onPointerDown = (e: MouseEvent) => {
       if (
+        openMenu &&
         toolbarControlsRef.current &&
         !toolbarControlsRef.current.contains(e.target as Node)
       ) {
         setOpenMenu(null);
       }
+      if (
+        openInstalledFilter &&
+        installedFilterRef.current &&
+        !installedFilterRef.current.contains(e.target as Node)
+      ) {
+        setOpenInstalledFilter(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
+      if (e.key === "Escape") {
+        setOpenMenu(null);
+        setOpenInstalledFilter(false);
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -272,7 +295,7 @@ export function App() {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [openMenu]);
+  }, [openMenu, openInstalledFilter]);
 
   useEffect(() => {
     if (!statusMsg) return;
@@ -364,9 +387,26 @@ export function App() {
               .catch(() => {});
           });
           await refreshInstalled(c, true);
-          setStatusMsg(
-            `Background auto-updated ${pending.length} addon(s) for ${c.name}`,
-          );
+          const msg = `Background auto-updated ${pending.length} addon(s) for ${c.name}`;
+          setStatusMsg(msg);
+          void api.sendDesktopNotification("LiteForge — Addons Updated", msg);
+        } else if (pending.length > 0) {
+          const sig = pending
+            .map((a) => `${a.id}:${a.latestVersion ?? ""}`)
+            .sort()
+            .join("|");
+          if (sig !== lastNotifiedSigRef.current) {
+            lastNotifiedSigRef.current = sig;
+            const names = pending
+              .slice(0, 3)
+              .map((a) => a.name)
+              .join(", ");
+            const extra = pending.length > 3 ? ` +${pending.length - 3} more` : "";
+            void api.sendDesktopNotification(
+              `LiteForge — ${pending.length} update${pending.length === 1 ? "" : "s"} ready`,
+              `${names}${extra} for ${c.name}`,
+            );
+          }
         }
       })
       .then((fn) => (cleanupBg = fn));
@@ -436,9 +476,11 @@ export function App() {
     if (activeClient) {
       refreshInstalled(activeClient, true);
       refreshBackups(activeClient);
+      refreshHealth(activeClient);
     } else {
       setInstalled([]);
       setBackups([]);
+      setHealthIssues([]);
     }
   }, [selectedClientId]);
 
@@ -550,13 +592,68 @@ export function App() {
     }
   }
 
-  async function openDetail(item: SearchResult) {
+  async function refreshHealth(client: WowClient) {
+    try {
+      const issues = await api.scanAddonHealth(client);
+      setHealthIssues(issues);
+    } catch {
+      setHealthIssues([]);
+    }
+  }
+
+  async function handleCleanFolders(folders: string[]) {
+    if (!activeClient || folders.length === 0) return;
+    setCleaningHealth(true);
+    setError(null);
+    try {
+      const removed = await api.cleanAddonFolders(activeClient, folders);
+      setStatusMsg(`Cleaned ${removed.length} folder(s) from Interface/AddOns`);
+      await Promise.all([
+        refreshHealth(activeClient),
+        refreshInstalled(activeClient, false),
+      ]);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCleaningHealth(false);
+    }
+  }
+
+  async function loadChangelog(
+    item: SearchResult,
+    fileId: string | null,
+  ) {
+    if (!activeClient) return;
+    setLoadingChangelog(true);
+    try {
+      const text = await api.getAddonChangelog(
+        activeClient,
+        item.provider,
+        item.externalId,
+        fileId,
+      );
+      setDetailChangelog(text || "No changelog provided for this release.");
+    } catch {
+      setDetailChangelog("Changelog not available for this release.");
+    } finally {
+      setLoadingChangelog(false);
+    }
+  }
+
+  async function openDetail(
+    item: SearchResult,
+    initialTab: "description" | "gallery" | "files" | "changelog" = "description",
+  ) {
     if (!activeClient) return;
     setDetailTarget(item);
     setDetailData(null);
-    setDetailTab("description");
+    setDetailChangelog(null);
+    setDetailTab(initialTab);
     setActiveShot(0);
     setLoadingDetail(true);
+    if (initialTab === "changelog") {
+      void loadChangelog(item, item.latestFileId);
+    }
     try {
       const details = await api.getAddonDetails(
         activeClient,
@@ -569,6 +666,32 @@ export function App() {
     } finally {
       setLoadingDetail(false);
     }
+  }
+
+  function openInstalledDetail(addon: InstalledAddonView) {
+    if (!addon.externalId || addon.provider === "local") return;
+    const target: SearchResult = {
+      provider: addon.provider,
+      externalId: addon.externalId,
+      name: addon.name,
+      author: addon.author,
+      summary: addon.summary,
+      downloadCount: 0,
+      thumbnailUrl: addon.thumbnailUrl,
+      websiteUrl: addon.websiteUrl,
+      latestVersion: addon.latestVersion ?? addon.installedVersion,
+      latestFileId: addon.latestFileId,
+      allowModDistribution: true,
+      installed: true,
+      categories: [],
+      gameVersions: addon.gameVersion ? [addon.gameVersion] : [],
+      lastUpdated: null,
+      screenshots: [],
+    };
+    void openDetail(
+      target,
+      addon.status === "update_available" ? "changelog" : "description",
+    );
   }
 
   async function handleSelectClient(id: string) {
@@ -894,18 +1017,46 @@ export function App() {
   async function handleApplyAppUpdate() {
     if (!appUpdate) return;
     setUpdatingApp(true);
+    setAppUpdatePercent(0);
     try {
-      await api.installAppUpdate(appUpdate);
+      await api.installAppUpdate(appUpdate, (pct) => setAppUpdatePercent(pct));
     } catch (e) {
-      setError(`Self-update failed: ${e}`);
+      setError(`OTA update failed: ${e}`);
     } finally {
       setUpdatingApp(false);
+      setAppUpdatePercent(null);
     }
   }
 
   const updatesCount = installed.filter(
     (a) => a.status === "update_available" && !a.pinned,
   ).length;
+
+  const filteredInstalled = useMemo(() => {
+    const q = installedQuery.trim().toLowerCase();
+    return installed.filter((a) => {
+      if (q) {
+        const hay = `${a.name} ${a.author} ${a.folders.join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (installedFilters.length > 0) {
+        const matches = installedFilters.some((f) => {
+          if (f === "updates") return a.status === "update_available" && !a.pinned;
+          if (f === "pinned") return a.pinned;
+          if (f === "local") return a.provider === "local";
+          return false;
+        });
+        if (!matches) return false;
+      }
+      return true;
+    });
+  }, [installed, installedQuery, installedFilters]);
+
+  function toggleInstalledFilter(key: string) {
+    setInstalledFilters((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  }
 
   const detailShots = detailData?.screenshots.length
     ? detailData.screenshots
@@ -923,6 +1074,10 @@ export function App() {
         detailData?.description || detailTarget?.summary || "",
       ),
     [detailData?.description, detailTarget?.summary],
+  );
+  const changelogHtml = useMemo(
+    () => renderRichDescription(detailChangelog ?? ""),
+    [detailChangelog],
   );
 
   function handleRichTextClick(e: MouseEvent) {
@@ -1078,7 +1233,10 @@ export function App() {
         {appUpdate && (
           <div class="update-banner">
             <span>
-              LiteForge <strong>v{appUpdate.version}</strong> is available
+              LiteForge <strong>v{appUpdate.version}</strong>{" "}
+              {appUpdate.kind === "ota_ui"
+                ? "hot UI update"
+                : "is available"}
               {appVersion ? ` (installed: v${appVersion})` : ""}
             </span>
             <div class="actions">
@@ -1097,10 +1255,14 @@ export function App() {
                 onClick={handleApplyAppUpdate}
               >
                 {updatingApp
-                  ? "Updating..."
-                  : appUpdate.signedUpdate
-                    ? "Update & Restart"
-                    : "Download Installer"}
+                  ? appUpdatePercent != null
+                    ? `Updating (${appUpdatePercent}%)...`
+                    : "Updating..."
+                  : appUpdate.kind === "ota_ui"
+                    ? "Instant Reload"
+                    : appUpdate.kind === "binary_ota"
+                      ? "Update & Relaunch"
+                      : "Download Release"}
               </button>
             </div>
           </div>
@@ -1460,6 +1622,100 @@ export function App() {
               </div>
             </div>
 
+            <div class="search-bar-wrap">
+              <div class="search-row">
+                <div class="search-input-box">
+                  <SearchIcon />
+                  <input
+                    type="text"
+                    placeholder="Filter installed addons by name, author, or folder..."
+                    value={installedQuery}
+                    onInput={(e) => setInstalledQuery(e.currentTarget.value)}
+                  />
+                  {installedQuery && (
+                    <button
+                      type="button"
+                      class="search-clear"
+                      onClick={() => setInstalledQuery("")}
+                      title="Clear filter"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                <div class="toolbar-controls" ref={installedFilterRef}>
+                  <div class="dropdown-anchor">
+                    <button
+                      type="button"
+                      class={`icon-btn ${installedFilters.length > 0 || openInstalledFilter ? "active" : ""}`}
+                      onClick={() => setOpenInstalledFilter((v) => !v)}
+                      title="Filter installed addons"
+                    >
+                      <FilterIcon />
+                      {installedFilters.length > 0 && (
+                        <span class="icon-count">
+                          ({installedFilters.length})
+                        </span>
+                      )}
+                    </button>
+                    {openInstalledFilter && (
+                      <div class="dropdown-menu">
+                        <div class="dropdown-header">
+                          <span>Filter Installed</span>
+                          {installedFilters.length > 0 && (
+                            <button
+                              type="button"
+                              class="dropdown-clear"
+                              onClick={() => setInstalledFilters([])}
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        {[
+                          { id: "updates", label: "Updates Available" },
+                          { id: "pinned", label: "Pinned" },
+                          { id: "local", label: "Local / Untracked" },
+                        ].map((opt) => {
+                          const isSelected = installedFilters.includes(opt.id);
+                          return (
+                            <button
+                              type="button"
+                              key={opt.id}
+                              class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                              onClick={() => toggleInstalledFilter(opt.id)}
+                            >
+                              <span class="dropdown-check">
+                                {isSelected && <CheckIcon />}
+                              </span>
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    class={`icon-btn ${healthIssues.length > 0 ? "active" : ""}`}
+                    onClick={() => {
+                      void refreshHealth(activeClient);
+                      setShowDoctorModal(true);
+                    }}
+                    title="AddOn Folder Doctor — scan for empty or broken folders"
+                  >
+                    <ShieldIcon />
+                    <span>Doctor</span>
+                    {healthIssues.length > 0 && (
+                      <span class="icon-count">({healthIssues.length})</span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div class="stage-content">
               {installed.length === 0 ? (
                 <div class="empty-card">
@@ -1484,10 +1740,34 @@ export function App() {
                     </button>
                   )}
                 </div>
+              ) : filteredInstalled.length === 0 ? (
+                <div class="empty-card">
+                  <SearchIcon />
+                  <h4>No installed addons match your filter</h4>
+                  <p>Clear your search or filter selection to see all {installed.length} installed addons.</p>
+                  <button
+                    onClick={() => {
+                      setInstalledQuery("");
+                      setInstalledFilters([]);
+                    }}
+                  >
+                    Reset Filters
+                  </button>
+                </div>
               ) : (
                 <div class="addon-list">
-                  {installed.map((addon) => (
-                    <div class="addon-row" key={addon.id}>
+                  {filteredInstalled.map((addon) => (
+                    <div
+                      class="addon-row"
+                      key={addon.id}
+                      style={{
+                        cursor:
+                          addon.externalId && addon.provider !== "local"
+                            ? "pointer"
+                            : "default",
+                      }}
+                      onClick={() => openInstalledDetail(addon)}
+                    >
                       {addon.thumbnailUrl ? (
                         <img class="thumb" src={addon.thumbnailUrl} alt="" />
                       ) : (
@@ -1498,11 +1778,7 @@ export function App() {
                       <div class="info">
                         <div class="title-line">
                           <span
-                            class={`addon-name ${addon.websiteUrl ? "link" : ""}`}
-                            onClick={() =>
-                              addon.websiteUrl &&
-                              api.openExternal(addon.websiteUrl)
-                            }
+                            class={`addon-name ${addon.externalId && addon.provider !== "local" ? "link" : ""}`}
                           >
                             {addon.name}
                           </span>
@@ -1531,7 +1807,10 @@ export function App() {
                         </div>
                         {renderProgress(addon.id)}
                       </div>
-                      <div class="actions">
+                      <div
+                        class="actions"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         {addon.status === "update_available" &&
                           addon.externalId &&
                           !addon.pinned && (
@@ -2013,6 +2292,68 @@ export function App() {
         )}
       </main>
 
+      {/* AddOn Folder Doctor Modal */}
+      {showDoctorModal && activeClient && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setShowDoctorModal(false)}
+        >
+          <div
+            class="detail-modal share-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+              AddOn Folder Doctor — {activeClient.name}
+            </h3>
+            <div class="meta">
+              Scans <code>Interface/AddOns</code> for empty or broken folders
+              missing a <code>.toc</code> file (never touches Blizzard or valid
+              addons).
+            </div>
+            {healthIssues.length === 0 ? (
+              <div class="detail-empty-tab">
+                All clean! No empty or broken addon folders detected.
+              </div>
+            ) : (
+              <div class="detail-files">
+                {healthIssues.map((issue) => (
+                  <div class="detail-file-row" key={issue.folderName}>
+                    <div class="detail-file-info">
+                      <div class="detail-file-name">{issue.folderName}</div>
+                      <div class="meta">{issue.reason}</div>
+                    </div>
+                    <button
+                      class="danger"
+                      disabled={cleaningHealth}
+                      onClick={() => handleCleanFolders([issue.folderName])}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div class="modal-footer">
+              <div class="spacer" />
+              <button onClick={() => setShowDoctorModal(false)}>Close</button>
+              {healthIssues.length > 0 && (
+                <button
+                  class="danger"
+                  disabled={cleaningHealth}
+                  onClick={() =>
+                    handleCleanFolders(healthIssues.map((i) => i.folderName))
+                  }
+                >
+                  {cleaningHealth
+                    ? "Cleaning..."
+                    : `Clean All (${healthIssues.length})`}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Export / Import Share Code Modal */}
       {showShareModal && (
         <div
@@ -2140,6 +2481,21 @@ export function App() {
                   <span class="tab-count">{detailFiles.length}</span>
                 )}
               </button>
+              <button
+                type="button"
+                class={`detail-tab ${detailTab === "changelog" ? "active" : ""}`}
+                onClick={() => {
+                  setDetailTab("changelog");
+                  if (detailChangelog == null && !loadingChangelog) {
+                    void loadChangelog(
+                      detailTarget,
+                      detailData?.latestFileId ?? detailTarget.latestFileId,
+                    );
+                  }
+                }}
+              >
+                Changelog
+              </button>
             </div>
 
             <div class="detail-tab-body">
@@ -2209,6 +2565,20 @@ export function App() {
                       </div>
                     )}
                   </div>
+                )
+              ) : detailTab === "changelog" ? (
+                loadingChangelog ? (
+                  <div class="detail-empty-tab">Loading release changelog...</div>
+                ) : (
+                  <div
+                    class="detail-desc"
+                    onClick={handleRichTextClick}
+                    dangerouslySetInnerHTML={{
+                      __html:
+                        changelogHtml ||
+                        "<p>No changelog provided for this release.</p>",
+                    }}
+                  />
                 )
               ) : loadingDetail ? (
                 <div class="detail-empty-tab">Loading compatible files...</div>

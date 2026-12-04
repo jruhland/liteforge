@@ -1,0 +1,43 @@
+name: Publish Hot-UI OTA Update
+
+on:
+  push:
+    tags:
+      - "ui-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-ota-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and package OTA UI bundle
+        run: |
+          pnpm exec tsc --noEmit
+          pnpm build:ota
+
+      - name: Upload Hot-UI OTA assets to latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LATEST_TAG=$(gh release view --json tagName -q .tagName)
+          echo "Uploading Hot-UI OTA bundle to release $LATEST_TAG"
+          gh release upload "$LATEST_TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json --clobber

@@ -153,6 +153,18 @@ export interface ApiKeyStatus {
   source: string;
 }
 
+export interface AddonHealthIssue {
+  folderName: string;
+  kind: string;
+  reason: string;
+}
+
+export interface OtaUiUpdateInfo {
+  version: string;
+  notes: string;
+  backendApiVersion: number;
+}
+
 export interface AvailableAppUpdate {
   currentVersion: string;
   latestVersion: string;

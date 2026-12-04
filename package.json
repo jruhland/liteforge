@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:ota": "vite build --config vite.ota.config.ts && node scripts/package-ota-ui.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "clean:stale": "find src-tauri/target -mindepth 4 -maxdepth 4 -path '*/build/*' -type d -mtime +14 -exec rm -rf {} + ; find src-tauri/target -mindepth 3 -maxdepth 3 -path '*/incremental/*' -type d -mtime +14 -exec rm -rf {} + ; du -sh src-tauri/target",
@@ -15,6 +16,7 @@
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-deep-link": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2.2.6",
     "@tauri-apps/plugin-process": "^2.2.0",
     "@tauri-apps/plugin-updater": "^2.5.0",

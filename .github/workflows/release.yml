@@ -135,6 +135,18 @@ jobs:
           name: linux-deb
           path: src-tauri/target/release/bundle/deb/*.deb
 
+      - name: Package and upload Hot-UI OTA bundle
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pnpm build:ota
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+          if [ -z "$TAG" ]; then
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          gh release upload "$TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json --clobber
+
   publish-apt-repo:
     needs: publish-tauri
     runs-on: ubuntu-22.04

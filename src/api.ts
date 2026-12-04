@@ -2,6 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { open } from "@tauri-apps/plugin-dialog";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
@@ -12,6 +17,7 @@ export interface DeepLinkInstall {
 }
 import type {
   AddonDetails,
+  AddonHealthIssue,
   AddonProgressEvent,
   ApiKeyStatus,
   AppConfig,
@@ -19,6 +25,7 @@ import type {
   BackupInfo,
   ExportedAddonPack,
   InstalledAddonView,
+  OtaUiUpdateInfo,
   ProviderKind,
   SearchResult,
   WowClient,
@@ -26,6 +33,8 @@ import type {
 
 export interface AppUpdateCheckResult {
   version: string;
+  kind: "ota_ui" | "binary_ota" | "fallback";
+  otaUi: OtaUiUpdateInfo | null;
   signedUpdate: Update | null;
   fallback: AvailableAppUpdate | null;
 }
@@ -73,6 +82,23 @@ export const api = {
       provider,
       externalId,
     }),
+  getAddonChangelog: (
+    client: WowClient,
+    provider: ProviderKind,
+    externalId: string,
+    fileId: string | null,
+  ) =>
+    invoke<string>("get_addon_changelog", {
+      client,
+      provider,
+      externalId,
+      fileId,
+    }),
+  scanAddonHealth: (client: WowClient) =>
+    invoke<AddonHealthIssue[]>("scan_addon_health", { client }),
+  cleanAddonFolders: (client: WowClient, folders: string[]) =>
+    invoke<string[]>("clean_addon_folders", { client, folders }),
+  clearOtaUi: () => invoke<void>("clear_ota_ui"),
   installAddon: (
     client: WowClient,
     provider: ProviderKind,
@@ -160,21 +186,39 @@ export const api = {
   openExternal: (url: string) => openUrl(url),
 
   checkAppUpdate: async (): Promise<AppUpdateCheckResult | null> => {
-    // 1. Try signed Tauri updater first (works once TAURI_SIGNING_PRIVATE_KEY & pubkey are configured)
+    // 1. Tier 1: Hot-UI Over-The-Air bundle (~25 KB, <1s reload, no binary reinstall)
+    try {
+      const ota = await invoke<OtaUiUpdateInfo | null>("check_ota_ui_update");
+      if (ota) {
+        return {
+          version: ota.version,
+          kind: "ota_ui",
+          otaUi: ota,
+          signedUpdate: null,
+          fallback: null,
+        };
+      }
+    } catch {
+      // Ignore network/404 errors and fall through to binary OTA
+    }
+
+    // 2. Tier 2: Signed in-place native binary OTA via Tauri updater (auto-swaps + relaunches)
     try {
       const signed = await check();
       if (signed) {
         return {
           version: signed.version,
+          kind: "binary_ota",
+          otaUi: null,
           signedUpdate: signed,
           fallback: null,
         };
       }
     } catch {
-      // Fall through to GitHub Releases check (e.g. unsigned release / no latest.json yet)
+      // Fall through to GitHub Releases check
     }
 
-    // 2. Fallback: query GitHub Releases directly so unsigned releases & .deb installs still detect updates
+    // 3. Fallback: GitHub Releases check (e.g. .deb installs managed by APT)
     try {
       const gh = await invoke<AvailableAppUpdate | null>(
         "check_github_app_update",
@@ -182,6 +226,8 @@ export const api = {
       if (gh) {
         return {
           version: gh.latestVersion,
+          kind: "fallback",
+          otaUi: null,
           signedUpdate: null,
           fallback: gh,
         };
@@ -192,12 +238,55 @@ export const api = {
     return null;
   },
 
-  installAppUpdate: async (result: AppUpdateCheckResult): Promise<void> => {
+  installAppUpdate: async (
+    result: AppUpdateCheckResult,
+    onProgress?: (percent: number | null) => void,
+  ): Promise<void> => {
+    if (result.kind === "ota_ui") {
+      onProgress?.(50);
+      await invoke<string>("install_ota_ui_update");
+      onProgress?.(100);
+      window.location.reload();
+      return;
+    }
     if (result.signedUpdate) {
-      await result.signedUpdate.downloadAndInstall();
+      let downloaded = 0;
+      let total = 0;
+      await result.signedUpdate.downloadAndInstall((ev) => {
+        if (ev.event === "Started") {
+          total = ev.data.contentLength ?? 0;
+          downloaded = 0;
+          onProgress?.(0);
+        } else if (ev.event === "Progress") {
+          downloaded += ev.data.chunkLength;
+          if (total > 0) {
+            onProgress?.(Math.min(99, Math.round((downloaded / total) * 100)));
+          }
+        } else if (ev.event === "Finished") {
+          onProgress?.(100);
+        }
+      });
       await relaunch();
     } else if (result.fallback) {
       await openUrl(result.fallback.downloadUrl ?? result.fallback.releaseUrl);
+    }
+  },
+
+  sendDesktopNotification: async (
+    title: string,
+    body: string,
+  ): Promise<void> => {
+    try {
+      let granted = await isPermissionGranted();
+      if (!granted) {
+        const perm = await requestPermission();
+        granted = perm === "granted";
+      }
+      if (granted) {
+        sendNotification({ title, body });
+      }
+    } catch {
+      // Ignore on environments without OS notification daemon
     }
   },
 

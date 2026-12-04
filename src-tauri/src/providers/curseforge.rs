@@ -87,6 +87,14 @@ pub struct CfAuthor {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct CfDependency {
+    pub mod_id: u32,
+    /// CurseForge FileRelationType: 1=EmbeddedLibrary, 2=OptionalDependency, 3=RequiredDependency
+    pub relation_type: u32,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct CfFile {
     pub id: u32,
     pub mod_id: u32,
@@ -99,6 +107,8 @@ pub struct CfFile {
     pub game_versions: Vec<String>,
     #[serde(default)]
     pub modules: Vec<CfModule>,
+    #[serde(default)]
+    pub dependencies: Vec<CfDependency>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -633,6 +643,31 @@ impl CurseForgeClient {
             .json()
             .await
             .map_err(|e| format!("Failed to parse file: {}", e))?;
+        Ok(body.data)
+    }
+
+    pub async fn get_file_changelog(&self, mod_id: u32, file_id: u32) -> Result<String, String> {
+        let resp = self
+            .send(|key| {
+                self.http
+                    .get(format!(
+                        "{}/mods/{}/files/{}/changelog",
+                        CF_API_BASE, mod_id, file_id
+                    ))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+            })
+            .await
+            .map_err(|e| format!("CurseForge changelog request failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("CurseForge changelog HTTP {}", resp.status()));
+        }
+
+        let body: ApiResponse<String> = resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse changelog: {}", e))?;
         Ok(body.data)
     }
 
