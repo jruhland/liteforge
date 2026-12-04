@@ -1491,3 +1491,129 @@ textarea:focus {
   border-color: var(--border-gold);
   background: var(--gold-soft);
 }
+
+/* SavedVariables Bloat Inspector */
+.sv-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  background: linear-gradient(180deg, #1d1815 0%, #151210 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.sv-summary strong {
+  color: var(--gold-bright);
+}
+
+.sv-meter {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  max-width: 260px;
+}
+
+.sv-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #a67b33 0%, #d4a853 100%);
+}
+
+.sv-meter-fill.bloated {
+  background: linear-gradient(90deg, #d97706 0%, #ef4444 100%);
+}
+
+/* Curated Starter Packs */
+.packs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 16px;
+}
+
+.pack-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  background: linear-gradient(180deg, #1f1a16 0%, #161210 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+}
+
+.pack-card.recommended {
+  border-color: var(--border-gold);
+}
+
+.pack-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pack-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pack-tagline {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.pack-addon-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  background: #120f0d;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.pack-addon-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 4px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.pack-addon-row input[type="checkbox"] {
+  accent-color: var(--gold);
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.pack-addon-role {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pack-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}

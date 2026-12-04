@@ -286,6 +286,8 @@ pub struct AppConfig {
     pub client_order: Vec<String>,
     #[serde(default)]
     pub favorite_client_id: Option<String>,
+    #[serde(default)]
+    pub custom_packs: Vec<CustomAddonPack>,
 }
 
 impl Default for AppConfig {
@@ -302,8 +304,31 @@ impl Default for AppConfig {
             auto_update_in_background: false,
             client_order: Vec::new(),
             favorite_client_id: None,
+            custom_packs: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAddonPack {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub tagline: String,
+    pub flavor: WowFlavor,
+    pub addons: Vec<ExportedAddonEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedVarItem {
+    pub addon_name: String,
+    pub file_name: String,
+    pub path: String,
+    pub scope: String,
+    pub size_bytes: u64,
+    pub is_bloated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -335,6 +360,10 @@ pub struct ExportedAddonEntry {
 pub struct ExportedAddonPack {
     pub version: u32,
     pub flavor: WowFlavor,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub tagline: Option<String>,
     pub addons: Vec<ExportedAddonEntry>,
 }
 

@@ -368,11 +368,153 @@ pub fn delete_wtf_backup(backup_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 5 MiB threshold where large SavedVariables Lua files begin noticeably slowing WoW load times.
+const BLOAT_THRESHOLD_BYTES: u64 = 5 * 1024 * 1024;
+
+pub fn scan_saved_variables(client: &WowClient) -> Vec<crate::models::SavedVarItem> {
+    let account_root = Path::new(&client.path).join("WTF").join("Account");
+    if !account_root.is_dir() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for entry in WalkDir::new(&account_root).max_depth(5).into_iter().flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let parent_name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if !parent_name.eq_ignore_ascii_case("SavedVariables") {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let lower = file_name.to_ascii_lowercase();
+        if !lower.ends_with(".lua") && !lower.ends_with(".lua.bak") {
+            continue;
+        }
+        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        let addon_name = file_name
+            .trim_end_matches(".bak")
+            .trim_end_matches(".BAK")
+            .trim_end_matches(".lua")
+            .trim_end_matches(".LUA")
+            .to_string();
+
+        // Build readable scope: "Account (MYACCT)" or "Realm / Character"
+        let rel = path.strip_prefix(&account_root).unwrap_or(path);
+        let comps: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        let scope = if comps.len() >= 5 {
+            // <Account>/<Realm>/<Character>/SavedVariables/<file>
+            format!("{} / {}", comps[1], comps[2])
+        } else if !comps.is_empty() {
+            format!("Account ({})", comps[0])
+        } else {
+            "Account".to_string()
+        };
+
+        out.push(crate::models::SavedVarItem {
+            addon_name,
+            file_name,
+            path: path.to_string_lossy().to_string(),
+            scope,
+            size_bytes,
+            is_bloated: size_bytes >= BLOAT_THRESHOLD_BYTES,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.addon_name.to_lowercase().cmp(&b.addon_name.to_lowercase()))
+    });
+    out
+}
+
+pub fn reset_saved_variable(
+    client: &WowClient,
+    file_path: &str,
+    backup_first: bool,
+) -> Result<(), String> {
+    let wtf_dir = Path::new(&client.path)
+        .join("WTF")
+        .canonicalize()
+        .map_err(|_| "WTF folder does not exist for this client".to_string())?;
+    let target = Path::new(file_path)
+        .canonicalize()
+        .map_err(|_| "SavedVariables file not found".to_string())?;
+
+    if !target.starts_with(&wtf_dir) || !target.is_file() {
+        return Err("Refusing to remove file outside this client's WTF directory".to_string());
+    }
+    let lower = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !lower.ends_with(".lua") && !lower.ends_with(".lua.bak") {
+        return Err("Only .lua / .lua.bak SavedVariables files can be reset".to_string());
+    }
+
+    if backup_first {
+        let _ = create_wtf_backup(client, Some("pre-sv-reset".to_string()));
+    }
+
+    fs::remove_file(&target)
+        .map_err(|e| format!("Failed removing SavedVariables file (close WoW first): {}", e))?;
+
+    // Also remove paired .lua.bak if user reset the primary .lua file
+    if lower.ends_with(".lua") {
+        let bak = PathBuf::from(format!("{}.bak", target.to_string_lossy()));
+        if bak.is_file() {
+            let _ = fs::remove_file(bak);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::WowFlavor;
     use tempfile::tempdir;
+
+    #[test]
+    fn scans_and_resets_saved_variables_safely() {
+        let tmp = tempdir().unwrap();
+        let client_root = tmp.path().join("_retail_");
+        let acct_sv = client_root.join("WTF/Account/12345#1/SavedVariables");
+        let char_sv = client_root.join("WTF/Account/12345#1/Area 52/Thrall/SavedVariables");
+        fs::create_dir_all(&acct_sv).unwrap();
+        fs::create_dir_all(&char_sv).unwrap();
+        fs::write(acct_sv.join("TradeSkillMaster.lua"), vec![b'x'; 2048]).unwrap();
+        fs::write(char_sv.join("Details.lua"), vec![b'y'; 512]).unwrap();
+
+        let client = WowClient {
+            id: "sv-test".to_string(),
+            name: "Retail".to_string(),
+            flavor: WowFlavor::Retail,
+            flavor_dir: "_retail_sv_test_".to_string(),
+            path: client_root.to_string_lossy().to_string(),
+            addons_path: client_root.join("Interface/AddOns").to_string_lossy().to_string(),
+            manual: true,
+        };
+
+        let found = scan_saved_variables(&client);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].addon_name, "TradeSkillMaster");
+        assert_eq!(found[0].size_bytes, 2048);
+        assert_eq!(found[1].scope, "Area 52 / Thrall");
+
+        reset_saved_variable(&client, &found[0].path, false).unwrap();
+        assert!(!acct_sv.join("TradeSkillMaster.lua").exists());
+    }
 
     #[test]
     fn wtf_backup_and_restore_roundtrip() {

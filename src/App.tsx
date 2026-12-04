@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, type AppUpdateCheckResult, type DeepLinkInstall } from "./api";
 import { renderRichDescription } from "./richText";
+import { STARTER_PACKS, type StarterPack } from "./starterPacks";
 import {
   BrandMark,
   CheckIcon,
@@ -29,9 +30,11 @@ import type {
   ApiKeyStatus,
   AppConfig,
   BackupInfo,
+  CustomAddonPack,
   InstalledAddonView,
   ProviderKind,
   ReleaseChannel,
+  SavedVarItem,
   SearchResult,
   WowClient,
 } from "./types";
@@ -160,9 +163,27 @@ export function App() {
   const [searching, setSearching] = useState(false);
 
   const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [backupsTab, setBackupsTab] = useState<"snapshots" | "savedvars">(
+    "snapshots",
+  );
+  const [savedVars, setSavedVars] = useState<SavedVarItem[]>([]);
+  const [confirmResetSvPath, setConfirmResetSvPath] = useState<string | null>(
+    null,
+  );
+  const [busySvPath, setBusySvPath] = useState<string | null>(null);
   const [backupLabel, setBackupLabel] = useState("");
   const [busyBackup, setBusyBackup] = useState(false);
   const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
+  const [packSkipped, setPackSkipped] = useState<Record<string, boolean>>({});
+  const [installingPackId, setInstallingPackId] = useState<string | null>(null);
+  const [showCreatePackModal, setShowCreatePackModal] = useState(false);
+  const [newPackName, setNewPackName] = useState("");
+  const [newPackTagline, setNewPackTagline] = useState("");
+  const [newPackExcluded, setNewPackExcluded] = useState<
+    Record<string, boolean>
+  >({});
+  const [showImportPackModal, setShowImportPackModal] = useState(false);
+  const [importPackCode, setImportPackCode] = useState("");
 
   const [showShareModal, setShowShareModal] = useState(false);
   const [exportCode, setExportCode] = useState("");
@@ -477,10 +498,12 @@ export function App() {
       refreshInstalled(activeClient, true);
       refreshBackups(activeClient);
       refreshHealth(activeClient);
+      refreshSavedVars(activeClient);
     } else {
       setInstalled([]);
       setBackups([]);
       setHealthIssues([]);
+      setSavedVars([]);
     }
   }, [selectedClientId]);
 
@@ -510,6 +533,7 @@ export function App() {
 
   useEffect(() => {
     if (pageView !== "search" || !activeClient) return;
+    if (searchProvider === "packs") return;
     if (searchProvider === "curseforge" && !apiKeyStatus?.configured) return;
     const timer = setTimeout(() => {
       runSearch(
@@ -589,6 +613,192 @@ export function App() {
       setBackups(list);
     } catch {
       setBackups([]);
+    }
+  }
+
+  async function refreshSavedVars(client: WowClient) {
+    try {
+      const list = await api.scanSavedVariables(client);
+      setSavedVars(list);
+    } catch {
+      setSavedVars([]);
+    }
+  }
+
+  async function handleResetSavedVar(item: SavedVarItem) {
+    if (!activeClient) return;
+    setBusySvPath(item.path);
+    setError(null);
+    try {
+      await api.resetSavedVariable(activeClient, item.path, true);
+      setConfirmResetSvPath(null);
+      setStatusMsg(
+        `Backed up WTF & reset ${item.fileName} (${formatBytes(item.sizeBytes)} freed)`,
+      );
+      await Promise.all([
+        refreshSavedVars(activeClient),
+        refreshBackups(activeClient),
+      ]);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusySvPath(null);
+    }
+  }
+
+  function isPackAddonInstalled(provider: ProviderKind, externalId: string): boolean {
+    const extLower = externalId.toLowerCase();
+    const shortName = externalId.split("/").pop()?.toLowerCase() ?? extLower;
+    return installed.some(
+      (a) =>
+        (a.provider === provider &&
+          a.externalId?.toLowerCase() === extLower) ||
+        a.name.toLowerCase() === shortName ||
+        a.folders.some((f) => f.toLowerCase() === shortName),
+    );
+  }
+
+  async function handleSharePack(pack: StarterPack) {
+    if (!activeClient) return;
+    try {
+      const code = await api.encodeAddonPack({
+        version: 1,
+        flavor: pack.recommendedFlavors[0] ?? activeClient.flavor,
+        name: pack.name,
+        tagline: pack.tagline,
+        addons: pack.addons.map((a) => ({
+          provider: a.provider,
+          externalId: a.externalId,
+          name: a.name,
+        })),
+      });
+      await navigator.clipboard.writeText(code);
+      setStatusMsg(`Copied share code for "${pack.name}" to clipboard!`);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleSaveCustomPack(copyShareCode: boolean) {
+    if (!activeClient || !config) return;
+    const shareableAddons = installed.filter(
+      (a) =>
+        a.provider !== "local" &&
+        a.externalId &&
+        !newPackExcluded[`${a.provider}:${a.externalId}`],
+    );
+    if (shareableAddons.length === 0) {
+      setError("Select at least one remote addon to include in the pack.");
+      return;
+    }
+    const name = newPackName.trim() || `${activeClient.name} Setup`;
+    const tagline =
+      newPackTagline.trim() ||
+      `Custom ${activeClient.name} loadout (${shareableAddons.length} addons)`;
+    const custom: CustomAddonPack = {
+      id: `custom-${Date.now()}`,
+      name,
+      tagline,
+      flavor: activeClient.flavor,
+      addons: shareableAddons.map((a) => ({
+        provider: a.provider,
+        externalId: a.externalId!,
+        name: a.name,
+      })),
+    };
+    const nextConfig: AppConfig = {
+      ...config,
+      customPacks: [custom, ...(config.customPacks ?? [])],
+    };
+    await api.saveConfig(nextConfig);
+    setConfig(nextConfig);
+    setShowCreatePackModal(false);
+    setNewPackName("");
+    setNewPackTagline("");
+    setNewPackExcluded({});
+
+    if (copyShareCode) {
+      const code = await api.encodeAddonPack({
+        version: 1,
+        flavor: custom.flavor,
+        name: custom.name,
+        tagline: custom.tagline,
+        addons: custom.addons,
+      });
+      await navigator.clipboard.writeText(code);
+      setStatusMsg(`Saved "${name}" and copied LF1: share code to clipboard!`);
+    } else {
+      setStatusMsg(`Saved custom pack "${name}"`);
+    }
+  }
+
+  async function handleSaveImportedPack() {
+    if (!config || !importPackCode.trim()) return;
+    setError(null);
+    try {
+      const parsed = await api.parseAddonPack(importPackCode);
+      if (parsed.addons.length === 0) {
+        setError("Share code contains no remote addons.");
+        return;
+      }
+      const custom: CustomAddonPack = {
+        id: `imported-${Date.now()}`,
+        name: parsed.name?.trim() || "Shared Community Pack",
+        tagline:
+          parsed.tagline?.trim() ||
+          `Imported loadout (${parsed.addons.length} addons)`,
+        flavor: parsed.flavor,
+        addons: parsed.addons,
+      };
+      const nextConfig: AppConfig = {
+        ...config,
+        customPacks: [custom, ...(config.customPacks ?? [])],
+      };
+      await api.saveConfig(nextConfig);
+      setConfig(nextConfig);
+      setShowImportPackModal(false);
+      setImportPackCode("");
+      setStatusMsg(`Saved "${custom.name}" to your Starter Packs!`);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleDeleteCustomPack(packId: string) {
+    if (!config) return;
+    const nextConfig: AppConfig = {
+      ...config,
+      customPacks: (config.customPacks ?? []).filter((p) => p.id !== packId),
+    };
+    await api.saveConfig(nextConfig);
+    setConfig(nextConfig);
+    setStatusMsg("Removed custom pack");
+  }
+
+  async function handleInstallPack(pack: StarterPack) {
+    if (!activeClient) return;
+    const toInstall = pack.addons.filter((addon) => {
+      const k = `${pack.id}:${addon.externalId}`;
+      const already = isPackAddonInstalled(addon.provider, addon.externalId);
+      const checked = packSkipped[k] !== undefined ? !packSkipped[k] : !already;
+      return checked;
+    });
+    if (toInstall.length === 0) return;
+
+    setInstallingPackId(pack.id);
+    setError(null);
+    setStatusMsg(`Installing ${toInstall.length} addon(s) from ${pack.name}...`);
+    try {
+      await runWithConcurrency(toInstall, 4, async (addon) => {
+        const key = `${addon.provider}:${addon.externalId}`;
+        await handleInstall(addon.provider, addon.externalId, null, key, true);
+      });
+      await refreshInstalled(activeClient, true);
+      setStatusMsg(`Installed ${toInstall.length} addon(s) from ${pack.name}`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setInstallingPackId(null);
     }
   }
 
@@ -1144,7 +1354,10 @@ export function App() {
             class={`nav-item ${pageView === "backups" ? "active" : ""}`}
             onClick={() => {
               setPageView("backups");
-              if (activeClient) void refreshBackups(activeClient);
+              if (activeClient) {
+                void refreshBackups(activeClient);
+                void refreshSavedVars(activeClient);
+              }
             }}
           >
             <ShieldIcon />
@@ -1489,33 +1702,194 @@ export function App() {
           <>
             <div class="stage-header">
               <div class="stage-title-group">
-                <h1 class="stage-title">WTF Backups</h1>
+                <h1 class="stage-title">WTF Backups &amp; SavedVariables</h1>
                 <div class="stage-subtitle">
-                  SavedVariables &amp; UI profile snapshots for{" "}
-                  <strong>{activeClient.name}</strong> (keeps last 10)
+                  Snapshots &amp; SavedVariables bloat inspector for{" "}
+                  <strong>{activeClient.name}</strong>
                 </div>
               </div>
               <div class="header-actions">
-                <input
-                  type="text"
-                  placeholder="Optional label (e.g. pre-patch)"
-                  value={backupLabel}
-                  onInput={(e) => setBackupLabel(e.currentTarget.value)}
-                  style={{ width: "200px" }}
-                />
-                <button
-                  class="primary"
-                  disabled={busyBackup}
-                  onClick={handleCreateBackup}
-                >
-                  <ShieldIcon />
-                  <span>{busyBackup ? "Working..." : "Create Snapshot"}</span>
-                </button>
+                <div class="segmented">
+                  <button
+                    class={`seg-btn ${backupsTab === "snapshots" ? "active" : ""}`}
+                    onClick={() => setBackupsTab("snapshots")}
+                  >
+                    Snapshots ({backups.length})
+                  </button>
+                  <button
+                    class={`seg-btn ${backupsTab === "savedvars" ? "active" : ""}`}
+                    onClick={() => {
+                      setBackupsTab("savedvars");
+                      void refreshSavedVars(activeClient);
+                    }}
+                  >
+                    SavedVariables
+                    {savedVars.filter((s) => s.isBloated).length > 0
+                      ? ` (${savedVars.filter((s) => s.isBloated).length} bloated)`
+                      : ""}
+                  </button>
+                </div>
+                {backupsTab === "snapshots" ? (
+                  <>
+                    <input
+                      type="text"
+                      placeholder="Optional label (e.g. pre-patch)"
+                      value={backupLabel}
+                      onInput={(e) => setBackupLabel(e.currentTarget.value)}
+                      style={{ width: "180px" }}
+                    />
+                    <button
+                      class="primary"
+                      disabled={busyBackup}
+                      onClick={handleCreateBackup}
+                    >
+                      <ShieldIcon />
+                      <span>
+                        {busyBackup ? "Working..." : "Create Snapshot"}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <button onClick={() => void refreshSavedVars(activeClient)}>
+                    <RefreshIcon />
+                    <span>Rescan</span>
+                  </button>
+                )}
               </div>
             </div>
 
             <div class="stage-content">
-              {backups.length === 0 ? (
+              {backupsTab === "savedvars" ? (
+                savedVars.length === 0 ? (
+                  <div class="empty-card">
+                    <ShieldIcon />
+                    <h4>No SavedVariables files found</h4>
+                    <p>
+                      Log into World of Warcraft once with addons enabled to
+                      generate <code>WTF/Account/*/SavedVariables/*.lua</code>.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {(() => {
+                      const totalBytes = savedVars.reduce(
+                        (sum, s) => sum + s.sizeBytes,
+                        0,
+                      );
+                      const bloatedCount = savedVars.filter(
+                        (s) => s.isBloated,
+                      ).length;
+                      const maxBytes = Math.max(
+                        1,
+                        ...savedVars.map((s) => s.sizeBytes),
+                      );
+                      return (
+                        <>
+                          <div class="sv-summary">
+                            <span>
+                              Found <strong>{savedVars.length}</strong>{" "}
+                              SavedVariables files totaling{" "}
+                              <strong>{formatBytes(totalBytes)}</strong>
+                            </span>
+                            <span>
+                              {bloatedCount > 0 ? (
+                                <span class="pill warn">
+                                  {bloatedCount} file
+                                  {bloatedCount === 1 ? "" : "s"} ≥ 5 MB (may
+                                  slow WoW load screens)
+                                </span>
+                              ) : (
+                                <span class="pill ok">
+                                  All files healthy (&lt; 5 MB)
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <div class="addon-list">
+                            {savedVars.slice(0, 120).map((sv) => {
+                              const pct = Math.max(
+                                3,
+                                Math.round((sv.sizeBytes / maxBytes) * 100),
+                              );
+                              return (
+                                <div class="addon-row" key={sv.path}>
+                                  <div class="thumb-placeholder">LUA</div>
+                                  <div class="info">
+                                    <div class="title-line">
+                                      <span class="addon-name">
+                                        {sv.addonName}
+                                      </span>
+                                      <span class="pill">
+                                        {formatBytes(sv.sizeBytes)}
+                                      </span>
+                                      <span class="pill">{sv.scope}</span>
+                                      {sv.isBloated && (
+                                        <span class="pill warn">Bloated</span>
+                                      )}
+                                    </div>
+                                    <div class="meta">{sv.fileName}</div>
+                                    <div class="sv-meter">
+                                      <div
+                                        class={`sv-meter-fill ${sv.isBloated ? "bloated" : ""}`}
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                  <div class="actions">
+                                    <button
+                                      class="ghost"
+                                      onClick={() =>
+                                        void api.revealInFileManager(sv.path)
+                                      }
+                                      title="Reveal file in Finder / Explorer"
+                                    >
+                                      Reveal
+                                    </button>
+                                    {confirmResetSvPath === sv.path ? (
+                                      <>
+                                        <button
+                                          class="danger"
+                                          disabled={busySvPath === sv.path}
+                                          onClick={() =>
+                                            void handleResetSavedVar(sv)
+                                          }
+                                        >
+                                          {busySvPath === sv.path
+                                            ? "Resetting..."
+                                            : "Confirm Backup & Reset"}
+                                        </button>
+                                        <button
+                                          class="ghost"
+                                          onClick={() =>
+                                            setConfirmResetSvPath(null)
+                                          }
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        class={sv.isBloated ? "danger" : ""}
+                                        disabled={busySvPath === sv.path}
+                                        onClick={() =>
+                                          setConfirmResetSvPath(sv.path)
+                                        }
+                                        title="Takes a WTF snapshot first, then resets this SavedVariables file"
+                                      >
+                                        Backup &amp; Reset
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </>
+                )
+              ) : backups.length === 0 ? (
                 <div class="empty-card">
                   <ShieldIcon />
                   <h4>No WTF backups yet</h4>
@@ -1880,6 +2254,7 @@ export function App() {
               <div class="header-actions">
                 <div class="segmented">
                   {[
+                    { id: "packs", label: "Starter Packs" },
                     { id: "github", label: "GitHub" },
                     { id: "wowinterface", label: "WoWInterface" },
                     { id: "tukui", label: "TukUI" },
@@ -1902,7 +2277,8 @@ export function App() {
               </div>
             </div>
 
-            <div class="search-bar-wrap">
+            {searchProvider !== "packs" && (
+              <div class="search-bar-wrap">
               <form class="search-row" onSubmit={handleSearchSubmit}>
                 <div class="search-input-box">
                   <SearchIcon />
@@ -2057,9 +2433,174 @@ export function App() {
                 </div>
               </form>
             </div>
+            )}
 
             <div class="stage-content">
-              {searchProvider === "curseforge" && !apiKeyStatus?.configured ? (
+              {searchProvider === "packs" ? (
+                <>
+                  <div class="sv-summary">
+                    <span>
+                      Install curated loadouts in one click, or{" "}
+                      <strong>create &amp; share your own setup</strong> with
+                      friends via <code>LF1:</code> codes.
+                    </span>
+                    <div class="actions">
+                      <button
+                        onClick={() => {
+                          setImportPackCode("");
+                          setShowImportPackModal(true);
+                        }}
+                      >
+                        <DownloadIcon />
+                        <span>Import Pack</span>
+                      </button>
+                      <button
+                        class="primary"
+                        onClick={() => {
+                          setNewPackName(`${activeClient.name} Setup`);
+                          setNewPackTagline("");
+                          setNewPackExcluded({});
+                          setShowCreatePackModal(true);
+                        }}
+                      >
+                        <ShareIcon />
+                        <span>Create Pack from My Addons</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="packs-grid">
+                    {[
+                      ...(config?.customPacks ?? []).map((cp) => ({
+                        id: cp.id,
+                        name: cp.name,
+                        tagline: cp.tagline,
+                        badge: "Custom",
+                        recommendedFlavors: [cp.flavor],
+                        isCustom: true,
+                        addons: cp.addons.map((a) => ({
+                          provider: a.provider,
+                          externalId: a.externalId,
+                          name: a.name,
+                          role: providerLabel(a.provider),
+                        })),
+                      })),
+                      ...STARTER_PACKS.map((sp) => ({ ...sp, isCustom: false })),
+                    ].map((pack) => {
+                      const isRecommended =
+                        !pack.isCustom &&
+                        pack.recommendedFlavors.includes(activeClient.flavor);
+                      const selectedCount = pack.addons.filter((addon) => {
+                        const k = `${pack.id}:${addon.externalId}`;
+                        const already = isPackAddonInstalled(
+                          addon.provider,
+                          addon.externalId,
+                        );
+                        return packSkipped[k] !== undefined
+                          ? !packSkipped[k]
+                          : !already;
+                      }).length;
+                      const isBusyPack = installingPackId === pack.id;
+
+                      return (
+                        <div
+                          class={`pack-card ${isRecommended || pack.isCustom ? "recommended" : ""}`}
+                          key={pack.id}
+                        >
+                          <div class="pack-head">
+                            <div>
+                              <h3 class="pack-title">{pack.name}</h3>
+                              <p class="pack-tagline">{pack.tagline}</p>
+                            </div>
+                            <span
+                              class={`pill ${isRecommended || pack.isCustom ? "gold" : ""}`}
+                            >
+                              {pack.isCustom
+                                ? "Custom"
+                                : isRecommended
+                                  ? "Recommended"
+                                  : pack.badge}
+                            </span>
+                          </div>
+
+                          <div class="pack-addon-list">
+                            {pack.addons.map((addon) => {
+                              const k = `${pack.id}:${addon.externalId}`;
+                              const already = isPackAddonInstalled(
+                                addon.provider,
+                                addon.externalId,
+                              );
+                              const checked =
+                                packSkipped[k] !== undefined
+                                  ? !packSkipped[k]
+                                  : !already;
+                              return (
+                                <label class="pack-addon-row" key={k}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={isBusyPack}
+                                    onChange={(e) =>
+                                      setPackSkipped((prev) => ({
+                                        ...prev,
+                                        [k]: !e.currentTarget.checked,
+                                      }))
+                                    }
+                                  />
+                                  <span>{addon.name}</span>
+                                  {already && (
+                                    <span class="pill ok">Installed</span>
+                                  )}
+                                  <span class="pack-addon-role">
+                                    {addon.role}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+
+                          <div class="pack-footer">
+                            <div class="actions">
+                              <button
+                                class="ghost"
+                                onClick={() => void handleSharePack(pack)}
+                                title="Copy LF1: share code for this pack"
+                              >
+                                <ShareIcon />
+                                <span>Share</span>
+                              </button>
+                              {pack.isCustom && (
+                                <button
+                                  class="ghost"
+                                  onClick={() =>
+                                    void handleDeleteCustomPack(pack.id)
+                                  }
+                                  title="Delete custom pack"
+                                >
+                                  <TrashIcon />
+                                </button>
+                              )}
+                            </div>
+                            <button
+                              class="primary"
+                              disabled={
+                                selectedCount === 0 || installingPackId !== null
+                              }
+                              onClick={() => void handleInstallPack(pack)}
+                            >
+                              {isBusyPack
+                                ? "Installing..."
+                                : selectedCount === 0
+                                  ? "All Installed"
+                                  : `Install Selected (${selectedCount})`}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : searchProvider === "curseforge" &&
+                !apiKeyStatus?.configured ? (
                 <div class="empty-card">
                   <SettingsIcon />
                   <h4>CurseForge API key not configured</h4>
@@ -2291,6 +2832,139 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* Create Custom Shareable Pack Modal */}
+      {showCreatePackModal && activeClient && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setShowCreatePackModal(false)}
+        >
+          <div
+            class="detail-modal share-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+              Create Shareable Pack
+            </h3>
+            <div class="field">
+              <label>Pack Name</label>
+              <input
+                type="text"
+                placeholder="e.g. Jarrod's Mythic+ Loadout"
+                value={newPackName}
+                onInput={(e) => setNewPackName(e.currentTarget.value)}
+              />
+            </div>
+            <div class="field">
+              <label>Tagline / Notes (optional)</label>
+              <input
+                type="text"
+                placeholder="e.g. Everything needed for Season 1 raids & M+"
+                value={newPackTagline}
+                onInput={(e) => setNewPackTagline(e.currentTarget.value)}
+              />
+            </div>
+            <div class="field">
+              <label>
+                Select installed remote addons to include from{" "}
+                <strong>{activeClient.name}</strong>
+              </label>
+              {installed.filter((a) => a.provider !== "local" && a.externalId)
+                .length === 0 ? (
+                <div class="meta">
+                  No tracked remote addons installed in {activeClient.name} yet.
+                </div>
+              ) : (
+                <div
+                  class="pack-addon-list"
+                  style={{ maxHeight: "220px", overflowY: "auto" }}
+                >
+                  {installed
+                    .filter((a) => a.provider !== "local" && a.externalId)
+                    .map((addon) => {
+                      const k = `${addon.provider}:${addon.externalId}`;
+                      const checked = !newPackExcluded[k];
+                      return (
+                        <label class="pack-addon-row" key={k}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setNewPackExcluded((prev) => ({
+                                ...prev,
+                                [k]: !e.currentTarget.checked,
+                              }))
+                            }
+                          />
+                          <span>{addon.name}</span>
+                          <span class="pack-addon-role">
+                            {providerLabel(addon.provider)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+            <div class="modal-footer">
+              <div class="spacer" />
+              <button onClick={() => setShowCreatePackModal(false)}>
+                Cancel
+              </button>
+              <button onClick={() => void handleSaveCustomPack(false)}>
+                Save Pack
+              </button>
+              <button
+                class="primary"
+                onClick={() => void handleSaveCustomPack(true)}
+              >
+                Save &amp; Copy Share Code
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import Community Pack Modal */}
+      {showImportPackModal && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setShowImportPackModal(false)}
+        >
+          <div
+            class="detail-modal share-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+              Import Shared Pack
+            </h3>
+            <div class="field">
+              <label>
+                Paste a friend's <code>LF1:...</code> share code to save it as a
+                reusable pack card
+              </label>
+              <textarea
+                placeholder="Paste LF1:... share code here"
+                value={importPackCode}
+                onInput={(e) => setImportPackCode(e.currentTarget.value)}
+              />
+            </div>
+            <div class="modal-footer">
+              <div class="spacer" />
+              <button onClick={() => setShowImportPackModal(false)}>
+                Cancel
+              </button>
+              <button
+                class="primary"
+                disabled={!importPackCode.trim()}
+                onClick={() => void handleSaveImportedPack()}
+              >
+                Save to My Packs
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* AddOn Folder Doctor Modal */}
       {showDoctorModal && activeClient && (

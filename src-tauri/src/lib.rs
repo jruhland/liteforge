@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use models::{
     AddonDetails, AddonHealthIssue, AddonProgressEvent, ApiKeyStatus, AppConfig,
     ExportedAddonEntry, ExportedAddonPack, InstalledAddonView, ProviderKind, ReleaseChannel,
-    SearchResult, TrackedAddon, UpdateStatus, WowClient,
+    SavedVarItem, SearchResult, TrackedAddon, UpdateStatus, WowClient,
 };
 use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
 use providers::github_catalog;
@@ -1519,6 +1519,51 @@ fn delete_wtf_backup(backup_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn scan_saved_variables(client: WowClient) -> Vec<SavedVarItem> {
+    backup::scan_saved_variables(&client)
+}
+
+#[tauri::command]
+fn reset_saved_variable(
+    client: WowClient,
+    file_path: String,
+    backup_first: bool,
+) -> Result<(), String> {
+    backup::reset_saved_variable(&client, &file_path, backup_first)
+}
+
+#[tauri::command]
+fn reveal_in_file_manager(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    if !target.exists() {
+        return Err("File or folder no longer exists".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to reveal in Finder: {}", e))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path))
+            .spawn()
+            .map_err(|e| format!("Failed to reveal in Explorer: {}", e))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = target.parent().unwrap_or(target);
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn export_addon_list(state: State<'_, AppState>, client: WowClient) -> Result<String, String> {
     let tracked = state.store.get_tracked_addons(&client.addons_path);
     let entries: Vec<ExportedAddonEntry> = tracked
@@ -1533,8 +1578,15 @@ fn export_addon_list(state: State<'_, AppState>, client: WowClient) -> Result<St
     let pack = ExportedAddonPack {
         version: 1,
         flavor: client.flavor,
+        name: Some(format!("{} Setup", client.name)),
+        tagline: None,
         addons: entries,
     };
+    encode_addon_pack(pack)
+}
+
+#[tauri::command]
+fn encode_addon_pack(pack: ExportedAddonPack) -> Result<String, String> {
     let json = serde_json::to_vec(&pack)
         .map_err(|e| format!("Failed serializing addon pack: {}", e))?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(json);
@@ -1846,7 +1898,11 @@ pub fn run() {
             list_wtf_backups,
             restore_wtf_backup,
             delete_wtf_backup,
+            scan_saved_variables,
+            reset_saved_variable,
+            reveal_in_file_manager,
             export_addon_list,
+            encode_addon_pack,
             parse_addon_pack,
             is_wow_running,
             launch_uninstaller,

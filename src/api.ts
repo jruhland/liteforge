@@ -27,6 +27,7 @@ import type {
   InstalledAddonView,
   OtaUiUpdateInfo,
   ProviderKind,
+  SavedVarItem,
   SearchResult,
   WowClient,
 } from "./types";
@@ -153,8 +154,20 @@ export const api = {
     invoke<void>("restore_wtf_backup", { client, backupId }),
   deleteWtfBackup: (backupId: string) =>
     invoke<void>("delete_wtf_backup", { backupId }),
+  scanSavedVariables: (client: WowClient) =>
+    invoke<SavedVarItem[]>("scan_saved_variables", { client }),
+  resetSavedVariable: (
+    client: WowClient,
+    filePath: string,
+    backupFirst: boolean,
+  ) =>
+    invoke<void>("reset_saved_variable", { client, filePath, backupFirst }),
+  revealInFileManager: (path: string) =>
+    invoke<void>("reveal_in_file_manager", { path }),
   exportAddonList: (client: WowClient) =>
     invoke<string>("export_addon_list", { client }),
+  encodeAddonPack: (pack: ExportedAddonPack) =>
+    invoke<string>("encode_addon_pack", { pack }),
   parseAddonPack: (payload: string) =>
     invoke<ExportedAddonPack>("parse_addon_pack", { payload }),
   isWowRunning: () => invoke<boolean>("is_wow_running"),

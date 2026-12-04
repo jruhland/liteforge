@@ -119,6 +119,15 @@ export interface AppConfig {
   autoUpdateInBackground: boolean;
   clientOrder: string[];
   favoriteClientId: string | null;
+  customPacks?: CustomAddonPack[];
+}
+
+export interface CustomAddonPack {
+  id: string;
+  name: string;
+  tagline: string;
+  flavor: WowFlavor;
+  addons: ExportedAddonEntry[];
 }
 
 export interface BackupInfo {
@@ -145,12 +154,23 @@ export interface ExportedAddonEntry {
 export interface ExportedAddonPack {
   version: number;
   flavor: WowFlavor;
+  name?: string | null;
+  tagline?: string | null;
   addons: ExportedAddonEntry[];
 }
 
 export interface ApiKeyStatus {
   configured: boolean;
   source: string;
+}
+
+export interface SavedVarItem {
+  addonName: string;
+  fileName: string;
+  path: string;
+  scope: string;
+  sizeBytes: number;
+  isBloated: boolean;
 }
 
 export interface AddonHealthIssue {
