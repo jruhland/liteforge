@@ -4,6 +4,7 @@ pub mod deeplink;
 pub mod discovery;
 pub mod fingerprint;
 pub mod installer;
+pub mod market;
 pub mod models;
 pub mod ota_ui;
 pub mod providers;
@@ -15,8 +16,9 @@ use base64::Engine;
 use futures_util::StreamExt;
 use models::{
     AddonDetails, AddonHealthIssue, AddonProgressEvent, ApiKeyStatus, AppConfig,
-    ExportedAddonEntry, ExportedAddonPack, InstalledAddonView, ProviderKind, ReleaseChannel,
-    SavedVarItem, SearchResult, TrackedAddon, TradeskillSnapshot, UpdateStatus, WowClient,
+    ExportedAddonEntry, ExportedAddonPack, InstalledAddonView, MarketSnapshot, ProviderKind,
+    ReleaseChannel, SavedVarItem, SearchResult, TrackedAddon, TradeskillSnapshot, UpdateStatus,
+    WowClient,
 };
 use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
 use providers::github_catalog;
@@ -1622,6 +1624,15 @@ fn read_tradeskill_cooldowns(client: WowClient) -> TradeskillSnapshot {
     companion::read_tradeskill_cooldowns(&client)
 }
 
+#[tauri::command]
+fn read_market_snapshot(
+    client: WowClient,
+    realm: Option<String>,
+    extra_item_ids: Vec<u32>,
+) -> MarketSnapshot {
+    market::read_market_snapshot(&client, realm.as_deref(), &extra_item_ids)
+}
+
 fn bnet_launch_code(client: &WowClient) -> String {
     let lower_dir = client.flavor_dir.to_ascii_lowercase();
     if lower_dir == "_classic_beta_" {
@@ -2061,6 +2072,7 @@ pub fn run() {
             parse_addon_pack,
             install_companion_addon,
             read_tradeskill_cooldowns,
+            read_market_snapshot,
             launch_wow_client,
             is_wow_running,
             launch_uninstaller,

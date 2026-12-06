@@ -25,6 +25,7 @@ import type {
   BackupInfo,
   ExportedAddonPack,
   InstalledAddonView,
+  MarketSnapshot,
   OtaUiUpdateInfo,
   ProviderKind,
   SavedVarItem,
@@ -177,6 +178,16 @@ export const api = {
     invoke<void>("install_companion_addon", { client }),
   readTradeskillCooldowns: (client: WowClient) =>
     invoke<TradeskillSnapshot>("read_tradeskill_cooldowns", { client }),
+  readMarketSnapshot: (
+    client: WowClient,
+    realm: string | null,
+    extraItemIds: number[],
+  ) =>
+    invoke<MarketSnapshot>("read_market_snapshot", {
+      client,
+      realm,
+      extraItemIds,
+    }),
   isWowRunning: () => invoke<boolean>("is_wow_running"),
   launchUninstaller: () => invoke<string>("launch_uninstaller"),
   onTrayCheckUpdates: (cb: () => void) =>

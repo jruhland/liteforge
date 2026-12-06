@@ -3,9 +3,15 @@ import { api, type AppUpdateCheckResult, type DeepLinkInstall } from "./api";
 import { renderRichDescription } from "./richText";
 import { STARTER_PACKS, type StarterPack } from "./starterPacks";
 import {
+  CopperPrice,
+  formatCopperText,
+  matchCooldownProfit,
+  RAID_ROLE_PRESETS,
+  Sparkline,
+} from "./marketHelpers";
+import {
   BrandMark,
   CheckIcon,
-  CommandIcon,
   CompassIcon,
   CopyIcon,
   DownloadIcon,
@@ -25,6 +31,7 @@ import {
   SortIcon,
   StarIcon,
   TrashIcon,
+  TrendingUpIcon,
   UndoIcon,
 } from "./icons";
 import type {
@@ -36,6 +43,7 @@ import type {
   BackupInfo,
   CustomAddonPack,
   InstalledAddonView,
+  MarketSnapshot,
   ProviderKind,
   ReleaseChannel,
   SavedVarItem,
@@ -180,13 +188,35 @@ export function App() {
   const [dragOverClientId, setDragOverClientId] = useState<string | null>(null);
   const [openClientMenu, setOpenClientMenu] = useState(false);
   const [pageView, setPageView] = useState<
-    "installed" | "tradeskills" | "search" | "backups" | "settings"
+    "installed" | "tradeskills" | "market" | "search" | "backups" | "settings"
   >("installed");
 
   const [installed, setInstalled] = useState<InstalledAddonView[]>([]);
   const [tradeskills, setTradeskills] = useState<TradeskillSnapshot | null>(
     null,
   );
+  const [market, setMarket] = useState<MarketSnapshot | null>(null);
+  const [marketTab, setMarketTab] = useState<"trends" | "cooldowns" | "raid">(
+    "trends",
+  );
+  const [marketRealm, setMarketRealm] = useState<string | null>(null);
+  const [marketCategory, setMarketCategory] = useState<string>("All");
+  const [marketQuery, setMarketQuery] = useState("");
+  const [marketWatchlist, setMarketWatchlist] = useState<number[]>(() => {
+    try {
+      const raw = localStorage.getItem("lf:marketWatchlist");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((x) => typeof x === "number")
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [raidRole, setRaidRole] = useState<
+    "melee" | "caster" | "healer" | "tank"
+  >("melee");
+  const [raidQtys, setRaidQtys] = useState<Record<string, number>>({});
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [loadingInstalled, setLoadingInstalled] = useState(false);
   const [installedQuery, setInstalledQuery] = useState("");
@@ -687,6 +717,7 @@ export function App() {
         if (activeClientRef.current?.id !== c.id) return;
         setInstalled(list);
         void refreshTradeskills(c);
+        void refreshMarket(c);
         const pending = list.filter(
           (a) => a.status === "update_available" && !a.pinned && a.externalId,
         );
@@ -786,6 +817,7 @@ export function App() {
       if (now - lastFocusRefresh < 3000) return;
       lastFocusRefresh = now;
       void refreshTradeskills(c);
+      void refreshMarket(c);
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -836,12 +868,16 @@ export function App() {
       refreshHealth(activeClient);
       refreshSavedVars(activeClient);
       void refreshTradeskills(activeClient);
+      setMarketRealm(null);
+      void refreshMarket(activeClient, null);
     } else {
       setInstalled([]);
       setBackups([]);
       setHealthIssues([]);
       setSavedVars([]);
       setTradeskills(null);
+      setMarket(null);
+      setMarketRealm(null);
     }
   }, [selectedClientId]);
 
@@ -970,6 +1006,33 @@ export function App() {
     } catch {
       setTradeskills(null);
     }
+  }
+
+  async function refreshMarket(
+    client: WowClient,
+    realmOverride?: string | null,
+  ) {
+    try {
+      const realm = realmOverride !== undefined ? realmOverride : marketRealm;
+      const snap = await api.readMarketSnapshot(client, realm, marketWatchlist);
+      setMarket(snap);
+    } catch {
+      setMarket(null);
+    }
+  }
+
+  function toggleMarketWatch(itemId: number) {
+    setMarketWatchlist((prev) => {
+      const next = prev.includes(itemId)
+        ? prev.filter((id) => id !== itemId)
+        : [...prev, itemId];
+      try {
+        localStorage.setItem("lf:marketWatchlist", JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
   }
 
   async function handleInstallCompanion() {
@@ -1843,6 +1906,15 @@ export function App() {
         });
       }
       items.push({
+        id: "nav:market",
+        label: "Open Auctionator Market Trends",
+        group: "Navigate",
+        run: () => {
+          setPageView("market");
+          if (activeClient) void refreshMarket(activeClient);
+        },
+      });
+      items.push({
         id: "act:share",
         label: "Share / Import Addon List (LF1:)",
         group: "Action",
@@ -2124,7 +2196,7 @@ export function App() {
         <nav class="nav-section">
           <div class="nav-label">Library</div>
           <button
-            class={`nav-item ${pageView === "installed" ? "active" : ""}`}
+            class={`nav-item ${pageView === "installed" || pageView === "search" ? "active" : ""}`}
             onClick={() => setPageView("installed")}
           >
             <PackageIcon />
@@ -2139,7 +2211,10 @@ export function App() {
             class={`nav-item ${pageView === "tradeskills" ? "active" : ""}`}
             onClick={() => {
               setPageView("tradeskills");
-              if (activeClient) void refreshTradeskills(activeClient);
+              if (activeClient) {
+                void refreshTradeskills(activeClient);
+                void refreshMarket(activeClient);
+              }
             }}
           >
             <FlameIcon />
@@ -2163,12 +2238,27 @@ export function App() {
               })()}
           </button>
           <button
-            class={`nav-item ${pageView === "search" ? "active" : ""}`}
-            onClick={() => setPageView("search")}
+            class={`nav-item ${pageView === "market" ? "active" : ""}`}
+            onClick={() => {
+              setPageView("market");
+              if (activeClient) void refreshMarket(activeClient);
+            }}
           >
-            <CompassIcon />
-            <span>Browse &amp; Install</span>
+            <TrendingUpIcon />
+            <span>Market</span>
+            {market?.hasData &&
+              (() => {
+                const buys = market.items.filter(
+                  (it) => it.signal === "buy",
+                ).length;
+                return buys > 0 ? (
+                  <span class="nav-badge accent">{buys}</span>
+                ) : null;
+              })()}
           </button>
+        </nav>
+
+        <div class="sidebar-footer">
           <button
             class={`nav-item ${pageView === "backups" ? "active" : ""}`}
             onClick={() => {
@@ -2184,22 +2274,6 @@ export function App() {
             {backups.length > 0 && (
               <span class="nav-badge">{backups.length}</span>
             )}
-          </button>
-        </nav>
-
-        <div class="sidebar-footer">
-          <button
-            class="nav-item"
-            onClick={() => {
-              setPaletteQuery("");
-              setPaletteIdx(0);
-              setShowPalette(true);
-            }}
-            title={`Command Palette (${MOD_KEY_LABEL})`}
-          >
-            <CommandIcon />
-            <span>Quick Command</span>
-            <span class="nav-badge kbd-badge">{MOD_KEY_LABEL}</span>
           </button>
           <button
             class={`nav-item ${pageView === "settings" ? "active" : ""}`}
@@ -2597,6 +2671,10 @@ export function App() {
                         <div class="ts-cd-list">
                           {ch.cooldowns.map((cd) => {
                             const isReady = cd.readyAt <= nowSec;
+                            const profit = matchCooldownProfit(
+                              cd.name,
+                              market?.cooldownProfits,
+                            );
                             return (
                               <div
                                 class={`ts-cd-row ${isReady ? "ready" : ""}`}
@@ -2605,6 +2683,18 @@ export function App() {
                                 <div class="title-line">
                                   <span class="addon-name">{cd.name}</span>
                                   <span class="pill">{cd.profession}</span>
+                                  {profit && (
+                                    <span
+                                      class={`profit-pill ${profit.profitCopper >= 0 ? "pos" : "neg"}`}
+                                      title={`Auctionator live profit (${profit.reagentsSummary})`}
+                                    >
+                                      {formatCopperText(
+                                        profit.profitCopper,
+                                        true,
+                                      )}{" "}
+                                      profit
+                                    </span>
+                                  )}
                                 </div>
                                 <div class="title-line">
                                   {!isReady && (
@@ -2635,6 +2725,468 @@ export function App() {
                   </>
                 );
               })()
+              )}
+            </div>
+          </>
+        ) : pageView === "market" ? (
+          <>
+            <div class="stage-header">
+              <div class="stage-title-group">
+                <h1 class="stage-title">Market</h1>
+                <div class="stage-subtitle">
+                  Auctionator price trends, cooldown profits &amp; raid shopping
+                  for <strong>{activeClient.name}</strong>
+                  {market?.lastScannedAt
+                    ? ` • Updated ${new Date(market.lastScannedAt * 1000).toLocaleString()}`
+                    : ""}
+                </div>
+              </div>
+              <div class="header-actions">
+                <div class="segmented">
+                  <button
+                    class={`seg-btn ${marketTab === "trends" ? "active" : ""}`}
+                    onClick={() => setMarketTab("trends")}
+                  >
+                    Trends &amp; Watchlist
+                  </button>
+                  <button
+                    class={`seg-btn ${marketTab === "cooldowns" ? "active" : ""}`}
+                    onClick={() => setMarketTab("cooldowns")}
+                  >
+                    Cooldown Profits
+                  </button>
+                  <button
+                    class={`seg-btn ${marketTab === "raid" ? "active" : ""}`}
+                    onClick={() => setMarketTab("raid")}
+                  >
+                    Raid Shopping List
+                  </button>
+                </div>
+                {market?.realms && market.realms.length > 1 && (
+                  <select
+                    value={market.activeRealm}
+                    onChange={(e) => {
+                      const nextRealm = e.currentTarget.value;
+                      setMarketRealm(nextRealm);
+                      void refreshMarket(activeClient, nextRealm);
+                    }}
+                    title="Select Auctionator realm database"
+                  >
+                    {market.realms.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button onClick={() => void refreshMarket(activeClient)}>
+                  <RefreshIcon />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="stage-content">
+              {!market?.hasData ? (
+                <div class="empty-card">
+                  <TrendingUpIcon />
+                  <h4>No Auctionator Price Data Found</h4>
+                  <p>
+                    LiteForge reads your{" "}
+                    <code>WTF/Account/*/SavedVariables/Auctionator.lua</code>{" "}
+                    directly with zero in-game overhead. Install{" "}
+                    <strong>Auctionator</strong>, run a full AH scan in{" "}
+                    <strong>{activeClient.name}</strong>, then{" "}
+                    <code>/reload</code> or log out.
+                  </p>
+                  <button onClick={() => void refreshMarket(activeClient)}>
+                    <RefreshIcon />
+                    <span>Check Again</span>
+                  </button>
+                </div>
+              ) : marketTab === "trends" ? (
+                (() => {
+                  const categories = [
+                    "All",
+                    "Watchlist",
+                    "Cooldowns & Mats",
+                    "Herbs & Flasks",
+                    "Consumables",
+                  ];
+                  const q = marketQuery.trim().toLowerCase();
+                  const filtered = market.items.filter((it) => {
+                    if (
+                      marketCategory === "Watchlist" &&
+                      !marketWatchlist.includes(it.itemId)
+                    ) {
+                      return false;
+                    }
+                    if (
+                      marketCategory !== "All" &&
+                      marketCategory !== "Watchlist" &&
+                      it.category !== marketCategory
+                    ) {
+                      return false;
+                    }
+                    if (q && !it.name.toLowerCase().includes(q)) return false;
+                    return true;
+                  });
+                  const buyCount = market.items.filter(
+                    (it) => it.signal === "buy",
+                  ).length;
+                  const sellCount = market.items.filter(
+                    (it) => it.signal === "sell",
+                  ).length;
+
+                  return (
+                    <>
+                      <div class="sv-summary">
+                        <span>
+                          <strong>{market.items.length}</strong> tracked staples
+                          on <strong>{market.activeRealm}</strong> •{" "}
+                          <strong style={{ color: "#34d399" }}>
+                            {buyCount}
+                          </strong>{" "}
+                          buy dips •{" "}
+                          <strong style={{ color: "#fb7185" }}>
+                            {sellCount}
+                          </strong>{" "}
+                          high sell windows
+                        </span>
+                        <span class="meta">
+                          Star items to pin them to Watchlist
+                        </span>
+                      </div>
+
+                      <div class="market-toolbar">
+                        <div class="market-cats">
+                          {categories.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              class={`market-cat-btn ${marketCategory === cat ? "active" : ""}`}
+                              onClick={() => setMarketCategory(cat)}
+                            >
+                              {cat}
+                              {cat === "Watchlist" && marketWatchlist.length > 0
+                                ? ` (${marketWatchlist.length})`
+                                : ""}
+                            </button>
+                          ))}
+                        </div>
+                        <div class="spacer" />
+                        <input
+                          type="text"
+                          placeholder="Filter items..."
+                          value={marketQuery}
+                          onInput={(e) => setMarketQuery(e.currentTarget.value)}
+                          style={{ width: "200px" }}
+                        />
+                      </div>
+
+                      {filtered.length === 0 ? (
+                        <div class="empty-card">
+                          <SearchIcon />
+                          <h4>
+                            {marketCategory === "Watchlist"
+                              ? "Your Watchlist is empty"
+                              : "No items match your filter"}
+                          </h4>
+                          <p>
+                            {marketCategory === "Watchlist"
+                              ? "Click the star icon next to any staple to pin it to your Watchlist."
+                              : "Try clearing your search or switching categories."}
+                          </p>
+                        </div>
+                      ) : (
+                        <div class="market-table">
+                          <div class="market-head-row">
+                            <span />
+                            <span>Item</span>
+                            <span>Current</span>
+                            <span>30d Trend</span>
+                            <span>7d / 30d Avg</span>
+                            <span>vs 30d</span>
+                            <span>Signal</span>
+                          </div>
+                          {filtered.map((item) => {
+                            const starred = marketWatchlist.includes(
+                              item.itemId,
+                            );
+                            const pctStr = `${item.pctVsAvg > 0 ? "+" : ""}${item.pctVsAvg.toFixed(1)}%`;
+                            return (
+                              <div class="market-row" key={item.itemId}>
+                                <button
+                                  type="button"
+                                  class={`market-star ${starred ? "active" : ""}`}
+                                  onClick={() => toggleMarketWatch(item.itemId)}
+                                  title={
+                                    starred
+                                      ? "Remove from Watchlist"
+                                      : "Pin to Watchlist"
+                                  }
+                                >
+                                  <StarIcon filled={starred} />
+                                </button>
+                                <div class="market-item-title">
+                                  <span class="market-item-name">
+                                    {item.name}
+                                  </span>
+                                  <span class="market-item-sub">
+                                    {item.category}
+                                    {item.availableQty != null
+                                      ? ` • ${item.availableQty} posted`
+                                      : ""}
+                                  </span>
+                                </div>
+                                <div>
+                                  <CopperPrice copper={item.currentCopper} />
+                                </div>
+                                <div>
+                                  <Sparkline
+                                    points={item.history}
+                                    signal={item.signal}
+                                  />
+                                </div>
+                                <div class="market-item-sub">
+                                  <div>
+                                    7d: <CopperPrice copper={item.avg7dCopper} />
+                                  </div>
+                                  <div>
+                                    30d:{" "}
+                                    <CopperPrice copper={item.avg30dCopper} />
+                                  </div>
+                                </div>
+                                <div
+                                  class="price-num"
+                                  style={{
+                                    fontWeight: 600,
+                                    color:
+                                      item.pctVsAvg <= -10
+                                        ? "#34d399"
+                                        : item.pctVsAvg >= 12
+                                          ? "#fb7185"
+                                          : "var(--text-secondary)",
+                                  }}
+                                >
+                                  {pctStr}
+                                </div>
+                                <div>
+                                  <span class={`signal-pill ${item.signal}`}>
+                                    {item.signal}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()
+              ) : marketTab === "cooldowns" ? (
+                market.cooldownProfits.length === 0 ? (
+                  <div class="empty-card">
+                    <FlameIcon />
+                    <h4>Not Enough Price Data for Cooldown Crafts</h4>
+                    <p>
+                      Run a full AH scan in Auctionator so LiteForge has prices
+                      for cooldown outputs and reagents.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div class="sv-summary">
+                      <span>
+                        Live net profit for WoW Forever long cooldowns on{" "}
+                        <strong>{market.activeRealm}</strong> (before 5% AH cut)
+                      </span>
+                      <span class="meta">
+                        Also shown inline on your Trade Skills tab
+                      </span>
+                    </div>
+                    <div class="addon-list">
+                      {market.cooldownProfits.map((cp, idx) => (
+                        <div
+                          class={`cd-profit-card ${idx === 0 && cp.profitCopper > 0 ? "top" : ""}`}
+                          key={cp.name}
+                        >
+                          <div class="info">
+                            <div class="title-line">
+                              <span class="addon-name">{cp.name}</span>
+                              <span class="pill">{cp.profession}</span>
+                              {idx === 0 && cp.profitCopper > 0 && (
+                                <span class="pill ok">Best Profit</span>
+                              )}
+                            </div>
+                            <div class="meta">
+                              Output:{" "}
+                              <CopperPrice copper={cp.outputCopper} /> − Mats (
+                              {cp.reagentsSummary}):{" "}
+                              <CopperPrice copper={cp.reagentCopper} />
+                            </div>
+                          </div>
+                          <div>
+                            <span
+                              class={`profit-pill ${cp.profitCopper >= 0 ? "pos" : "neg"}`}
+                            >
+                              <CopperPrice
+                                copper={cp.profitCopper}
+                                showSign={true}
+                              />
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )
+              ) : (
+                (() => {
+                  const preset =
+                    RAID_ROLE_PRESETS.find((r) => r.id === raidRole) ??
+                    RAID_ROLE_PRESETS[0];
+                  const priceMap = new Map(
+                    market.items.map((it) => [it.itemId, it]),
+                  );
+                  const rows = preset.items.map((item) => {
+                    const qtyKey = `${preset.id}:${item.itemId}`;
+                    const qty =
+                      raidQtys[qtyKey] !== undefined
+                        ? raidQtys[qtyKey]
+                        : item.defaultQty;
+                    const trend = priceMap.get(item.itemId);
+                    const unitCopper = trend?.currentCopper ?? 0;
+                    const subtotal = unitCopper * qty;
+                    const isDip =
+                      trend !== undefined && trend.pctVsAvg <= -10;
+                    return { item, qtyKey, qty, trend, unitCopper, subtotal, isDip };
+                  });
+                  const totalCopper = rows.reduce(
+                    (sum, r) => sum + r.subtotal,
+                    0,
+                  );
+                  const dipCount = rows.filter(
+                    (r) => r.qty > 0 && r.isDip,
+                  ).length;
+
+                  return (
+                    <>
+                      <div class="market-toolbar">
+                        <div class="market-cats">
+                          {RAID_ROLE_PRESETS.map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              class={`market-cat-btn ${raidRole === r.id ? "active" : ""}`}
+                              onClick={() => setRaidRole(r.id)}
+                            >
+                              {r.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div class="spacer" />
+                        <button
+                          class="ghost"
+                          onClick={() => {
+                            setRaidQtys((prev) => {
+                              const next = { ...prev };
+                              for (const it of preset.items) {
+                                delete next[`${preset.id}:${it.itemId}`];
+                              }
+                              return next;
+                            });
+                          }}
+                        >
+                          Reset Quantities
+                        </button>
+                      </div>
+
+                      <div class="raid-summary-bar">
+                        <div>
+                          <div class="meta">
+                            Estimated Weekly Raid Cost ({preset.label} •{" "}
+                            {market.activeRealm})
+                          </div>
+                          <div class="raid-total-value">
+                            <CopperPrice copper={totalCopper} />
+                          </div>
+                        </div>
+                        {dipCount > 0 && (
+                          <span class="signal-pill buy">
+                            {dipCount} item{dipCount === 1 ? "" : "s"} on dip —
+                            stock up now
+                          </span>
+                        )}
+                      </div>
+
+                      <div class="market-table">
+                        {rows.map((r) => (
+                          <div class="raid-row" key={r.item.itemId}>
+                            <div class="market-item-title">
+                              <span class="market-item-name">
+                                {r.item.name}
+                              </span>
+                              <span class="market-item-sub">
+                                {r.trend
+                                  ? `30d avg: ${formatCopperText(r.trend.avg30dCopper)}`
+                                  : "Not in recent scan"}
+                              </span>
+                            </div>
+                            <div>
+                              {r.unitCopper > 0 ? (
+                                <CopperPrice copper={r.unitCopper} />
+                              ) : (
+                                <span class="meta">—</span>
+                              )}
+                            </div>
+                            <div>
+                              <div class="qty-stepper">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRaidQtys((prev) => ({
+                                      ...prev,
+                                      [r.qtyKey]: Math.max(0, r.qty - 1),
+                                    }))
+                                  }
+                                >
+                                  −
+                                </button>
+                                <span>{r.qty}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRaidQtys((prev) => ({
+                                      ...prev,
+                                      [r.qtyKey]: r.qty + 1,
+                                    }))
+                                  }
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                            <div>
+                              {r.subtotal > 0 ? (
+                                <CopperPrice copper={r.subtotal} />
+                              ) : (
+                                <span class="meta">0g</span>
+                              )}
+                            </div>
+                            <div>
+                              {r.isDip && r.qty > 0 ? (
+                                <span class="signal-pill buy">Buy Dip</span>
+                              ) : r.trend?.signal === "sell" && r.qty > 0 ? (
+                                <span class="signal-pill sell">High</span>
+                              ) : null}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  );
+                })()
               )}
             </div>
           </>
@@ -2905,12 +3457,27 @@ export function App() {
           <>
             <div class="stage-header">
               <div class="stage-title-group">
-                <h1 class="stage-title">{activeClient.name}</h1>
+                <h1 class="stage-title">Addons</h1>
                 <div class="stage-subtitle">
+                  {activeClient.name} •{" "}
                   {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
                 </div>
               </div>
               <div class="header-actions">
+                <div class="segmented">
+                  <button
+                    class="seg-btn active"
+                    onClick={() => setPageView("installed")}
+                  >
+                    My Addons ({installed.length})
+                  </button>
+                  <button
+                    class="seg-btn"
+                    onClick={() => setPageView("search")}
+                  >
+                    Browse &amp; Install
+                  </button>
+                </div>
                 <button onClick={handleOpenShareModal}>
                   <ShareIcon />
                   <span>Share / Import</span>
@@ -3188,12 +3755,26 @@ export function App() {
           <>
             <div class="stage-header">
               <div class="stage-title-group">
-                <h1 class="stage-title">Browse &amp; Install</h1>
+                <h1 class="stage-title">Addons</h1>
                 <div class="stage-subtitle">
                   Installing into <strong>{activeClient.name}</strong>
                 </div>
               </div>
               <div class="header-actions">
+                <div class="segmented">
+                  <button
+                    class="seg-btn"
+                    onClick={() => setPageView("installed")}
+                  >
+                    My Addons ({installed.length})
+                  </button>
+                  <button
+                    class="seg-btn active"
+                    onClick={() => setPageView("search")}
+                  >
+                    Browse &amp; Install
+                  </button>
+                </div>
                 <div class="segmented">
                   {[
                     { id: "packs", label: "Starter Packs" },

@@ -322,6 +322,53 @@ pub struct CustomAddonPack {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MarketPricePoint {
+    pub day: u32,
+    pub copper: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketItemTrend {
+    pub item_id: u32,
+    pub name: String,
+    pub category: String,
+    pub current_copper: u64,
+    pub avg_7d_copper: u64,
+    pub avg_30d_copper: u64,
+    pub min_30d_copper: u64,
+    pub max_30d_copper: u64,
+    pub pct_vs_avg: f64,
+    pub signal: String,
+    pub available_qty: Option<u32>,
+    pub history: Vec<MarketPricePoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CooldownProfit {
+    pub name: String,
+    pub match_key: String,
+    pub profession: String,
+    pub output_copper: u64,
+    pub reagent_copper: u64,
+    pub profit_copper: i64,
+    pub reagents_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSnapshot {
+    pub has_data: bool,
+    pub realms: Vec<String>,
+    pub active_realm: String,
+    pub last_scanned_at: Option<u64>,
+    pub items: Vec<MarketItemTrend>,
+    pub cooldown_profits: Vec<CooldownProfit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TradeskillCooldown {
     pub id: String,
     pub name: String,

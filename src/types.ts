@@ -190,6 +190,45 @@ export interface TradeskillSnapshot {
   characters: CharacterTradeskills[];
 }
 
+export interface MarketPricePoint {
+  day: number;
+  copper: number;
+}
+
+export interface MarketItemTrend {
+  itemId: number;
+  name: string;
+  category: string;
+  currentCopper: number;
+  avg7dCopper: number;
+  avg30dCopper: number;
+  min30dCopper: number;
+  max30dCopper: number;
+  pctVsAvg: number;
+  signal: "buy" | "sell" | "fair" | string;
+  availableQty: number | null;
+  history: MarketPricePoint[];
+}
+
+export interface CooldownProfit {
+  name: string;
+  matchKey: string;
+  profession: string;
+  outputCopper: number;
+  reagentCopper: number;
+  profitCopper: number;
+  reagentsSummary: string;
+}
+
+export interface MarketSnapshot {
+  hasData: boolean;
+  realms: string[];
+  activeRealm: string;
+  lastScannedAt: number | null;
+  items: MarketItemTrend[];
+  cooldownProfits: CooldownProfit[];
+}
+
 export interface SavedVarItem {
   addonName: string;
   fileName: string;
