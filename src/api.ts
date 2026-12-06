@@ -206,23 +206,9 @@ export const api = {
   openExternal: (url: string) => openUrl(url),
 
   checkAppUpdate: async (): Promise<AppUpdateCheckResult | null> => {
-    // 1. Tier 1: Hot-UI Over-The-Air bundle (~25 KB, <1s reload, no binary reinstall)
-    try {
-      const ota = await invoke<OtaUiUpdateInfo | null>("check_ota_ui_update");
-      if (ota) {
-        return {
-          version: ota.version,
-          kind: "ota_ui",
-          otaUi: ota,
-          signedUpdate: null,
-          fallback: null,
-        };
-      }
-    } catch {
-      // Ignore network/404 errors and fall through to binary OTA
-    }
-
-    // 2. Tier 2: Signed in-place native binary OTA via Tauri updater (auto-swaps + relaunches)
+    // 1. Check signed in-place native binary OTA FIRST so we always jump straight
+    //    to the latest native release in a single update & relaunch (never a 2-step
+    //    Hot-UI reload followed by a binary reload).
     try {
       const signed = await check();
       if (signed) {
@@ -235,7 +221,24 @@ export const api = {
         };
       }
     } catch {
-      // Fall through to GitHub Releases check
+      // Fall through to Hot-UI OTA / GitHub Releases check
+    }
+
+    // 2. If already on the latest native binary, check for a newer UI-only Hot-UI OTA
+    //    bundle (~36 KB, <1s instant reload, no binary reinstall).
+    try {
+      const ota = await invoke<OtaUiUpdateInfo | null>("check_ota_ui_update");
+      if (ota) {
+        return {
+          version: ota.version,
+          kind: "ota_ui",
+          otaUi: ota,
+          signedUpdate: null,
+          fallback: null,
+        };
+      }
+    } catch {
+      // Ignore network/404 errors and fall through
     }
 
     // 3. Fallback: GitHub Releases check (e.g. .deb installs managed by APT)
