@@ -906,9 +906,6 @@ export function App() {
     try {
       const snap = await api.readTradeskillCooldowns(client);
       setTradeskills(snap);
-      if (!snap.hasData) {
-        setPageView((pv) => (pv === "tradeskills" ? "installed" : pv));
-      }
     } catch {
       setTradeskills(null);
     }
@@ -2065,17 +2062,17 @@ export function App() {
               <span class="nav-badge">{installed.length}</span>
             )}
           </button>
-          {tradeskills?.hasData && (
-            <button
-              class={`nav-item ${pageView === "tradeskills" ? "active" : ""}`}
-              onClick={() => {
-                setPageView("tradeskills");
-                if (activeClient) void refreshTradeskills(activeClient);
-              }}
-            >
-              <FlameIcon />
-              <span>Trade Skills</span>
-              {(() => {
+          <button
+            class={`nav-item ${pageView === "tradeskills" ? "active" : ""}`}
+            onClick={() => {
+              setPageView("tradeskills");
+              if (activeClient) void refreshTradeskills(activeClient);
+            }}
+          >
+            <FlameIcon />
+            <span>Trade Skills</span>
+            {tradeskills?.hasData &&
+              (() => {
                 const readyCount = tradeskills.characters.reduce(
                   (sum, c) =>
                     sum + c.cooldowns.filter((cd) => cd.readyAt <= nowSec).length,
@@ -2091,8 +2088,7 @@ export function App() {
                   <span class="nav-badge">{totalCount}</span>
                 );
               })()}
-            </button>
-          )}
+          </button>
           <button
             class={`nav-item ${pageView === "search" ? "active" : ""}`}
             onClick={() => setPageView("search")}
@@ -2438,7 +2434,44 @@ export function App() {
             </div>
 
             <div class="stage-content">
-              {(() => {
+              {!tradeskills?.companionInstalled ? (
+                <div class="empty-card">
+                  <FlameIcon />
+                  <h4>Track Long Tradeskill Cooldowns</h4>
+                  <p>
+                    Install the ultra-lightweight{" "}
+                    <strong>LiteForge Companion</strong> addon into{" "}
+                    <strong>{activeClient.name}</strong> to automatically track
+                    Transmutes, Mooncloth, Salt Shaker, Imperial Silk, and other
+                    1h+ profession cooldowns across all your characters—without
+                    launching WoW.
+                  </p>
+                  <button
+                    class="primary"
+                    onClick={() => void handleInstallCompanion()}
+                  >
+                    <FlameIcon />
+                    <span>Install LiteForge Companion</span>
+                  </button>
+                </div>
+              ) : !tradeskills.hasData ? (
+                <div class="empty-card">
+                  <FlameIcon />
+                  <h4>Companion Installed — Waiting for First Sync</h4>
+                  <p>
+                    <strong>LiteForge Companion</strong> is installed in{" "}
+                    <strong>{activeClient.name}</strong>. Log in on a character,
+                    open your profession windows (or type <code>/lfcd</code>),
+                    then log out or <code>/reload</code> so WoW writes your
+                    cooldowns to SavedVariables.
+                  </p>
+                  <button onClick={() => void refreshTradeskills(activeClient)}>
+                    <RefreshIcon />
+                    <span>Check for Cooldown Data</span>
+                  </button>
+                </div>
+              ) : (
+                (() => {
                 const charsWithCds = (tradeskills?.characters ?? []).filter(
                   (c) => c.cooldowns.length > 0,
                 );
@@ -2528,7 +2561,8 @@ export function App() {
                     ))}
                   </>
                 );
-              })()}
+              })()
+              )}
             </div>
           </>
         ) : pageView === "backups" ? (
