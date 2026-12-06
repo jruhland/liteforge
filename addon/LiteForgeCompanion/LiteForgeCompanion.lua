@@ -278,12 +278,14 @@ local function scheduleTradeSkillScan()
 end
 
 local frame = CreateFrame("Frame")
-frame:RegisterEvent("PLAYER_LOGIN")
-frame:RegisterEvent("TRADE_SKILL_SHOW")
-frame:RegisterEvent("TRADE_SKILL_UPDATE")
-
--- Register flavor-specific profession events safely without throwing on other flavors
-for _, ev in ipairs({ "TRADE_SKILL_LIST_UPDATE", "CRAFT_SHOW", "CRAFT_UPDATE" }) do
+for _, ev in ipairs({
+  "PLAYER_LOGIN",
+  "TRADE_SKILL_SHOW",
+  "TRADE_SKILL_UPDATE",
+  "TRADE_SKILL_LIST_UPDATE",
+  "CRAFT_SHOW",
+  "CRAFT_UPDATE",
+}) do
   pcall(function()
     frame:RegisterEvent(ev)
   end)
@@ -301,10 +303,20 @@ SLASH_LITEFORGECOMPANION1 = "/lfcd"
 SLASH_LITEFORGECOMPANION2 = "/liteforge"
 SlashCmdList["LITEFORGECOMPANION"] = function()
   pcall(scanOpenTradeSkill)
-  local rec = ensureCharacterRecord()
+  local key = getCharKey()
+  local rec = LiteForgeCompanionDB and LiteForgeCompanionDB.characters and LiteForgeCompanionDB.characters[key]
   local count = 0
-  for _ in pairs(rec.cooldowns) do
-    count = count + 1
+  local names = {}
+  if rec and type(rec.cooldowns) == "table" then
+    for _, cd in pairs(rec.cooldowns) do
+      count = count + 1
+      table.insert(names, cd.name or "?")
+    end
   end
-  print("|cFFD4A853LiteForge Companion:|r Tracked " .. tostring(count) .. " long tradeskill cooldown(s) for " .. rec.name .. ".")
+  local playerName = UnitName("player") or "Unknown"
+  if count > 0 then
+    print("|cFF818CF8LiteForge Companion:|r Tracked " .. tostring(count) .. " cooldown(s) for " .. playerName .. ": " .. table.concat(names, ", "))
+  else
+    print("|cFF818CF8LiteForge Companion:|r Loaded for " .. playerName .. " (0 long tradeskill cooldowns found yet — open your profession window and run /lfcd again).")
+  end
 end
