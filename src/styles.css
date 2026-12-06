@@ -371,14 +371,10 @@ body,
 .sidebar-footer {
   margin-top: auto;
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-}
-
-.sidebar-footer button {
-  flex: 1;
-  justify-content: center;
 }
 
 /* Main Stage */

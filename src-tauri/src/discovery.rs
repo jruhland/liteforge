@@ -215,6 +215,29 @@ fn infer_client_display_name(flavor_path: &Path, flavor: WowFlavor, flavor_dir: 
         return "Classic Era PTR".to_string();
     }
 
+    if flavor == WowFlavor::Retail {
+        if let Some(exp) = infer_retail_expansion_from_build_info(flavor_path, &["wow"]) {
+            return format!("Retail: {}", exp);
+        }
+        return "Retail: Midnight".to_string();
+    }
+
+    if flavor == WowFlavor::RetailPtr {
+        if let Some(exp) =
+            infer_retail_expansion_from_build_info(flavor_path, &["wowt", "wowxptr"])
+        {
+            return format!("Retail PTR: {}", exp);
+        }
+        return "Retail PTR".to_string();
+    }
+
+    if flavor == WowFlavor::RetailBeta {
+        if let Some(exp) = infer_retail_expansion_from_build_info(flavor_path, &["wow_beta"]) {
+            return format!("Retail Beta: {}", exp);
+        }
+        return "Retail Beta".to_string();
+    }
+
     if flavor == WowFlavor::Classic {
         if let Some(exp) = infer_classic_expansion_from_build_info(flavor_path) {
             return format!("Classic: {}", exp);
@@ -234,6 +257,40 @@ fn infer_client_display_name(flavor_path: &Path, flavor: WowFlavor, flavor_dir: 
     }
 
     flavor.display_name().to_string()
+}
+
+/// Parse Blizzard's `.build.info` in the parent WoW root to infer the installed Retail expansion
+/// (e.g. `12.x` -> `Midnight`, `11.x` -> `The War Within`, `13.x` -> `The Last Titan`).
+fn infer_retail_expansion_from_build_info(
+    flavor_path: &Path,
+    product_codes: &[&str],
+) -> Option<&'static str> {
+    let build_info_path = flavor_path.parent()?.join(".build.info");
+    let content = fs::read_to_string(build_info_path).ok()?;
+    let mut lines = content.lines();
+    let header = lines.next()?;
+    let cols: Vec<&str> = header.split('|').collect();
+
+    let product_idx = cols.iter().position(|c| c.starts_with("Product!"))?;
+    let version_idx = cols.iter().position(|c| c.starts_with("Version!"))?;
+
+    for line in lines {
+        let parts: Vec<&str> = line.split('|').collect();
+        let product = parts.get(product_idx).copied().unwrap_or_default().trim();
+        if product_codes.iter().any(|p| p.eq_ignore_ascii_case(product)) {
+            let ver = parts.get(version_idx).copied().unwrap_or_default().trim();
+            if ver.starts_with("13.") {
+                return Some("The Last Titan");
+            } else if ver.starts_with("12.") {
+                return Some("Midnight");
+            } else if ver.starts_with("11.") {
+                return Some("The War Within");
+            } else if ver.starts_with("10.") {
+                return Some("Dragonflight");
+            }
+        }
+    }
+    None
 }
 
 /// Parse Blizzard's `.build.info` in the parent WoW root to infer the installed Classic expansion

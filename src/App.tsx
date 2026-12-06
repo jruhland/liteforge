@@ -226,9 +226,14 @@ export function App() {
   const [appUpdatePercent, setAppUpdatePercent] = useState<number | null>(null);
 
   function orderClients(found: WowClient[], order: string[]): WowClient[] {
-    if (!order || order.length === 0) return found;
+    const normalized = found.map((c) =>
+      c.flavor === "retail" && c.name === "Retail"
+        ? { ...c, name: "Retail: Midnight" }
+        : c,
+    );
+    if (!order || order.length === 0) return normalized;
     const rank = new Map(order.map((id, i) => [id, i]));
-    return [...found].sort((a, b) => {
+    return [...normalized].sort((a, b) => {
       const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
       const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
       return ra - rb || a.name.localeCompare(b.name);
@@ -1673,6 +1678,9 @@ export function App() {
               <span class="nav-badge">{backups.length}</span>
             )}
           </button>
+        </nav>
+
+        <div class="sidebar-footer">
           <button
             class={`nav-item ${pageView === "settings" ? "active" : ""}`}
             onClick={() => setPageView("settings")}
@@ -1680,7 +1688,7 @@ export function App() {
             <SettingsIcon />
             <span>Settings</span>
           </button>
-        </nav>
+        </div>
       </aside>
 
       <main class="main-stage">
