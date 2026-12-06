@@ -1497,28 +1497,38 @@ export function App() {
         </div>
 
         <div class="client-picker-wrap" ref={clientMenuRef}>
-          <button
-            type="button"
-            class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
-            onClick={() => setOpenClientMenu((v) => !v)}
-            title={
-              activeClient
-                ? `${activeClient.name} — ${activeClient.path}`
-                : "Select a WoW client"
-            }
-          >
-            {activeClient ? (
-              <>
-                <span class={`flavor-dot ${activeClient.flavor}`} />
-                <span class="client-name">{activeClient.name}</span>
-              </>
-            ) : (
-              <span class="client-name" style={{ color: "var(--muted)" }}>
-                No WoW Client
-              </span>
-            )}
-            <span class="client-picker-chevron">▾</span>
-          </button>
+          <div class="client-picker-row">
+            <button
+              type="button"
+              class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
+              onClick={() => setOpenClientMenu((v) => !v)}
+              title={
+                activeClient
+                  ? `${activeClient.name} — ${activeClient.path}`
+                  : "Select a WoW client"
+              }
+            >
+              {activeClient ? (
+                <>
+                  <span class={`flavor-dot ${activeClient.flavor}`} />
+                  <span class="client-name">{activeClient.name}</span>
+                </>
+              ) : (
+                <span class="client-name" style={{ color: "var(--muted)" }}>
+                  No WoW Client
+                </span>
+              )}
+              <span class="client-picker-chevron">▾</span>
+            </button>
+            <button
+              type="button"
+              class="client-scan-btn"
+              onClick={handleRescanClients}
+              title="Rescan WoW installs"
+            >
+              <RefreshIcon />
+            </button>
+          </div>
 
           {openClientMenu && (
             <div class="client-dropdown-menu">
@@ -1586,6 +1596,19 @@ export function App() {
                   })}
                 </div>
               )}
+              <div class="client-dropdown-footer">
+                <button
+                  type="button"
+                  class="client-dropdown-action"
+                  onClick={() => {
+                    setOpenClientMenu(false);
+                    void handleAddFolder();
+                  }}
+                >
+                  <FolderPlusIcon />
+                  <span>Add WoW Folder...</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1635,17 +1658,6 @@ export function App() {
             <span>Settings</span>
           </button>
         </nav>
-
-        <div class="sidebar-footer">
-          <button onClick={handleAddFolder} title="Add custom WoW folder">
-            <FolderPlusIcon />
-            <span>Folder</span>
-          </button>
-          <button onClick={handleRescanClients} title="Rescan WoW installs">
-            <RefreshIcon />
-            <span>Scan</span>
-          </button>
-        </div>
       </aside>
 
       <main class="main-stage">
