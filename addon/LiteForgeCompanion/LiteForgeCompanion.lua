@@ -207,23 +207,44 @@ local function scanAll()
   scanKnownCooldowns(rec, now)
 end
 
+local pendingTimer = false
+local function scheduleScan(delay)
+  pcall(scanAll)
+  if C_Timer and C_Timer.After and not pendingTimer then
+    pendingTimer = true
+    C_Timer.After(delay or 0.35, function()
+      pendingTimer = false
+      pcall(scanAll)
+    end)
+  end
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("PLAYER_LOGOUT")
 frame:RegisterEvent("TRADE_SKILL_SHOW")
 frame:RegisterEvent("TRADE_SKILL_UPDATE")
+frame:RegisterEvent("BAG_UPDATE_COOLDOWN")
 frame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 
--- Register Retail-only event safely without throwing on Classic/Era/Forever
-pcall(function()
-  frame:RegisterEvent("TRADE_SKILL_LIST_UPDATE")
-end)
+-- Register flavor-specific profession events safely without throwing on other flavors
+for _, ev in ipairs({ "TRADE_SKILL_LIST_UPDATE", "CRAFT_SHOW", "CRAFT_UPDATE" }) do
+  pcall(function()
+    frame:RegisterEvent(ev)
+  end)
+end
 
 frame:SetScript("OnEvent", function(_, event, unit)
   if event == "UNIT_SPELLCAST_SUCCEEDED" and unit ~= "player" then
     return
   end
-  pcall(scanAll)
+  if event == "PLAYER_LOGOUT" then
+    pcall(scanAll)
+  elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    scheduleScan(0.5)
+  else
+    scheduleScan(0.3)
+  end
 end)
 
 SLASH_LITEFORGECOMPANION1 = "/lfcd"
