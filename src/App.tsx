@@ -68,6 +68,11 @@ const SORT_OPTIONS = [
   { value: 3, label: "Recently Updated" },
 ];
 
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+const MOD_KEY_LABEL = IS_MAC ? "⌘K" : "Ctrl+K";
+
 function providerToSearchKey(p: ProviderKind): string {
   switch (p) {
     case "curse_forge":
@@ -2134,11 +2139,11 @@ export function App() {
               setPaletteIdx(0);
               setShowPalette(true);
             }}
-            title="Command Palette (Cmd+K / Ctrl+K)"
+            title={`Command Palette (${MOD_KEY_LABEL})`}
           >
             <CommandIcon />
             <span>Quick Command</span>
-            <span class="nav-badge">⌘K</span>
+            <span class="nav-badge kbd-badge">{MOD_KEY_LABEL}</span>
           </button>
           <button
             class={`nav-item ${pageView === "settings" ? "active" : ""}`}
@@ -3784,7 +3789,7 @@ export function App() {
             </div>
             <div class="palette-footer">
               <span>↑↓ Navigate • ↵ Run</span>
-              <span>⌘K / Ctrl+K to toggle</span>
+              <span>{MOD_KEY_LABEL} to toggle</span>
             </div>
           </div>
         </div>
