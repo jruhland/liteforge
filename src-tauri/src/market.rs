@@ -1,5 +1,5 @@
 use crate::models::{
-    CooldownProfit, MarketItemTrend, MarketPricePoint, MarketSnapshot, WowClient,
+    CooldownProfit, MarketItemTrend, MarketListItem, MarketPricePoint, MarketSnapshot, WowClient,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -72,6 +72,193 @@ pub const FOREVER_ITEMS: &[ForeverItemDef] = &[
     ForeverItemDef { id: 12404, name: "Dense Sharpening Stone", category: "Consumables" },
     ForeverItemDef { id: 18262, name: "Elemental Sharpening Stone", category: "Consumables" },
 ];
+
+/// Additional popular Classic / WoW Forever tradeable items for instant local autocomplete
+/// when adding items to custom lists or customizing Staples.
+pub const EXTRA_CLASSIC_CATALOG: &[ForeverItemDef] = &[
+    // Ores, Bars & Stones
+    ForeverItemDef { id: 10620, name: "Thorium Ore", category: "Mining & Bars" },
+    ForeverItemDef { id: 3858,  name: "Mithril Ore", category: "Mining & Bars" },
+    ForeverItemDef { id: 3860,  name: "Mithril Bar", category: "Mining & Bars" },
+    ForeverItemDef { id: 7911,  name: "Truesilver Ore", category: "Mining & Bars" },
+    ForeverItemDef { id: 6037,  name: "Truesilver Bar", category: "Mining & Bars" },
+    ForeverItemDef { id: 11370, name: "Dark Iron Ore", category: "Mining & Bars" },
+    ForeverItemDef { id: 11371, name: "Dark Iron Bar", category: "Mining & Bars" },
+    ForeverItemDef { id: 12365, name: "Dense Stone", category: "Mining & Bars" },
+    ForeverItemDef { id: 7912,  name: "Solid Stone", category: "Mining & Bars" },
+    ForeverItemDef { id: 12361, name: "Blue Sapphire", category: "Mining & Bars" },
+    ForeverItemDef { id: 12799, name: "Large Opal", category: "Mining & Bars" },
+    ForeverItemDef { id: 12364, name: "Huge Emerald", category: "Mining & Bars" },
+    ForeverItemDef { id: 12800, name: "Azerothian Diamond", category: "Mining & Bars" },
+    // Cloth, Leather & Enchanting
+    ForeverItemDef { id: 14047, name: "Runecloth", category: "Cloth & Leather" },
+    ForeverItemDef { id: 4338,  name: "Mageweave Cloth", category: "Cloth & Leather" },
+    ForeverItemDef { id: 4306,  name: "Silk Cloth", category: "Cloth & Leather" },
+    ForeverItemDef { id: 8170,  name: "Rugged Leather", category: "Cloth & Leather" },
+    ForeverItemDef { id: 4304,  name: "Thick Leather", category: "Cloth & Leather" },
+    ForeverItemDef { id: 15417, name: "Devilsaur Leather", category: "Cloth & Leather" },
+    ForeverItemDef { id: 15416, name: "Black Dragonscale", category: "Cloth & Leather" },
+    ForeverItemDef { id: 15415, name: "Blue Dragonscale", category: "Cloth & Leather" },
+    ForeverItemDef { id: 16204, name: "Illusion Dust", category: "Enchanting" },
+    ForeverItemDef { id: 11176, name: "Dream Dust", category: "Enchanting" },
+    ForeverItemDef { id: 11178, name: "Large Radiant Shard", category: "Enchanting" },
+    ForeverItemDef { id: 20725, name: "Nexus Crystal", category: "Enchanting" },
+    ForeverItemDef { id: 14343, name: "Small Brilliant Shard", category: "Enchanting" },
+    ForeverItemDef { id: 16202, name: "Lesser Eternal Essence", category: "Enchanting" },
+    // Elementals & Misc Raid Mats
+    ForeverItemDef { id: 7067,  name: "Elemental Earth", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 7070,  name: "Elemental Water", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 7069,  name: "Elemental Air", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 7075,  name: "Core of Earth", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 7079,  name: "Globe of Water", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 12804, name: "Powerful Mojo", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 12809, name: "Guardian Stone", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 17010, name: "Fiery Core", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 17011, name: "Lava Core", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 17012, name: "Core Leather", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 22682, name: "Frozen Rune", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 19774, name: "Souldarite", category: "Cooldowns & Mats" },
+    ForeverItemDef { id: 19726, name: "Bloodvine", category: "Herbs & Flasks" },
+    // More Herbs & Fish
+    ForeverItemDef { id: 8838,  name: "Sungrass", category: "Herbs & Flasks" },
+    ForeverItemDef { id: 8839,  name: "Blindweed", category: "Herbs & Flasks" },
+    ForeverItemDef { id: 8845,  name: "Ghost Mushroom", category: "Herbs & Flasks" },
+    ForeverItemDef { id: 8836,  name: "Arthas' Tears", category: "Herbs & Flasks" },
+    ForeverItemDef { id: 13422, name: "Stonescale Eel", category: "Herbs & Flasks" },
+    ForeverItemDef { id: 13423, name: "Stonescale Oil", category: "Herbs & Flasks" },
+    ForeverItemDef { id: 13759, name: "Raw Nightfin Snapper", category: "Consumables" },
+    ForeverItemDef { id: 13755, name: "Winter Squid", category: "Consumables" },
+    ForeverItemDef { id: 13928, name: "Grilled Squid", category: "Consumables" },
+    // More Raid Consumables & Engineering
+    ForeverItemDef { id: 13442, name: "Mighty Rage Potion", category: "Consumables" },
+    ForeverItemDef { id: 9030,  name: "Restorative Potion", category: "Consumables" },
+    ForeverItemDef { id: 13461, name: "Greater Arcane Protection Potion", category: "Consumables" },
+    ForeverItemDef { id: 13455, name: "Greater Stoneshield Potion", category: "Consumables" },
+    ForeverItemDef { id: 13445, name: "Elixir of Superior Defense", category: "Consumables" },
+    ForeverItemDef { id: 3825,  name: "Elixir of Fortitude", category: "Consumables" },
+    ForeverItemDef { id: 20004, name: "Major Troll's Blood Potion", category: "Consumables" },
+    ForeverItemDef { id: 10646, name: "Goblin Sapper Charge", category: "Consumables" },
+    ForeverItemDef { id: 15993, name: "Thorium Grenade", category: "Consumables" },
+    ForeverItemDef { id: 18641, name: "Dense Dynamite", category: "Consumables" },
+    ForeverItemDef { id: 12458, name: "Juju Guile", category: "Consumables" },
+    ForeverItemDef { id: 12457, name: "Juju Chill", category: "Consumables" },
+    ForeverItemDef { id: 12455, name: "Juju Ember", category: "Consumables" },
+    // Notable BoEs & Bags
+    ForeverItemDef { id: 14551, name: "Edgemaster's Handguards", category: "BoE & Gear" },
+    ForeverItemDef { id: 12640, name: "Lionheart Helm", category: "BoE & Gear" },
+    ForeverItemDef { id: 14156, name: "Bottomless Bag", category: "BoE & Gear" },
+    ForeverItemDef { id: 14046, name: "Runecloth Bag", category: "BoE & Gear" },
+    ForeverItemDef { id: 14155, name: "Mooncloth Bag", category: "BoE & Gear" },
+];
+
+pub fn catalog_items() -> Vec<MarketListItem> {
+    FOREVER_ITEMS
+        .iter()
+        .chain(EXTRA_CLASSIC_CATALOG.iter())
+        .map(|d| MarketListItem {
+            item_id: d.id,
+            name: d.name.to_string(),
+            category: Some(d.category.to_string()),
+        })
+        .collect()
+}
+
+pub fn extract_item_id_from_input(input: &str) -> Option<u32> {
+    let trimmed = input.trim();
+    if let Ok(id) = trimmed.parse::<u32>() {
+        if id > 0 {
+            return Some(id);
+        }
+    }
+    // Support Wowhead URLs like https://www.wowhead.com/classic/item=14551/...
+    if let Some(pos) = trimmed.find("item=") {
+        let rest = &trimmed[pos + 5..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(id) = digits.parse::<u32>() {
+            if id > 0 {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+pub async fn resolve_item_by_input(
+    http: &reqwest::Client,
+    input: &str,
+) -> Result<MarketListItem, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Enter an item name, item ID, or Wowhead item URL.".to_string());
+    }
+
+    if let Some(id) = extract_item_id_from_input(trimmed) {
+        if let Some(local) = FOREVER_ITEMS
+            .iter()
+            .chain(EXTRA_CLASSIC_CATALOG.iter())
+            .find(|d| d.id == id)
+        {
+            return Ok(MarketListItem {
+                item_id: local.id,
+                name: local.name.to_string(),
+                category: Some(local.category.to_string()),
+            });
+        }
+        // Resolve any Classic / Forever item ID via Wowhead's lightweight tooltip JSON
+        let url = format!(
+            "https://nether.wowhead.com/tooltip/item/{}?dataEnv=4&locale=0",
+            id
+        );
+        let resp = http
+            .get(&url)
+            .header("User-Agent", "LiteForge/1.0")
+            .send()
+            .await
+            .map_err(|e| format!("Failed looking up item #{}: {}", id, e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Item #{} not found (HTTP {})", id, resp.status()));
+        }
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid tooltip response for item #{}: {}", id, e))?;
+        let name = json
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("Item #{} not found in Classic database", id))?;
+        return Ok(MarketListItem {
+            item_id: id,
+            name: name.to_string(),
+            category: Some("Custom".to_string()),
+        });
+    }
+
+    // Exact or case-insensitive local catalog name match
+    let q = trimmed.to_ascii_lowercase();
+    if let Some(local) = FOREVER_ITEMS
+        .iter()
+        .chain(EXTRA_CLASSIC_CATALOG.iter())
+        .find(|d| d.name.to_ascii_lowercase() == q)
+        .or_else(|| {
+            FOREVER_ITEMS
+                .iter()
+                .chain(EXTRA_CLASSIC_CATALOG.iter())
+                .find(|d| d.name.to_ascii_lowercase().contains(&q))
+        })
+    {
+        return Ok(MarketListItem {
+            item_id: local.id,
+            name: local.name.to_string(),
+            category: Some(local.category.to_string()),
+        });
+    }
+
+    Err(format!(
+        "\"{}\" wasn't in the quick catalog — enter its numeric Item ID or paste a Wowhead link to track any item.",
+        trimmed
+    ))
+}
 
 struct CooldownRecipe {
     name: &'static str,
@@ -159,7 +346,7 @@ struct RawItemRecord {
 pub fn read_market_snapshot(
     client: &WowClient,
     preferred_realm: Option<&str>,
-    extra_item_ids: &[u32],
+    extra_items: &[MarketListItem],
 ) -> MarketSnapshot {
     let account_root = Path::new(&client.path).join("WTF").join("Account");
     if !account_root.is_dir() {
@@ -201,12 +388,17 @@ pub fn read_market_snapshot(
 
     // Build target lookup set (item IDs + lowercased item names for legacy Auctionator)
     let mut target_ids: HashSet<u32> = FOREVER_ITEMS.iter().map(|i| i.id).collect();
-    for &id in extra_item_ids {
-        target_ids.insert(id);
-    }
     let mut name_to_id: HashMap<String, u32> = HashMap::new();
     for item in FOREVER_ITEMS {
         name_to_id.insert(item.name.to_ascii_lowercase(), item.id);
+    }
+    for item in extra_items {
+        target_ids.insert(item.item_id);
+        if !item.name.trim().is_empty() {
+            name_to_id
+                .entry(item.name.to_ascii_lowercase())
+                .or_insert(item.item_id);
+        }
     }
 
     let parsed = parse_auctionator_db(&raw, preferred_realm, &target_ids, &name_to_id);
@@ -228,16 +420,23 @@ pub fn read_market_snapshot(
         }
     }
 
-    for &id in extra_item_ids {
-        if FOREVER_ITEMS.iter().any(|d| d.id == id) {
+    let mut seen_ids: HashSet<u32> = FOREVER_ITEMS.iter().map(|d| d.id).collect();
+    for extra in extra_items {
+        if !seen_ids.insert(extra.item_id) {
             continue;
         }
-        if let Some(rec) = parsed.items.get(&id) {
+        if let Some(rec) = parsed.items.get(&extra.item_id) {
             if rec.current == 0 && rec.history.is_empty() {
                 continue;
             }
-            let trend = build_item_trend(id, &format!("Item #{}", id), "Watchlist", rec);
-            price_by_id.insert(id, trend.current_copper);
+            let cat = extra.category.as_deref().unwrap_or("Custom");
+            let label = if extra.name.trim().is_empty() {
+                format!("Item #{}", extra.item_id)
+            } else {
+                extra.name.clone()
+            };
+            let trend = build_item_trend(extra.item_id, &label, cat, rec);
+            price_by_id.insert(extra.item_id, trend.current_copper);
             items.push(trend);
         }
     }

@@ -288,6 +288,12 @@ pub struct AppConfig {
     pub favorite_client_id: Option<String>,
     #[serde(default)]
     pub custom_packs: Vec<CustomAddonPack>,
+    #[serde(default)]
+    pub custom_market_lists: Vec<CustomMarketList>,
+    #[serde(default)]
+    pub hidden_staple_ids: Vec<u32>,
+    #[serde(default)]
+    pub extra_staple_items: Vec<MarketListItem>,
 }
 
 impl Default for AppConfig {
@@ -305,8 +311,28 @@ impl Default for AppConfig {
             client_order: Vec::new(),
             favorite_client_id: None,
             custom_packs: Vec::new(),
+            custom_market_lists: Vec::new(),
+            hidden_staple_ids: Vec::new(),
+            extra_staple_items: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketListItem {
+    pub item_id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomMarketList {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<MarketListItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

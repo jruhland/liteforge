@@ -25,6 +25,7 @@ import type {
   BackupInfo,
   ExportedAddonPack,
   InstalledAddonView,
+  MarketListItem,
   MarketSnapshot,
   OtaUiUpdateInfo,
   ProviderKind,
@@ -181,13 +182,16 @@ export const api = {
   readMarketSnapshot: (
     client: WowClient,
     realm: string | null,
-    extraItemIds: number[],
+    extraItems: MarketListItem[],
   ) =>
     invoke<MarketSnapshot>("read_market_snapshot", {
       client,
       realm,
-      extraItemIds,
+      extraItems,
     }),
+  getMarketCatalog: () => invoke<MarketListItem[]>("get_market_catalog"),
+  resolveMarketItem: (input: string) =>
+    invoke<MarketListItem>("resolve_market_item", { input }),
   isWowRunning: () => invoke<boolean>("is_wow_running"),
   launchUninstaller: () => invoke<string>("launch_uninstaller"),
   onTrayCheckUpdates: (cb: () => void) =>

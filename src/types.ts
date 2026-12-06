@@ -120,6 +120,21 @@ export interface AppConfig {
   clientOrder: string[];
   favoriteClientId: string | null;
   customPacks?: CustomAddonPack[];
+  customMarketLists?: CustomMarketList[];
+  hiddenStapleIds?: number[];
+  extraStapleItems?: MarketListItem[];
+}
+
+export interface MarketListItem {
+  itemId: number;
+  name: string;
+  category?: string | null;
+}
+
+export interface CustomMarketList {
+  id: string;
+  name: string;
+  items: MarketListItem[];
 }
 
 export interface CustomAddonPack {

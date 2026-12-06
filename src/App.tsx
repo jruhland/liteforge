@@ -42,7 +42,9 @@ import type {
   AppConfig,
   BackupInfo,
   CustomAddonPack,
+  CustomMarketList,
   InstalledAddonView,
+  MarketListItem,
   MarketSnapshot,
   ProviderKind,
   ReleaseChannel,
@@ -193,8 +195,17 @@ export function App() {
     "trends",
   );
   const [marketRealm, setMarketRealm] = useState<string | null>(null);
+  const [activeMarketListId, setActiveMarketListId] = useState<string>("staples");
   const [marketCategory, setMarketCategory] = useState<string>("All");
   const [marketQuery, setMarketQuery] = useState("");
+  const [marketCatalog, setMarketCatalog] = useState<MarketListItem[]>([]);
+  const [showNewListModal, setShowNewListModal] = useState(false);
+  const [newListName, setNewListName] = useState("");
+  const [renamingListId, setRenamingListId] = useState<string | null>(null);
+  const [showAddItemModal, setShowAddItemModal] = useState(false);
+  const [addItemInput, setAddItemInput] = useState("");
+  const [resolvingItem, setResolvingItem] = useState(false);
+  const [addItemErr, setAddItemErr] = useState<string | null>(null);
   const [marketWatchlist, setMarketWatchlist] = useState<number[]>(() => {
     try {
       const raw = localStorage.getItem("lf:marketWatchlist");
@@ -526,6 +537,8 @@ export function App() {
       showImportPackModal ||
       showDoctorModal ||
       showShareModal ||
+      showNewListModal ||
+      showAddItemModal ||
       !!detailTarget;
     if (!anyModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -535,6 +548,10 @@ export function App() {
       } else if (detailTarget) {
         setDetailTarget(null);
         setDetailData(null);
+      } else if (showAddItemModal) {
+        setShowAddItemModal(false);
+      } else if (showNewListModal) {
+        setShowNewListModal(false);
       } else if (showCloneModal) {
         setShowCloneModal(false);
       } else if (showCreatePackModal) {
@@ -556,6 +573,8 @@ export function App() {
     showImportPackModal,
     showDoctorModal,
     showShareModal,
+    showNewListModal,
+    showAddItemModal,
     detailTarget,
   ]);
 
@@ -693,13 +712,15 @@ export function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [cfg, keyStat, found, ver] = await Promise.all([
+        const [cfg, keyStat, found, ver, catalog] = await Promise.all([
           api.getConfig(),
           api.getApiKeyStatus(),
           api.discoverClients(),
           api.getAppVersion(),
+          api.getMarketCatalog().catch(() => [] as MarketListItem[]),
         ]);
         setAppVersion(ver);
+        setMarketCatalog(catalog);
         setConfig(cfg);
         setCfKeyDraft(cfg.curseforgeApiKey ?? "");
         setChannelDraft(cfg.defaultChannel);
@@ -1038,16 +1059,165 @@ export function App() {
     }
   }
 
+  function collectExtraMarketItems(cfgOverride?: AppConfig | null): MarketListItem[] {
+    const cfg = cfgOverride !== undefined ? cfgOverride : configRef.current;
+    const map = new Map<number, MarketListItem>();
+    for (const item of cfg?.extraStapleItems ?? []) {
+      map.set(item.itemId, item);
+    }
+    for (const list of cfg?.customMarketLists ?? []) {
+      for (const item of list.items) {
+        if (!map.has(item.itemId)) map.set(item.itemId, item);
+      }
+    }
+    for (const id of marketWatchlist) {
+      if (!map.has(id)) {
+        map.set(id, { itemId: id, name: "", category: "Watchlist" });
+      }
+    }
+    return Array.from(map.values());
+  }
+
   async function refreshMarket(
     client: WowClient,
     realmOverride?: string | null,
+    cfgOverride?: AppConfig | null,
   ) {
     try {
       const realm = realmOverride !== undefined ? realmOverride : marketRealm;
-      const snap = await api.readMarketSnapshot(client, realm, marketWatchlist);
+      const extras = collectExtraMarketItems(cfgOverride);
+      const snap = await api.readMarketSnapshot(client, realm, extras);
       setMarket(snap);
     } catch {
       setMarket(null);
+    }
+  }
+
+  async function saveMarketConfig(nextCfg: AppConfig) {
+    setConfig(nextCfg);
+    configRef.current = nextCfg;
+    await api.saveConfig(nextCfg);
+    if (activeClient) {
+      void refreshMarket(activeClient, undefined, nextCfg);
+    }
+  }
+
+  async function handleSaveMarketListName() {
+    if (!config) return;
+    const name = newListName.trim();
+    if (!name) return;
+    const lists = [...(config.customMarketLists ?? [])];
+    if (renamingListId) {
+      const idx = lists.findIndex((l) => l.id === renamingListId);
+      if (idx !== -1) lists[idx] = { ...lists[idx], name };
+      await saveMarketConfig({ ...config, customMarketLists: lists });
+      setStatusMsg(`Renamed list to "${name}"`);
+    } else {
+      const newList: CustomMarketList = {
+        id: `ml-${Date.now()}`,
+        name,
+        items: [],
+      };
+      lists.push(newList);
+      await saveMarketConfig({ ...config, customMarketLists: lists });
+      setActiveMarketListId(newList.id);
+      setStatusMsg(`Created market list "${name}"`);
+    }
+    setShowNewListModal(false);
+    setNewListName("");
+    setRenamingListId(null);
+  }
+
+  async function handleDeleteMarketList(listId: string) {
+    if (!config) return;
+    const lists = (config.customMarketLists ?? []).filter((l) => l.id !== listId);
+    await saveMarketConfig({ ...config, customMarketLists: lists });
+    if (activeMarketListId === listId) setActiveMarketListId("staples");
+    setStatusMsg("Deleted custom market list");
+  }
+
+  async function handleAddItemToActiveList(item: MarketListItem) {
+    if (!config) return;
+    if (activeMarketListId === "staples" || activeMarketListId === "watchlist") {
+      // Un-hide if it was a hidden built-in staple, otherwise add to extraStapleItems
+      const hidden = (config.hiddenStapleIds ?? []).filter(
+        (id) => id !== item.itemId,
+      );
+      const extras = [...(config.extraStapleItems ?? [])];
+      if (!extras.some((e) => e.itemId === item.itemId)) {
+        extras.push(item);
+      }
+      await saveMarketConfig({
+        ...config,
+        hiddenStapleIds: hidden,
+        extraStapleItems: extras,
+      });
+      if (activeMarketListId === "watchlist" && !marketWatchlist.includes(item.itemId)) {
+        toggleMarketWatch(item.itemId);
+      }
+      setStatusMsg(`Added ${item.name} to Staples`);
+    } else {
+      const lists = (config.customMarketLists ?? []).map((l) => {
+        if (l.id !== activeMarketListId) return l;
+        if (l.items.some((i) => i.itemId === item.itemId)) return l;
+        return { ...l, items: [...l.items, item] };
+      });
+      await saveMarketConfig({ ...config, customMarketLists: lists });
+      setStatusMsg(`Added ${item.name}`);
+    }
+  }
+
+  async function handleRemoveItemFromActiveList(itemId: number) {
+    if (!config) return;
+    if (activeMarketListId === "watchlist") {
+      toggleMarketWatch(itemId);
+      return;
+    }
+    if (activeMarketListId === "staples") {
+      const extras = (config.extraStapleItems ?? []).filter(
+        (i) => i.itemId !== itemId,
+      );
+      const hidden = [...(config.hiddenStapleIds ?? [])];
+      if (!hidden.includes(itemId)) hidden.push(itemId);
+      await saveMarketConfig({
+        ...config,
+        extraStapleItems: extras,
+        hiddenStapleIds: hidden,
+      });
+      return;
+    }
+    const lists = (config.customMarketLists ?? []).map((l) =>
+      l.id === activeMarketListId
+        ? { ...l, items: l.items.filter((i) => i.itemId !== itemId) }
+        : l,
+    );
+    await saveMarketConfig({ ...config, customMarketLists: lists });
+  }
+
+  async function handleResetStaples() {
+    if (!config) return;
+    await saveMarketConfig({
+      ...config,
+      hiddenStapleIds: [],
+      extraStapleItems: [],
+    });
+    setStatusMsg("Restored built-in WoW Forever Staples");
+  }
+
+  async function handleResolveAndAddItem(e: Event) {
+    e.preventDefault();
+    if (!addItemInput.trim()) return;
+    setResolvingItem(true);
+    setAddItemErr(null);
+    try {
+      const resolved = await api.resolveMarketItem(addItemInput);
+      await handleAddItemToActiveList(resolved);
+      setAddItemInput("");
+      setShowAddItemModal(false);
+    } catch (err) {
+      setAddItemErr(String(err));
+    } finally {
+      setResolvingItem(false);
     }
   }
 
@@ -2828,43 +2998,202 @@ export function App() {
                 </div>
               ) : marketTab === "trends" ? (
                 (() => {
+                  const customLists = config?.customMarketLists ?? [];
+                  const activeCustomList = customLists.find(
+                    (l) => l.id === activeMarketListId,
+                  );
+                  const hiddenSet = new Set(config?.hiddenStapleIds ?? []);
+                  const extraStapleIds = new Set(
+                    (config?.extraStapleItems ?? []).map((i) => i.itemId),
+                  );
+                  const trendById = new Map(
+                    market.items.map((it) => [it.itemId, it]),
+                  );
+
+                  // Build the active list's items (preserving custom items even if not yet in recent AH scan)
+                  interface DisplayMarketRow {
+                    itemId: number;
+                    name: string;
+                    category: string;
+                    trend: (typeof market.items)[number] | null;
+                  }
+
+                  let baseRows: DisplayMarketRow[] = [];
+                  if (activeCustomList) {
+                    baseRows = activeCustomList.items.map((it) => {
+                      const tr = trendById.get(it.itemId) ?? null;
+                      return {
+                        itemId: it.itemId,
+                        name: it.name || tr?.name || `Item #${it.itemId}`,
+                        category: it.category || tr?.category || "Custom",
+                        trend: tr,
+                      };
+                    });
+                  } else if (activeMarketListId === "watchlist") {
+                    baseRows = marketWatchlist.map((id) => {
+                      const tr = trendById.get(id) ?? null;
+                      const catMatch = marketCatalog.find((c) => c.itemId === id);
+                      return {
+                        itemId: id,
+                        name: tr?.name || catMatch?.name || `Item #${id}`,
+                        category: tr?.category || catMatch?.category || "Watchlist",
+                        trend: tr,
+                      };
+                    });
+                  } else {
+                    // Built-in Staples (customizable: minus hiddenStapleIds, plus extraStapleItems)
+                    const seen = new Set<number>();
+                    for (const tr of market.items) {
+                      if (hiddenSet.has(tr.itemId)) continue;
+                      // Include built-in staples (category in core 3) OR user-added extra staples
+                      const isCore =
+                        tr.category === "Cooldowns & Mats" ||
+                        tr.category === "Herbs & Flasks" ||
+                        tr.category === "Consumables";
+                      if (!isCore && !extraStapleIds.has(tr.itemId)) continue;
+                      seen.add(tr.itemId);
+                      baseRows.push({
+                        itemId: tr.itemId,
+                        name: tr.name,
+                        category: tr.category,
+                        trend: tr,
+                      });
+                    }
+                    for (const extra of config?.extraStapleItems ?? []) {
+                      if (seen.has(extra.itemId)) continue;
+                      baseRows.push({
+                        itemId: extra.itemId,
+                        name: extra.name,
+                        category: extra.category || "Custom",
+                        trend: trendById.get(extra.itemId) ?? null,
+                      });
+                    }
+                  }
+
                   const categories = [
                     "All",
-                    "Watchlist",
                     "Cooldowns & Mats",
                     "Herbs & Flasks",
                     "Consumables",
                   ];
                   const q = marketQuery.trim().toLowerCase();
-                  const filtered = market.items.filter((it) => {
+                  const filtered = baseRows.filter((row) => {
                     if (
-                      marketCategory === "Watchlist" &&
-                      !marketWatchlist.includes(it.itemId)
-                    ) {
-                      return false;
-                    }
-                    if (
+                      activeMarketListId === "staples" &&
                       marketCategory !== "All" &&
-                      marketCategory !== "Watchlist" &&
-                      it.category !== marketCategory
+                      row.category !== marketCategory
                     ) {
                       return false;
                     }
-                    if (q && !it.name.toLowerCase().includes(q)) return false;
+                    if (q && !row.name.toLowerCase().includes(q)) return false;
                     return true;
                   });
-                  const buyCount = market.items.filter(
-                    (it) => it.signal === "buy",
+                  const buyCount = baseRows.filter(
+                    (r) => r.trend?.signal === "buy",
                   ).length;
-                  const sellCount = market.items.filter(
-                    (it) => it.signal === "sell",
+                  const sellCount = baseRows.filter(
+                    (r) => r.trend?.signal === "sell",
                   ).length;
+                  const isStaplesCustomized =
+                    (config?.hiddenStapleIds?.length ?? 0) > 0 ||
+                    (config?.extraStapleItems?.length ?? 0) > 0;
 
                   return (
                     <>
+                      <div class="market-toolbar">
+                        <div class="market-cats">
+                          <button
+                            type="button"
+                            class={`market-cat-btn ${activeMarketListId === "staples" ? "active" : ""}`}
+                            onClick={() => setActiveMarketListId("staples")}
+                          >
+                            Staples
+                          </button>
+                          <button
+                            type="button"
+                            class={`market-cat-btn ${activeMarketListId === "watchlist" ? "active" : ""}`}
+                            onClick={() => setActiveMarketListId("watchlist")}
+                          >
+                            Watchlist
+                            {marketWatchlist.length > 0
+                              ? ` (${marketWatchlist.length})`
+                              : ""}
+                          </button>
+                          {customLists.map((list) => (
+                            <button
+                              key={list.id}
+                              type="button"
+                              class={`market-cat-btn ${activeMarketListId === list.id ? "active" : ""}`}
+                              onClick={() => setActiveMarketListId(list.id)}
+                            >
+                              {list.name}
+                              {list.items.length > 0
+                                ? ` (${list.items.length})`
+                                : ""}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            class="market-cat-btn"
+                            onClick={() => {
+                              setRenamingListId(null);
+                              setNewListName("");
+                              setShowNewListModal(true);
+                            }}
+                            title="Create a custom market list"
+                          >
+                            + New List
+                          </button>
+                        </div>
+                        <div class="spacer" />
+                        <input
+                          type="text"
+                          placeholder="Filter items..."
+                          value={marketQuery}
+                          onInput={(e) => setMarketQuery(e.currentTarget.value)}
+                          style={{ width: "170px" }}
+                        />
+                        <button
+                          type="button"
+                          class="primary"
+                          onClick={() => {
+                            setAddItemInput("");
+                            setAddItemErr(null);
+                            setShowAddItemModal(true);
+                          }}
+                        >
+                          + Add Item
+                        </button>
+                      </div>
+
+                      {activeMarketListId === "staples" && (
+                        <div
+                          class="market-cats"
+                          style={{ marginBottom: "10px" }}
+                        >
+                          {categories.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              class={`market-cat-btn ${marketCategory === cat ? "active" : ""}`}
+                              onClick={() => setMarketCategory(cat)}
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
                       <div class="sv-summary">
                         <span>
-                          <strong>{market.items.length}</strong> tracked staples
+                          <strong>{baseRows.length}</strong> items in{" "}
+                          <strong>
+                            {activeCustomList
+                              ? activeCustomList.name
+                              : activeMarketListId === "watchlist"
+                                ? "Watchlist"
+                                : "Staples"}
+                          </strong>{" "}
                           on <strong>{market.activeRealm}</strong> •{" "}
                           <strong style={{ color: "#34d399" }}>
                             {buyCount}
@@ -2875,50 +3204,70 @@ export function App() {
                           </strong>{" "}
                           high sell windows
                         </span>
-                        <span class="meta">
-                          Star items to pin them to Watchlist
-                        </span>
-                      </div>
-
-                      <div class="market-toolbar">
-                        <div class="market-cats">
-                          {categories.map((cat) => (
-                            <button
-                              key={cat}
-                              type="button"
-                              class={`market-cat-btn ${marketCategory === cat ? "active" : ""}`}
-                              onClick={() => setMarketCategory(cat)}
-                            >
-                              {cat}
-                              {cat === "Watchlist" && marketWatchlist.length > 0
-                                ? ` (${marketWatchlist.length})`
-                                : ""}
-                            </button>
-                          ))}
+                        <div class="actions">
+                          {activeMarketListId === "staples" &&
+                            isStaplesCustomized && (
+                              <button
+                                class="ghost"
+                                onClick={() => void handleResetStaples()}
+                              >
+                                Reset Staples
+                              </button>
+                            )}
+                          {activeCustomList && (
+                            <>
+                              <button
+                                class="ghost"
+                                onClick={() => {
+                                  setRenamingListId(activeCustomList.id);
+                                  setNewListName(activeCustomList.name);
+                                  setShowNewListModal(true);
+                                }}
+                              >
+                                Rename
+                              </button>
+                              <button
+                                class="ghost"
+                                onClick={() =>
+                                  void handleDeleteMarketList(
+                                    activeCustomList.id,
+                                  )
+                                }
+                              >
+                                Delete List
+                              </button>
+                            </>
+                          )}
                         </div>
-                        <div class="spacer" />
-                        <input
-                          type="text"
-                          placeholder="Filter items..."
-                          value={marketQuery}
-                          onInput={(e) => setMarketQuery(e.currentTarget.value)}
-                          style={{ width: "200px" }}
-                        />
                       </div>
 
                       {filtered.length === 0 ? (
                         <div class="empty-card">
                           <SearchIcon />
                           <h4>
-                            {marketCategory === "Watchlist"
-                              ? "Your Watchlist is empty"
-                              : "No items match your filter"}
+                            {activeCustomList && baseRows.length === 0
+                              ? `"${activeCustomList.name}" is empty`
+                              : activeMarketListId === "watchlist"
+                                ? "Your Watchlist is empty"
+                                : "No items match your filter"}
                           </h4>
                           <p>
-                            {marketCategory === "Watchlist"
-                              ? "Click the star icon next to any staple to pin it to your Watchlist."
-                              : "Try clearing your search or switching categories."}
+                            {activeCustomList && baseRows.length === 0
+                              ? "Add any Classic / WoW Forever item by name, Item ID, or Wowhead link."
+                              : activeMarketListId === "watchlist"
+                                ? "Click the star icon next to any item or use + Add Item."
+                                : "Try clearing your search or switching categories."}
                           </p>
+                          <button
+                            class="primary"
+                            onClick={() => {
+                              setAddItemInput("");
+                              setAddItemErr(null);
+                              setShowAddItemModal(true);
+                            }}
+                          >
+                            + Add Item
+                          </button>
                         </div>
                       ) : (
                         <div class="market-table">
@@ -2930,18 +3279,22 @@ export function App() {
                             <span>7d / 30d Avg</span>
                             <span>vs 30d</span>
                             <span>Signal</span>
+                            <span />
                           </div>
-                          {filtered.map((item) => {
+                          {filtered.map((row) => {
+                            const item = row.trend;
                             const starred = marketWatchlist.includes(
-                              item.itemId,
+                              row.itemId,
                             );
-                            const pctStr = `${item.pctVsAvg > 0 ? "+" : ""}${item.pctVsAvg.toFixed(1)}%`;
+                            const pctStr = item
+                              ? `${item.pctVsAvg > 0 ? "+" : ""}${item.pctVsAvg.toFixed(1)}%`
+                              : "—";
                             return (
-                              <div class="market-row" key={item.itemId}>
+                              <div class="market-row" key={row.itemId}>
                                 <button
                                   type="button"
                                   class={`market-star ${starred ? "active" : ""}`}
-                                  onClick={() => toggleMarketWatch(item.itemId)}
+                                  onClick={() => toggleMarketWatch(row.itemId)}
                                   title={
                                     starred
                                       ? "Remove from Watchlist"
@@ -2952,39 +3305,59 @@ export function App() {
                                 </button>
                                 <div class="market-item-title">
                                   <span class="market-item-name">
-                                    {item.name}
+                                    {row.name}
                                   </span>
                                   <span class="market-item-sub">
-                                    {item.category}
-                                    {item.availableQty != null
+                                    {row.category}
+                                    {item?.availableQty != null
                                       ? ` • ${item.availableQty} posted`
-                                      : ""}
+                                      : !item
+                                        ? " • Not in recent AH scan"
+                                        : ""}
                                   </span>
                                 </div>
                                 <div>
-                                  <CopperPrice copper={item.currentCopper} />
+                                  {item ? (
+                                    <CopperPrice copper={item.currentCopper} />
+                                  ) : (
+                                    <span class="meta">—</span>
+                                  )}
                                 </div>
                                 <div>
-                                  <Sparkline
-                                    points={item.history}
-                                    signal={item.signal}
-                                  />
+                                  {item ? (
+                                    <Sparkline
+                                      points={item.history}
+                                      signal={item.signal}
+                                    />
+                                  ) : (
+                                    <span class="meta">—</span>
+                                  )}
                                 </div>
                                 <div class="market-item-sub">
-                                  <div>
-                                    7d: <CopperPrice copper={item.avg7dCopper} />
-                                  </div>
-                                  <div>
-                                    30d:{" "}
-                                    <CopperPrice copper={item.avg30dCopper} />
-                                  </div>
+                                  {item ? (
+                                    <>
+                                      <div>
+                                        7d:{" "}
+                                        <CopperPrice copper={item.avg7dCopper} />
+                                      </div>
+                                      <div>
+                                        30d:{" "}
+                                        <CopperPrice
+                                          copper={item.avg30dCopper}
+                                        />
+                                      </div>
+                                    </>
+                                  ) : (
+                                    "—"
+                                  )}
                                 </div>
                                 <div
                                   class="price-num"
                                   style={{
                                     fontWeight: 600,
-                                    color:
-                                      item.pctVsAvg <= -10
+                                    color: !item
+                                      ? "var(--muted)"
+                                      : item.pctVsAvg <= -10
                                         ? "#34d399"
                                         : item.pctVsAvg >= 12
                                           ? "#fb7185"
@@ -2994,10 +3367,30 @@ export function App() {
                                   {pctStr}
                                 </div>
                                 <div>
-                                  <span class={`signal-pill ${item.signal}`}>
-                                    {item.signal}
-                                  </span>
+                                  {item ? (
+                                    <span class={`signal-pill ${item.signal}`}>
+                                      {item.signal}
+                                    </span>
+                                  ) : (
+                                    <span class="meta">—</span>
+                                  )}
                                 </div>
+                                <button
+                                  type="button"
+                                  class="market-remove-btn"
+                                  onClick={() =>
+                                    void handleRemoveItemFromActiveList(
+                                      row.itemId,
+                                    )
+                                  }
+                                  title={
+                                    activeMarketListId === "staples"
+                                      ? "Remove from Staples"
+                                      : "Remove from list"
+                                  }
+                                >
+                                  ✕
+                                </button>
                               </div>
                             );
                           })}
@@ -4945,6 +5338,175 @@ export function App() {
       )}
 
       {/* Addon Detail Modal (CurseForge-style Tabbed View) */}
+      {showNewListModal && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setShowNewListModal(false)}
+        >
+          <div
+            class="modal"
+            style={{ maxWidth: "420px" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <h3>{renamingListId ? "Rename Market List" : "New Market List"}</h3>
+              <button
+                class="modal-close"
+                onClick={() => setShowNewListModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveMarketListName();
+              }}
+            >
+              <div class="field">
+                <label>List Name</label>
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="e.g. Naxx Prep, Flipping, Enchanting Mats"
+                  value={newListName}
+                  onInput={(e) => setNewListName(e.currentTarget.value)}
+                />
+              </div>
+              <div class="modal-footer">
+                <div class="spacer" />
+                <button
+                  type="button"
+                  onClick={() => setShowNewListModal(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="primary"
+                  disabled={!newListName.trim()}
+                >
+                  {renamingListId ? "Save Name" : "Create List"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showAddItemModal && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setShowAddItemModal(false)}
+        >
+          <div
+            class="modal"
+            style={{ maxWidth: "520px" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <h3>
+                Add Item to{" "}
+                {(config?.customMarketLists ?? []).find(
+                  (l) => l.id === activeMarketListId,
+                )?.name ??
+                  (activeMarketListId === "watchlist"
+                    ? "Watchlist"
+                    : "Staples")}
+              </h3>
+              <button
+                class="modal-close"
+                onClick={() => setShowAddItemModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form
+              class="search-row"
+              style={{ marginBottom: "10px" }}
+              onSubmit={(e) => void handleResolveAndAddItem(e)}
+            >
+              <div class="search-input-box">
+                <SearchIcon />
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="Search Classic items, or paste Item ID / Wowhead URL..."
+                  value={addItemInput}
+                  onInput={(e) => {
+                    setAddItemInput(e.currentTarget.value);
+                    setAddItemErr(null);
+                  }}
+                />
+              </div>
+              <button
+                type="submit"
+                class="primary"
+                disabled={resolvingItem || !addItemInput.trim()}
+              >
+                {resolvingItem ? "Looking up..." : "Add"}
+              </button>
+            </form>
+
+            {addItemErr && (
+              <div class="banner error" style={{ marginBottom: "10px" }}>
+                <span>{addItemErr}</span>
+              </div>
+            )}
+
+            <div
+              class="pack-addon-list"
+              style={{ maxHeight: "300px", overflowY: "auto" }}
+            >
+              {(() => {
+                const q = addItemInput.trim().toLowerCase();
+                const matches = marketCatalog
+                  .filter(
+                    (it) =>
+                      !q ||
+                      it.name.toLowerCase().includes(q) ||
+                      String(it.itemId).includes(q) ||
+                      (it.category ?? "").toLowerCase().includes(q),
+                  )
+                  .slice(0, 40);
+                if (matches.length === 0) {
+                  return (
+                    <div
+                      class="meta"
+                      style={{ padding: "14px", textAlign: "center" }}
+                    >
+                      Not in quick catalog — enter its numeric Item ID (e.g.{" "}
+                      <code>14551</code>) or paste a Wowhead link and press{" "}
+                      <strong>Add</strong> to resolve any item.
+                    </div>
+                  );
+                }
+                return matches.map((it) => (
+                  <div
+                    class="pack-addon-row"
+                    key={it.itemId}
+                    onClick={() => void handleAddItemToActiveList(it)}
+                  >
+                    <span>{it.name}</span>
+                    <span class="meta">#{it.itemId}</span>
+                    <span class="pack-addon-role">{it.category ?? ""}</span>
+                  </div>
+                ));
+              })()}
+            </div>
+
+            <div class="modal-footer">
+              <span class="meta">
+                Tip: paste any Wowhead Classic URL to track any item on the AH
+              </span>
+              <div class="spacer" />
+              <button onClick={() => setShowAddItemModal(false)}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {detailTarget && (
         <div
           class="modal-backdrop"

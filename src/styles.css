@@ -2039,10 +2039,34 @@ textarea:focus {
 .market-head-row,
 .market-row {
   display: grid;
-  grid-template-columns: 28px minmax(170px, 1.5fr) 100px 96px 105px 86px 72px;
+  grid-template-columns: 28px minmax(160px, 1.5fr) 96px 96px 104px 78px 66px 26px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 8px 12px;
+}
+
+.market-remove-btn {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  opacity: 0.45;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.market-row:hover .market-remove-btn {
+  opacity: 0.9;
+}
+
+.market-remove-btn:hover {
+  color: #fb7185;
+  background: transparent;
+  opacity: 1;
 }
 
 .market-head-row {

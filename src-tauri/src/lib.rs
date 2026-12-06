@@ -1805,9 +1805,23 @@ fn read_tradeskill_cooldowns(client: WowClient) -> TradeskillSnapshot {
 fn read_market_snapshot(
     client: WowClient,
     realm: Option<String>,
-    extra_item_ids: Vec<u32>,
+    extra_items: Option<Vec<models::MarketListItem>>,
 ) -> MarketSnapshot {
-    market::read_market_snapshot(&client, realm.as_deref(), &extra_item_ids)
+    let extras = extra_items.unwrap_or_default();
+    market::read_market_snapshot(&client, realm.as_deref(), &extras)
+}
+
+#[tauri::command]
+fn get_market_catalog() -> Vec<models::MarketListItem> {
+    market::catalog_items()
+}
+
+#[tauri::command]
+async fn resolve_market_item(
+    state: State<'_, AppState>,
+    input: String,
+) -> Result<models::MarketListItem, String> {
+    market::resolve_item_by_input(&state.http, &input).await
 }
 
 fn bnet_launch_code(client: &WowClient) -> String {
@@ -2250,6 +2264,8 @@ pub fn run() {
             install_companion_addon,
             read_tradeskill_cooldowns,
             read_market_snapshot,
+            get_market_catalog,
+            resolve_market_item,
             launch_wow_client,
             is_wow_running,
             launch_uninstaller,
