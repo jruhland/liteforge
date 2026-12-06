@@ -183,12 +183,64 @@ body,
   border-color: rgba(251, 146, 60, 0.38);
 }
 
+.client-picker-wrap {
+  position: relative;
+}
+
+.client-picker-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, #241e1a 0%, #1a1512 100%);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.client-picker-btn:hover:not(:disabled),
+.client-picker-btn.open {
+  border-color: var(--border-gold);
+  background: linear-gradient(180deg, #2b241f 0%, #1f1916 100%);
+}
+
+.client-picker-chevron {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--gold);
+  transition: transform 0.14s ease;
+}
+
+.client-picker-btn.open .client-picker-chevron {
+  transform: rotate(180deg);
+}
+
+.client-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: 300px;
+  overflow-y: auto;
+  background: linear-gradient(180deg, #211c18 0%, #161210 100%);
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-lg);
+  padding: 6px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .client-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  flex: 1;
-  overflow-y: auto;
 }
 
 .client-item {
@@ -284,6 +336,7 @@ body,
 }
 
 .sidebar-footer {
+  margin-top: auto;
   display: flex;
   gap: 6px;
   padding-top: 10px;

@@ -138,6 +138,7 @@ export function App() {
   const [selectedClientId, setSelectedClientId] = useState<string>("");
   const [draggingClientId, setDraggingClientId] = useState<string | null>(null);
   const [dragOverClientId, setDragOverClientId] = useState<string | null>(null);
+  const [openClientMenu, setOpenClientMenu] = useState(false);
   const [pageView, setPageView] = useState<
     "installed" | "search" | "backups" | "settings"
   >("installed");
@@ -284,10 +285,11 @@ export function App() {
   const searchSeqRef = useRef(0);
   const toolbarControlsRef = useRef<HTMLDivElement | null>(null);
   const installedFilterRef = useRef<HTMLDivElement | null>(null);
+  const clientMenuRef = useRef<HTMLDivElement | null>(null);
   const lastNotifiedSigRef = useRef<string>("");
 
   useEffect(() => {
-    if (!openMenu && !openInstalledFilter) return;
+    if (!openMenu && !openInstalledFilter && !openClientMenu) return;
     const onPointerDown = (e: MouseEvent) => {
       if (
         openMenu &&
@@ -303,11 +305,19 @@ export function App() {
       ) {
         setOpenInstalledFilter(false);
       }
+      if (
+        openClientMenu &&
+        clientMenuRef.current &&
+        !clientMenuRef.current.contains(e.target as Node)
+      ) {
+        setOpenClientMenu(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpenMenu(null);
         setOpenInstalledFilter(false);
+        setOpenClientMenu(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -316,7 +326,7 @@ export function App() {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [openMenu, openInstalledFilter]);
+  }, [openMenu, openInstalledFilter, openClientMenu]);
 
   useEffect(() => {
     const anyModalOpen =
@@ -1486,6 +1496,100 @@ export function App() {
           {appVersion && <span class="version-chip">v{appVersion}</span>}
         </div>
 
+        <div class="client-picker-wrap" ref={clientMenuRef}>
+          <button
+            type="button"
+            class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
+            onClick={() => setOpenClientMenu((v) => !v)}
+            title={
+              activeClient
+                ? `${activeClient.name} — ${activeClient.path}`
+                : "Select a WoW client"
+            }
+          >
+            {activeClient ? (
+              <>
+                <span class={`flavor-dot ${activeClient.flavor}`} />
+                <span class="client-name">{activeClient.name}</span>
+              </>
+            ) : (
+              <span class="client-name" style={{ color: "var(--muted)" }}>
+                No WoW Client
+              </span>
+            )}
+            <span class="client-picker-chevron">▾</span>
+          </button>
+
+          {openClientMenu && (
+            <div class="client-dropdown-menu">
+              <div class="dropdown-header">
+                <span>WoW Clients</span>
+                <span style={{ fontWeight: 500, textTransform: "none" }}>
+                  drag to reorder
+                </span>
+              </div>
+              {clients.length === 0 ? (
+                <div class="meta" style={{ padding: "6px 8px" }}>
+                  No installs detected
+                </div>
+              ) : (
+                <div class="client-list">
+                  {clients.map((c) => {
+                    const isFav = config?.favoriteClientId === c.id;
+                    return (
+                      <div
+                        key={c.id}
+                        draggable
+                        onDragStart={() => setDraggingClientId(c.id)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragOverClientId(c.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverClientId === c.id) {
+                            setDragOverClientId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          void handleDropClient(c.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingClientId(null);
+                          setDragOverClientId(null);
+                        }}
+                        class={`client-item ${c.id === selectedClientId ? "active" : ""} ${dragOverClientId === c.id && draggingClientId !== c.id ? "drag-over" : ""}`}
+                        onClick={() => {
+                          handleSelectClient(c.id);
+                          setOpenClientMenu(false);
+                        }}
+                        title={`${c.path} (drag to reorder)`}
+                      >
+                        <span class={`flavor-dot ${c.flavor}`} />
+                        <span class="client-name">{c.name}</span>
+                        <button
+                          type="button"
+                          class={`star-btn ${isFav ? "starred" : ""}`}
+                          onClick={(e) =>
+                            void handleToggleFavoriteClient(c.id, e)
+                          }
+                          title={
+                            isFav
+                              ? "Default favorite client (click to clear)"
+                              : "Set as default favorite client"
+                          }
+                        >
+                          <StarIcon filled={isFav} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         <nav class="nav-section">
           <div class="nav-label">Library</div>
           <button
@@ -1531,61 +1635,6 @@ export function App() {
             <span>Settings</span>
           </button>
         </nav>
-
-        <div class="nav-section" style={{ flex: 1, minHeight: 0 }}>
-          <div class="nav-label">WoW Clients</div>
-          <div class="client-list">
-            {clients.length === 0 ? (
-              <div class="meta" style={{ padding: "4px 8px" }}>
-                No installs detected
-              </div>
-            ) : (
-              clients.map((c) => {
-                const isFav = config?.favoriteClientId === c.id;
-                return (
-                  <div
-                    key={c.id}
-                    draggable
-                    onDragStart={() => setDraggingClientId(c.id)}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragOverClientId(c.id);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverClientId === c.id) setDragOverClientId(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      void handleDropClient(c.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggingClientId(null);
-                      setDragOverClientId(null);
-                    }}
-                    class={`client-item ${c.id === selectedClientId ? "active" : ""} ${dragOverClientId === c.id && draggingClientId !== c.id ? "drag-over" : ""}`}
-                    onClick={() => handleSelectClient(c.id)}
-                    title={`${c.path} (drag to reorder)`}
-                  >
-                    <span class={`flavor-dot ${c.flavor}`} />
-                    <span class="client-name">{c.name}</span>
-                    <button
-                      type="button"
-                      class={`star-btn ${isFav ? "starred" : ""}`}
-                      onClick={(e) => void handleToggleFavoriteClient(c.id, e)}
-                      title={
-                        isFav
-                          ? "Default favorite client (click to clear)"
-                          : "Set as default favorite client"
-                      }
-                    >
-                      <StarIcon filled={isFav} />
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
 
         <div class="sidebar-footer">
           <button onClick={handleAddFolder} title="Add custom WoW folder">
