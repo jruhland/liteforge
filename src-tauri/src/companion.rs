@@ -30,7 +30,7 @@ pub fn read_tradeskill_cooldowns(client: &WowClient) -> TradeskillSnapshot {
     let mut characters: Vec<CharacterTradeskills> = Vec::new();
 
     if account_root.is_dir() {
-        for entry in WalkDir::new(&account_root).max_depth(3).into_iter().flatten() {
+        for entry in WalkDir::new(&account_root).max_depth(4).into_iter().flatten() {
             let path = entry.path();
             if !path.is_file() {
                 continue;
