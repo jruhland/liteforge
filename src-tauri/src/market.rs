@@ -1,11 +1,531 @@
 use crate::models::{
-    CooldownProfit, MarketItemTrend, MarketListItem, MarketPricePoint, MarketSnapshot, WowClient,
+    AllMarketSearchResult, CooldownProfit, MarketItemTrend, MarketListItem, MarketPricePoint,
+    MarketSnapshot, WowClient,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedMarketItem {
+    id: u32,
+    c: u64,
+    a7: u64,
+    a30: u64,
+    mn: u64,
+    mx: u64,
+    pct: f64,
+    sig: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    q: Option<u32>,
+    #[serde(default)]
+    h: Vec<(u32, u64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MarketCacheFile {
+    source_path: String,
+    mtime: u64,
+    file_size: u64,
+    realms: Vec<String>,
+    by_realm: HashMap<String, Vec<CachedMarketItem>>,
+}
+
+static MEM_MARKET_CACHE: OnceLock<Mutex<Option<MarketCacheFile>>> = OnceLock::new();
+static MEM_NAME_CACHE: OnceLock<Mutex<Option<HashMap<u32, String>>>> = OnceLock::new();
+
+fn mem_market_cache() -> &'static Mutex<Option<MarketCacheFile>> {
+    MEM_MARKET_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn mem_name_cache() -> &'static Mutex<Option<HashMap<u32, String>>> {
+    MEM_NAME_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn load_item_name_cache(cache_dir: &Path) -> HashMap<u32, String> {
+    if let Ok(guard) = mem_name_cache().lock() {
+        if let Some(ref map) = *guard {
+            return map.clone();
+        }
+    }
+    let path = cache_dir.join("item-names-cache.json");
+    let map: HashMap<u32, String> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if let Ok(mut guard) = mem_name_cache().lock() {
+        *guard = Some(map.clone());
+    }
+    map
+}
+
+fn merge_into_item_name_cache(cache_dir: &Path, new_entries: &HashMap<u32, String>) {
+    if new_entries.is_empty() {
+        return;
+    }
+    let mut map = load_item_name_cache(cache_dir);
+    let mut changed = false;
+    for (&id, name) in new_entries {
+        if !name.trim().is_empty() && map.get(&id) != Some(name) {
+            map.insert(id, name.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        if let Ok(mut guard) = mem_name_cache().lock() {
+            *guard = Some(map.clone());
+        }
+        let _ = fs::create_dir_all(cache_dir);
+        if let Ok(json) = serde_json::to_string(&map) {
+            let _ = fs::write(cache_dir.join("item-names-cache.json"), json);
+        }
+    }
+}
+
+fn lookup_item_name(id: u32, name_cache: &HashMap<u32, String>) -> (String, &'static str) {
+    if let Some(def) = FOREVER_ITEMS.iter().find(|d| d.id == id) {
+        return (def.name.to_string(), def.category);
+    }
+    if let Some(def) = EXTRA_CLASSIC_CATALOG.iter().find(|d| d.id == id) {
+        return (def.name.to_string(), def.category);
+    }
+    if let Some(name) = name_cache.get(&id) {
+        return (name.clone(), "AH");
+    }
+    (format!("Item #{}", id), "AH")
+}
+
+fn cached_item_to_trend(
+    item: &CachedMarketItem,
+    name: String,
+    category: String,
+) -> MarketItemTrend {
+    MarketItemTrend {
+        item_id: item.id,
+        name,
+        category,
+        current_copper: item.c,
+        avg_7d_copper: item.a7,
+        avg_30d_copper: item.a30,
+        min_30d_copper: item.mn,
+        max_30d_copper: item.mx,
+        pct_vs_avg: item.pct,
+        signal: item.sig.clone(),
+        available_qty: item.q,
+        history: item
+            .h
+            .iter()
+            .map(|&(day, copper)| MarketPricePoint { day, copper })
+            .collect(),
+    }
+}
+
+fn build_cached_item(id: u32, rec: &RawItemRecord) -> CachedMarketItem {
+    let mut pts = rec.history.clone();
+    pts.sort_by_key(|(d, _)| *d);
+    if pts.len() > 30 {
+        pts = pts[pts.len() - 30..].to_vec();
+    }
+    let current = if rec.current > 0 {
+        rec.current
+    } else {
+        pts.last().map(|(_, p)| *p).unwrap_or(0)
+    };
+    let avg_30d = if pts.is_empty() {
+        current
+    } else {
+        pts.iter().map(|(_, p)| *p).sum::<u64>() / (pts.len() as u64)
+    };
+    let last_7 = if pts.len() > 7 {
+        &pts[pts.len() - 7..]
+    } else {
+        &pts[..]
+    };
+    let avg_7d = if last_7.is_empty() {
+        current
+    } else {
+        last_7.iter().map(|(_, p)| *p).sum::<u64>() / (last_7.len() as u64)
+    };
+    let min_30d = pts.iter().map(|(_, p)| *p).min().unwrap_or(current);
+    let max_30d = pts.iter().map(|(_, p)| *p).max().unwrap_or(current);
+    let pct_vs_avg = if avg_30d > 0 {
+        (((current as f64) - (avg_30d as f64)) / (avg_30d as f64)) * 100.0
+    } else {
+        0.0
+    };
+    let sig = if pct_vs_avg <= -10.0 {
+        "buy"
+    } else if pct_vs_avg >= 15.0 {
+        "sell"
+    } else {
+        "fair"
+    };
+    CachedMarketItem {
+        id,
+        c: current,
+        a7: avg_7d,
+        a30: avg_30d,
+        mn: min_30d,
+        mx: max_30d,
+        pct: (pct_vs_avg * 10.0).round() / 10.0,
+        sig: sig.to_string(),
+        q: rec.available,
+        h: pts,
+    }
+}
+
+fn find_newest_auctionator_file(client: &WowClient) -> Option<(std::path::PathBuf, u64, u64)> {
+    let account_root = Path::new(&client.path).join("WTF").join("Account");
+    if !account_root.is_dir() {
+        return None;
+    }
+    let mut best_file: Option<(u64, u64, std::path::PathBuf)> = None;
+    for entry in WalkDir::new(&account_root).max_depth(4).into_iter().flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("Auctionator.lua")
+        {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let mtime = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        if best_file.as_ref().map(|(t, _, _)| mtime >= *t).unwrap_or(true) {
+            best_file = Some((mtime, size, path.to_path_buf()));
+        }
+    }
+    best_file.map(|(m, s, p)| (p, m, s))
+}
+
+fn parse_all_realms_auctionator_db(
+    raw: &str,
+    name_to_id: &HashMap<String, u32>,
+) -> (Vec<String>, HashMap<String, Vec<CachedMarketItem>>) {
+    let Some(idx) = raw.find("AUCTIONATOR_PRICE_DATABASE") else {
+        return (Vec::new(), HashMap::new());
+    };
+    let after = &raw[idx..];
+    let Some(eq) = after.find('=') else {
+        return (Vec::new(), HashMap::new());
+    };
+    let mut sc = Scanner::new(&after[eq + 1..]);
+    if sc.peek() != Some(b'{') {
+        return (Vec::new(), HashMap::new());
+    }
+    sc.p += 1;
+
+    let mut realms = Vec::new();
+    let mut by_realm: HashMap<String, Vec<CachedMarketItem>> = HashMap::new();
+
+    loop {
+        let Some(c) = sc.peek() else { break };
+        if c == b'}' {
+            break;
+        }
+        if c == b',' || c == b';' {
+            sc.p += 1;
+            continue;
+        }
+        let Some(realm_key) = sc.parse_key() else {
+            sc.skip_value();
+            continue;
+        };
+        if realm_key.starts_with("__") || sc.peek() != Some(b'{') {
+            sc.skip_value();
+            continue;
+        }
+        sc.p += 1;
+        let mut realm_items: HashMap<u32, RawItemRecord> = HashMap::new();
+        loop {
+            let Some(ic) = sc.peek() else { break };
+            if ic == b'}' {
+                sc.p += 1;
+                break;
+            }
+            if ic == b',' || ic == b';' {
+                sc.p += 1;
+                continue;
+            }
+            let Some(item_key) = sc.parse_key() else {
+                sc.skip_value();
+                continue;
+            };
+            // Parse EVERY numeric item ID (modern v4) OR known name (legacy)
+            let numeric_part = item_key
+                .strip_prefix("g:")
+                .unwrap_or(&item_key)
+                .split(':')
+                .next()
+                .unwrap_or("");
+            let resolved_id = numeric_part
+                .parse::<u32>()
+                .ok()
+                .filter(|&id| id > 0)
+                .or_else(|| name_to_id.get(&item_key.to_ascii_lowercase()).copied());
+
+            if let Some(id) = resolved_id {
+                let rec = sc.parse_item_table();
+                if rec.current > 0 || !rec.history.is_empty() {
+                    realm_items
+                        .entry(id)
+                        .and_modify(|existing| {
+                            if rec.current > 0
+                                && (existing.current == 0 || rec.current < existing.current)
+                            {
+                                existing.current = rec.current;
+                            }
+                            if rec.history.len() > existing.history.len() {
+                                existing.history = rec.history.clone();
+                            }
+                            if existing.available.is_none() {
+                                existing.available = rec.available;
+                            }
+                        })
+                        .or_insert(rec);
+                }
+            } else {
+                sc.skip_value();
+            }
+        }
+        let cached: Vec<CachedMarketItem> = realm_items
+            .iter()
+            .map(|(&id, rec)| build_cached_item(id, rec))
+            .filter(|it| it.c > 0)
+            .collect();
+        realms.push(realm_key.clone());
+        by_realm.insert(realm_key, cached);
+    }
+
+    (realms, by_realm)
+}
+
+fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<MarketCacheFile> {
+    let (path, mtime, file_size) = find_newest_auctionator_file(client)?;
+    let source_path = path.to_string_lossy().to_string();
+
+    // 1. Hot path: in-memory cache (0 ms)
+    if let Ok(guard) = mem_market_cache().lock() {
+        if let Some(ref cached) = *guard {
+            if cached.source_path == source_path
+                && cached.mtime == mtime
+                && cached.file_size == file_size
+            {
+                return Some(cached.clone());
+            }
+        }
+    }
+
+    // 2. Warm path: disk cache in LiteForge's data dir (~3 ms, zero Lua parsing)
+    let cache_path = cache_dir.join("market-cache.json");
+    if let Ok(raw_cache) = fs::read_to_string(&cache_path) {
+        if let Ok(cached) = serde_json::from_str::<MarketCacheFile>(&raw_cache) {
+            if cached.source_path == source_path
+                && cached.mtime == mtime
+                && cached.file_size == file_size
+            {
+                if let Ok(mut guard) = mem_market_cache().lock() {
+                    *guard = Some(cached.clone());
+                }
+                return Some(cached);
+            }
+        }
+    }
+
+    // 3. Cold / updated scan path: stream Auctionator.lua once, cache to disk + memory
+    let raw = fs::read_to_string(&path).ok()?;
+    let mut name_to_id: HashMap<String, u32> = HashMap::new();
+    for item in FOREVER_ITEMS.iter().chain(EXTRA_CLASSIC_CATALOG.iter()) {
+        name_to_id.insert(item.name.to_ascii_lowercase(), item.id);
+    }
+    let (realms, by_realm) = parse_all_realms_auctionator_db(&raw, &name_to_id);
+    if realms.is_empty() {
+        return None;
+    }
+
+    let built = MarketCacheFile {
+        source_path,
+        mtime,
+        file_size,
+        realms,
+        by_realm,
+    };
+    if let Ok(mut guard) = mem_market_cache().lock() {
+        *guard = Some(built.clone());
+    }
+    let _ = fs::create_dir_all(cache_dir);
+    if let Ok(json) = serde_json::to_string(&built) {
+        let _ = fs::write(&cache_path, json);
+    }
+    Some(built)
+}
+
+pub async fn resolve_item_names_batch(
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    item_ids: &[u32],
+) -> HashMap<u32, String> {
+    let existing = load_item_name_cache(cache_dir);
+    let mut result: HashMap<u32, String> = HashMap::new();
+    let mut to_fetch: Vec<u32> = Vec::new();
+
+    for &id in item_ids.iter().take(30) {
+        if let Some(def) = FOREVER_ITEMS
+            .iter()
+            .chain(EXTRA_CLASSIC_CATALOG.iter())
+            .find(|d| d.id == id)
+        {
+            result.insert(id, def.name.to_string());
+        } else if let Some(name) = existing.get(&id) {
+            result.insert(id, name.clone());
+        } else if !to_fetch.contains(&id) {
+            to_fetch.push(id);
+        }
+    }
+
+    if !to_fetch.is_empty() {
+        let mut newly_resolved: HashMap<u32, String> = HashMap::new();
+        for chunk in to_fetch.chunks(8) {
+            let futs = chunk.iter().map(|&id| async move {
+                let url = format!(
+                    "https://nether.wowhead.com/tooltip/item/{}?dataEnv=4&locale=0",
+                    id
+                );
+                let resp = http
+                    .get(&url)
+                    .header("User-Agent", "LiteForge/1.0")
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let json: serde_json::Value = resp.json().await.ok()?;
+                let name = json.get("name")?.as_str()?.trim().to_string();
+                if name.is_empty() {
+                    None
+                } else {
+                    Some((id, name))
+                }
+            });
+            let settled = futures_util::future::join_all(futs).await;
+            for entry in settled.into_iter().flatten() {
+                newly_resolved.insert(entry.0, entry.1.clone());
+                result.insert(entry.0, entry.1);
+            }
+        }
+        merge_into_item_name_cache(cache_dir, &newly_resolved);
+    }
+
+    result
+}
+
+pub fn search_all_market_items(
+    client: &WowClient,
+    cache_dir: &Path,
+    preferred_realm: Option<&str>,
+    query: &str,
+    signal_filter: Option<&str>,
+    sort_by: Option<&str>,
+    limit: usize,
+) -> AllMarketSearchResult {
+    let Some(cache) = load_or_build_market_cache(client, cache_dir) else {
+        return AllMarketSearchResult {
+            total_scanned_items: 0,
+            total_matched: 0,
+            active_realm: String::new(),
+            items: Vec::new(),
+        };
+    };
+
+    let active_realm = preferred_realm
+        .and_then(|pref| {
+            cache
+                .realms
+                .iter()
+                .find(|r| r.eq_ignore_ascii_case(pref))
+                .cloned()
+        })
+        .or_else(|| cache.realms.first().cloned())
+        .unwrap_or_default();
+
+    let Some(realm_items) = cache.by_realm.get(&active_realm) else {
+        return AllMarketSearchResult {
+            total_scanned_items: 0,
+            total_matched: 0,
+            active_realm,
+            items: Vec::new(),
+        };
+    };
+
+    let name_cache = load_item_name_cache(cache_dir);
+    let q = query.trim().to_ascii_lowercase();
+    let sig_f = signal_filter.unwrap_or("all");
+
+    let mut matched: Vec<(&CachedMarketItem, String, &'static str)> = Vec::new();
+    for it in realm_items {
+        if sig_f != "all" && it.sig != sig_f {
+            continue;
+        }
+        let (name, cat) = lookup_item_name(it.id, &name_cache);
+        if !q.is_empty() {
+            let id_str = it.id.to_string();
+            if !name.to_ascii_lowercase().contains(&q) && !id_str.contains(&q) {
+                continue;
+            }
+        }
+        matched.push((it, name, cat));
+    }
+
+    let total_matched = matched.len();
+    match sort_by.unwrap_or("dip") {
+        "spike" => matched.sort_by(|a, b| {
+            b.0.pct
+                .partial_cmp(&a.0.pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.0.c.cmp(&a.0.c))
+        }),
+        "price" => matched.sort_by(|a, b| b.0.c.cmp(&a.0.c)),
+        "qty" => matched.sort_by(|a, b| {
+            b.0.q
+                .unwrap_or(0)
+                .cmp(&a.0.q.unwrap_or(0))
+                .then_with(|| b.0.c.cmp(&a.0.c))
+        }),
+        _ => matched.sort_by(|a, b| {
+            a.0.pct
+                .partial_cmp(&b.0.pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.0.c.cmp(&a.0.c))
+        }),
+    }
+
+    let items = matched
+        .into_iter()
+        .take(limit.clamp(1, 200))
+        .map(|(it, name, cat)| cached_item_to_trend(it, name, cat.to_string()))
+        .collect();
+
+    AllMarketSearchResult {
+        total_scanned_items: realm_items.len(),
+        total_matched,
+        active_realm,
+        items,
+    }
+}
 
 pub struct ForeverItemDef {
     pub id: u32,
@@ -345,76 +865,39 @@ struct RawItemRecord {
 
 pub fn read_market_snapshot(
     client: &WowClient,
+    cache_dir: &Path,
     preferred_realm: Option<&str>,
     extra_items: &[MarketListItem],
 ) -> MarketSnapshot {
-    let account_root = Path::new(&client.path).join("WTF").join("Account");
-    if !account_root.is_dir() {
-        return empty_snapshot();
-    }
-
-    // Find newest Auctionator.lua across accounts
-    let mut best_file: Option<(u64, std::path::PathBuf)> = None;
-    for entry in WalkDir::new(&account_root).max_depth(4).into_iter().flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case("Auctionator.lua")
-        {
-            continue;
-        }
-        let mtime = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        if best_file.as_ref().map(|(t, _)| mtime >= *t).unwrap_or(true) {
-            best_file = Some((mtime, path.to_path_buf()));
-        }
-    }
-
-    let Some((last_scanned_at, path)) = best_file else {
-        return empty_snapshot();
-    };
-    let Ok(raw) = fs::read_to_string(&path) else {
+    let Some(cache) = load_or_build_market_cache(client, cache_dir) else {
         return empty_snapshot();
     };
 
-    // Build target lookup set (item IDs + lowercased item names for legacy Auctionator)
-    let mut target_ids: HashSet<u32> = FOREVER_ITEMS.iter().map(|i| i.id).collect();
-    let mut name_to_id: HashMap<String, u32> = HashMap::new();
-    for item in FOREVER_ITEMS {
-        name_to_id.insert(item.name.to_ascii_lowercase(), item.id);
-    }
-    for item in extra_items {
-        target_ids.insert(item.item_id);
-        if !item.name.trim().is_empty() {
-            name_to_id
-                .entry(item.name.to_ascii_lowercase())
-                .or_insert(item.item_id);
-        }
-    }
+    let active_realm = preferred_realm
+        .and_then(|pref| {
+            cache
+                .realms
+                .iter()
+                .find(|r| r.eq_ignore_ascii_case(pref))
+                .cloned()
+        })
+        .or_else(|| cache.realms.first().cloned())
+        .unwrap_or_default();
 
-    let parsed = parse_auctionator_db(&raw, preferred_realm, &target_ids, &name_to_id);
-    if parsed.realms.is_empty() {
+    let Some(realm_items) = cache.by_realm.get(&active_realm) else {
         return empty_snapshot();
-    }
+    };
+
+    let by_id: HashMap<u32, &CachedMarketItem> =
+        realm_items.iter().map(|it| (it.id, it)).collect();
+    let name_cache = load_item_name_cache(cache_dir);
 
     let mut price_by_id: HashMap<u32, u64> = HashMap::new();
     let mut items: Vec<MarketItemTrend> = Vec::new();
 
     for def in FOREVER_ITEMS {
-        if let Some(rec) = parsed.items.get(&def.id) {
-            if rec.current == 0 && rec.history.is_empty() {
-                continue;
-            }
-            let trend = build_item_trend(def.id, def.name, def.category, rec);
+        if let Some(&ci) = by_id.get(&def.id) {
+            let trend = cached_item_to_trend(ci, def.name.to_string(), def.category.to_string());
             price_by_id.insert(def.id, trend.current_copper);
             items.push(trend);
         }
@@ -425,17 +908,14 @@ pub fn read_market_snapshot(
         if !seen_ids.insert(extra.item_id) {
             continue;
         }
-        if let Some(rec) = parsed.items.get(&extra.item_id) {
-            if rec.current == 0 && rec.history.is_empty() {
-                continue;
-            }
-            let cat = extra.category.as_deref().unwrap_or("Custom");
-            let label = if extra.name.trim().is_empty() {
-                format!("Item #{}", extra.item_id)
-            } else {
+        if let Some(&ci) = by_id.get(&extra.item_id) {
+            let cat = extra.category.as_deref().unwrap_or("Custom").to_string();
+            let label = if !extra.name.trim().is_empty() {
                 extra.name.clone()
+            } else {
+                lookup_item_name(extra.item_id, &name_cache).0
             };
-            let trend = build_item_trend(extra.item_id, &label, cat, rec);
+            let trend = cached_item_to_trend(ci, label, cat);
             price_by_id.insert(extra.item_id, trend.current_copper);
             items.push(trend);
         }
@@ -486,14 +966,15 @@ pub fn read_market_snapshot(
     cooldown_profits.sort_by(|a, b| b.profit_copper.cmp(&a.profit_copper));
 
     MarketSnapshot {
-        has_data: !items.is_empty(),
-        realms: parsed.realms,
-        active_realm: parsed.active_realm,
-        last_scanned_at: if last_scanned_at > 0 {
-            Some(last_scanned_at)
+        has_data: !realm_items.is_empty(),
+        realms: cache.realms,
+        active_realm,
+        last_scanned_at: if cache.mtime > 0 {
+            Some(cache.mtime)
         } else {
             None
         },
+        total_scanned_items: realm_items.len(),
         items,
         cooldown_profits,
     }
@@ -505,6 +986,7 @@ fn empty_snapshot() -> MarketSnapshot {
         realms: Vec::new(),
         active_realm: String::new(),
         last_scanned_at: None,
+        total_scanned_items: 0,
         items: Vec::new(),
         cooldown_profits: Vec::new(),
     }

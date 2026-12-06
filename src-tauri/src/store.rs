@@ -32,6 +32,13 @@ impl Store {
         }
     }
 
+    pub fn data_dir(&self) -> PathBuf {
+        self.config_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
     pub fn load_config(&self) -> AppConfig {
         fs::read_to_string(&self.config_path)
             .ok()

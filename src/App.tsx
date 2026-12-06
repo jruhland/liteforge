@@ -38,6 +38,7 @@ import type {
   AddonDetails,
   AddonHealthIssue,
   AddonProgressEvent,
+  AllMarketSearchResult,
   ApiKeyStatus,
   AppConfig,
   BackupInfo,
@@ -206,6 +207,16 @@ export function App() {
   const [addItemInput, setAddItemInput] = useState("");
   const [resolvingItem, setResolvingItem] = useState(false);
   const [addItemErr, setAddItemErr] = useState<string | null>(null);
+  const [allAhResult, setAllAhResult] = useState<AllMarketSearchResult | null>(
+    null,
+  );
+  const [allAhSignal, setAllAhSignal] = useState<"all" | "buy" | "sell">("all");
+  const [allAhSort, setAllAhSort] = useState<"dip" | "spike" | "price" | "qty">(
+    "dip",
+  );
+  const [resolvedItemNames, setResolvedItemNames] = useState<
+    Record<number, string>
+  >({});
   const [marketWatchlist, setMarketWatchlist] = useState<number[]>(() => {
     try {
       const raw = localStorage.getItem("lf:marketWatchlist");
@@ -845,6 +856,70 @@ export function App() {
       clearInterval(appTimer);
     };
   }, []);
+
+  // Live cached search across ALL Auctionator AH items when "All AH" list is selected
+  useEffect(() => {
+    if (
+      pageView !== "market" ||
+      marketTab !== "trends" ||
+      activeMarketListId !== "all_ah" ||
+      !activeClient
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.searchAllMarketItems(
+          activeClient,
+          marketRealm,
+          marketQuery,
+          allAhSignal,
+          allAhSort,
+          80,
+        );
+        if (cancelled) return;
+        setAllAhResult(res);
+        const unknownIds = res.items
+          .filter(
+            (it) =>
+              it.name.startsWith("Item #") && !resolvedItemNames[it.itemId],
+          )
+          .map((it) => it.itemId)
+          .slice(0, 30);
+        if (unknownIds.length > 0) {
+          const names = await api
+            .resolveMarketItemNames(unknownIds)
+            .catch(() => ({}));
+          if (!cancelled && Object.keys(names).length > 0) {
+            setResolvedItemNames((prev) => {
+              const next = { ...prev };
+              for (const [k, v] of Object.entries(names)) {
+                next[Number(k)] = v;
+              }
+              return next;
+            });
+          }
+        }
+      } catch {
+        if (!cancelled) setAllAhResult(null);
+      }
+    }, 100);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    pageView,
+    marketTab,
+    activeMarketListId,
+    activeClient,
+    marketRealm,
+    marketQuery,
+    allAhSignal,
+    allAhSort,
+    market?.lastScannedAt,
+  ]);
 
   // Live 30s clock tick for Trade Skills cooldown countdowns + Ready notifications
   useEffect(() => {
@@ -3019,7 +3094,14 @@ export function App() {
                   }
 
                   let baseRows: DisplayMarketRow[] = [];
-                  if (activeCustomList) {
+                  if (activeMarketListId === "all_ah") {
+                    baseRows = (allAhResult?.items ?? []).map((tr) => ({
+                      itemId: tr.itemId,
+                      name: resolvedItemNames[tr.itemId] || tr.name,
+                      category: tr.category,
+                      trend: tr,
+                    }));
+                  } else if (activeCustomList) {
                     baseRows = activeCustomList.items.map((it) => {
                       const tr = trendById.get(it.itemId) ?? null;
                       return {
@@ -3077,17 +3159,21 @@ export function App() {
                     "Consumables",
                   ];
                   const q = marketQuery.trim().toLowerCase();
-                  const filtered = baseRows.filter((row) => {
-                    if (
-                      activeMarketListId === "staples" &&
-                      marketCategory !== "All" &&
-                      row.category !== marketCategory
-                    ) {
-                      return false;
-                    }
-                    if (q && !row.name.toLowerCase().includes(q)) return false;
-                    return true;
-                  });
+                  const filtered =
+                    activeMarketListId === "all_ah"
+                      ? baseRows
+                      : baseRows.filter((row) => {
+                          if (
+                            activeMarketListId === "staples" &&
+                            marketCategory !== "All" &&
+                            row.category !== marketCategory
+                          ) {
+                            return false;
+                          }
+                          if (q && !row.name.toLowerCase().includes(q))
+                            return false;
+                          return true;
+                        });
                   const buyCount = baseRows.filter(
                     (r) => r.trend?.signal === "buy",
                   ).length;
@@ -3117,6 +3203,16 @@ export function App() {
                             Watchlist
                             {marketWatchlist.length > 0
                               ? ` (${marketWatchlist.length})`
+                              : ""}
+                          </button>
+                          <button
+                            type="button"
+                            class={`market-cat-btn ${activeMarketListId === "all_ah" ? "active" : ""}`}
+                            onClick={() => setActiveMarketListId("all_ah")}
+                          >
+                            All AH
+                            {market.totalScannedItems
+                              ? ` (${market.totalScannedItems.toLocaleString()})`
                               : ""}
                           </button>
                           {customLists.map((list) => (
@@ -3184,25 +3280,90 @@ export function App() {
                         </div>
                       )}
 
+                      {activeMarketListId === "all_ah" && (
+                        <div
+                          class="market-toolbar"
+                          style={{ marginBottom: "10px" }}
+                        >
+                          <div class="market-cats">
+                            {(
+                              [
+                                { id: "all", label: "All Signals" },
+                                { id: "buy", label: "Buy Dips" },
+                                { id: "sell", label: "Sell Spikes" },
+                              ] as const
+                            ).map((s) => (
+                              <button
+                                key={s.id}
+                                type="button"
+                                class={`market-cat-btn ${allAhSignal === s.id ? "active" : ""}`}
+                                onClick={() => setAllAhSignal(s.id)}
+                              >
+                                {s.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div class="spacer" />
+                          <select
+                            value={allAhSort}
+                            onChange={(e) =>
+                              setAllAhSort(
+                                e.currentTarget.value as
+                                  | "dip"
+                                  | "spike"
+                                  | "price"
+                                  | "qty",
+                              )
+                            }
+                          >
+                            <option value="dip">Sort: Biggest Dip</option>
+                            <option value="spike">Sort: Biggest Spike</option>
+                            <option value="price">Sort: Highest Price</option>
+                            <option value="qty">Sort: Most Posted</option>
+                          </select>
+                        </div>
+                      )}
+
                       <div class="sv-summary">
                         <span>
-                          <strong>{baseRows.length}</strong> items in{" "}
-                          <strong>
-                            {activeCustomList
-                              ? activeCustomList.name
-                              : activeMarketListId === "watchlist"
-                                ? "Watchlist"
-                                : "Staples"}
-                          </strong>{" "}
-                          on <strong>{market.activeRealm}</strong> •{" "}
-                          <strong style={{ color: "#34d399" }}>
-                            {buyCount}
-                          </strong>{" "}
-                          buy dips •{" "}
-                          <strong style={{ color: "#fb7185" }}>
-                            {sellCount}
-                          </strong>{" "}
-                          high sell windows
+                          {activeMarketListId === "all_ah" ? (
+                            <>
+                              Showing <strong>{filtered.length}</strong> of{" "}
+                              <strong>
+                                {(
+                                  allAhResult?.totalMatched ?? 0
+                                ).toLocaleString()}
+                              </strong>{" "}
+                              matched (
+                              <strong>
+                                {(
+                                  market.totalScannedItems ?? 0
+                                ).toLocaleString()}
+                              </strong>{" "}
+                              cached items on{" "}
+                              <strong>{market.activeRealm}</strong>)
+                            </>
+                          ) : (
+                            <>
+                              <strong>{baseRows.length}</strong> items in{" "}
+                              <strong>
+                                {activeCustomList
+                                  ? activeCustomList.name
+                                  : activeMarketListId === "watchlist"
+                                    ? "Watchlist"
+                                    : "Staples"}
+                              </strong>{" "}
+                              on <strong>{market.activeRealm}</strong> •{" "}
+                              <strong style={{ color: "#34d399" }}>
+                                {buyCount}
+                              </strong>{" "}
+                              buy dips •{" "}
+                              <strong style={{ color: "#fb7185" }}>
+                                {sellCount}
+                              </strong>{" "}
+                              high sell windows
+                            </>
+                          )}
                         </span>
                         <div class="actions">
                           {activeMarketListId === "staples" &&
@@ -3375,22 +3536,41 @@ export function App() {
                                     <span class="meta">—</span>
                                   )}
                                 </div>
-                                <button
-                                  type="button"
-                                  class="market-remove-btn"
-                                  onClick={() =>
-                                    void handleRemoveItemFromActiveList(
-                                      row.itemId,
-                                    )
-                                  }
-                                  title={
-                                    activeMarketListId === "staples"
-                                      ? "Remove from Staples"
-                                      : "Remove from list"
-                                  }
-                                >
-                                  ✕
-                                </button>
+                                {activeMarketListId === "all_ah" ? (
+                                  <button
+                                    type="button"
+                                    class="market-remove-btn"
+                                    style={{ opacity: 0.75 }}
+                                    onClick={() => {
+                                      setActiveMarketListId("staples");
+                                      void handleAddItemToActiveList({
+                                        itemId: row.itemId,
+                                        name: row.name,
+                                        category: row.category,
+                                      });
+                                    }}
+                                    title="Add item to Staples"
+                                  >
+                                    +
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    class="market-remove-btn"
+                                    onClick={() =>
+                                      void handleRemoveItemFromActiveList(
+                                        row.itemId,
+                                      )
+                                    }
+                                    title={
+                                      activeMarketListId === "staples"
+                                        ? "Remove from Staples"
+                                        : "Remove from list"
+                                    }
+                                  >
+                                    ✕
+                                  </button>
+                                )}
                               </div>
                             );
                           })}

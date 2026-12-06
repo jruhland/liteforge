@@ -240,8 +240,16 @@ export interface MarketSnapshot {
   realms: string[];
   activeRealm: string;
   lastScannedAt: number | null;
+  totalScannedItems?: number;
   items: MarketItemTrend[];
   cooldownProfits: CooldownProfit[];
+}
+
+export interface AllMarketSearchResult {
+  totalScannedItems: number;
+  totalMatched: number;
+  activeRealm: string;
+  items: MarketItemTrend[];
 }
 
 export interface SavedVarItem {

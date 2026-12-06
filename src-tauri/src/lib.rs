@@ -1803,12 +1803,45 @@ fn read_tradeskill_cooldowns(client: WowClient) -> TradeskillSnapshot {
 
 #[tauri::command]
 fn read_market_snapshot(
+    state: State<'_, AppState>,
     client: WowClient,
     realm: Option<String>,
     extra_items: Option<Vec<models::MarketListItem>>,
 ) -> MarketSnapshot {
     let extras = extra_items.unwrap_or_default();
-    market::read_market_snapshot(&client, realm.as_deref(), &extras)
+    let cache_dir = state.store.data_dir();
+    market::read_market_snapshot(&client, &cache_dir, realm.as_deref(), &extras)
+}
+
+#[tauri::command]
+fn search_all_market_items(
+    state: State<'_, AppState>,
+    client: WowClient,
+    realm: Option<String>,
+    query: String,
+    signal_filter: Option<String>,
+    sort_by: Option<String>,
+    limit: Option<usize>,
+) -> models::AllMarketSearchResult {
+    let cache_dir = state.store.data_dir();
+    market::search_all_market_items(
+        &client,
+        &cache_dir,
+        realm.as_deref(),
+        &query,
+        signal_filter.as_deref(),
+        sort_by.as_deref(),
+        limit.unwrap_or(80),
+    )
+}
+
+#[tauri::command]
+async fn resolve_market_item_names(
+    state: State<'_, AppState>,
+    item_ids: Vec<u32>,
+) -> Result<HashMap<u32, String>, String> {
+    let cache_dir = state.store.data_dir();
+    Ok(market::resolve_item_names_batch(&state.http, &cache_dir, &item_ids).await)
 }
 
 #[tauri::command]
@@ -2264,6 +2297,8 @@ pub fn run() {
             install_companion_addon,
             read_tradeskill_cooldowns,
             read_market_snapshot,
+            search_all_market_items,
+            resolve_market_item_names,
             get_market_catalog,
             resolve_market_item,
             launch_wow_client,

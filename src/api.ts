@@ -19,6 +19,7 @@ import type {
   AddonDetails,
   AddonHealthIssue,
   AddonProgressEvent,
+  AllMarketSearchResult,
   ApiKeyStatus,
   AppConfig,
   AvailableAppUpdate,
@@ -189,6 +190,24 @@ export const api = {
       realm,
       extraItems,
     }),
+  searchAllMarketItems: (
+    client: WowClient,
+    realm: string | null,
+    query: string,
+    signalFilter: string,
+    sortBy: string,
+    limit = 80,
+  ) =>
+    invoke<AllMarketSearchResult>("search_all_market_items", {
+      client,
+      realm,
+      query,
+      signalFilter,
+      sortBy,
+      limit,
+    }),
+  resolveMarketItemNames: (itemIds: number[]) =>
+    invoke<Record<string, string>>("resolve_market_item_names", { itemIds }),
   getMarketCatalog: () => invoke<MarketListItem[]>("get_market_catalog"),
   resolveMarketItem: (input: string) =>
     invoke<MarketListItem>("resolve_market_item", { input }),

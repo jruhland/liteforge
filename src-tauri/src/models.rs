@@ -389,8 +389,19 @@ pub struct MarketSnapshot {
     pub realms: Vec<String>,
     pub active_realm: String,
     pub last_scanned_at: Option<u64>,
+    #[serde(default)]
+    pub total_scanned_items: usize,
     pub items: Vec<MarketItemTrend>,
     pub cooldown_profits: Vec<CooldownProfit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllMarketSearchResult {
+    pub total_scanned_items: usize,
+    pub total_matched: usize,
+    pub active_realm: String,
+    pub items: Vec<MarketItemTrend>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
