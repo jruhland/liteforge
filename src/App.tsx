@@ -390,6 +390,8 @@ export function App() {
   const installedFilterRef = useRef<HTMLDivElement | null>(null);
   const clientMenuRef = useRef<HTMLDivElement | null>(null);
   const lastNotifiedSigRef = useRef<string>("");
+  const notifiedReadyCdsRef = useRef<Set<string>>(new Set());
+  const seededReadyCdsRef = useRef(false);
 
   useEffect(() => {
     if (!openMenu && !openInstalledFilter && !openClientMenu) return;
@@ -684,6 +686,7 @@ export function App() {
         const list = await api.scanInstalled(c, true);
         if (activeClientRef.current?.id !== c.id) return;
         setInstalled(list);
+        void refreshTradeskills(c);
         const pending = list.filter(
           (a) => a.status === "update_available" && !a.pinned && a.externalId,
         );
@@ -764,7 +767,7 @@ export function App() {
     };
   }, []);
 
-  // Live 30s clock tick for Trade Skills cooldown countdowns
+  // Live 30s clock tick for Trade Skills cooldown countdowns + Ready notifications
   useEffect(() => {
     const t = setInterval(
       () => setNowSec(Math.floor(Date.now() / 1000)),
@@ -772,6 +775,59 @@ export function App() {
     );
     return () => clearInterval(t);
   }, []);
+
+  // Auto-refresh Trade Skills whenever LiteForge regains window focus (e.g. after /reload or exiting WoW)
+  useEffect(() => {
+    let lastFocusRefresh = 0;
+    const onFocus = () => {
+      const c = activeClientRef.current;
+      if (!c) return;
+      const now = Date.now();
+      if (now - lastFocusRefresh < 3000) return;
+      lastFocusRefresh = now;
+      void refreshTradeskills(c);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
+  // Notify via native OS notification the moment a tracked cooldown transitions to Ready!
+  useEffect(() => {
+    if (!tradeskills?.hasData) return;
+    if (!seededReadyCdsRef.current) {
+      for (const ch of tradeskills.characters) {
+        for (const cd of ch.cooldowns) {
+          if (cd.readyAt <= nowSec) {
+            notifiedReadyCdsRef.current.add(`${ch.key}:${cd.id}:${cd.readyAt}`);
+          }
+        }
+      }
+      seededReadyCdsRef.current = true;
+      return;
+    }
+
+    const newlyReady: string[] = [];
+    for (const ch of tradeskills.characters) {
+      for (const cd of ch.cooldowns) {
+        if (cd.readyAt <= nowSec) {
+          const sig = `${ch.key}:${cd.id}:${cd.readyAt}`;
+          if (!notifiedReadyCdsRef.current.has(sig)) {
+            notifiedReadyCdsRef.current.add(sig);
+            newlyReady.push(`${ch.name}'s ${cd.name}`);
+          }
+        }
+      }
+    }
+    if (newlyReady.length > 0) {
+      const preview = newlyReady.slice(0, 3).join(", ");
+      const extra =
+        newlyReady.length > 3 ? ` +${newlyReady.length - 3} more` : "";
+      void api.sendDesktopNotification(
+        "LiteForge — Tradeskill Cooldown Ready!",
+        `${preview}${extra}`,
+      );
+    }
+  }, [tradeskills, nowSec]);
 
   useEffect(() => {
     if (activeClient) {
@@ -2478,7 +2534,7 @@ export function App() {
                   <p>
                     <strong>LiteForge Companion</strong> is installed in{" "}
                     <strong>{activeClient.name}</strong>. Log in on a character,
-                    open your profession windows (or type <code>/lfcd</code>),
+                    open your profession windows (or type <code>/lc</code>),
                     then log out or <code>/reload</code> so WoW writes your
                     cooldowns to SavedVariables.
                   </p>
@@ -2512,7 +2568,7 @@ export function App() {
                         {charsWithCds.length === 1 ? "" : "s"}
                       </span>
                       <span class="meta">
-                        Run <code>/lfcd</code> in-game or open your profession
+                        Run <code>/lc</code> in-game or open your profession
                         window to sync
                       </span>
                     </div>
