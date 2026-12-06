@@ -1,6 +1,9 @@
 use crate::models::{CharacterTradeskills, TradeskillCooldown, TradeskillSnapshot, WowClient};
+use crate::ota_ui;
+use reqwest::Client;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use walkdir::WalkDir;
 
@@ -8,12 +11,87 @@ const COMPANION_TOC: &str =
     include_str!("../../addon/LiteForgeCompanion/LiteForgeCompanion.toc");
 const COMPANION_LUA: &str =
     include_str!("../../addon/LiteForgeCompanion/LiteForgeCompanion.lua");
+const COMPANION_ZIP_URL: &str =
+    "https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip";
 
-pub fn install_companion_addon(client: &WowClient) -> Result<(), String> {
+fn stamp_toc_version(toc: &str, version: &str) -> String {
+    let mut found = false;
+    let mut lines: Vec<String> = toc
+        .lines()
+        .map(|line| {
+            if line.starts_with("## Version:") {
+                found = true;
+                format!("## Version: {}", version)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        lines.insert(0, format!("## Version: {}", version));
+    }
+    lines.join("\n") + "\n"
+}
+
+pub async fn install_companion_addon(http: &Client, client: &WowClient) -> Result<(), String> {
     let dest = Path::new(&client.addons_path).join("LiteForgeCompanion");
     fs::create_dir_all(&dest)
         .map_err(|e| format!("Failed creating LiteForgeCompanion folder: {}", e))?;
-    fs::write(dest.join("LiteForgeCompanion.toc"), COMPANION_TOC)
+
+    let app_ver = ota_ui::active_ui_version();
+
+    // Try pulling the latest Companion addon zip from GitHub Releases (allows 20s OTA companion updates);
+    // fall back seamlessly to the compile-time embedded copy if offline.
+    if let Ok(resp) = http
+        .get(COMPANION_ZIP_URL)
+        .header("User-Agent", format!("LiteForge/{}", app_ver))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(bytes) = resp.bytes().await {
+                if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(&bytes)) {
+                    let mut got_lua = false;
+                    let mut toc_text: Option<String> = None;
+                    let mut lua_text: Option<String> = None;
+                    for i in 0..archive.len() {
+                        if let Ok(mut f) = archive.by_index(i) {
+                            let fname = Path::new(f.name())
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("");
+                            if fname == "LiteForgeCompanion.toc" {
+                                let mut s = String::new();
+                                if f.read_to_string(&mut s).is_ok() {
+                                    toc_text = Some(s);
+                                }
+                            } else if fname == "LiteForgeCompanion.lua" {
+                                let mut s = String::new();
+                                if f.read_to_string(&mut s).is_ok() {
+                                    lua_text = Some(s);
+                                    got_lua = true;
+                                }
+                            }
+                        }
+                    }
+                    if got_lua {
+                        let toc = stamp_toc_version(
+                            toc_text.as_deref().unwrap_or(COMPANION_TOC),
+                            &app_ver,
+                        );
+                        fs::write(dest.join("LiteForgeCompanion.toc"), toc)
+                            .map_err(|e| format!("Failed writing LiteForgeCompanion.toc: {}", e))?;
+                        fs::write(dest.join("LiteForgeCompanion.lua"), lua_text.unwrap())
+                            .map_err(|e| format!("Failed writing LiteForgeCompanion.lua: {}", e))?;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    let toc = stamp_toc_version(COMPANION_TOC, &app_ver);
+    fs::write(dest.join("LiteForgeCompanion.toc"), toc)
         .map_err(|e| format!("Failed writing LiteForgeCompanion.toc: {}", e))?;
     fs::write(dest.join("LiteForgeCompanion.lua"), COMPANION_LUA)
         .map_err(|e| format!("Failed writing LiteForgeCompanion.lua: {}", e))?;

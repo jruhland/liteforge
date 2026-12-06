@@ -59,6 +59,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+          shared-key: "release-${{ matrix.platform }}-${{ matrix.args }}"
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -141,6 +142,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           pnpm build:ota
+          VER=$(node -p "require('./package.json').version")
+          sed -i "s/^## Version:.*/## Version: $VER/" addon/LiteForgeCompanion/LiteForgeCompanion.toc
           (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion)
           TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
           if [ -z "$TAG" ]; then

@@ -29,15 +29,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build and package OTA UI bundle
+      - name: Build and package OTA UI bundle & Companion Addon
         run: |
           pnpm exec tsc --noEmit
           pnpm build:ota
+          VER=$(node -p "require('./package.json').version")
+          sed -i "s/^## Version:.*/## Version: $VER/" addon/LiteForgeCompanion/LiteForgeCompanion.toc
+          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion)
 
       - name: Upload Hot-UI OTA assets to latest GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           LATEST_TAG=$(gh release view --json tagName -q .tagName)
-          echo "Uploading Hot-UI OTA bundle to release $LATEST_TAG"
-          gh release upload "$LATEST_TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json --clobber
+          echo "Uploading Hot-UI OTA bundle & Companion Addon to release $LATEST_TAG"
+          gh release upload "$LATEST_TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json LiteForgeCompanion.zip --clobber

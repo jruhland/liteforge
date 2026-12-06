@@ -1610,8 +1610,11 @@ fn parse_addon_pack(payload: String) -> Result<ExportedAddonPack, String> {
 }
 
 #[tauri::command]
-fn install_companion_addon(client: WowClient) -> Result<(), String> {
-    companion::install_companion_addon(&client)
+async fn install_companion_addon(
+    state: State<'_, AppState>,
+    client: WowClient,
+) -> Result<(), String> {
+    companion::install_companion_addon(&state.http, &client).await
 }
 
 #[tauri::command]
