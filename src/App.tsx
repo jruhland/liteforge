@@ -320,6 +320,39 @@ export function App() {
   }, [openMenu, openInstalledFilter]);
 
   useEffect(() => {
+    const anyModalOpen =
+      showCreatePackModal ||
+      showImportPackModal ||
+      showDoctorModal ||
+      showShareModal ||
+      !!detailTarget;
+    if (!anyModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (detailTarget) {
+        setDetailTarget(null);
+        setDetailData(null);
+      } else if (showCreatePackModal) {
+        setShowCreatePackModal(false);
+      } else if (showImportPackModal) {
+        setShowImportPackModal(false);
+      } else if (showDoctorModal) {
+        setShowDoctorModal(false);
+      } else if (showShareModal) {
+        setShowShareModal(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [
+    showCreatePackModal,
+    showImportPackModal,
+    showDoctorModal,
+    showShareModal,
+    detailTarget,
+  ]);
+
+  useEffect(() => {
     if (!statusMsg) return;
     const t = setTimeout(() => setStatusMsg(null), 4500);
     return () => clearTimeout(t);
@@ -2944,7 +2977,16 @@ export function App() {
             class="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+            <button
+              type="button"
+              class="modal-close-btn"
+              onClick={() => setShowCreatePackModal(false)}
+              title="Close (Esc)"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+            <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               Create Shareable Pack
             </h3>
             <div class="field">
@@ -3036,7 +3078,16 @@ export function App() {
             class="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+            <button
+              type="button"
+              class="modal-close-btn"
+              onClick={() => setShowImportPackModal(false)}
+              title="Close (Esc)"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+            <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               Import Shared Pack
             </h3>
             <div class="field">
@@ -3077,7 +3128,16 @@ export function App() {
             class="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+            <button
+              type="button"
+              class="modal-close-btn"
+              onClick={() => setShowDoctorModal(false)}
+              title="Close (Esc)"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+            <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               AddOn Folder Doctor — {activeClient.name}
             </h3>
             <div class="meta">
@@ -3139,7 +3199,16 @@ export function App() {
             class="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+            <button
+              type="button"
+              class="modal-close-btn"
+              onClick={() => setShowShareModal(false)}
+              title="Close (Esc)"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+            <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               Share &amp; Import Addon List
             </h3>
             <div class="field">
@@ -3210,6 +3279,18 @@ export function App() {
           }}
         >
           <div class="detail-modal" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              class="modal-close-btn"
+              onClick={() => {
+                setDetailTarget(null);
+                setDetailData(null);
+              }}
+              title="Close (Esc)"
+              aria-label="Close"
+            >
+              ✕
+            </button>
             <div class="detail-header">
               {detailTarget.thumbnailUrl ? (
                 <img class="thumb" src={detailTarget.thumbnailUrl} alt="" />

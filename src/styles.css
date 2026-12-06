@@ -1094,6 +1094,7 @@ input:focus {
 }
 
 .detail-modal {
+  position: relative;
   width: calc(100vw - 44px);
   height: calc(100vh - 44px);
   background: linear-gradient(180deg, #1f1a16 0%, #151210 100%);
@@ -1105,6 +1106,30 @@ input:focus {
   gap: 14px;
   overflow: hidden;
   box-shadow: 0 28px 72px rgba(0, 0, 0, 0.72);
+}
+
+.modal-close-btn {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-strong);
+  box-shadow: none;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  z-index: 5;
+}
+
+.modal-close-btn:hover:not(:disabled) {
+  background: rgba(212, 168, 83, 0.16);
+  border-color: var(--border-gold);
+  color: var(--gold-bright);
 }
 
 .detail-modal.share-modal {
@@ -1119,6 +1144,7 @@ input:focus {
   display: flex;
   align-items: center;
   gap: 14px;
+  padding-right: 36px;
   flex-shrink: 0;
 }
 
