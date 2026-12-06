@@ -1619,59 +1619,117 @@ fn read_tradeskill_cooldowns(client: WowClient) -> TradeskillSnapshot {
     companion::read_tradeskill_cooldowns(&client)
 }
 
+fn bnet_launch_code(client: &WowClient) -> String {
+    let lower_dir = client.flavor_dir.to_ascii_lowercase();
+    if lower_dir == "_classic_beta_" {
+        return "wow_classic_beta".to_string();
+    }
+    if lower_dir == "_classic_era_ptr_" {
+        return "wow_classic_era_ptr".to_string();
+    }
+    match client.flavor {
+        models::WowFlavor::Retail => "WoW".to_string(),
+        models::WowFlavor::Classic => "WoWC".to_string(),
+        models::WowFlavor::ClassicEra => "wow_classic_era".to_string(),
+        models::WowFlavor::ClassicAnniversary => "wow_anniversary".to_string(),
+        models::WowFlavor::Forever => {
+            // Check parent .build.info for exact Forever product code if present
+            if let Some(parent) = Path::new(&client.path).parent() {
+                if let Ok(content) = std::fs::read_to_string(parent.join(".build.info")) {
+                    let mut lines = content.lines();
+                    if let Some(header) = lines.next() {
+                        let cols: Vec<&str> = header.split('|').collect();
+                        if let Some(p_idx) = cols.iter().position(|c| c.starts_with("Product!")) {
+                            for line in lines {
+                                let parts: Vec<&str> = line.split('|').collect();
+                                if let Some(prod) = parts.get(p_idx).map(|s| s.trim()) {
+                                    if prod.to_ascii_lowercase().contains("forever") {
+                                        return prod.to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "wow_forever".to_string()
+        }
+        models::WowFlavor::RetailPtr => "wowt".to_string(),
+        models::WowFlavor::RetailBeta => "wow_beta".to_string(),
+        models::WowFlavor::ClassicPtr => "wow_classic_ptr".to_string(),
+        models::WowFlavor::Unknown => "WoW".to_string(),
+    }
+}
+
 #[tauri::command]
 fn launch_wow_client(client: WowClient) -> Result<String, String> {
-    let dir = Path::new(&client.path);
+    let code = bnet_launch_code(&client);
+    let exec_arg = format!("--exec=launch {}", code);
 
     #[cfg(target_os = "macos")]
     {
-        for app_name in [
-            "World of Warcraft.app",
-            "World of Warcraft Classic.app",
-            "World of Warcraft Test.app",
-            "World of Warcraft Beta.app",
-        ] {
-            let candidate = dir.join(app_name);
-            if candidate.exists() {
-                std::process::Command::new("open")
-                    .arg(&candidate)
-                    .spawn()
-                    .map_err(|e| format!("Failed launching {}: {}", app_name, e))?;
-                return Ok(format!("Launching {}...", client.name));
-            }
+        // Launch through Battle.net so Blizzard SSO auto-logs the player in on the exact flavor channel
+        let bnet_app = Path::new("/Applications/Battle.net.app");
+        let user_bnet_app = dirs::home_dir().map(|h| h.join("Applications/Battle.net.app"));
+        let has_bnet = bnet_app.exists()
+            || user_bnet_app.as_ref().map(|p| p.exists()).unwrap_or(false);
+
+        if has_bnet {
+            std::process::Command::new("open")
+                .args(["-a", "Battle.net", "--args", &exec_arg])
+                .spawn()
+                .map_err(|e| format!("Failed launching Battle.net: {}", e))?;
+            return Ok(format!("Launching {} via Battle.net...", client.name));
         }
-        // Fallback: open Battle.net WoW tab
+
         std::process::Command::new("open")
-            .arg("battlenet://WoW")
+            .arg(format!("battlenet://{}", code))
             .spawn()
-            .map_err(|e| format!("Could not find WoW app in {} ({})", client.path, e))?;
+            .map_err(|e| format!("Failed opening Battle.net URI: {}", e))?;
         return Ok(format!("Opening Battle.net for {}...", client.name));
     }
 
     #[cfg(target_os = "windows")]
     {
-        for exe_name in ["Wow.exe", "WowClassic.exe", "WowB.exe", "WowT.exe"] {
-            let candidate = dir.join(exe_name);
-            if candidate.is_file() {
-                std::process::Command::new(&candidate)
-                    .current_dir(dir)
+        // Launch through Battle.net.exe so Blizzard SSO auto-logs the player in on the exact flavor channel
+        let candidates = [
+            Path::new(r"C:\Program Files (x86)\Battle.net\Battle.net.exe").to_path_buf(),
+            Path::new(r"C:\Program Files\Battle.net\Battle.net.exe").to_path_buf(),
+        ];
+        for bnet in candidates {
+            if bnet.is_file() {
+                std::process::Command::new(&bnet)
+                    .arg(&exec_arg)
                     .spawn()
-                    .map_err(|e| format!("Failed launching {}: {}", exe_name, e))?;
-                return Ok(format!("Launching {}...", client.name));
+                    .map_err(|e| format!("Failed launching Battle.net: {}", e))?;
+                return Ok(format!("Launching {} via Battle.net...", client.name));
             }
         }
+
+        // Fallback: World of Warcraft Launcher.exe in parent WoW folder with --productcode
+        if let Some(parent) = Path::new(&client.path).parent() {
+            let launcher = parent.join("World of Warcraft Launcher.exe");
+            if launcher.is_file() {
+                std::process::Command::new(&launcher)
+                    .arg(format!("--productcode={}", code.to_ascii_lowercase()))
+                    .spawn()
+                    .map_err(|e| format!("Failed launching WoW Launcher: {}", e))?;
+                return Ok(format!("Launching {} via Battle.net...", client.name));
+            }
+        }
+
         std::process::Command::new("cmd")
-            .args(["/C", "start", "", "battlenet://WoW"])
+            .args(["/C", "start", "", &format!("battlenet://{}", code)])
             .spawn()
-            .map_err(|e| format!("Could not find WoW executable in {} ({})", client.path, e))?;
+            .map_err(|e| format!("Failed opening Battle.net URI: {}", e))?;
         return Ok(format!("Opening Battle.net for {}...", client.name));
     }
 
     #[cfg(target_os = "linux")]
     {
-        let _ = dir;
+        let _ = exec_arg;
         std::process::Command::new("xdg-open")
-            .arg("battlenet://WoW")
+            .arg(format!("battlenet://{}", code))
             .spawn()
             .map_err(|e| format!("Failed launching Battle.net URI: {}", e))?;
         return Ok(format!("Opening Battle.net for {}...", client.name));

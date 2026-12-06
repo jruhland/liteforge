@@ -1933,28 +1933,40 @@ export function App() {
         </div>
 
         <div class="client-picker-wrap" ref={clientMenuRef}>
-          <button
-            type="button"
-            class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
-            onClick={() => setOpenClientMenu((v) => !v)}
-            title={
-              activeClient
-                ? `${activeClient.name} — ${activeClient.path}`
-                : "Select a WoW client"
-            }
-          >
-            {activeClient ? (
-              <>
-                <span class={`flavor-dot ${activeClient.flavor}`} />
-                <span class="client-name">{activeClient.name}</span>
-              </>
-            ) : (
-              <span class="client-name" style={{ color: "var(--muted)" }}>
-                No WoW Client
-              </span>
+          <div class="client-picker-row">
+            <button
+              type="button"
+              class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
+              onClick={() => setOpenClientMenu((v) => !v)}
+              title={
+                activeClient
+                  ? `${activeClient.name} — ${activeClient.path}`
+                  : "Select a WoW client"
+              }
+            >
+              {activeClient ? (
+                <>
+                  <span class={`flavor-dot ${activeClient.flavor}`} />
+                  <span class="client-name">{activeClient.name}</span>
+                </>
+              ) : (
+                <span class="client-name" style={{ color: "var(--muted)" }}>
+                  No WoW Client
+                </span>
+              )}
+              <span class="client-picker-chevron">▾</span>
+            </button>
+            {activeClient && (
+              <button
+                type="button"
+                class="primary client-launch-btn"
+                onClick={() => void handleLaunchWow()}
+                title={`Launch ${activeClient.name} via Battle.net`}
+              >
+                <PlayIcon />
+              </button>
             )}
-            <span class="client-picker-chevron">▾</span>
-          </button>
+          </div>
 
           {openClientMenu && (
             <div class="client-dropdown-menu">
