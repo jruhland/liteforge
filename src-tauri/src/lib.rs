@@ -642,6 +642,114 @@ async fn scan_installed_addons(
     Ok(views)
 }
 
+fn normalize_addon_dedupe_key(name: &str) -> String {
+    let mut s = name.to_ascii_lowercase();
+    for suffix in [
+        " bossmods",
+        " nameplates",
+        " damage meter",
+        " - classic",
+        " (classic)",
+        " - era",
+        " - retail",
+        " - forever",
+        " addon",
+    ] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.to_string();
+        }
+    }
+    let clean: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if clean == "weakauras2" {
+        return "weakauras".to_string();
+    }
+    clean
+}
+
+fn provider_dedupe_rank(p: ProviderKind) -> u8 {
+    match p {
+        ProviderKind::TukUi => 0,
+        ProviderKind::CurseForge => 1,
+        ProviderKind::WowInterface => 2,
+        ProviderKind::GitHub => 3,
+        ProviderKind::Local => 4,
+    }
+}
+
+fn merge_and_dedupe_search_results(
+    results: Vec<SearchResult>,
+    query: &str,
+    sort_field: u32,
+) -> Vec<SearchResult> {
+    let mut deduped: HashMap<String, SearchResult> = HashMap::new();
+    for item in results {
+        let key = normalize_addon_dedupe_key(&item.name);
+        if key.is_empty() {
+            continue;
+        }
+        match deduped.get(&key) {
+            None => {
+                deduped.insert(key, item);
+            }
+            Some(existing) => {
+                // Prefer installed entry, then canonical provider rank, then higher download count
+                let replace = (item.installed && !existing.installed)
+                    || (item.installed == existing.installed
+                        && (provider_dedupe_rank(item.provider)
+                            < provider_dedupe_rank(existing.provider)
+                            || (provider_dedupe_rank(item.provider)
+                                == provider_dedupe_rank(existing.provider)
+                                && item.download_count > existing.download_count)));
+                if replace {
+                    deduped.insert(key, item);
+                }
+            }
+        }
+    }
+
+    let q_norm = query.trim().to_ascii_lowercase();
+    let mut out: Vec<SearchResult> = deduped.into_values().collect();
+    out.sort_by(|a, b| {
+        if !q_norm.is_empty() {
+            let a_name = a.name.to_ascii_lowercase();
+            let b_name = b.name.to_ascii_lowercase();
+            let a_rank: u8 = if a_name == q_norm {
+                0
+            } else if a_name.starts_with(&q_norm) {
+                1
+            } else if a_name.contains(&q_norm) {
+                2
+            } else {
+                3
+            };
+            let b_rank: u8 = if b_name == q_norm {
+                0
+            } else if b_name.starts_with(&q_norm) {
+                1
+            } else if b_name.contains(&q_norm) {
+                2
+            } else {
+                3
+            };
+            if a_rank != b_rank {
+                return a_rank.cmp(&b_rank);
+            }
+        }
+
+        if sort_field == 3 {
+            b.last_updated
+                .cmp(&a.last_updated)
+                .then_with(|| b.download_count.cmp(&a.download_count))
+        } else {
+            b.download_count
+                .cmp(&a.download_count)
+                .then_with(|| provider_dedupe_rank(a.provider).cmp(&provider_dedupe_rank(b.provider)))
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        }
+    });
+    out
+}
+
 #[tauri::command]
 async fn search_addons(
     state: State<'_, AppState>,
@@ -688,6 +796,75 @@ async fn search_addons(
     }
 
     match provider.as_str() {
+        "all" => {
+            let cf_cats: Vec<u32> = cats.iter().copied().filter(|&id| id >= 1000).collect();
+            let wowi_cats: Vec<u32> = cats.iter().copied().filter(|&id| id < 1000).collect();
+            let cf = state.cf_client();
+
+            let cf_fut = cf.search(
+                &query,
+                client.flavor,
+                sort_field,
+                &cf_cats,
+                page,
+                &installed_ids,
+                cfg.default_channel,
+            );
+            let wowi_fut = async {
+                match state.get_wowi_catalog().await {
+                    Ok(catalog) => open_sources::search_wowi_catalog(
+                        &catalog,
+                        &query,
+                        client.flavor,
+                        &wowi_cats,
+                        sort_field,
+                        page,
+                        &installed_ids,
+                    ),
+                    Err(_) => Vec::new(),
+                }
+            };
+            let tukui_fut = async {
+                if page == 0 && cats.is_empty() {
+                    open_sources::search_tukui(&state.http, &query, client.flavor, &installed_ids)
+                        .await
+                } else {
+                    Vec::new()
+                }
+            };
+            let gh_fut = async {
+                if page == 0 {
+                    let mut curated =
+                        github_catalog::search_curated_github(&query, &wowi_cats, &installed_ids);
+                    if !query.trim().is_empty() && curated.len() < 4 {
+                        if let Ok(live) =
+                            github_catalog::search_github_live(&state.http, &query, &installed_ids)
+                                .await
+                        {
+                            curated.extend(live);
+                        }
+                    }
+                    curated
+                } else {
+                    Vec::new()
+                }
+            };
+
+            let (cf_res, wowi_res, tukui_res, gh_res) =
+                tokio::join!(cf_fut, wowi_fut, tukui_fut, gh_fut);
+
+            let mut combined = Vec::new();
+            if let Ok(cf_items) = cf_res {
+                combined.extend(cf_items);
+            }
+            combined.extend(wowi_res);
+            combined.extend(tukui_res);
+            combined.extend(gh_res);
+
+            Ok(merge_and_dedupe_search_results(
+                combined, &query, sort_field,
+            ))
+        }
         "github" => {
             let mut curated =
                 github_catalog::search_curated_github(&query, &cats, &installed_ids);

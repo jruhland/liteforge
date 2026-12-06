@@ -81,19 +81,6 @@ const IS_MAC =
   /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 const MOD_KEY_LABEL = IS_MAC ? "⌘K" : "Ctrl+K";
 
-function providerToSearchKey(p: ProviderKind): string {
-  switch (p) {
-    case "curse_forge":
-      return "curseforge";
-    case "wow_interface":
-      return "wowinterface";
-    case "tuk_ui":
-      return "tukui";
-    default:
-      return "github";
-  }
-}
-
 function providerLabel(p: ProviderKind): string {
   switch (p) {
     case "curse_forge":
@@ -188,7 +175,13 @@ export function App() {
   const [dragOverClientId, setDragOverClientId] = useState<string | null>(null);
   const [openClientMenu, setOpenClientMenu] = useState(false);
   const [pageView, setPageView] = useState<
-    "installed" | "tradeskills" | "market" | "search" | "backups" | "settings"
+    | "installed"
+    | "search"
+    | "packs"
+    | "tradeskills"
+    | "market"
+    | "backups"
+    | "settings"
   >("installed");
 
   const [installed, setInstalled] = useState<InstalledAddonView[]>([]);
@@ -228,7 +221,7 @@ export function App() {
   const [cleaningHealth, setCleaningHealth] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchProvider, setSearchProvider] = useState("github");
+  const searchProvider = "all";
   const [sortField, setSortField] = useState(2);
   const [selectedCategories, setSelectedCategories] = useState<number[]>([]);
   const [openMenu, setOpenMenu] = useState<"filter" | "sort" | null>(null);
@@ -701,13 +694,6 @@ export function App() {
           ordered[0]?.id ??
           "";
         setSelectedClientId(initial);
-
-        const prefKey = providerToSearchKey(cfg.preferredProvider);
-        if (prefKey === "curseforge" && !keyStat.configured) {
-          setSearchProvider("github");
-        } else {
-          setSearchProvider(prefKey);
-        }
       } catch (e) {
         setError(String(e));
       }
@@ -902,14 +888,20 @@ export function App() {
     for (const idx of catIndices) {
       const cat = CATEGORIES[idx];
       if (!cat) continue;
-      const id =
-        provider === "curseforge"
-          ? cat.cfId
-          : provider === "wowinterface" || provider === "github"
-            ? cat.wowiId
-            : null;
-      if (id != null && !ids.includes(id)) {
-        ids.push(id);
+      if (provider === "all") {
+        if (cat.cfId != null && !ids.includes(cat.cfId)) ids.push(cat.cfId);
+        if (cat.wowiId != null && !ids.includes(cat.wowiId))
+          ids.push(cat.wowiId);
+      } else {
+        const id =
+          provider === "curseforge"
+            ? cat.cfId
+            : provider === "wowinterface" || provider === "github"
+              ? cat.wowiId
+              : null;
+        if (id != null && !ids.includes(id)) {
+          ids.push(id);
+        }
       }
     }
     return ids;
@@ -923,8 +915,6 @@ export function App() {
 
   useEffect(() => {
     if (pageView !== "search" || !activeClient) return;
-    if (searchProvider === "packs") return;
-    if (searchProvider === "curseforge" && !apiKeyStatus?.configured) return;
     const timer = setTimeout(() => {
       runSearch(
         activeClient,
@@ -940,7 +930,6 @@ export function App() {
   }, [
     pageView,
     searchQuery,
-    searchProvider,
     sortField,
     selectedCategories,
     selectedClientId,
@@ -1770,10 +1759,6 @@ export function App() {
     const keyStat = await api.getApiKeyStatus();
     setApiKeyStatus(keyStat);
     setConfirmUninstallApp(false);
-    const prefKey = providerToSearchKey(preferredDraft);
-    if (prefKey !== "curseforge" || keyStat.configured) {
-      setSearchProvider(prefKey);
-    }
     setStatusMsg("Settings saved");
     if (activeClient) {
       refreshInstalled(activeClient, true);
@@ -1943,10 +1928,7 @@ export function App() {
         id: "nav:packs",
         label: "Browse Starter Packs",
         group: "Navigate",
-        run: () => {
-          setSearchProvider("packs");
-          setPageView("search");
-        },
+        run: () => setPageView("packs"),
       },
       {
         id: "nav:savedvars",
@@ -2002,7 +1984,6 @@ export function App() {
         label: `Search Browse & Install for "${paletteQuery.trim()}"`,
         group: "Search",
         run: () => {
-          if (searchProvider === "packs") setSearchProvider("github");
           setSearchQuery(paletteQuery.trim());
           setPageView("search");
         },
@@ -2212,7 +2193,7 @@ export function App() {
         <nav class="nav-section">
           <div class="nav-label">Library</div>
           <button
-            class={`nav-item ${pageView === "installed" || pageView === "search" ? "active" : ""}`}
+            class={`nav-item ${pageView === "installed" || pageView === "search" || pageView === "packs" ? "active" : ""}`}
             onClick={() => setPageView("installed")}
           >
             <PackageIcon />
@@ -3493,6 +3474,12 @@ export function App() {
                   >
                     Browse &amp; Install
                   </button>
+                  <button
+                    class="seg-btn"
+                    onClick={() => setPageView("packs")}
+                  >
+                    Starter Packs
+                  </button>
                 </div>
                 <div class="dropdown-anchor" ref={toolsMenuRef}>
                   <button
@@ -3813,13 +3800,13 @@ export function App() {
               )}
             </div>
           </>
-        ) : (
+        ) : pageView === "packs" ? (
           <>
             <div class="stage-header">
               <div class="stage-title-group">
                 <h1 class="stage-title">Addons</h1>
                 <div class="stage-subtitle">
-                  Installing into <strong>{activeClient.name}</strong>
+                  Starter packs for <strong>{activeClient.name}</strong>
                 </div>
               </div>
               <div class="header-actions">
@@ -3831,255 +3818,82 @@ export function App() {
                     My Addons ({installed.length})
                   </button>
                   <button
-                    class="seg-btn active"
+                    class="seg-btn"
                     onClick={() => setPageView("search")}
                   >
                     Browse &amp; Install
                   </button>
-                </div>
-              </div>
-            </div>
-
-            <div
-              class="search-bar-wrap"
-              style={{ paddingBottom: searchProvider === "packs" ? "10px" : "0" }}
-            >
-              <div class="segmented">
-                {[
-                  { id: "packs", label: "Starter Packs" },
-                  { id: "github", label: "GitHub" },
-                  { id: "wowinterface", label: "WoWInterface" },
-                  { id: "tukui", label: "TukUI" },
-                  { id: "curseforge", label: "CurseForge" },
-                ].map((p) => (
                   <button
-                    key={p.id}
-                    class={`seg-btn ${searchProvider === p.id ? "active" : ""}`}
-                    onClick={() => {
-                      setSearchProvider(p.id);
-                      setSelectedCategories([]);
-                      setOpenMenu(null);
-                      setSearchResults([]);
-                    }}
+                    class="seg-btn active"
+                    onClick={() => setPageView("packs")}
                   >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {searchProvider !== "packs" && (
-              <div class="search-bar-wrap">
-              <form class="search-row" onSubmit={handleSearchSubmit}>
-                <div class="search-input-box">
-                  <SearchIcon />
-                  <input
-                    type="text"
-                    placeholder={
-                      searchProvider === "github"
-                        ? "Type to filter GitHub WoW addons or paste owner/repo..."
-                        : `Type to search ${searchProvider} addons...`
-                    }
-                    value={searchQuery}
-                    onInput={(e) => setSearchQuery(e.currentTarget.value)}
-                  />
-                  {searching ? (
-                    <span class="search-status">Searching...</span>
-                  ) : searchQuery ? (
-                    <button
-                      type="button"
-                      class="search-clear"
-                      onClick={() => setSearchQuery("")}
-                      title="Clear search"
-                    >
-                      ✕
-                    </button>
-                  ) : null}
-                </div>
-                <div class="toolbar-controls" ref={toolbarControlsRef}>
-                  {(searchProvider === "curseforge" ||
-                    searchProvider === "wowinterface" ||
-                    searchProvider === "github") && (
-                    <div class="dropdown-anchor">
-                      <button
-                        type="button"
-                        class={`icon-btn ${selectedCategories.length > 0 || openMenu === "filter" ? "active" : ""}`}
-                        onClick={() =>
-                          setOpenMenu((m) => (m === "filter" ? null : "filter"))
-                        }
-                        title="Filter by category"
-                      >
-                        <FilterIcon />
-                        {selectedCategories.length > 0 && (
-                          <span class="icon-count">
-                            ({selectedCategories.length})
-                          </span>
-                        )}
-                      </button>
-                      {openMenu === "filter" && (
-                        <div class="dropdown-menu">
-                          <div class="dropdown-header">
-                            <span>Categories</span>
-                            {selectedCategories.length > 0 && (
-                              <button
-                                type="button"
-                                class="dropdown-clear"
-                                onClick={() => setSelectedCategories([])}
-                              >
-                                Clear
-                              </button>
-                            )}
-                          </div>
-                          {CATEGORIES.map((cat, idx) => {
-                            const supported =
-                              searchProvider === "curseforge"
-                                ? cat.cfId != null
-                                : cat.wowiId != null;
-                            if (!supported) return null;
-                            const isSelected = selectedCategories.includes(idx);
-                            return (
-                              <button
-                                type="button"
-                                key={cat.label}
-                                class={`dropdown-item ${isSelected ? "selected" : ""}`}
-                                onClick={() => toggleCategory(idx)}
-                              >
-                                <span class="dropdown-check">
-                                  {isSelected && <CheckIcon />}
-                                </span>
-                                <span>{cat.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {(searchProvider === "curseforge" ||
-                    searchProvider === "wowinterface") && (
-                    <div class="dropdown-anchor">
-                      <button
-                        type="button"
-                        class={`icon-btn ${sortField !== 2 || openMenu === "sort" ? "active" : ""}`}
-                        onClick={() =>
-                          setOpenMenu((m) => (m === "sort" ? null : "sort"))
-                        }
-                        title="Sort addons"
-                      >
-                        <SortIcon />
-                        {sortField !== 2 && <span class="icon-count">(1)</span>}
-                      </button>
-                      {openMenu === "sort" && (
-                        <div class="dropdown-menu">
-                          <div class="dropdown-header">
-                            <span>Sort By</span>
-                            {sortField !== 2 && (
-                              <button
-                                type="button"
-                                class="dropdown-clear"
-                                onClick={() => {
-                                  setSortField(2);
-                                  setOpenMenu(null);
-                                }}
-                              >
-                                Reset
-                              </button>
-                            )}
-                          </div>
-                          {SORT_OPTIONS.map((opt) => {
-                            const isSelected = sortField === opt.value;
-                            return (
-                              <button
-                                type="button"
-                                key={opt.value}
-                                class={`dropdown-item ${isSelected ? "selected" : ""}`}
-                                onClick={() => {
-                                  setSortField(opt.value);
-                                  setOpenMenu(null);
-                                }}
-                              >
-                                <span class="dropdown-check radio">
-                                  {isSelected && <CheckIcon />}
-                                </span>
-                                <span>{opt.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    onClick={() =>
-                      setViewMode((v) => (v === "grid" ? "list" : "grid"))
-                    }
-                    title="Toggle Grid / List view"
-                  >
-                    {viewMode === "grid" ? <ListIcon /> : <GridIcon />}
+                    Starter Packs
                   </button>
                 </div>
-              </form>
+                <button
+                  onClick={() => {
+                    setImportPackCode("");
+                    setShowImportPackModal(true);
+                  }}
+                >
+                  <DownloadIcon />
+                  <span>Import Pack</span>
+                </button>
+                <button
+                  class="primary"
+                  onClick={() => {
+                    setNewPackName(`${activeClient.name} Setup`);
+                    setNewPackTagline("");
+                    setNewPackExcluded({});
+                    setShowCreatePackModal(true);
+                  }}
+                >
+                  <ShareIcon />
+                  <span>Create Pack</span>
+                </button>
+              </div>
             </div>
-            )}
 
             <div class="stage-content">
-              {searchProvider === "packs" ? (
-                <>
-                  <div class="sv-summary">
-                    <span>
-                      Install curated loadouts in one click, or{" "}
-                      <strong>create &amp; share your own setup</strong> with
-                      friends via <code>LF1:</code> codes.
-                    </span>
-                    <div class="actions">
-                      <button
-                        onClick={() => {
-                          setImportPackCode("");
-                          setShowImportPackModal(true);
-                        }}
-                      >
-                        <DownloadIcon />
-                        <span>Import Pack</span>
-                      </button>
-                      <button
-                        class="primary"
-                        onClick={() => {
-                          setNewPackName(`${activeClient.name} Setup`);
-                          setNewPackTagline("");
-                          setNewPackExcluded({});
-                          setShowCreatePackModal(true);
-                        }}
-                      >
-                        <ShareIcon />
-                        <span>Create Pack from My Addons</span>
-                      </button>
-                    </div>
-                  </div>
-                  <div class="packs-grid">
-                    {[
-                      ...(config?.customPacks ?? []).map((cp) => ({
-                        id: cp.id,
-                        name: cp.name,
-                        tagline: cp.tagline,
-                        badge: "Custom",
-                        recommendedFlavors: [cp.flavor],
-                        isCustom: true,
-                        addons: cp.addons.map((a) => ({
-                          provider: a.provider,
-                          externalId: a.externalId,
-                          name: a.name,
-                          role: providerLabel(a.provider),
-                        })),
+              {(() => {
+                const visiblePacks = [
+                  ...(config?.customPacks ?? [])
+                    .filter((cp) => cp.flavor === activeClient.flavor)
+                    .map((cp) => ({
+                      id: cp.id,
+                      name: cp.name,
+                      tagline: cp.tagline,
+                      badge: "Custom",
+                      recommendedFlavors: [cp.flavor],
+                      isCustom: true,
+                      addons: cp.addons.map((a) => ({
+                        provider: a.provider,
+                        externalId: a.externalId,
+                        name: a.name,
+                        role: providerLabel(a.provider),
                       })),
-                      ...STARTER_PACKS.map((sp) => ({ ...sp, isCustom: false })),
-                    ].map((pack) => {
-                      const isRecommended =
-                        !pack.isCustom &&
-                        pack.recommendedFlavors.includes(activeClient.flavor);
+                    })),
+                  ...STARTER_PACKS.filter((sp) =>
+                    sp.recommendedFlavors.includes(activeClient.flavor),
+                  ).map((sp) => ({ ...sp, isCustom: false })),
+                ];
+
+                if (visiblePacks.length === 0) {
+                  return (
+                    <div class="empty-card">
+                      <PackageIcon />
+                      <h4>No starter packs for {activeClient.name} yet</h4>
+                      <p>
+                        Create a custom pack from your installed addons or
+                        import a friend's <code>LF1:</code> pack code.
+                      </p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div class="packs-grid">
+                    {visiblePacks.map((pack) => {
                       const selectedCount = pack.addons.filter((addon) => {
                         const k = `${pack.id}:${addon.externalId}`;
                         const already = isPackAddonInstalled(
@@ -4094,7 +3908,7 @@ export function App() {
 
                       return (
                         <div
-                          class={`pack-card ${isRecommended || pack.isCustom ? "recommended" : ""}`}
+                          class={`pack-card ${pack.isCustom ? "recommended" : ""}`}
                           key={pack.id}
                         >
                           <div class="pack-head">
@@ -4103,13 +3917,9 @@ export function App() {
                               <p class="pack-tagline">{pack.tagline}</p>
                             </div>
                             <span
-                              class={`pill ${isRecommended || pack.isCustom ? "gold" : ""}`}
+                              class={`pill ${pack.isCustom ? "gold" : ""}`}
                             >
-                              {pack.isCustom
-                                ? "Custom"
-                                : isRecommended
-                                  ? "Recommended"
-                                  : pack.badge}
+                              {pack.isCustom ? "Custom" : pack.badge}
                             </span>
                           </div>
 
@@ -4189,25 +3999,185 @@ export function App() {
                       );
                     })}
                   </div>
-                </>
-              ) : searchProvider === "curseforge" &&
-                !apiKeyStatus?.configured ? (
-                <div class="empty-card">
-                  <SettingsIcon />
-                  <h4>CurseForge API key not configured</h4>
-                  <p>
-                    Add your CurseForge API key in Settings, or browse{" "}
-                    <strong>GitHub</strong>, <strong>WoWInterface</strong>, and{" "}
-                    <strong>TukUI</strong> right now with no key required.
-                  </p>
+                );
+              })()}
+            </div>
+          </>
+        ) : (
+          <>
+            <div class="stage-header">
+              <div class="stage-title-group">
+                <h1 class="stage-title">Addons</h1>
+                <div class="stage-subtitle">
+                  Searching all sources for <strong>{activeClient.name}</strong>
+                </div>
+              </div>
+              <div class="header-actions">
+                <div class="segmented">
                   <button
-                    class="primary"
-                    onClick={() => setPageView("settings")}
+                    class="seg-btn"
+                    onClick={() => setPageView("installed")}
                   >
-                    Open Settings
+                    My Addons ({installed.length})
+                  </button>
+                  <button
+                    class="seg-btn active"
+                    onClick={() => setPageView("search")}
+                  >
+                    Browse &amp; Install
+                  </button>
+                  <button
+                    class="seg-btn"
+                    onClick={() => setPageView("packs")}
+                  >
+                    Starter Packs
                   </button>
                 </div>
-              ) : searchResults.length === 0 ? (
+              </div>
+            </div>
+
+            <div class="search-bar-wrap">
+              <form class="search-row" onSubmit={handleSearchSubmit}>
+                <div class="search-input-box">
+                  <SearchIcon />
+                  <input
+                    type="text"
+                    placeholder="Search all sources (CurseForge, WoWInterface, TukUI, GitHub) or paste owner/repo..."
+                    value={searchQuery}
+                    onInput={(e) => setSearchQuery(e.currentTarget.value)}
+                  />
+                  {searching ? (
+                    <span class="search-status">Searching...</span>
+                  ) : searchQuery ? (
+                    <button
+                      type="button"
+                      class="search-clear"
+                      onClick={() => setSearchQuery("")}
+                      title="Clear search"
+                    >
+                      ✕
+                    </button>
+                  ) : null}
+                </div>
+                <div class="toolbar-controls" ref={toolbarControlsRef}>
+                  <div class="dropdown-anchor">
+                    <button
+                      type="button"
+                      class={`icon-btn ${selectedCategories.length > 0 || openMenu === "filter" ? "active" : ""}`}
+                      onClick={() =>
+                        setOpenMenu((m) => (m === "filter" ? null : "filter"))
+                      }
+                      title="Filter by category"
+                    >
+                      <FilterIcon />
+                      {selectedCategories.length > 0 && (
+                        <span class="icon-count">
+                          ({selectedCategories.length})
+                        </span>
+                      )}
+                    </button>
+                    {openMenu === "filter" && (
+                      <div class="dropdown-menu">
+                        <div class="dropdown-header">
+                          <span>Categories</span>
+                          {selectedCategories.length > 0 && (
+                            <button
+                              type="button"
+                              class="dropdown-clear"
+                              onClick={() => setSelectedCategories([])}
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        {CATEGORIES.map((cat, idx) => {
+                          const isSelected = selectedCategories.includes(idx);
+                          return (
+                            <button
+                              type="button"
+                              key={cat.label}
+                              class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                              onClick={() => toggleCategory(idx)}
+                            >
+                              <span class="dropdown-check">
+                                {isSelected && <CheckIcon />}
+                              </span>
+                              <span>{cat.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div class="dropdown-anchor">
+                    <button
+                      type="button"
+                      class={`icon-btn ${sortField !== 2 || openMenu === "sort" ? "active" : ""}`}
+                      onClick={() =>
+                        setOpenMenu((m) => (m === "sort" ? null : "sort"))
+                      }
+                      title="Sort addons"
+                    >
+                      <SortIcon />
+                      {sortField !== 2 && <span class="icon-count">(1)</span>}
+                    </button>
+                    {openMenu === "sort" && (
+                      <div class="dropdown-menu">
+                        <div class="dropdown-header">
+                          <span>Sort By</span>
+                          {sortField !== 2 && (
+                            <button
+                              type="button"
+                              class="dropdown-clear"
+                              onClick={() => {
+                                setSortField(2);
+                                setOpenMenu(null);
+                              }}
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        {SORT_OPTIONS.map((opt) => {
+                          const isSelected = sortField === opt.value;
+                          return (
+                            <button
+                              type="button"
+                              key={opt.value}
+                              class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                              onClick={() => {
+                                setSortField(opt.value);
+                                setOpenMenu(null);
+                              }}
+                            >
+                              <span class="dropdown-check radio">
+                                {isSelected && <CheckIcon />}
+                              </span>
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    onClick={() =>
+                      setViewMode((v) => (v === "grid" ? "list" : "grid"))
+                    }
+                    title="Toggle Grid / List view"
+                  >
+                    {viewMode === "grid" ? <ListIcon /> : <GridIcon />}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div class="stage-content">
+              {searchResults.length === 0 ? (
                 <div class="empty-card">
                   <CompassIcon />
                   <h4>
