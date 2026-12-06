@@ -322,6 +322,38 @@ pub struct CustomAddonPack {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TradeskillCooldown {
+    pub id: String,
+    pub name: String,
+    pub profession: String,
+    pub ready_at: u64,
+    pub duration: u64,
+    pub recorded_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterTradeskills {
+    pub key: String,
+    pub name: String,
+    pub realm: String,
+    pub class_file: String,
+    pub level: u32,
+    pub account: String,
+    pub last_seen: u64,
+    pub cooldowns: Vec<TradeskillCooldown>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeskillSnapshot {
+    pub companion_installed: bool,
+    pub has_data: bool,
+    pub characters: Vec<CharacterTradeskills>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SavedVarItem {
     pub addon_name: String,
     pub file_name: String,

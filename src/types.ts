@@ -164,6 +164,32 @@ export interface ApiKeyStatus {
   source: string;
 }
 
+export interface TradeskillCooldown {
+  id: string;
+  name: string;
+  profession: string;
+  readyAt: number;
+  duration: number;
+  recordedAt: number;
+}
+
+export interface CharacterTradeskills {
+  key: string;
+  name: string;
+  realm: string;
+  classFile: string;
+  level: number;
+  account: string;
+  lastSeen: number;
+  cooldowns: TradeskillCooldown[];
+}
+
+export interface TradeskillSnapshot {
+  companionInstalled: boolean;
+  hasData: boolean;
+  characters: CharacterTradeskills[];
+}
+
 export interface SavedVarItem {
   addonName: string;
   fileName: string;

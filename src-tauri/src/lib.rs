@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod companion;
 pub mod deeplink;
 pub mod discovery;
 pub mod fingerprint;
@@ -15,7 +16,7 @@ use futures_util::StreamExt;
 use models::{
     AddonDetails, AddonHealthIssue, AddonProgressEvent, ApiKeyStatus, AppConfig,
     ExportedAddonEntry, ExportedAddonPack, InstalledAddonView, ProviderKind, ReleaseChannel,
-    SavedVarItem, SearchResult, TrackedAddon, UpdateStatus, WowClient,
+    SavedVarItem, SearchResult, TrackedAddon, TradeskillSnapshot, UpdateStatus, WowClient,
 };
 use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
 use providers::github_catalog;
@@ -1609,6 +1610,16 @@ fn parse_addon_pack(payload: String) -> Result<ExportedAddonPack, String> {
 }
 
 #[tauri::command]
+fn install_companion_addon(client: WowClient) -> Result<(), String> {
+    companion::install_companion_addon(&client)
+}
+
+#[tauri::command]
+fn read_tradeskill_cooldowns(client: WowClient) -> TradeskillSnapshot {
+    companion::read_tradeskill_cooldowns(&client)
+}
+
+#[tauri::command]
 fn launch_wow_client(client: WowClient) -> Result<String, String> {
     let dir = Path::new(&client.path);
 
@@ -1963,6 +1974,8 @@ pub fn run() {
             export_addon_list,
             encode_addon_pack,
             parse_addon_pack,
+            install_companion_addon,
+            read_tradeskill_cooldowns,
             launch_wow_client,
             is_wow_running,
             launch_uninstaller,

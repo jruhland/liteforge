@@ -1,0 +1,8 @@
+## Interface: 120001, 110200, 110105, 50500, 40402, 20505, 11507, 16001
+## Title: |cFFD4A853LiteForge|r Companion
+## Notes: Lightweight cooldown tracker that exports long tradeskill cooldowns to LiteForge.
+## Author: LiteForge
+## Version: 1.0.0
+## SavedVariables: LiteForgeCompanionDB
+
+LiteForgeCompanion.lua

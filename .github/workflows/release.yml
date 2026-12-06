@@ -135,17 +135,18 @@ jobs:
           name: linux-deb
           path: src-tauri/target/release/bundle/deb/*.deb
 
-      - name: Package and upload Hot-UI OTA bundle
+      - name: Package and upload Hot-UI OTA bundle & Companion Addon
         if: matrix.platform == 'ubuntu-22.04'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           pnpm build:ota
+          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion)
           TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
           if [ -z "$TAG" ]; then
             TAG="v$(node -p "require('./package.json').version")"
           fi
-          gh release upload "$TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json --clobber
+          gh release upload "$TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json LiteForgeCompanion.zip --clobber
 
   publish-apt-repo:
     needs: publish-tauri

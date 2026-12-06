@@ -10,6 +10,7 @@ import {
   CopyIcon,
   DownloadIcon,
   FilterIcon,
+  FlameIcon,
   FolderPlusIcon,
   GridIcon,
   ListIcon,
@@ -39,6 +40,7 @@ import type {
   ReleaseChannel,
   SavedVarItem,
   SearchResult,
+  TradeskillSnapshot,
   WowClient,
 } from "./types";
 
@@ -106,6 +108,36 @@ function formatBytes(n: number): string {
   return `${n} B`;
 }
 
+function wowClassColor(classFile: string): string {
+  switch (classFile.toUpperCase()) {
+    case "WARRIOR": return "#C69B6D";
+    case "PALADIN": return "#F48CBA";
+    case "HUNTER": return "#AAD372";
+    case "ROGUE": return "#FFF468";
+    case "PRIEST": return "#FFFFFF";
+    case "DEATHKNIGHT": return "#C41E3A";
+    case "SHAMAN": return "#0070DD";
+    case "MAGE": return "#3FC7EB";
+    case "WARLOCK": return "#8788EE";
+    case "MONK": return "#00FF98";
+    case "DRUID": return "#FF7C0A";
+    case "DEMONHUNTER": return "#A330C9";
+    case "EVOKER": return "#33937F";
+    default: return "#e8c474";
+  }
+}
+
+function formatCountdown(readyAtSec: number, nowSec: number): string {
+  const diff = readyAtSec - nowSec;
+  if (diff <= 0) return "Ready!";
+  const days = Math.floor(diff / 86400);
+  const hours = Math.floor((diff % 86400) / 3600);
+  const mins = Math.floor((diff % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${Math.max(1, mins)}m`;
+}
+
 function formatUpdated(raw: string | null): string {
   if (!raw) return "";
   const ts = raw.startsWith("ms:") ? Number(raw.slice(3)) : Date.parse(raw);
@@ -143,10 +175,14 @@ export function App() {
   const [dragOverClientId, setDragOverClientId] = useState<string | null>(null);
   const [openClientMenu, setOpenClientMenu] = useState(false);
   const [pageView, setPageView] = useState<
-    "installed" | "search" | "backups" | "settings"
+    "installed" | "tradeskills" | "search" | "backups" | "settings"
   >("installed");
 
   const [installed, setInstalled] = useState<InstalledAddonView[]>([]);
+  const [tradeskills, setTradeskills] = useState<TradeskillSnapshot | null>(
+    null,
+  );
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [loadingInstalled, setLoadingInstalled] = useState(false);
   const [installedQuery, setInstalledQuery] = useState("");
   const [installedFilters, setInstalledFilters] = useState<string[]>([]);
@@ -723,17 +759,28 @@ export function App() {
     };
   }, []);
 
+  // Live 30s clock tick for Trade Skills cooldown countdowns
+  useEffect(() => {
+    const t = setInterval(
+      () => setNowSec(Math.floor(Date.now() / 1000)),
+      30_000,
+    );
+    return () => clearInterval(t);
+  }, []);
+
   useEffect(() => {
     if (activeClient) {
       refreshInstalled(activeClient, true);
       refreshBackups(activeClient);
       refreshHealth(activeClient);
       refreshSavedVars(activeClient);
+      void refreshTradeskills(activeClient);
     } else {
       setInstalled([]);
       setBackups([]);
       setHealthIssues([]);
       setSavedVars([]);
+      setTradeskills(null);
     }
   }, [selectedClientId]);
 
@@ -852,6 +899,35 @@ export function App() {
       setSavedVars(list);
     } catch {
       setSavedVars([]);
+    }
+  }
+
+  async function refreshTradeskills(client: WowClient) {
+    try {
+      const snap = await api.readTradeskillCooldowns(client);
+      setTradeskills(snap);
+      if (!snap.hasData) {
+        setPageView((pv) => (pv === "tradeskills" ? "installed" : pv));
+      }
+    } catch {
+      setTradeskills(null);
+    }
+  }
+
+  async function handleInstallCompanion() {
+    if (!activeClient) return;
+    setError(null);
+    try {
+      await api.installCompanionAddon(activeClient);
+      setStatusMsg(
+        `Installed LiteForge Companion into ${activeClient.name}! Log in & open your professions to populate Trade Skills.`,
+      );
+      await Promise.all([
+        refreshTradeskills(activeClient),
+        refreshInstalled(activeClient, false),
+      ]);
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -1693,6 +1769,22 @@ export function App() {
         });
       }
       items.push({
+        id: "act:companion",
+        label: tradeskills?.companionInstalled
+          ? `Update LiteForge Companion Addon (${activeClient.name})`
+          : `Install LiteForge Companion Addon (${activeClient.name})`,
+        group: "Action",
+        run: () => void handleInstallCompanion(),
+      });
+      if (tradeskills?.hasData) {
+        items.push({
+          id: "nav:tradeskills",
+          label: "Open Trade Skills Cooldowns",
+          group: "Navigate",
+          run: () => setPageView("tradeskills"),
+        });
+      }
+      items.push({
         id: "act:share",
         label: "Share / Import Addon List (LF1:)",
         group: "Action",
@@ -1966,13 +2058,41 @@ export function App() {
             onClick={() => setPageView("installed")}
           >
             <PackageIcon />
-            <span>My Addons</span>
+            <span>Addons</span>
             {updatesCount > 0 ? (
               <span class="nav-badge accent">{updatesCount}</span>
             ) : (
               <span class="nav-badge">{installed.length}</span>
             )}
           </button>
+          {tradeskills?.hasData && (
+            <button
+              class={`nav-item ${pageView === "tradeskills" ? "active" : ""}`}
+              onClick={() => {
+                setPageView("tradeskills");
+                if (activeClient) void refreshTradeskills(activeClient);
+              }}
+            >
+              <FlameIcon />
+              <span>Trade Skills</span>
+              {(() => {
+                const readyCount = tradeskills.characters.reduce(
+                  (sum, c) =>
+                    sum + c.cooldowns.filter((cd) => cd.readyAt <= nowSec).length,
+                  0,
+                );
+                const totalCount = tradeskills.characters.reduce(
+                  (sum, c) => sum + c.cooldowns.length,
+                  0,
+                );
+                return readyCount > 0 ? (
+                  <span class="nav-badge accent">{readyCount}</span>
+                ) : (
+                  <span class="nav-badge">{totalCount}</span>
+                );
+              })()}
+            </button>
+          )}
           <button
             class={`nav-item ${pageView === "search" ? "active" : ""}`}
             onClick={() => setPageView("search")}
@@ -2206,6 +2326,34 @@ export function App() {
                   </div>
 
                   <div class="settings-card">
+                    <h4>LiteForge Companion Addon</h4>
+                    <div class="meta">
+                      Installs a lightweight in-game WoW addon (compatible with
+                      Retail, Classic, Anniversary, Era, and Forever) that
+                      exports your long tradeskill cooldowns (≥ 1h) so the{" "}
+                      <strong>Trade Skills</strong> tab appears automatically
+                      once data is recorded.
+                    </div>
+                    <div class="settings-actions">
+                      <button
+                        class="primary"
+                        disabled={!activeClient}
+                        onClick={() => void handleInstallCompanion()}
+                      >
+                        <FlameIcon />
+                        <span>
+                          {tradeskills?.companionInstalled
+                            ? `Reinstall / Update Companion (${activeClient?.name ?? ""})`
+                            : `Install Companion into ${activeClient?.name ?? "WoW"}`}
+                        </span>
+                      </button>
+                      {tradeskills?.companionInstalled && (
+                        <span class="pill ok">Installed</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div class="settings-card">
                     <h4>LiteForge Application</h4>
                     <div class="settings-actions">
                       <button
@@ -2267,6 +2415,122 @@ export function App() {
               </button>
             </div>
           </div>
+        ) : pageView === "tradeskills" ? (
+          <>
+            <div class="stage-header">
+              <div class="stage-title-group">
+                <h1 class="stage-title">Trade Skills</h1>
+                <div class="stage-subtitle">
+                  Long profession cooldowns (≥ 1h) tracked for{" "}
+                  <strong>{activeClient.name}</strong>
+                </div>
+              </div>
+              <div class="header-actions">
+                <button onClick={() => void handleInstallCompanion()}>
+                  <FlameIcon />
+                  <span>Update Companion</span>
+                </button>
+                <button onClick={() => void refreshTradeskills(activeClient)}>
+                  <RefreshIcon />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="stage-content">
+              {(() => {
+                const charsWithCds = (tradeskills?.characters ?? []).filter(
+                  (c) => c.cooldowns.length > 0,
+                );
+                const readyTotal = charsWithCds.reduce(
+                  (sum, c) =>
+                    sum + c.cooldowns.filter((cd) => cd.readyAt <= nowSec).length,
+                  0,
+                );
+                const coolingTotal = charsWithCds.reduce(
+                  (sum, c) =>
+                    sum + c.cooldowns.filter((cd) => cd.readyAt > nowSec).length,
+                  0,
+                );
+                return (
+                  <>
+                    <div class="sv-summary">
+                      <span>
+                        <strong>{readyTotal}</strong> ready now •{" "}
+                        <strong>{coolingTotal}</strong> cooling down across{" "}
+                        <strong>{charsWithCds.length}</strong> character
+                        {charsWithCds.length === 1 ? "" : "s"}
+                      </span>
+                      <span class="meta">
+                        Run <code>/lfcd</code> in-game or open your profession
+                        window to sync
+                      </span>
+                    </div>
+                    {charsWithCds.map((ch) => (
+                      <div class="ts-char-card" key={`${ch.account}:${ch.key}`}>
+                        <div class="ts-char-head">
+                          <div>
+                            <span
+                              class="ts-char-name"
+                              style={{ color: wowClassColor(ch.classFile) }}
+                            >
+                              {ch.name}
+                            </span>
+                            <span class="meta" style={{ marginLeft: "8px" }}>
+                              {ch.realm}
+                              {ch.level > 0 ? ` • Lv ${ch.level}` : ""}
+                            </span>
+                          </div>
+                          <span class="meta">
+                            Synced{" "}
+                            {ch.lastSeen > 0
+                              ? new Date(ch.lastSeen * 1000).toLocaleString()
+                              : "recently"}
+                          </span>
+                        </div>
+                        <div class="ts-cd-list">
+                          {ch.cooldowns.map((cd) => {
+                            const isReady = cd.readyAt <= nowSec;
+                            return (
+                              <div
+                                class={`ts-cd-row ${isReady ? "ready" : ""}`}
+                                key={cd.id}
+                              >
+                                <div class="title-line">
+                                  <span class="addon-name">{cd.name}</span>
+                                  <span class="pill">{cd.profession}</span>
+                                </div>
+                                <div class="title-line">
+                                  {!isReady && (
+                                    <span class="meta">
+                                      Ready{" "}
+                                      {new Date(
+                                        cd.readyAt * 1000,
+                                      ).toLocaleString([], {
+                                        month: "short",
+                                        day: "numeric",
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                      })}
+                                    </span>
+                                  )}
+                                  <span
+                                    class={`pill ${isReady ? "ok" : "gold"}`}
+                                  >
+                                    {formatCountdown(cd.readyAt, nowSec)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
+            </div>
+          </>
         ) : pageView === "backups" ? (
           <>
             <div class="stage-header">

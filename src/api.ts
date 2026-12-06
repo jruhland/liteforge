@@ -29,6 +29,7 @@ import type {
   ProviderKind,
   SavedVarItem,
   SearchResult,
+  TradeskillSnapshot,
   WowClient,
 } from "./types";
 
@@ -172,6 +173,10 @@ export const api = {
     invoke<ExportedAddonPack>("parse_addon_pack", { payload }),
   launchWowClient: (client: WowClient) =>
     invoke<string>("launch_wow_client", { client }),
+  installCompanionAddon: (client: WowClient) =>
+    invoke<void>("install_companion_addon", { client }),
+  readTradeskillCooldowns: (client: WowClient) =>
+    invoke<TradeskillSnapshot>("read_tradeskill_cooldowns", { client }),
   isWowRunning: () => invoke<boolean>("is_wow_running"),
   launchUninstaller: () => invoke<string>("launch_uninstaller"),
   onTrayCheckUpdates: (cb: () => void) =>

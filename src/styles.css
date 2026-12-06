@@ -1850,3 +1850,52 @@ textarea:focus {
   font-size: 11px;
   color: var(--muted);
 }
+
+/* Trade Skills Cooldowns */
+.ts-char-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  background: linear-gradient(180deg, #1d1815 0%, #161210 100%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  margin-bottom: 12px;
+}
+
+.ts-char-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ts-char-name {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.ts-cd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ts-cd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  background: #120f0d;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.ts-cd-row.ready {
+  border-color: rgba(52, 211, 153, 0.32);
+  background: rgba(52, 211, 153, 0.05);
+}

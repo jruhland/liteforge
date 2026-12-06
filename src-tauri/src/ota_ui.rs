@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Increment this whenever Rust Tauri commands or payload schemas change in a way
 /// that requires a native binary update (Tier 2 Tauri updater) instead of a UI-only OTA bundle.
-pub const BACKEND_API_VERSION: u32 = 4;
+pub const BACKEND_API_VERSION: u32 = 5;
 
 const UI_MANIFEST_URL: &str =
     "https://github.com/jruhland/liteforge/releases/latest/download/ui-manifest.json";
