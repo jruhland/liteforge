@@ -250,23 +250,19 @@ export function App() {
     );
   }
 
-  async function handleDropClient(targetId: string) {
-    if (!draggingClientId || draggingClientId === targetId || !config) {
-      setDraggingClientId(null);
-      setDragOverClientId(null);
-      return;
-    }
+  const justDraggedClientRef = useRef(false);
+
+  async function reorderClients(fromId: string, toId: string) {
+    if (!config || fromId === toId) return;
     const ids = clients.map((c) => c.id);
-    const fromIdx = ids.indexOf(draggingClientId);
-    const toIdx = ids.indexOf(targetId);
+    const fromIdx = ids.indexOf(fromId);
+    const toIdx = ids.indexOf(toId);
     if (fromIdx === -1 || toIdx === -1) return;
 
     const reordered = [...clients];
     const [moved] = reordered.splice(fromIdx, 1);
     reordered.splice(toIdx, 0, moved);
     setClients(reordered);
-    setDraggingClientId(null);
-    setDragOverClientId(null);
 
     const next: AppConfig = {
       ...config,
@@ -274,6 +270,47 @@ export function App() {
     };
     setConfig(next);
     await api.saveConfig(next);
+  }
+
+  function handleClientPointerDown(id: string, e: PointerEvent) {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest("button")) return;
+    const startY = e.clientY;
+    let moved = false;
+    let currentOver: string | null = null;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.abs(ev.clientY - startY) < 5) return;
+      if (!moved) {
+        moved = true;
+        setDraggingClientId(id);
+      }
+      const el = document
+        .elementFromPoint(ev.clientX, ev.clientY)
+        ?.closest("[data-client-id]") as HTMLElement | null;
+      const targetId = el?.dataset.clientId ?? null;
+      currentOver = targetId;
+      setDragOverClientId(targetId);
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setDraggingClientId(null);
+      setDragOverClientId(null);
+      if (moved) {
+        justDraggedClientRef.current = true;
+        setTimeout(() => {
+          justDraggedClientRef.current = false;
+        }, 50);
+        if (currentOver && currentOver !== id) {
+          void reorderClients(id, currentOver);
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   }
 
   const activeClient = clients.find((c) => c.id === selectedClientId) ?? null;
@@ -1497,38 +1534,28 @@ export function App() {
         </div>
 
         <div class="client-picker-wrap" ref={clientMenuRef}>
-          <div class="client-picker-row">
-            <button
-              type="button"
-              class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
-              onClick={() => setOpenClientMenu((v) => !v)}
-              title={
-                activeClient
-                  ? `${activeClient.name} — ${activeClient.path}`
-                  : "Select a WoW client"
-              }
-            >
-              {activeClient ? (
-                <>
-                  <span class={`flavor-dot ${activeClient.flavor}`} />
-                  <span class="client-name">{activeClient.name}</span>
-                </>
-              ) : (
-                <span class="client-name" style={{ color: "var(--muted)" }}>
-                  No WoW Client
-                </span>
-              )}
-              <span class="client-picker-chevron">▾</span>
-            </button>
-            <button
-              type="button"
-              class="client-scan-btn"
-              onClick={handleRescanClients}
-              title="Rescan WoW installs"
-            >
-              <RefreshIcon />
-            </button>
-          </div>
+          <button
+            type="button"
+            class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
+            onClick={() => setOpenClientMenu((v) => !v)}
+            title={
+              activeClient
+                ? `${activeClient.name} — ${activeClient.path}`
+                : "Select a WoW client"
+            }
+          >
+            {activeClient ? (
+              <>
+                <span class={`flavor-dot ${activeClient.flavor}`} />
+                <span class="client-name">{activeClient.name}</span>
+              </>
+            ) : (
+              <span class="client-name" style={{ color: "var(--muted)" }}>
+                No WoW Client
+              </span>
+            )}
+            <span class="client-picker-chevron">▾</span>
+          </button>
 
           {openClientMenu && (
             <div class="client-dropdown-menu">
@@ -1546,30 +1573,15 @@ export function App() {
                 <div class="client-list">
                   {clients.map((c) => {
                     const isFav = config?.favoriteClientId === c.id;
+                    const isDragging = draggingClientId === c.id;
                     return (
                       <div
                         key={c.id}
-                        draggable
-                        onDragStart={() => setDraggingClientId(c.id)}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setDragOverClientId(c.id);
-                        }}
-                        onDragLeave={() => {
-                          if (dragOverClientId === c.id) {
-                            setDragOverClientId(null);
-                          }
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          void handleDropClient(c.id);
-                        }}
-                        onDragEnd={() => {
-                          setDraggingClientId(null);
-                          setDragOverClientId(null);
-                        }}
-                        class={`client-item ${c.id === selectedClientId ? "active" : ""} ${dragOverClientId === c.id && draggingClientId !== c.id ? "drag-over" : ""}`}
+                        data-client-id={c.id}
+                        onPointerDown={(e) => handleClientPointerDown(c.id, e)}
+                        class={`client-item ${c.id === selectedClientId ? "active" : ""} ${isDragging ? "dragging" : ""} ${dragOverClientId === c.id && draggingClientId && draggingClientId !== c.id ? "drag-over" : ""}`}
                         onClick={() => {
+                          if (justDraggedClientRef.current) return;
                           handleSelectClient(c.id);
                           setOpenClientMenu(false);
                         }}
@@ -1607,6 +1619,17 @@ export function App() {
                 >
                   <FolderPlusIcon />
                   <span>Add WoW Folder...</span>
+                </button>
+                <button
+                  type="button"
+                  class="client-dropdown-action"
+                  onClick={() => {
+                    setOpenClientMenu(false);
+                    void handleRescanClients();
+                  }}
+                >
+                  <RefreshIcon />
+                  <span>Rescan WoW Installs</span>
                 </button>
               </div>
             </div>

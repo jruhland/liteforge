@@ -187,18 +187,11 @@ body,
   position: relative;
 }
 
-.client-picker-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .client-picker-btn {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1;
-  min-width: 0;
+  width: 100%;
   height: 34px;
   padding: 0 10px;
   border-radius: var(--radius);
@@ -208,19 +201,6 @@ body,
   font-size: 12.5px;
   font-weight: 600;
   text-align: left;
-}
-
-.client-scan-btn {
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--text-secondary);
-}
-
-.client-scan-btn:hover:not(:disabled) {
-  color: var(--gold-bright);
 }
 
 .client-dropdown-footer {
@@ -310,6 +290,10 @@ body,
 
 .client-item:active {
   cursor: grabbing;
+}
+
+.client-item.dragging {
+  opacity: 0.45;
 }
 
 .client-item.drag-over {
