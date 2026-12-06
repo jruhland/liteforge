@@ -216,7 +216,6 @@ export function App() {
   const [preferredDraft, setPreferredDraft] =
     useState<ProviderKind>("curse_forge");
   const [autoBackupDraft, setAutoBackupDraft] = useState(false);
-  const [bgMinutesDraft, setBgMinutesDraft] = useState(0);
   const [bgAutoUpdateDraft, setBgAutoUpdateDraft] = useState(false);
   const [confirmUninstallApp, setConfirmUninstallApp] = useState(false);
 
@@ -499,7 +498,6 @@ export function App() {
         setCloseToTrayDraft(cfg.closeToTray);
         setPreferredDraft(cfg.preferredProvider);
         setAutoBackupDraft(cfg.autoBackupWtf);
-        setBgMinutesDraft(cfg.backgroundCheckMinutes);
         setBgAutoUpdateDraft(cfg.autoUpdateInBackground);
         setApiKeyStatus(keyStat);
         const ordered = orderClients(found, cfg.clientOrder ?? []);
@@ -546,22 +544,47 @@ export function App() {
           (a) => a.status === "update_available" && !a.pinned && a.externalId,
         );
         if (pending.length > 0) {
-          const sig = pending
-            .map((a) => `${a.id}:${a.latestVersion ?? ""}`)
-            .sort()
-            .join("|");
-          if (sig !== lastNotifiedSigRef.current) {
-            lastNotifiedSigRef.current = sig;
-            const names = pending
-              .slice(0, 3)
-              .map((a) => a.name)
-              .join(", ");
-            const extra =
-              pending.length > 3 ? ` +${pending.length - 3} more` : "";
-            void api.sendDesktopNotification(
-              `LiteForge — ${pending.length} update${pending.length === 1 ? "" : "s"} ready`,
-              `${names}${extra} for ${c.name}`,
-            );
+          const cfg = configRef.current;
+          const wowRunning = cfg?.autoUpdateInBackground
+            ? await api.isWowRunning().catch(() => true)
+            : true;
+          if (cfg?.autoUpdateInBackground && !wowRunning) {
+            if (cfg.autoBackupWtf) {
+              await api.createWtfBackup(c, "auto-update").catch(() => {});
+            }
+            await runWithConcurrency(pending, 4, async (addon) => {
+              await api
+                .installAddon(
+                  c,
+                  addon.provider,
+                  addon.externalId!,
+                  addon.latestFileId,
+                  addon.id,
+                )
+                .catch(() => {});
+            });
+            await refreshInstalled(c, true);
+            const msg = `Auto-updated ${pending.length} addon(s) for ${c.name}`;
+            setStatusMsg(msg);
+            void api.sendDesktopNotification("LiteForge — Addons Updated", msg);
+          } else {
+            const sig = pending
+              .map((a) => `${a.id}:${a.latestVersion ?? ""}`)
+              .sort()
+              .join("|");
+            if (sig !== lastNotifiedSigRef.current) {
+              lastNotifiedSigRef.current = sig;
+              const names = pending
+                .slice(0, 3)
+                .map((a) => a.name)
+                .join(", ");
+              const extra =
+                pending.length > 3 ? ` +${pending.length - 3} more` : "";
+              void api.sendDesktopNotification(
+                `LiteForge — ${pending.length} update${pending.length === 1 ? "" : "s"} ready`,
+                `${names}${extra} for ${c.name}`,
+              );
+            }
           }
         }
       } catch {
@@ -1323,7 +1346,7 @@ export function App() {
       closeToTray: closeToTrayDraft,
       preferredProvider: preferredDraft,
       autoBackupWtf: autoBackupDraft,
-      backgroundCheckMinutes: bgMinutesDraft,
+      backgroundCheckMinutes: 0,
       autoUpdateInBackground: bgAutoUpdateDraft,
     };
     await api.saveConfig(next);
@@ -1718,25 +1741,14 @@ export function App() {
                         Auto-backup <code>WTF/</code> before Update All
                       </span>
                     </label>
-                    <div class="field">
-                      <label>Background Update Check Schedule</label>
-                      <select
-                        value={bgMinutesDraft}
-                        onChange={(e) =>
-                          setBgMinutesDraft(Number(e.currentTarget.value))
-                        }
-                      >
-                        <option value={0}>Off (Manual only)</option>
-                        <option value={60}>Every 1 hour</option>
-                        <option value={120}>Every 2 hours</option>
-                        <option value={360}>Every 6 hours</option>
-                      </select>
+                    <div class="meta">
+                      Addon updates are checked automatically every 5 minutes
+                      and LiteForge app updates every hour while open.
                     </div>
                     <label class="checkbox-row">
                       <input
                         type="checkbox"
                         checked={bgAutoUpdateDraft}
-                        disabled={bgMinutesDraft === 0}
                         onChange={(e) =>
                           setBgAutoUpdateDraft(e.currentTarget.checked)
                         }
