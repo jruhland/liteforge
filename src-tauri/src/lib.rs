@@ -1664,11 +1664,10 @@ fn bnet_launch_code(client: &WowClient) -> String {
 #[tauri::command]
 fn launch_wow_client(client: WowClient) -> Result<String, String> {
     let code = bnet_launch_code(&client);
-    let exec_arg = format!("--exec=launch {}", code);
 
     #[cfg(target_os = "macos")]
     {
-        // Launch through Battle.net so Blizzard SSO auto-logs the player in on the exact flavor channel
+        let exec_arg = format!("--exec=launch {}", code);
         let bnet_app = Path::new("/Applications/Battle.net.app");
         let user_bnet_app = dirs::home_dir().map(|h| h.join("Applications/Battle.net.app"));
         let has_bnet = bnet_app.exists()
@@ -1679,6 +1678,17 @@ fn launch_wow_client(client: WowClient) -> Result<String, String> {
                 .args(["-a", "Battle.net", "--args", &exec_arg])
                 .spawn()
                 .map_err(|e| format!("Failed launching Battle.net: {}", e))?;
+
+            // Hide Battle.net launcher cleanly once it dispatches WoW
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let _ = std::process::Command::new("osascript")
+                    .args([
+                        "-e",
+                        r#"tell application "System Events" to if exists process "Battle.net" then set visible of process "Battle.net" to false"#,
+                    ])
+                    .output();
+            });
             return Ok(format!("Launching {} via Battle.net...", client.name));
         }
 
@@ -1691,7 +1701,11 @@ fn launch_wow_client(client: WowClient) -> Result<String, String> {
 
     #[cfg(target_os = "windows")]
     {
-        // Launch through Battle.net.exe so Blizzard SSO auto-logs the player in on the exact flavor channel
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        // Battle.net's CLI parser requires literal `--exec="launch <CODE>"` (not `"--exec=launch <CODE>"`)
+        let raw_exec = format!(r#"--exec="launch {}""#, code);
         let candidates = [
             Path::new(r"C:\Program Files (x86)\Battle.net\Battle.net.exe").to_path_buf(),
             Path::new(r"C:\Program Files\Battle.net\Battle.net.exe").to_path_buf(),
@@ -1699,9 +1713,19 @@ fn launch_wow_client(client: WowClient) -> Result<String, String> {
         for bnet in candidates {
             if bnet.is_file() {
                 std::process::Command::new(&bnet)
-                    .arg(&exec_arg)
+                    .raw_arg(&raw_exec)
                     .spawn()
                     .map_err(|e| format!("Failed launching Battle.net: {}", e))?;
+
+                // Minimize Battle.net launcher window silently once WoW starts launching
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    let ps = r#"Add-Type -Name W -Namespace N -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);'; Get-Process 'Battle.net' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [N.W]::ShowWindow($_.MainWindowHandle, 6) | Out-Null }"#;
+                    let _ = std::process::Command::new("powershell")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+                        .output();
+                });
                 return Ok(format!("Launching {} via Battle.net...", client.name));
             }
         }
@@ -1719,6 +1743,7 @@ fn launch_wow_client(client: WowClient) -> Result<String, String> {
         }
 
         std::process::Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["/C", "start", "", &format!("battlenet://{}", code)])
             .spawn()
             .map_err(|e| format!("Failed opening Battle.net URI: {}", e))?;
@@ -1727,7 +1752,6 @@ fn launch_wow_client(client: WowClient) -> Result<String, String> {
 
     #[cfg(target_os = "linux")]
     {
-        let _ = exec_arg;
         std::process::Command::new("xdg-open")
             .arg(format!("battlenet://{}", code))
             .spawn()
