@@ -85,8 +85,12 @@ local function recordCooldown(rec, now, key, name, profession, remainingSec, dur
 end
 
 -- Modern Retail / DF / TWW / Midnight API (C_TradeSkillUI)
+-- ONLY called when a profession window is actually open.
 local function scanModernTradeSkill(rec, now)
   if not (C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeCooldown) then
+    return false
+  end
+  if C_TradeSkillUI.IsTradeSkillReady and not C_TradeSkillUI.IsTradeSkillReady() then
     return false
   end
   local recipeIDs = C_TradeSkillUI.GetAllRecipeIDs()
@@ -199,7 +203,7 @@ local function scanKnownCooldowns(rec, now)
   end
 end
 
-local function scanAll()
+local function scanOpenTradeSkill()
   local rec, now = ensureCharacterRecord()
   if not scanModernTradeSkill(rec, now) then
     scanClassicTradeSkill(rec, now)
@@ -207,21 +211,31 @@ local function scanAll()
   scanKnownCooldowns(rec, now)
 end
 
+local lastKnownScan = 0
+local function scanKnownThrottled()
+  local now = GetTime and GetTime() or 0
+  if now - lastKnownScan < 2 then
+    return
+  end
+  lastKnownScan = now
+  local rec, ts = ensureCharacterRecord()
+  scanKnownCooldowns(rec, ts)
+end
+
 local pendingTimer = false
-local function scheduleScan(delay)
-  pcall(scanAll)
+local function scheduleTradeSkillScan(delay)
+  pcall(scanOpenTradeSkill)
   if C_Timer and C_Timer.After and not pendingTimer then
     pendingTimer = true
     C_Timer.After(delay or 0.35, function()
       pendingTimer = false
-      pcall(scanAll)
+      pcall(scanOpenTradeSkill)
     end)
   end
 end
 
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
-frame:RegisterEvent("PLAYER_LOGOUT")
 frame:RegisterEvent("TRADE_SKILL_SHOW")
 frame:RegisterEvent("TRADE_SKILL_UPDATE")
 frame:RegisterEvent("BAG_UPDATE_COOLDOWN")
@@ -238,19 +252,29 @@ frame:SetScript("OnEvent", function(_, event, unit)
   if event == "UNIT_SPELLCAST_SUCCEEDED" and unit ~= "player" then
     return
   end
-  if event == "PLAYER_LOGOUT" then
-    pcall(scanAll)
+  if event == "TRADE_SKILL_SHOW"
+    or event == "TRADE_SKILL_UPDATE"
+    or event == "TRADE_SKILL_LIST_UPDATE"
+    or event == "CRAFT_SHOW"
+    or event == "CRAFT_UPDATE"
+  then
+    scheduleTradeSkillScan(0.3)
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-    scheduleScan(0.5)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0.5, function()
+        pcall(scanKnownThrottled)
+      end)
+    end
   else
-    scheduleScan(0.3)
+    -- PLAYER_LOGIN / BAG_UPDATE_COOLDOWN: fast O(18) known-cooldown check only
+    pcall(scanKnownThrottled)
   end
 end)
 
 SLASH_LITEFORGECOMPANION1 = "/lfcd"
 SLASH_LITEFORGECOMPANION2 = "/liteforge"
 SlashCmdList["LITEFORGECOMPANION"] = function()
-  pcall(scanAll)
+  pcall(scanOpenTradeSkill)
   local rec = ensureCharacterRecord()
   local count = 0
   for _ in pairs(rec.cooldowns) do
