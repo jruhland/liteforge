@@ -107,7 +107,12 @@ pub async fn check_github_release(
         return Ok(None);
     }
 
-    let download_url = pick_platform_asset(&release.assets);
+    let download_url = match pick_platform_asset(&release.assets) {
+        Some(url) => Some(url),
+        // Never advertise an out-of-band update if no binary for this OS exists on the release yet
+        // (e.g. while CI is still compiling Windows/macOS builds).
+        None => return Ok(None),
+    };
 
     Ok(Some(AvailableAppUpdate {
         current_version: current_version.to_string(),

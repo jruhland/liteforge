@@ -153,12 +153,13 @@ jobs:
 
   publish-release:
     needs: publish-tauri
+    if: always()
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Publish GitHub Release once all platforms are uploaded
+      - name: Publish GitHub Release once Windows installer & latest.json are uploaded
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -166,7 +167,14 @@ jobs:
           if [ -z "$TAG" ]; then
             TAG="v$(node -p "require('./package.json').version")"
           fi
-          gh release edit "$TAG" --draft=false
+          ASSETS=$(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(",")')
+          echo "Uploaded assets: $ASSETS"
+          if echo "$ASSETS" | grep -q "latest.json" && echo "$ASSETS" | grep -qE "setup\.exe|\.msi"; then
+            gh release edit "$TAG" --draft=false
+          else
+            echo "::error::Refusing to publish $TAG because Windows installer or latest.json is missing."
+            exit 1
+          fi
 
   publish-apt-repo:
     needs: publish-tauri
