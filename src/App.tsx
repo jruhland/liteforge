@@ -188,6 +188,7 @@ export function App() {
   const [showShareModal, setShowShareModal] = useState(false);
   const [exportCode, setExportCode] = useState("");
   const [importInput, setImportInput] = useState("");
+  const [importCleanInstall, setImportCleanInstall] = useState(false);
   const [importing, setImporting] = useState(false);
 
   const [detailTarget, setDetailTarget] = useState<SearchResult | null>(null);
@@ -491,6 +492,76 @@ export function App() {
       const upd = await api.checkAppUpdate();
       if (upd) setAppUpdate(upd);
     })();
+  }, []);
+
+  // Periodic in-app checks while LiteForge is open:
+  // - Addon updates every 5 minutes
+  // - LiteForge app / Hot-UI OTA updates every 1 hour
+  useEffect(() => {
+    let addonCheckInFlight = false;
+    let lastNotifiedAppVer = "";
+
+    const addonTimer = setInterval(async () => {
+      const c = activeClientRef.current;
+      if (!c || addonCheckInFlight) return;
+      addonCheckInFlight = true;
+      try {
+        const list = await api.scanInstalled(c, true);
+        if (activeClientRef.current?.id !== c.id) return;
+        setInstalled(list);
+        const pending = list.filter(
+          (a) => a.status === "update_available" && !a.pinned && a.externalId,
+        );
+        if (pending.length > 0) {
+          const sig = pending
+            .map((a) => `${a.id}:${a.latestVersion ?? ""}`)
+            .sort()
+            .join("|");
+          if (sig !== lastNotifiedSigRef.current) {
+            lastNotifiedSigRef.current = sig;
+            const names = pending
+              .slice(0, 3)
+              .map((a) => a.name)
+              .join(", ");
+            const extra =
+              pending.length > 3 ? ` +${pending.length - 3} more` : "";
+            void api.sendDesktopNotification(
+              `LiteForge — ${pending.length} update${pending.length === 1 ? "" : "s"} ready`,
+              `${names}${extra} for ${c.name}`,
+            );
+          }
+        }
+      } catch {
+        // Silent background poll; ignore transient network errors
+      } finally {
+        addonCheckInFlight = false;
+      }
+    }, 5 * 60 * 1000);
+
+    const appTimer = setInterval(async () => {
+      try {
+        const upd = await api.checkAppUpdate();
+        if (upd) {
+          setAppUpdate(upd);
+          if (upd.version !== lastNotifiedAppVer) {
+            lastNotifiedAppVer = upd.version;
+            void api.sendDesktopNotification(
+              `LiteForge v${upd.version} available`,
+              upd.kind === "ota_ui"
+                ? "Click Instant Reload in LiteForge to apply the hot UI update."
+                : "Click Update & Relaunch in LiteForge to update in-place.",
+            );
+          }
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    }, 60 * 60 * 1000);
+
+    return () => {
+      clearInterval(addonTimer);
+      clearInterval(appTimer);
+    };
   }, []);
 
   useEffect(() => {
@@ -1066,6 +1137,7 @@ export function App() {
     if (!activeClient) return;
     setShowShareModal(true);
     setImportInput("");
+    setImportCleanInstall(false);
     try {
       const code = await api.exportAddonList(activeClient);
       setExportCode(code);
@@ -1084,14 +1156,43 @@ export function App() {
         setStatusMsg("Share code contains no remote addons.");
         return;
       }
+      const cleanInstall = importCleanInstall;
       setShowShareModal(false);
-      setStatusMsg(`Importing ${pack.addons.length} addon(s)...`);
+
+      if (cleanInstall) {
+        if (config?.autoBackupWtf) {
+          await api
+            .createWtfBackup(activeClient, "pre-clean-import")
+            .then(() => refreshBackups(activeClient))
+            .catch(() => {});
+        }
+        const existing = [...installed];
+        if (existing.length > 0) {
+          setStatusMsg(
+            `Clean install: removing ${existing.length} existing addon(s)...`,
+          );
+          for (const addon of existing) {
+            await api.uninstallAddon(
+              activeClient,
+              addon.provider,
+              addon.externalId,
+              addon.folders,
+            );
+          }
+        }
+      }
+
+      setStatusMsg(
+        `${cleanInstall ? "Clean-importing" : "Importing"} ${pack.addons.length} addon(s)...`,
+      );
       await runWithConcurrency(pack.addons, 4, async (entry) => {
         const key = `${entry.provider}:${entry.externalId}`;
         await handleInstall(entry.provider, entry.externalId, null, key, true);
       });
       await refreshInstalled(activeClient, true);
-      setStatusMsg(`Imported ${pack.addons.length} addon(s)`);
+      setStatusMsg(
+        `${cleanInstall ? "Clean-imported" : "Imported"} ${pack.addons.length} addon(s)`,
+      );
     } catch (e) {
       setError(String(e));
     } finally {
@@ -3065,16 +3166,34 @@ export function App() {
                 value={importInput}
                 onInput={(e) => setImportInput(e.currentTarget.value)}
               />
+              <label class="checkbox-row" style={{ marginTop: "4px" }}>
+                <input
+                  type="checkbox"
+                  checked={importCleanInstall}
+                  onChange={(e) =>
+                    setImportCleanInstall(e.currentTarget.checked)
+                  }
+                />
+                <span>
+                  Clean install: clear all existing addons before importing
+                </span>
+              </label>
             </div>
             <div class="modal-footer">
               <div class="spacer" />
               <button onClick={() => setShowShareModal(false)}>Close</button>
               <button
-                class="primary"
+                class={importCleanInstall ? "danger" : "primary"}
                 disabled={importing || !importInput.trim()}
                 onClick={handleImportPack}
               >
-                {importing ? "Importing..." : "Import & Install All"}
+                {importing
+                  ? importCleanInstall
+                    ? "Cleaning & Importing..."
+                    : "Importing..."
+                  : importCleanInstall
+                    ? "Clear & Import All"
+                    : "Import & Install All"}
               </button>
             </div>
           </div>
