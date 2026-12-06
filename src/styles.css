@@ -1,37 +1,35 @@
-@import url("https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&display=swap");
-
 :root {
-  /* WarcraftCN Authentic World of Warcraft — Carved Stone, Tarnished Brass & Burnished Gold */
-  --bg: #0b0a09;
-  --sidebar: #12100e;
-  --surface: #181512;
-  --surface-2: #211d18;
-  --surface-hover: #2a241e;
-  --border: #3a3022;
-  --border-strong: #5a4a31;
-  --border-gold: #c7a252;
+  /* Modern Dark — Crisp Zinc Surfaces, Subtle Borders, Clean Indigo Accent */
+  --bg: #09090b;
+  --sidebar: #0e0e11;
+  --surface: #131316;
+  --surface-2: #1a1a1f;
+  --surface-hover: #222229;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-gold: rgba(129, 140, 248, 0.45);
 
-  --text: #efe6d5;
-  --text-secondary: #b8aa94;
-  --muted: #827664;
+  --text: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --muted: #71717a;
 
-  --gold: #d4af37;
-  --gold-bright: #ffd100;
-  --gold-deep: #8c6a24;
-  --gold-soft: rgba(212, 175, 55, 0.14);
+  --gold: #818cf8;
+  --gold-bright: #a5b4fc;
+  --gold-deep: #4f46e5;
+  --gold-soft: rgba(99, 102, 241, 0.14);
 
-  --ok: #1eff00;
-  --ok-soft: rgba(30, 255, 0, 0.1);
-  --warn: #ff8000;
-  --warn-soft: rgba(255, 128, 0, 0.14);
-  --danger: #e5484d;
-  --danger-soft: rgba(229, 72, 77, 0.16);
+  --ok: #22c55e;
+  --ok-soft: rgba(34, 197, 94, 0.12);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.14);
 
-  --font-display: "Cinzel", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
 
-  --radius: 4px;
-  --radius-lg: 6px;
+  --radius: 8px;
+  --radius-lg: 10px;
 }
 
 * {
@@ -61,11 +59,11 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(212, 168, 83, 0.18);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(212, 168, 83, 0.34);
+  background: rgba(255, 255, 255, 0.26);
 }
 
 /* App Shell */
@@ -73,45 +71,35 @@ body,
   display: flex;
   height: 100%;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse 70% 45% at 22% 0%, rgba(212, 168, 83, 0.085), transparent 60%),
-    radial-gradient(ellipse 50% 40% at 95% 100%, rgba(168, 85, 24, 0.06), transparent 60%),
-    var(--bg);
+  background: var(--bg);
 }
 
 /* Sidebar */
 .sidebar {
-  width: 242px;
+  width: 240px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, #161310 0%, #0e0c0a 100%);
-  border-right: 2px solid var(--border);
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 16px 12px 14px;
-  gap: 16px;
-  box-shadow:
-    inset -1px 0 0 rgba(212, 175, 55, 0.12),
-    4px 0 18px rgba(0, 0, 0, 0.55);
+  padding: 14px 12px 12px;
+  gap: 14px;
 }
 
 .brand-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 6px 11px;
-  border-bottom: 1px solid var(--border-strong);
+  gap: 9px;
+  padding: 2px 6px 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .brand-title {
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 16.5px;
-  letter-spacing: 0.9px;
-  text-transform: uppercase;
-  background: linear-gradient(180deg, #fff0b8 0%, #d4af37 65%, #9c7424 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+  font-size: 15px;
+  letter-spacing: -0.2px;
+  color: var(--text);
 }
 
 .version-chip {
@@ -119,11 +107,10 @@ body,
   font-size: 10px;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(212, 168, 83, 0.1);
-  color: var(--gold);
-  border: 1px solid rgba(212, 168, 83, 0.25);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
   font-weight: 600;
-  letter-spacing: 0.3px;
 }
 
 .nav-section {
@@ -160,14 +147,14 @@ body,
 }
 
 .nav-item:hover {
-  background: rgba(212, 168, 83, 0.06);
+  background: rgba(99, 102, 241, 0.06);
   color: var(--text);
 }
 
 .nav-item.active {
-  background: linear-gradient(90deg, rgba(212, 168, 83, 0.15) 0%, rgba(212, 168, 83, 0.04) 100%);
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.15) 0%, rgba(99, 102, 241, 0.04) 100%);
   color: var(--gold-bright);
-  border-color: rgba(212, 168, 83, 0.26);
+  border-color: rgba(99, 102, 241, 0.26);
   font-weight: 600;
   box-shadow: inset 3px 0 0 var(--gold);
 }
@@ -217,7 +204,7 @@ body,
   height: 34px;
   padding: 0 10px;
   border-radius: var(--radius);
-  background: linear-gradient(180deg, #241e1a 0%, #1a1512 100%);
+  background: linear-gradient(180deg, #18181d 0%, #131317 100%);
   border: 1px solid var(--border-strong);
   color: var(--text);
   font-size: 12.5px;
@@ -256,7 +243,7 @@ body,
 }
 
 .client-dropdown-action:hover:not(:disabled) {
-  background: rgba(212, 168, 83, 0.12);
+  background: rgba(99, 102, 241, 0.12);
   border-color: transparent;
   color: var(--gold-bright);
 }
@@ -264,7 +251,7 @@ body,
 .client-picker-btn:hover:not(:disabled),
 .client-picker-btn.open {
   border-color: var(--border-gold);
-  background: linear-gradient(180deg, #2b241f 0%, #1f1916 100%);
+  background: linear-gradient(180deg, #1f1f26 0%, #16161b 100%);
 }
 
 .client-picker-chevron {
@@ -285,7 +272,7 @@ body,
   right: 0;
   max-height: 300px;
   overflow-y: auto;
-  background: linear-gradient(180deg, #211c18 0%, #161210 100%);
+  background: linear-gradient(180deg, #18181c 0%, #111115 100%);
   border: 1px solid var(--border-gold);
   border-radius: var(--radius-lg);
   padding: 6px;
@@ -328,17 +315,17 @@ body,
 
 .client-item.drag-over {
   border-top: 2px solid var(--gold);
-  background: rgba(212, 168, 83, 0.1);
+  background: rgba(99, 102, 241, 0.1);
 }
 
 .client-item:hover {
-  background: rgba(212, 168, 83, 0.06);
+  background: rgba(99, 102, 241, 0.06);
   color: var(--text);
 }
 
 .client-item.active {
-  background: linear-gradient(90deg, rgba(212, 168, 83, 0.16) 0%, rgba(212, 168, 83, 0.05) 100%);
-  border-color: rgba(212, 168, 83, 0.34);
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.16) 0%, rgba(99, 102, 241, 0.05) 100%);
+  border-color: rgba(99, 102, 241, 0.34);
   color: var(--text);
   font-weight: 600;
   box-shadow: inset 3px 0 0 var(--gold);
@@ -373,7 +360,7 @@ body,
 }
 
 .star-btn:hover {
-  background: rgba(212, 168, 83, 0.14);
+  background: rgba(99, 102, 241, 0.14);
   border-color: transparent;
   color: var(--gold-bright);
 }
@@ -423,10 +410,9 @@ body,
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 16px;
-  padding: 15px 24px 13px;
-  border-bottom: 2px solid var(--border);
-  background: linear-gradient(180deg, rgba(30, 25, 20, 0.9) 0%, rgba(17, 14, 11, 0.78) 100%);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+  padding: 16px 24px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar);
 }
 
 .stage-title-group {
@@ -438,27 +424,26 @@ body,
   margin: 0;
   font-family: var(--font-display);
   font-size: 18px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
-  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: #f6e6be;
-  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9);
+  color: var(--text);
 }
 
 .stage-subtitle {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-top: 3px;
+  margin-top: 2px;
 }
 
 .stage-subtitle strong {
-  color: var(--gold);
+  color: var(--text-secondary);
   font-weight: 600;
 }
 
@@ -466,41 +451,35 @@ body,
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-/* WarcraftCN 9-Slice Buttons & Form Inputs */
+/* Modern Dark Buttons & Form Inputs */
 button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: #1b1713;
-  color: #efe2c4;
-  border: 4px solid transparent;
-  border-image-source: url("/warcraftcn/button-bg-sm.webp");
-  border-image-slice: 14 fill;
-  border-image-repeat: stretch;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 4px 10px;
+  padding: 6px 12px;
   font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.1px;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: filter 0.12s ease, transform 0.08s ease;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.08s ease;
 }
 
 button:hover:not(:disabled) {
-  filter: brightness(1.18);
-  color: #fff6dc;
+  background: var(--surface-hover);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 button:active:not(:disabled) {
-  transform: translateY(1px) scale(0.98);
-  filter: brightness(0.86);
+  transform: scale(0.98);
 }
 
 button:disabled {
@@ -509,100 +488,60 @@ button:disabled {
 }
 
 button.primary {
-  border-width: 5px;
-  border-image-source: url("/warcraftcn/button-bg-with-frame-sm.webp");
-  border-image-slice: 16 fill;
-  border-image-repeat: stretch;
-  color: #fff4cc;
-  font-weight: 700;
-  text-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.95),
-    0 0 8px rgba(255, 209, 0, 0.45);
+  background: #6366f1;
+  color: #ffffff;
+  border-color: #6366f1;
+  font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  filter: brightness(1.18);
+  background: #4f46e5;
+  border-color: #4f46e5;
   color: #ffffff;
 }
 
 button.ghost {
   background: transparent;
   border: 1px solid transparent;
-  border-image: none;
-  box-shadow: none;
-  font-family: var(--font-ui);
-  letter-spacing: 0;
-  text-shadow: none;
-  padding: 5px 9px;
   color: var(--text-secondary);
+  padding: 5px 9px;
 }
 
 button.ghost:hover:not(:disabled) {
-  background: rgba(212, 175, 55, 0.12);
-  border-color: rgba(212, 175, 55, 0.25);
-  filter: none;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: transparent;
   color: var(--text);
 }
 
 button.danger {
-  border-width: 5px;
-  border-image-source: url("/warcraftcn/button-bg-with-frame-sm.webp");
-  border-image-slice: 16 fill;
-  border-image-repeat: stretch;
-  color: #ffd5d5;
-  filter: hue-rotate(315deg) saturate(1.3) brightness(0.9);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+  background: var(--danger-soft);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.34);
 }
 
 button.danger:hover:not(:disabled) {
-  filter: hue-rotate(315deg) saturate(1.4) brightness(1.08);
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(239, 68, 68, 0.55);
   color: #ffffff;
-}
-
-/* Non-ornate utility/nav/menu buttons keep crisp flat geometry */
-button.nav-item,
-button.seg-btn,
-button.dropdown-item,
-button.dropdown-clear,
-button.search-clear,
-button.star-btn,
-button.palette-item,
-button.detail-tab,
-button.client-dropdown-action,
-button.modal-close-btn,
-button.client-picker-btn,
-button.icon-btn {
-  border-image: none;
-  font-family: var(--font-ui);
-  letter-spacing: 0;
-  text-shadow: none;
-}
-
-button.detail-tab {
-  font-family: var(--font-display);
-  letter-spacing: 0.45px;
 }
 
 select,
 input[type="text"],
 input[type="password"] {
-  background: #100e0c;
+  background: #0d0d10;
   color: var(--text);
-  border: 4px solid transparent;
-  border-image-source: url("/warcraftcn/input-frame.webp");
-  border-image-slice: 12 fill;
-  border-image-repeat: stretch;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 5px 10px;
+  padding: 7px 11px;
   font-size: 12.5px;
   outline: none;
-  transition: filter 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 select:focus,
 input:focus {
-  filter: brightness(1.12);
-  box-shadow: 0 0 0 2px rgba(255, 209, 0, 0.28);
+  border-color: #6366f1;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22);
 }
 
 /* Update Banner */
@@ -612,9 +551,9 @@ input:focus {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 24px;
-  background: linear-gradient(90deg, rgba(212, 168, 83, 0.18) 0%, rgba(169, 124, 46, 0.08) 100%);
-  border-bottom: 1px solid rgba(212, 168, 83, 0.35);
-  color: #f6e0ae;
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.18) 0%, rgba(79, 70, 229, 0.08) 100%);
+  border-bottom: 1px solid rgba(99, 102, 241, 0.35);
+  color: #e0e7ff;
   font-size: 12.5px;
 }
 
@@ -636,7 +575,7 @@ input:focus {
 
 .segmented {
   display: inline-flex;
-  background: #120f0d;
+  background: #0d0d10;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   padding: 3px;
@@ -655,15 +594,15 @@ input:focus {
 }
 
 .seg-btn:hover {
-  background: rgba(212, 168, 83, 0.08);
+  background: rgba(99, 102, 241, 0.08);
   border-color: transparent;
   color: var(--text);
 }
 
 .seg-btn.active {
-  background: linear-gradient(180deg, #2d251f 0%, #221c17 100%);
+  background: linear-gradient(180deg, #1e1e26 0%, #17171d 100%);
   color: var(--gold-bright);
-  border-color: rgba(212, 168, 83, 0.32);
+  border-color: rgba(99, 102, 241, 0.32);
   font-weight: 600;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
@@ -736,7 +675,7 @@ input:focus {
 }
 
 .icon-btn.active {
-  background: linear-gradient(180deg, rgba(212, 168, 83, 0.2) 0%, rgba(169, 124, 46, 0.12) 100%);
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.2) 0%, rgba(79, 70, 229, 0.12) 100%);
   border-color: var(--border-gold);
   color: var(--gold-bright);
 }
@@ -752,7 +691,7 @@ input:focus {
   top: calc(100% + 6px);
   right: 0;
   min-width: 210px;
-  background: linear-gradient(180deg, #211c18 0%, #161210 100%);
+  background: linear-gradient(180deg, #18181c 0%, #111115 100%);
   border: 1px solid var(--border-gold);
   border-radius: var(--radius-lg);
   padding: 6px;
@@ -813,13 +752,13 @@ input:focus {
 }
 
 .dropdown-item:hover:not(:disabled) {
-  background: rgba(212, 168, 83, 0.09);
+  background: rgba(99, 102, 241, 0.09);
   border-color: transparent;
   color: var(--text);
 }
 
 .dropdown-item.selected {
-  background: rgba(212, 168, 83, 0.14);
+  background: rgba(99, 102, 241, 0.14);
   color: var(--text);
 }
 
@@ -828,7 +767,7 @@ input:focus {
   height: 15px;
   border-radius: 4px;
   border: 1px solid var(--border-strong);
-  background: #120f0d;
+  background: #0d0d10;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -865,22 +804,15 @@ input:focus {
   align-items: center;
   gap: 13px;
   padding: 11px 14px;
-  background: linear-gradient(180deg, #1b1713 0%, #13100d 100%);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 224, 150, 0.08),
-    inset 0 0 12px rgba(0, 0, 0, 0.5),
-    0 3px 8px rgba(0, 0, 0, 0.38);
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
 
 .addon-row:hover {
-  background: linear-gradient(180deg, #231e18 0%, #181410 100%);
-  border-color: var(--border-gold);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 224, 150, 0.14),
-    0 0 10px rgba(212, 175, 55, 0.14);
+  background: var(--surface-2);
+  border-color: var(--border-strong);
 }
 
 .thumb {
@@ -897,8 +829,8 @@ input:focus {
   width: 40px;
   height: 40px;
   border-radius: 8px;
-  background: radial-gradient(circle at 30% 25%, rgba(212, 168, 83, 0.24), rgba(40, 30, 22, 0.9));
-  border: 1px solid rgba(212, 168, 83, 0.34);
+  background: radial-gradient(circle at 30% 25%, rgba(99, 102, 241, 0.24), rgba(40, 30, 22, 0.9));
+  border: 1px solid rgba(99, 102, 241, 0.34);
   color: var(--gold-bright);
   font-family: var(--font-display);
   display: flex;
@@ -945,26 +877,24 @@ input:focus {
 
 .pill {
   font-family: var(--font-ui);
-  font-size: 10px;
+  font-size: 10.5px;
   padding: 2px 7px;
-  border-radius: 3px;
-  background: linear-gradient(180deg, #262019 0%, #181410 100%);
-  color: #d6c5a3;
-  border: 1px solid var(--border-strong);
-  font-weight: 600;
-  letter-spacing: 0.25px;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.85);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  font-weight: 500;
 }
 
 .pill.ok {
-  color: #7dff70;
-  border-color: rgba(30, 255, 0, 0.36);
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.28);
   background: var(--ok-soft);
 }
 
 .pill.warn {
-  color: #ffb347;
-  border-color: rgba(255, 128, 0, 0.46);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.34);
   background: var(--warn-soft);
 }
 
@@ -985,32 +915,26 @@ input:focus {
 .card {
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, #1b1713 0%, #12100d 100%);
-  border: 2px solid var(--border-strong);
-  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   overflow: hidden;
   cursor: pointer;
-  box-shadow:
-    inset 0 0 14px rgba(0, 0, 0, 0.55),
-    0 5px 16px rgba(0, 0, 0, 0.45);
-  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
 }
 
 .card:hover {
-  border-color: var(--border-gold);
+  border-color: var(--border-strong);
   transform: translateY(-2px);
-  box-shadow:
-    inset 0 0 14px rgba(0, 0, 0, 0.45),
-    0 10px 26px rgba(0, 0, 0, 0.55),
-    0 0 12px rgba(255, 209, 0, 0.2);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
 }
 
 .card-banner {
   position: relative;
   height: 118px;
   background:
-    radial-gradient(circle at 50% 30%, rgba(212, 168, 83, 0.14) 0%, transparent 65%),
-    linear-gradient(145deg, #241d18 0%, #120f0d 100%);
+    radial-gradient(circle at 50% 30%, rgba(99, 102, 241, 0.14) 0%, transparent 65%),
+    linear-gradient(145deg, #241d18 0%, #0d0d10 100%);
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -1036,7 +960,7 @@ input:focus {
   height: 54px;
   border-radius: 12px;
   object-fit: cover;
-  border: 1px solid rgba(212, 168, 83, 0.35);
+  border: 1px solid rgba(99, 102, 241, 0.35);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
   z-index: 1;
 }
@@ -1045,8 +969,8 @@ input:focus {
   width: 52px;
   height: 52px;
   border-radius: 12px;
-  background: radial-gradient(circle at 30% 25%, rgba(212, 168, 83, 0.25), rgba(32, 24, 18, 0.95));
-  border: 1px solid rgba(212, 168, 83, 0.42);
+  background: radial-gradient(circle at 30% 25%, rgba(99, 102, 241, 0.25), rgba(32, 24, 18, 0.95));
+  border: 1px solid rgba(99, 102, 241, 0.42);
   color: var(--gold-bright);
   font-family: var(--font-display);
   display: flex;
@@ -1070,7 +994,7 @@ input:focus {
   background: rgba(13, 11, 10, 0.82);
   backdrop-filter: blur(6px);
   color: var(--gold-bright);
-  border: 1px solid rgba(212, 168, 83, 0.28);
+  border: 1px solid rgba(99, 102, 241, 0.28);
   font-weight: 600;
 }
 
@@ -1126,16 +1050,14 @@ input:focus {
 
 /* Empty States */
 .empty-card {
-  max-width: 480px;
-  margin: 48px auto;
-  padding: 18px 20px;
+  max-width: 440px;
+  margin: 52px auto;
+  padding: 28px 26px;
   text-align: center;
-  background: transparent;
-  border: 22px solid transparent;
-  border-image-source: url("/warcraftcn/card-bg.webp");
-  border-image-slice: 26 fill;
-  border-image-repeat: stretch;
-  filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.72));
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1164,16 +1086,13 @@ input:focus {
 }
 
 .settings-card {
-  background: transparent;
-  border: 20px solid transparent;
-  border-image-source: url("/warcraftcn/card-bg.webp");
-  border-image-slice: 26 fill;
-  border-image-repeat: stretch;
-  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55));
 }
 
 .settings-card h4 {
@@ -1218,7 +1137,7 @@ input:focus {
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  background: #120f0d;
+  background: #0d0d10;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   font-size: 12px;
@@ -1244,7 +1163,7 @@ input:focus {
   max-width: 440px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: #231d19;
+  background: #18181d;
   border: 1px solid var(--border-gold);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
   font-size: 12.5px;
@@ -1273,23 +1192,21 @@ input:focus {
   position: relative;
   width: calc(100vw - 44px);
   height: calc(100vh - 44px);
-  background: transparent;
-  border: 22px solid transparent;
-  border-image-source: url("/warcraftcn/card-bg.webp");
-  border-image-slice: 26 fill;
-  border-image-repeat: stretch;
-  padding: 10px 14px;
+  background: #111115;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 20px 24px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   overflow: hidden;
-  filter: drop-shadow(0 24px 56px rgba(0, 0, 0, 0.85));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
 }
 
 .modal-close-btn {
   position: absolute;
-  top: 6px;
-  right: 8px;
+  top: 14px;
+  right: 16px;
   width: 30px;
   height: 30px;
   padding: 0;
@@ -1305,7 +1222,7 @@ input:focus {
 }
 
 .modal-close-btn:hover:not(:disabled) {
-  background: rgba(212, 168, 83, 0.16);
+  background: rgba(99, 102, 241, 0.16);
   border-color: var(--border-gold);
   color: var(--gold-bright);
 }
@@ -1356,9 +1273,9 @@ input:focus {
 }
 
 .detail-tab:hover:not(:disabled) {
-  background: rgba(212, 168, 83, 0.06);
+  background: rgba(99, 102, 241, 0.06);
   border-color: transparent;
-  border-bottom-color: rgba(212, 168, 83, 0.35);
+  border-bottom-color: rgba(99, 102, 241, 0.35);
   color: var(--text);
 }
 
@@ -1411,7 +1328,7 @@ input:focus {
   width: 100%;
   flex: 1;
   min-height: 300px;
-  background: #0b0908;
+  background: #09090b;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   overflow: hidden;
@@ -1460,9 +1377,9 @@ input:focus {
 
 .detail-desc {
   font-size: 13.5px;
-  color: #ddd2c2;
+  color: #d4d4d8;
   line-height: 1.65;
-  background: #120f0d;
+  background: #0d0d10;
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 18px 22px;
@@ -1524,7 +1441,7 @@ input:focus {
   margin: 10px 0 12px;
   padding: 8px 14px;
   border-left: 3px solid var(--gold);
-  background: rgba(212, 168, 83, 0.06);
+  background: rgba(99, 102, 241, 0.06);
   border-radius: 0 6px 6px 0;
   color: var(--text-secondary);
 }
@@ -1535,13 +1452,13 @@ input:focus {
   background: rgba(255, 255, 255, 0.07);
   padding: 1px 5px;
   border-radius: 4px;
-  color: #f3d58c;
+  color: #a5b4fc;
 }
 
 .detail-desc pre {
   margin: 10px 0 12px;
   padding: 12px 14px;
-  background: #0b0908;
+  background: #09090b;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   overflow-x: auto;
@@ -1550,7 +1467,7 @@ input:focus {
 .detail-desc pre code {
   background: transparent;
   padding: 0;
-  color: #e7ddd0;
+  color: #e4e4e7;
 }
 
 .detail-desc img {
@@ -1582,7 +1499,7 @@ input:focus {
 }
 
 .detail-desc th {
-  background: rgba(212, 168, 83, 0.08);
+  background: rgba(99, 102, 241, 0.08);
   color: var(--gold-bright);
 }
 
@@ -1598,7 +1515,7 @@ input:focus {
   justify-content: space-between;
   gap: 12px;
   padding: 11px 14px;
-  background: #120f0d;
+  background: #0d0d10;
   border: 1px solid var(--border);
   border-radius: 9px;
 }
@@ -1659,7 +1576,7 @@ input:focus {
 .progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #c8963e 0%, #f3d58c 100%);
+  background: linear-gradient(90deg, #6366f1 0%, #a5b4fc 100%);
   transition: width 0.14s ease;
 }
 
@@ -1674,7 +1591,7 @@ input:focus {
 textarea {
   width: 100%;
   min-height: 92px;
-  background: #120f0d;
+  background: #0d0d10;
   color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -1704,7 +1621,7 @@ textarea:focus {
   gap: 12px;
   padding: 12px 16px;
   margin-bottom: 12px;
-  background: linear-gradient(180deg, #1d1815 0%, #151210 100%);
+  background: linear-gradient(180deg, #141418 0%, #111115 100%);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   font-size: 12.5px;
@@ -1745,18 +1662,14 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 8px 10px;
-  background: transparent;
-  border: 20px solid transparent;
-  border-image-source: url("/warcraftcn/card-bg.webp");
-  border-image-slice: 26 fill;
-  border-image-repeat: stretch;
-  filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.55));
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
 }
 
 .pack-card.recommended {
-  filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.6))
-    drop-shadow(0 0 10px rgba(255, 209, 0, 0.18));
+  border-color: var(--border-gold);
 }
 
 .pack-head {
@@ -1786,7 +1699,7 @@ textarea:focus {
   flex-direction: column;
   gap: 5px;
   padding: 8px 10px;
-  background: #120f0d;
+  background: #0d0d10;
   border: 1px solid var(--border);
   border-radius: 9px;
 }
@@ -1839,16 +1752,13 @@ textarea:focus {
 }
 
 .palette-modal {
-  width: 600px;
+  width: 580px;
   max-width: 92vw;
-  max-height: 72vh;
-  background: transparent;
-  border: 22px solid transparent;
-  border-image-source: url("/warcraftcn/card-bg.webp");
-  border-image-slice: 26 fill;
-  border-image-repeat: stretch;
-  padding: 4px 6px;
-  filter: drop-shadow(0 24px 56px rgba(0, 0, 0, 0.88));
+  max-height: 70vh;
+  background: #111115;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1858,16 +1768,15 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 10px 10px;
-  border-bottom: 1px solid var(--border-strong);
-  color: var(--gold);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
 }
 
 .palette-input-row input {
   flex: 1;
   background: transparent;
   border: none;
-  border-image: none;
   box-shadow: none;
   padding: 2px 0;
   font-size: 13.5px;
@@ -1876,9 +1785,7 @@ textarea:focus {
 
 .palette-input-row input:focus {
   border: none;
-  border-image: none;
   box-shadow: none;
-  filter: none;
 }
 
 .kbd-hint {
@@ -1919,8 +1826,8 @@ textarea:focus {
 
 .palette-item:hover,
 .palette-item.selected {
-  background: rgba(212, 168, 83, 0.14);
-  border-color: rgba(212, 168, 83, 0.34);
+  background: rgba(99, 102, 241, 0.14);
+  border-color: rgba(99, 102, 241, 0.34);
   color: var(--text);
 }
 
@@ -1962,7 +1869,7 @@ textarea:focus {
   flex-direction: column;
   gap: 8px;
   padding: 14px 16px;
-  background: linear-gradient(180deg, #1d1815 0%, #161210 100%);
+  background: linear-gradient(180deg, #141418 0%, #111115 100%);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   margin-bottom: 12px;
@@ -1995,7 +1902,7 @@ textarea:focus {
   justify-content: space-between;
   gap: 12px;
   padding: 8px 10px;
-  background: #120f0d;
+  background: #0d0d10;
   border: 1px solid var(--border);
   border-radius: 8px;
 }
