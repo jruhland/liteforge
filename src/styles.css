@@ -412,23 +412,29 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 16px 24px 14px;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 15px 24px 13px;
   border-bottom: 2px solid var(--border);
   background: linear-gradient(180deg, rgba(30, 25, 20, 0.9) 0%, rgba(17, 14, 11, 0.78) 100%);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
 }
 
 .stage-title-group {
-  min-width: 0;
+  min-width: 160px;
+  flex: 1;
 }
 
 .stage-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 700;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.4px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: #f6e6be;
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9);
 }
@@ -439,7 +445,7 @@ body,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-top: 2px;
+  margin-top: 3px;
 }
 
 .stage-subtitle strong {
@@ -450,7 +456,8 @@ body,
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
   flex-shrink: 0;
 }
 
@@ -466,11 +473,11 @@ button {
   border-image-slice: 14 fill;
   border-image-repeat: stretch;
   border-radius: var(--radius);
-  padding: 4px 12px;
-  font-family: var(--font-display);
-  font-size: 11.5px;
+  padding: 4px 10px;
+  font-family: var(--font-ui);
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.45px;
+  letter-spacing: 0.1px;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
   cursor: pointer;
   white-space: nowrap;
@@ -928,16 +935,15 @@ input:focus {
 }
 
 .pill {
-  font-family: var(--font-display);
-  font-size: 9.5px;
+  font-family: var(--font-ui);
+  font-size: 10px;
   padding: 2px 7px;
   border-radius: 3px;
   background: linear-gradient(180deg, #262019 0%, #181410 100%);
   color: #d6c5a3;
   border: 1px solid var(--border-strong);
   font-weight: 600;
-  letter-spacing: 0.45px;
-  text-transform: uppercase;
+  letter-spacing: 0.25px;
   text-shadow: 0 1px 1px rgba(0, 0, 0, 0.85);
 }
 

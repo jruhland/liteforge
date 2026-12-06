@@ -2845,7 +2845,9 @@ export function App() {
             <div class="stage-header">
               <div class="stage-title-group">
                 <h1 class="stage-title">{activeClient.name}</h1>
-                <div class="stage-subtitle">{activeClient.addonsPath}</div>
+                <div class="stage-subtitle">
+                  {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
+                </div>
               </div>
               <div class="header-actions">
                 <button onClick={handleOpenShareModal}>
@@ -2864,13 +2866,6 @@ export function App() {
                   <span>
                     {loadingInstalled ? "Checking..." : "Check Updates"}
                   </span>
-                </button>
-                <button
-                  onClick={() => void handleLaunchWow()}
-                  title={`Launch ${activeClient.name}`}
-                >
-                  <PlayIcon />
-                  <span>Launch</span>
                 </button>
                 <button
                   class="primary"
