@@ -2727,7 +2727,7 @@ export function App() {
           </>
         ) : pageView === "market" ? (
           <>
-            <div class="stage-header">
+            <div class="stage-header has-tabs">
               <div class="stage-title-group">
                 <h1 class="stage-title">Market</h1>
                 <div class="stage-subtitle">
@@ -2739,26 +2739,6 @@ export function App() {
                 </div>
               </div>
               <div class="header-actions">
-                <div class="segmented">
-                  <button
-                    class={`seg-btn ${marketTab === "trends" ? "active" : ""}`}
-                    onClick={() => setMarketTab("trends")}
-                  >
-                    Trends &amp; Watchlist
-                  </button>
-                  <button
-                    class={`seg-btn ${marketTab === "cooldowns" ? "active" : ""}`}
-                    onClick={() => setMarketTab("cooldowns")}
-                  >
-                    Cooldown Profits
-                  </button>
-                  <button
-                    class={`seg-btn ${marketTab === "raid" ? "active" : ""}`}
-                    onClick={() => setMarketTab("raid")}
-                  >
-                    Raid Shopping List
-                  </button>
-                </div>
                 {market?.realms && market.realms.length > 1 && (
                   <select
                     value={market.activeRealm}
@@ -2781,6 +2761,26 @@ export function App() {
                   <span>Refresh</span>
                 </button>
               </div>
+            </div>
+            <div class="stage-tabs">
+              <button
+                class={`stage-tab ${marketTab === "trends" ? "active" : ""}`}
+                onClick={() => setMarketTab("trends")}
+              >
+                Trends &amp; Watchlist
+              </button>
+              <button
+                class={`stage-tab ${marketTab === "cooldowns" ? "active" : ""}`}
+                onClick={() => setMarketTab("cooldowns")}
+              >
+                Cooldown Profits
+              </button>
+              <button
+                class={`stage-tab ${marketTab === "raid" ? "active" : ""}`}
+                onClick={() => setMarketTab("raid")}
+              >
+                Raid Shopping List
+              </button>
             </div>
 
             <div class="stage-content">
@@ -3189,7 +3189,7 @@ export function App() {
           </>
         ) : pageView === "backups" ? (
           <>
-            <div class="stage-header">
+            <div class="stage-header has-tabs">
               <div class="stage-title-group">
                 <h1 class="stage-title">WTF Backups &amp; SavedVariables</h1>
                 <div class="stage-subtitle">
@@ -3198,26 +3198,6 @@ export function App() {
                 </div>
               </div>
               <div class="header-actions">
-                <div class="segmented">
-                  <button
-                    class={`seg-btn ${backupsTab === "snapshots" ? "active" : ""}`}
-                    onClick={() => setBackupsTab("snapshots")}
-                  >
-                    Snapshots ({backups.length})
-                  </button>
-                  <button
-                    class={`seg-btn ${backupsTab === "savedvars" ? "active" : ""}`}
-                    onClick={() => {
-                      setBackupsTab("savedvars");
-                      void refreshSavedVars(activeClient);
-                    }}
-                  >
-                    SavedVariables
-                    {savedVars.filter((s) => s.isBloated).length > 0
-                      ? ` (${savedVars.filter((s) => s.isBloated).length} bloated)`
-                      : ""}
-                  </button>
-                </div>
                 {backupsTab === "snapshots" ? (
                   <>
                     <input
@@ -3245,6 +3225,29 @@ export function App() {
                   </button>
                 )}
               </div>
+            </div>
+            <div class="stage-tabs">
+              <button
+                class={`stage-tab ${backupsTab === "snapshots" ? "active" : ""}`}
+                onClick={() => setBackupsTab("snapshots")}
+              >
+                <span>Snapshots</span>
+                <span class="stage-tab-count">{backups.length}</span>
+              </button>
+              <button
+                class={`stage-tab ${backupsTab === "savedvars" ? "active" : ""}`}
+                onClick={() => {
+                  setBackupsTab("savedvars");
+                  void refreshSavedVars(activeClient);
+                }}
+              >
+                <span>SavedVariables</span>
+                {savedVars.filter((s) => s.isBloated).length > 0 && (
+                  <span class="stage-tab-count">
+                    {savedVars.filter((s) => s.isBloated).length} bloated
+                  </span>
+                )}
+              </button>
             </div>
 
             <div class="stage-content">
@@ -3452,35 +3455,15 @@ export function App() {
           </>
         ) : pageView === "installed" ? (
           <>
-            <div class="stage-header">
+            <div class="stage-header has-tabs">
               <div class="stage-title-group">
                 <h1 class="stage-title">Addons</h1>
                 <div class="stage-subtitle">
-                  {activeClient.name} •{" "}
+                  <strong>{activeClient.name}</strong> •{" "}
                   {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
                 </div>
               </div>
               <div class="header-actions">
-                <div class="segmented">
-                  <button
-                    class="seg-btn active"
-                    onClick={() => setPageView("installed")}
-                  >
-                    My Addons ({installed.length})
-                  </button>
-                  <button
-                    class="seg-btn"
-                    onClick={() => setPageView("search")}
-                  >
-                    Browse &amp; Install
-                  </button>
-                  <button
-                    class="seg-btn"
-                    onClick={() => setPageView("packs")}
-                  >
-                    Starter Packs
-                  </button>
-                </div>
                 <div class="dropdown-anchor" ref={toolsMenuRef}>
                   <button
                     type="button"
@@ -3568,6 +3551,27 @@ export function App() {
                   </button>
                 )}
               </div>
+            </div>
+            <div class="stage-tabs">
+              <button
+                class="stage-tab active"
+                onClick={() => setPageView("installed")}
+              >
+                <span>My Addons</span>
+                <span class="stage-tab-count">{installed.length}</span>
+              </button>
+              <button
+                class="stage-tab"
+                onClick={() => setPageView("search")}
+              >
+                Browse &amp; Install
+              </button>
+              <button
+                class="stage-tab"
+                onClick={() => setPageView("packs")}
+              >
+                Starter Packs
+              </button>
             </div>
 
             <div class="search-bar-wrap">
@@ -3802,34 +3806,15 @@ export function App() {
           </>
         ) : pageView === "packs" ? (
           <>
-            <div class="stage-header">
+            <div class="stage-header has-tabs">
               <div class="stage-title-group">
                 <h1 class="stage-title">Addons</h1>
                 <div class="stage-subtitle">
-                  Starter packs for <strong>{activeClient.name}</strong>
+                  <strong>{activeClient.name}</strong> •{" "}
+                  {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
                 </div>
               </div>
               <div class="header-actions">
-                <div class="segmented">
-                  <button
-                    class="seg-btn"
-                    onClick={() => setPageView("installed")}
-                  >
-                    My Addons ({installed.length})
-                  </button>
-                  <button
-                    class="seg-btn"
-                    onClick={() => setPageView("search")}
-                  >
-                    Browse &amp; Install
-                  </button>
-                  <button
-                    class="seg-btn active"
-                    onClick={() => setPageView("packs")}
-                  >
-                    Starter Packs
-                  </button>
-                </div>
                 <button
                   onClick={() => {
                     setImportPackCode("");
@@ -3852,6 +3837,27 @@ export function App() {
                   <span>Create Pack</span>
                 </button>
               </div>
+            </div>
+            <div class="stage-tabs">
+              <button
+                class="stage-tab"
+                onClick={() => setPageView("installed")}
+              >
+                <span>My Addons</span>
+                <span class="stage-tab-count">{installed.length}</span>
+              </button>
+              <button
+                class="stage-tab"
+                onClick={() => setPageView("search")}
+              >
+                Browse &amp; Install
+              </button>
+              <button
+                class="stage-tab active"
+                onClick={() => setPageView("packs")}
+              >
+                Starter Packs
+              </button>
             </div>
 
             <div class="stage-content">
@@ -4005,35 +4011,36 @@ export function App() {
           </>
         ) : (
           <>
-            <div class="stage-header">
+            <div class="stage-header has-tabs">
               <div class="stage-title-group">
                 <h1 class="stage-title">Addons</h1>
                 <div class="stage-subtitle">
-                  Searching all sources for <strong>{activeClient.name}</strong>
+                  <strong>{activeClient.name}</strong> •{" "}
+                  {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
                 </div>
               </div>
-              <div class="header-actions">
-                <div class="segmented">
-                  <button
-                    class="seg-btn"
-                    onClick={() => setPageView("installed")}
-                  >
-                    My Addons ({installed.length})
-                  </button>
-                  <button
-                    class="seg-btn active"
-                    onClick={() => setPageView("search")}
-                  >
-                    Browse &amp; Install
-                  </button>
-                  <button
-                    class="seg-btn"
-                    onClick={() => setPageView("packs")}
-                  >
-                    Starter Packs
-                  </button>
-                </div>
-              </div>
+              <div class="header-actions" />
+            </div>
+            <div class="stage-tabs">
+              <button
+                class="stage-tab"
+                onClick={() => setPageView("installed")}
+              >
+                <span>My Addons</span>
+                <span class="stage-tab-count">{installed.length}</span>
+              </button>
+              <button
+                class="stage-tab active"
+                onClick={() => setPageView("search")}
+              >
+                Browse &amp; Install
+              </button>
+              <button
+                class="stage-tab"
+                onClick={() => setPageView("packs")}
+              >
+                Starter Packs
+              </button>
             </div>
 
             <div class="search-bar-wrap">
