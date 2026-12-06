@@ -1609,6 +1609,65 @@ fn parse_addon_pack(payload: String) -> Result<ExportedAddonPack, String> {
 }
 
 #[tauri::command]
+fn launch_wow_client(client: WowClient) -> Result<String, String> {
+    let dir = Path::new(&client.path);
+
+    #[cfg(target_os = "macos")]
+    {
+        for app_name in [
+            "World of Warcraft.app",
+            "World of Warcraft Classic.app",
+            "World of Warcraft Test.app",
+            "World of Warcraft Beta.app",
+        ] {
+            let candidate = dir.join(app_name);
+            if candidate.exists() {
+                std::process::Command::new("open")
+                    .arg(&candidate)
+                    .spawn()
+                    .map_err(|e| format!("Failed launching {}: {}", app_name, e))?;
+                return Ok(format!("Launching {}...", client.name));
+            }
+        }
+        // Fallback: open Battle.net WoW tab
+        std::process::Command::new("open")
+            .arg("battlenet://WoW")
+            .spawn()
+            .map_err(|e| format!("Could not find WoW app in {} ({})", client.path, e))?;
+        return Ok(format!("Opening Battle.net for {}...", client.name));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        for exe_name in ["Wow.exe", "WowClassic.exe", "WowB.exe", "WowT.exe"] {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                std::process::Command::new(&candidate)
+                    .current_dir(dir)
+                    .spawn()
+                    .map_err(|e| format!("Failed launching {}: {}", exe_name, e))?;
+                return Ok(format!("Launching {}...", client.name));
+            }
+        }
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", "battlenet://WoW"])
+            .spawn()
+            .map_err(|e| format!("Could not find WoW executable in {} ({})", client.path, e))?;
+        return Ok(format!("Opening Battle.net for {}...", client.name));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = dir;
+        std::process::Command::new("xdg-open")
+            .arg("battlenet://WoW")
+            .spawn()
+            .map_err(|e| format!("Failed launching Battle.net URI: {}", e))?;
+        return Ok(format!("Opening Battle.net for {}...", client.name));
+    }
+}
+
+#[tauri::command]
 fn is_wow_running() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -1904,6 +1963,7 @@ pub fn run() {
             export_addon_list,
             encode_addon_pack,
             parse_addon_pack,
+            launch_wow_client,
             is_wow_running,
             launch_uninstaller,
         ])

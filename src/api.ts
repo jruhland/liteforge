@@ -170,6 +170,8 @@ export const api = {
     invoke<string>("encode_addon_pack", { pack }),
   parseAddonPack: (payload: string) =>
     invoke<ExportedAddonPack>("parse_addon_pack", { payload }),
+  launchWowClient: (client: WowClient) =>
+    invoke<string>("launch_wow_client", { client }),
   isWowRunning: () => invoke<boolean>("is_wow_running"),
   launchUninstaller: () => invoke<string>("launch_uninstaller"),
   onTrayCheckUpdates: (cb: () => void) =>

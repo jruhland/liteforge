@@ -5,7 +5,9 @@ import { STARTER_PACKS, type StarterPack } from "./starterPacks";
 import {
   BrandMark,
   CheckIcon,
+  CommandIcon,
   CompassIcon,
+  CopyIcon,
   DownloadIcon,
   FilterIcon,
   FolderPlusIcon,
@@ -13,6 +15,7 @@ import {
   ListIcon,
   PackageIcon,
   PinIcon,
+  PlayIcon,
   RefreshIcon,
   SearchIcon,
   SettingsIcon,
@@ -191,6 +194,23 @@ export function App() {
   const [importInput, setImportInput] = useState("");
   const [importCleanInstall, setImportCleanInstall] = useState(false);
   const [importing, setImporting] = useState(false);
+
+  const [showCloneModal, setShowCloneModal] = useState(false);
+  const [cloneSourceId, setCloneSourceId] = useState("");
+  const [cloneSourceAddons, setCloneSourceAddons] = useState<
+    InstalledAddonView[]
+  >([]);
+  const [loadingCloneSource, setLoadingCloneSource] = useState(false);
+  const [cloneExcluded, setCloneExcluded] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [cloneCleanInstall, setCloneCleanInstall] = useState(false);
+  const [cloning, setCloning] = useState(false);
+
+  const [showPalette, setShowPalette] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [paletteIdx, setPaletteIdx] = useState(0);
+  const paletteInputRef = useRef<HTMLInputElement | null>(null);
 
   const [detailTarget, setDetailTarget] = useState<SearchResult | null>(null);
   const [detailData, setDetailData] = useState<AddonDetails | null>(null);
@@ -371,7 +391,32 @@ export function App() {
   }, [openMenu, openInstalledFilter, openClientMenu]);
 
   useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((open) => {
+          if (!open) {
+            setPaletteQuery("");
+            setPaletteIdx(0);
+          }
+          return !open;
+        });
+      }
+    };
+    document.addEventListener("keydown", onGlobalKey);
+    return () => document.removeEventListener("keydown", onGlobalKey);
+  }, []);
+
+  useEffect(() => {
+    if (showPalette) {
+      setTimeout(() => paletteInputRef.current?.focus(), 0);
+    }
+  }, [showPalette]);
+
+  useEffect(() => {
     const anyModalOpen =
+      showPalette ||
+      showCloneModal ||
       showCreatePackModal ||
       showImportPackModal ||
       showDoctorModal ||
@@ -380,9 +425,13 @@ export function App() {
     if (!anyModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (detailTarget) {
+      if (showPalette) {
+        setShowPalette(false);
+      } else if (detailTarget) {
         setDetailTarget(null);
         setDetailData(null);
+      } else if (showCloneModal) {
+        setShowCloneModal(false);
       } else if (showCreatePackModal) {
         setShowCreatePackModal(false);
       } else if (showImportPackModal) {
@@ -396,6 +445,8 @@ export function App() {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [
+    showPalette,
+    showCloneModal,
     showCreatePackModal,
     showImportPackModal,
     showDoctorModal,
@@ -1241,6 +1292,106 @@ export function App() {
     }
   }
 
+  async function handleLaunchWow() {
+    if (!activeClient) return;
+    setError(null);
+    try {
+      const msg = await api.launchWowClient(activeClient);
+      setStatusMsg(msg);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function loadCloneSource(sourceId: string) {
+    const src = clients.find((c) => c.id === sourceId);
+    if (!src) {
+      setCloneSourceAddons([]);
+      return;
+    }
+    setLoadingCloneSource(true);
+    try {
+      const list = await api.scanInstalled(src, false);
+      setCloneSourceAddons(
+        list.filter((a) => a.provider !== "local" && a.externalId),
+      );
+      setCloneExcluded({});
+    } catch (e) {
+      setError(String(e));
+      setCloneSourceAddons([]);
+    } finally {
+      setLoadingCloneSource(false);
+    }
+  }
+
+  function handleOpenCloneModal() {
+    if (!activeClient) return;
+    const others = clients.filter((c) => c.id !== activeClient.id);
+    if (others.length === 0) {
+      setStatusMsg("Need at least two detected WoW clients to clone between.");
+      return;
+    }
+    const firstId = others[0].id;
+    setCloneSourceId(firstId);
+    setCloneCleanInstall(false);
+    setShowCloneModal(true);
+    void loadCloneSource(firstId);
+  }
+
+  async function handleRunClone() {
+    if (!activeClient) return;
+    const toClone = cloneSourceAddons.filter((a) => {
+      const k = `${a.provider}:${a.externalId}`;
+      const already = isPackAddonInstalled(a.provider, a.externalId!);
+      return cloneExcluded[k] !== undefined ? !cloneExcluded[k] : !already;
+    });
+    if (toClone.length === 0) return;
+
+    setCloning(true);
+    setError(null);
+    setShowCloneModal(false);
+    try {
+      if (cloneCleanInstall) {
+        if (config?.autoBackupWtf) {
+          await api
+            .createWtfBackup(activeClient, "pre-clone")
+            .then(() => refreshBackups(activeClient))
+            .catch(() => {});
+        }
+        const existing = [...installed];
+        if (existing.length > 0) {
+          setStatusMsg(
+            `Clean clone: removing ${existing.length} existing addon(s)...`,
+          );
+          for (const addon of existing) {
+            await api.uninstallAddon(
+              activeClient,
+              addon.provider,
+              addon.externalId,
+              addon.folders,
+            );
+          }
+        }
+      }
+
+      setStatusMsg(
+        `Cloning ${toClone.length} addon(s) into ${activeClient.name}...`,
+      );
+      await runWithConcurrency(toClone, 4, async (addon) => {
+        const key = `${addon.provider}:${addon.externalId}`;
+        await handleInstall(addon.provider, addon.externalId!, null, key, true);
+      });
+      await refreshInstalled(activeClient, true);
+      setStatusMsg(
+        `Cloned ${toClone.length} addon(s) into ${activeClient.name}`,
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCloning(false);
+    }
+  }
+
   async function handleOpenShareModal() {
     if (!activeClient) return;
     setShowShareModal(true);
@@ -1477,6 +1628,160 @@ export function App() {
     );
   }
 
+  const paletteItems = useMemo(() => {
+    interface PaletteAction {
+      id: string;
+      label: string;
+      group: string;
+      flavorDot?: string;
+      run: () => void;
+    }
+    const items: PaletteAction[] = [];
+
+    if (activeClient) {
+      items.push({
+        id: "act:launch",
+        label: `Launch ${activeClient.name}`,
+        group: "Action",
+        run: () => void handleLaunchWow(),
+      });
+      if (updatesCount > 0) {
+        items.push({
+          id: "act:update-all",
+          label: `Update All (${updatesCount} pending)`,
+          group: "Action",
+          run: () => {
+            setPageView("installed");
+            void handleUpdateAll();
+          },
+        });
+      }
+      items.push({
+        id: "act:check",
+        label: "Check for Addon Updates",
+        group: "Action",
+        run: () => {
+          setPageView("installed");
+          void refreshInstalled(activeClient, true);
+        },
+      });
+      items.push({
+        id: "act:wtf",
+        label: `Create WTF Snapshot for ${activeClient.name}`,
+        group: "Action",
+        run: () => {
+          setPageView("backups");
+          void handleCreateBackup();
+        },
+      });
+      items.push({
+        id: "act:doctor",
+        label: "Run AddOn Folder Doctor",
+        group: "Action",
+        run: () => {
+          setPageView("installed");
+          void refreshHealth(activeClient);
+          setShowDoctorModal(true);
+        },
+      });
+      if (clients.length > 1) {
+        items.push({
+          id: "act:clone",
+          label: `Clone Addon Setup into ${activeClient.name}...`,
+          group: "Action",
+          run: () => handleOpenCloneModal(),
+        });
+      }
+      items.push({
+        id: "act:share",
+        label: "Share / Import Addon List (LF1:)",
+        group: "Action",
+        run: () => void handleOpenShareModal(),
+      });
+    }
+
+    items.push(
+      {
+        id: "nav:packs",
+        label: "Browse Starter Packs",
+        group: "Navigate",
+        run: () => {
+          setSearchProvider("packs");
+          setPageView("search");
+        },
+      },
+      {
+        id: "nav:savedvars",
+        label: "Open SavedVariables Bloat Inspector",
+        group: "Navigate",
+        run: () => {
+          setBackupsTab("savedvars");
+          setPageView("backups");
+          if (activeClient) void refreshSavedVars(activeClient);
+        },
+      },
+      {
+        id: "nav:settings",
+        label: "Open Settings",
+        group: "Navigate",
+        run: () => setPageView("settings"),
+      },
+    );
+
+    for (const c of clients) {
+      if (c.id === selectedClientId) continue;
+      items.push({
+        id: `client:${c.id}`,
+        label: `Switch to ${c.name}`,
+        group: "Client",
+        flavorDot: c.flavor,
+        run: () => void handleSelectClient(c.id),
+      });
+    }
+
+    for (const addon of installed) {
+      if (!addon.externalId || addon.provider === "local") continue;
+      items.push({
+        id: `addon:${addon.id}`,
+        label: addon.name,
+        group: "Installed",
+        run: () => openInstalledDetail(addon),
+      });
+    }
+
+    const q = paletteQuery.trim().toLowerCase();
+    const filtered = q
+      ? items.filter(
+          (it) =>
+            it.label.toLowerCase().includes(q) ||
+            it.group.toLowerCase().includes(q),
+        )
+      : items;
+
+    if (q) {
+      filtered.push({
+        id: "search:browse",
+        label: `Search Browse & Install for "${paletteQuery.trim()}"`,
+        group: "Search",
+        run: () => {
+          if (searchProvider === "packs") setSearchProvider("github");
+          setSearchQuery(paletteQuery.trim());
+          setPageView("search");
+        },
+      });
+    }
+
+    return filtered;
+  }, [
+    activeClient,
+    clients,
+    selectedClientId,
+    installed,
+    updatesCount,
+    paletteQuery,
+    searchProvider,
+  ]);
+
   const detailShots = detailData?.screenshots.length
     ? detailData.screenshots
     : detailTarget?.screenshots ?? [];
@@ -1614,6 +1919,19 @@ export function App() {
                 </div>
               )}
               <div class="client-dropdown-footer">
+                {clients.length > 1 && activeClient && (
+                  <button
+                    type="button"
+                    class="client-dropdown-action"
+                    onClick={() => {
+                      setOpenClientMenu(false);
+                      handleOpenCloneModal();
+                    }}
+                  >
+                    <CopyIcon />
+                    <span>Clone Setup From...</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   class="client-dropdown-action"
@@ -1681,6 +1999,19 @@ export function App() {
         </nav>
 
         <div class="sidebar-footer">
+          <button
+            class="nav-item"
+            onClick={() => {
+              setPaletteQuery("");
+              setPaletteIdx(0);
+              setShowPalette(true);
+            }}
+            title="Command Palette (Cmd+K / Ctrl+K)"
+          >
+            <CommandIcon />
+            <span>Quick Command</span>
+            <span class="nav-badge">⌘K</span>
+          </button>
           <button
             class={`nav-item ${pageView === "settings" ? "active" : ""}`}
             onClick={() => setPageView("settings")}
@@ -2223,6 +2554,13 @@ export function App() {
                   <span>
                     {loadingInstalled ? "Checking..." : "Check Updates"}
                   </span>
+                </button>
+                <button
+                  onClick={() => void handleLaunchWow()}
+                  title={`Launch ${activeClient.name}`}
+                >
+                  <PlayIcon />
+                  <span>Launch</span>
                 </button>
                 <button
                   class="primary"
@@ -3070,6 +3408,222 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* Command Palette (Cmd+K / Ctrl+K) */}
+      {showPalette && (
+        <div class="palette-backdrop" onClick={() => setShowPalette(false)}>
+          <div class="palette-modal" onClick={(e) => e.stopPropagation()}>
+            <div class="palette-input-row">
+              <SearchIcon />
+              <input
+                ref={paletteInputRef}
+                type="text"
+                placeholder="Type a command, WoW client, or addon name..."
+                value={paletteQuery}
+                onInput={(e) => {
+                  setPaletteQuery(e.currentTarget.value);
+                  setPaletteIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setPaletteIdx((i) =>
+                      paletteItems.length === 0
+                        ? 0
+                        : (i + 1) % paletteItems.length,
+                    );
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setPaletteIdx((i) =>
+                      paletteItems.length === 0
+                        ? 0
+                        : (i - 1 + paletteItems.length) % paletteItems.length,
+                    );
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    const picked = paletteItems[paletteIdx];
+                    if (picked) {
+                      setShowPalette(false);
+                      picked.run();
+                    }
+                  }
+                }}
+              />
+              <span class="kbd-hint">ESC</span>
+            </div>
+            <div class="palette-list">
+              {paletteItems.length === 0 ? (
+                <div class="detail-empty-tab">No matching commands</div>
+              ) : (
+                paletteItems.slice(0, 30).map((item, idx) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    class={`palette-item ${idx === paletteIdx ? "selected" : ""}`}
+                    onMouseEnter={() => setPaletteIdx(idx)}
+                    onClick={() => {
+                      setShowPalette(false);
+                      item.run();
+                    }}
+                  >
+                    <span class="palette-item-left">
+                      {item.flavorDot && (
+                        <span class={`flavor-dot ${item.flavorDot}`} />
+                      )}
+                      <span class="palette-item-title">{item.label}</span>
+                    </span>
+                    <span class="palette-item-group">{item.group}</span>
+                  </button>
+                ))
+              )}
+            </div>
+            <div class="palette-footer">
+              <span>↑↓ Navigate • ↵ Run</span>
+              <span>⌘K / Ctrl+K to toggle</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* One-Click Client Clone Modal */}
+      {showCloneModal && activeClient && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setShowCloneModal(false)}
+        >
+          <div
+            class="detail-modal share-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              class="modal-close-btn"
+              onClick={() => setShowCloneModal(false)}
+              title="Close (Esc)"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+            <h3
+              style={{
+                margin: 0,
+                paddingRight: "34px",
+                fontFamily: "var(--font-display)",
+              }}
+            >
+              Clone Addons into {activeClient.name}
+            </h3>
+            <div class="field">
+              <label>Copy addon setup from</label>
+              <select
+                value={cloneSourceId}
+                onChange={(e) => {
+                  const id = e.currentTarget.value;
+                  setCloneSourceId(id);
+                  void loadCloneSource(id);
+                }}
+              >
+                {clients
+                  .filter((c) => c.id !== activeClient.id)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div class="field">
+              <label>
+                Remote addons found ({cloneSourceAddons.length})
+              </label>
+              {loadingCloneSource ? (
+                <div class="meta">Scanning source client...</div>
+              ) : cloneSourceAddons.length === 0 ? (
+                <div class="meta">
+                  No tracked remote addons found in that WoW client.
+                </div>
+              ) : (
+                <div
+                  class="pack-addon-list"
+                  style={{ maxHeight: "230px", overflowY: "auto" }}
+                >
+                  {cloneSourceAddons.map((addon) => {
+                    const k = `${addon.provider}:${addon.externalId}`;
+                    const already = isPackAddonInstalled(
+                      addon.provider,
+                      addon.externalId!,
+                    );
+                    const checked =
+                      cloneExcluded[k] !== undefined
+                        ? !cloneExcluded[k]
+                        : !already;
+                    return (
+                      <label class="pack-addon-row" key={k}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setCloneExcluded((prev) => ({
+                              ...prev,
+                              [k]: !e.currentTarget.checked,
+                            }))
+                          }
+                        />
+                        <span>{addon.name}</span>
+                        {already && <span class="pill ok">Installed</span>}
+                        <span class="pack-addon-role">
+                          {providerLabel(addon.provider)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <label class="checkbox-row" style={{ marginTop: "6px" }}>
+                <input
+                  type="checkbox"
+                  checked={cloneCleanInstall}
+                  onChange={(e) =>
+                    setCloneCleanInstall(e.currentTarget.checked)
+                  }
+                />
+                <span>
+                  Clean install: clear existing addons in {activeClient.name}{" "}
+                  first
+                </span>
+              </label>
+            </div>
+            {(() => {
+              const selectedCount = cloneSourceAddons.filter((a) => {
+                const k = `${a.provider}:${a.externalId}`;
+                const already = isPackAddonInstalled(a.provider, a.externalId!);
+                return cloneExcluded[k] !== undefined
+                  ? !cloneExcluded[k]
+                  : !already;
+              }).length;
+              return (
+                <div class="modal-footer">
+                  <div class="spacer" />
+                  <button onClick={() => setShowCloneModal(false)}>
+                    Cancel
+                  </button>
+                  <button
+                    class={cloneCleanInstall ? "danger" : "primary"}
+                    disabled={cloning || selectedCount === 0}
+                    onClick={() => void handleRunClone()}
+                  >
+                    {cloning
+                      ? "Cloning..."
+                      : cloneCleanInstall
+                        ? `Clear & Clone (${selectedCount})`
+                        : `Clone Selected (${selectedCount})`}
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {/* Create Custom Shareable Pack Modal */}
       {showCreatePackModal && activeClient && (
