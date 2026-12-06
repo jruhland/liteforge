@@ -417,6 +417,29 @@ export function App() {
   const lastNotifiedSigRef = useRef<string>("");
   const notifiedReadyCdsRef = useRef<Set<string>>(new Set());
   const seededReadyCdsRef = useRef(false);
+  const appUpdateInFlightRef = useRef(false);
+
+  async function handleDiscoveredAppUpdate(upd: AppUpdateCheckResult) {
+    if (upd.kind === "ota_ui" || upd.kind === "binary_ota") {
+      if (appUpdateInFlightRef.current) return;
+      appUpdateInFlightRef.current = true;
+      setStatusMsg(
+        upd.kind === "ota_ui"
+          ? `Applying LiteForge v${upd.version}...`
+          : `Updating LiteForge to v${upd.version} and restarting...`,
+      );
+      try {
+        await api.installAppUpdate(upd);
+      } catch {
+        // If silent auto-update fails (e.g. offline mid-download), surface the banner to retry
+        setAppUpdate(upd);
+      } finally {
+        appUpdateInFlightRef.current = false;
+      }
+      return;
+    }
+    setAppUpdate(upd);
+  }
 
   useEffect(() => {
     if (
@@ -699,7 +722,7 @@ export function App() {
       }
 
       const upd = await api.checkAppUpdate();
-      if (upd) setAppUpdate(upd);
+      if (upd) void handleDiscoveredAppUpdate(upd);
     })();
   }, []);
 
@@ -778,15 +801,17 @@ export function App() {
       try {
         const upd = await api.checkAppUpdate();
         if (upd) {
-          setAppUpdate(upd);
-          if (upd.version !== lastNotifiedAppVer) {
-            lastNotifiedAppVer = upd.version;
-            void api.sendDesktopNotification(
-              `LiteForge v${upd.version} available`,
-              upd.kind === "ota_ui"
-                ? "Click Instant Reload in LiteForge to apply the hot UI update."
-                : "Click Update & Relaunch in LiteForge to update in-place.",
-            );
+          if (upd.kind === "ota_ui" || upd.kind === "binary_ota") {
+            void handleDiscoveredAppUpdate(upd);
+          } else {
+            setAppUpdate(upd);
+            if (upd.version !== lastNotifiedAppVer) {
+              lastNotifiedAppVer = upd.version;
+              void api.sendDesktopNotification(
+                `LiteForge v${upd.version} available`,
+                "Open LiteForge to download the new release.",
+              );
+            }
           }
         }
       } catch {
