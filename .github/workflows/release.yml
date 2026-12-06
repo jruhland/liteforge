@@ -93,7 +93,7 @@ jobs:
             - **macOS (Intel)**: `LiteForge_*_x64.dmg`
             - **Windows**: `LiteForge_*_x64-setup.exe` or `.msi`
             - **Linux (Ubuntu/Debian APT)**: `sudo apt install ./LiteForge_*_amd64.deb` (or portable `.AppImage`)
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ steps.build_args.outputs.args }}
 
@@ -150,6 +150,23 @@ jobs:
             TAG="v$(node -p "require('./package.json').version")"
           fi
           gh release upload "$TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json LiteForgeCompanion.zip --clobber
+
+  publish-release:
+    needs: publish-tauri
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish GitHub Release once all platforms are uploaded
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+          if [ -z "$TAG" ]; then
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          gh release edit "$TAG" --draft=false
 
   publish-apt-repo:
     needs: publish-tauri
