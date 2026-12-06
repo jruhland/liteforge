@@ -299,8 +299,9 @@ frame:SetScript("OnEvent", function(_, event)
   end
 end)
 
-SLASH_LITEFORGECOMPANION1 = "/lfcd"
-SLASH_LITEFORGECOMPANION2 = "/liteforge"
+SLASH_LITEFORGECOMPANION1 = "/lc"
+SLASH_LITEFORGECOMPANION2 = "/lfcd"
+SLASH_LITEFORGECOMPANION3 = "/liteforge"
 SlashCmdList["LITEFORGECOMPANION"] = function()
   pcall(scanOpenTradeSkill)
   local key = getCharKey()
