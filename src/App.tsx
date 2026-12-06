@@ -222,6 +222,7 @@ export function App() {
   const [installedQuery, setInstalledQuery] = useState("");
   const [installedFilters, setInstalledFilters] = useState<string[]>([]);
   const [openInstalledFilter, setOpenInstalledFilter] = useState(false);
+  const [openToolsMenu, setOpenToolsMenu] = useState(false);
   const [healthIssues, setHealthIssues] = useState<AddonHealthIssue[]>([]);
   const [showDoctorModal, setShowDoctorModal] = useState(false);
   const [cleaningHealth, setCleaningHealth] = useState(false);
@@ -418,13 +419,20 @@ export function App() {
   const searchSeqRef = useRef(0);
   const toolbarControlsRef = useRef<HTMLDivElement | null>(null);
   const installedFilterRef = useRef<HTMLDivElement | null>(null);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const clientMenuRef = useRef<HTMLDivElement | null>(null);
   const lastNotifiedSigRef = useRef<string>("");
   const notifiedReadyCdsRef = useRef<Set<string>>(new Set());
   const seededReadyCdsRef = useRef(false);
 
   useEffect(() => {
-    if (!openMenu && !openInstalledFilter && !openClientMenu) return;
+    if (
+      !openMenu &&
+      !openInstalledFilter &&
+      !openToolsMenu &&
+      !openClientMenu
+    )
+      return;
     const onPointerDown = (e: MouseEvent) => {
       if (
         openMenu &&
@@ -441,6 +449,13 @@ export function App() {
         setOpenInstalledFilter(false);
       }
       if (
+        openToolsMenu &&
+        toolsMenuRef.current &&
+        !toolsMenuRef.current.contains(e.target as Node)
+      ) {
+        setOpenToolsMenu(false);
+      }
+      if (
         openClientMenu &&
         clientMenuRef.current &&
         !clientMenuRef.current.contains(e.target as Node)
@@ -452,6 +467,7 @@ export function App() {
       if (e.key === "Escape") {
         setOpenMenu(null);
         setOpenInstalledFilter(false);
+        setOpenToolsMenu(false);
         setOpenClientMenu(false);
       }
     };
@@ -461,7 +477,7 @@ export function App() {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [openMenu, openInstalledFilter, openClientMenu]);
+  }, [openMenu, openInstalledFilter, openToolsMenu, openClientMenu]);
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -3478,30 +3494,92 @@ export function App() {
                     Browse &amp; Install
                   </button>
                 </div>
-                <button onClick={handleOpenShareModal}>
-                  <ShareIcon />
-                  <span>Share / Import</span>
-                </button>
-                <button onClick={handleInstallLocalZip}>
-                  <DownloadIcon />
-                  <span>Install .zip</span>
-                </button>
-                <button
-                  onClick={() => refreshInstalled(activeClient, true)}
-                  disabled={loadingInstalled}
-                >
-                  <RefreshIcon />
-                  <span>
-                    {loadingInstalled ? "Checking..." : "Check Updates"}
-                  </span>
-                </button>
-                <button
-                  class="primary"
-                  disabled={updatesCount === 0 || loadingInstalled}
-                  onClick={handleUpdateAll}
-                >
-                  Update All ({updatesCount})
-                </button>
+                <div class="dropdown-anchor" ref={toolsMenuRef}>
+                  <button
+                    type="button"
+                    class={openToolsMenu || healthIssues.length > 0 ? "active" : ""}
+                    onClick={() => setOpenToolsMenu((v) => !v)}
+                  >
+                    <span>Tools</span>
+                    {healthIssues.length > 0 && (
+                      <span class="icon-count">({healthIssues.length})</span>
+                    )}
+                    <span style={{ fontSize: "10px", opacity: 0.7 }}>▾</span>
+                  </button>
+                  {openToolsMenu && (
+                    <div class="dropdown-menu" style={{ minWidth: "210px" }}>
+                      <button
+                        type="button"
+                        class="dropdown-item"
+                        onClick={() => {
+                          setOpenToolsMenu(false);
+                          void refreshInstalled(activeClient, true);
+                        }}
+                      >
+                        <RefreshIcon />
+                        <span>Scan for Updates</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dropdown-item"
+                        onClick={() => {
+                          setOpenToolsMenu(false);
+                          void handleInstallLocalZip();
+                        }}
+                      >
+                        <DownloadIcon />
+                        <span>Install from .zip...</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dropdown-item"
+                        onClick={() => {
+                          setOpenToolsMenu(false);
+                          void handleOpenShareModal();
+                        }}
+                      >
+                        <ShareIcon />
+                        <span>Share / Import List</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dropdown-item"
+                        onClick={() => {
+                          setOpenToolsMenu(false);
+                          void refreshHealth(activeClient);
+                          setShowDoctorModal(true);
+                        }}
+                      >
+                        <ShieldIcon />
+                        <span>
+                          Folder Doctor
+                          {healthIssues.length > 0
+                            ? ` (${healthIssues.length})`
+                            : ""}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {updatesCount > 0 ? (
+                  <button
+                    class="primary"
+                    disabled={loadingInstalled}
+                    onClick={handleUpdateAll}
+                  >
+                    Update All ({updatesCount})
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => refreshInstalled(activeClient, true)}
+                    disabled={loadingInstalled}
+                  >
+                    <RefreshIcon />
+                    <span>
+                      {loadingInstalled ? "Scanning..." : "Scan for Updates"}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -3579,22 +3657,6 @@ export function App() {
                       </div>
                     )}
                   </div>
-
-                  <button
-                    type="button"
-                    class={`icon-btn ${healthIssues.length > 0 ? "active" : ""}`}
-                    onClick={() => {
-                      void refreshHealth(activeClient);
-                      setShowDoctorModal(true);
-                    }}
-                    title="AddOn Folder Doctor — scan for empty or broken folders"
-                  >
-                    <ShieldIcon />
-                    <span>Doctor</span>
-                    {healthIssues.length > 0 && (
-                      <span class="icon-count">({healthIssues.length})</span>
-                    )}
-                  </button>
                 </div>
               </div>
             </div>
@@ -3775,28 +3837,34 @@ export function App() {
                     Browse &amp; Install
                   </button>
                 </div>
-                <div class="segmented">
-                  {[
-                    { id: "packs", label: "Starter Packs" },
-                    { id: "github", label: "GitHub" },
-                    { id: "wowinterface", label: "WoWInterface" },
-                    { id: "tukui", label: "TukUI" },
-                    { id: "curseforge", label: "CurseForge" },
-                  ].map((p) => (
-                    <button
-                      key={p.id}
-                      class={`seg-btn ${searchProvider === p.id ? "active" : ""}`}
-                      onClick={() => {
-                        setSearchProvider(p.id);
-                        setSelectedCategories([]);
-                        setOpenMenu(null);
-                        setSearchResults([]);
-                      }}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
+              </div>
+            </div>
+
+            <div
+              class="search-bar-wrap"
+              style={{ paddingBottom: searchProvider === "packs" ? "10px" : "0" }}
+            >
+              <div class="segmented">
+                {[
+                  { id: "packs", label: "Starter Packs" },
+                  { id: "github", label: "GitHub" },
+                  { id: "wowinterface", label: "WoWInterface" },
+                  { id: "tukui", label: "TukUI" },
+                  { id: "curseforge", label: "CurseForge" },
+                ].map((p) => (
+                  <button
+                    key={p.id}
+                    class={`seg-btn ${searchProvider === p.id ? "active" : ""}`}
+                    onClick={() => {
+                      setSearchProvider(p.id);
+                      setSelectedCategories([]);
+                      setOpenMenu(null);
+                      setSearchResults([]);
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                ))}
               </div>
             </div>
 
