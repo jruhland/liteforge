@@ -696,7 +696,7 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>LiteForge Market Server</title>
+  <title>LiteForge Market Uploads</title>
   <style>
     :root {
       color-scheme: dark;
@@ -706,7 +706,6 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
       --border: rgba(255,255,255,0.08);
       --text: #f4f4f5;
       --muted: #a1a1aa;
-      --accent: #6366f1;
       --ok: #34d399;
     }
     * { box-sizing: border-box; }
@@ -715,38 +714,11 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
-      line-height: 1.5;
     }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 48px; }
-    header {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; margin-bottom: 22px; flex-wrap: wrap;
-    }
-    h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
-    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
-    button {
-      background: var(--accent); color: #fff; border: none; border-radius: 8px;
-      padding: 7px 14px; font-size: 13px; font-weight: 500; cursor: pointer;
-    }
-    button:hover { opacity: 0.92; }
-    .stats {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px; margin-bottom: 22px;
-    }
-    .stat {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 14px 16px;
-    }
-    .stat-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
-    .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 20px; }
     .card {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 12px; overflow: hidden; margin-bottom: 20px;
-    }
-    .card-head {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 12px 16px; border-bottom: 1px solid var(--border);
-      font-size: 13.5px; font-weight: 600;
+      border-radius: 10px; overflow: hidden;
     }
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -767,26 +739,7 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
 </head>
 <body>
   <div class="wrap">
-    <header>
-      <div>
-        <h1>LiteForge Market Server</h1>
-        <div class="sub">Community Auctionator &amp; Auctioneer OHLC sync monitor</div>
-      </div>
-      <button onclick="loadAll()">Refresh</button>
-    </header>
-
-    <div class="stats">
-      <div class="stat"><div class="stat-label">Status</div><div class="stat-val" id="st-ok" style="color:var(--ok)">—</div></div>
-      <div class="stat"><div class="stat-label">Total Uploads</div><div class="stat-val" id="st-uploads">—</div></div>
-      <div class="stat"><div class="stat-label">OHLC Candles</div><div class="stat-val" id="st-candles">—</div></div>
-      <div class="stat"><div class="stat-label">Tracked Realms</div><div class="stat-val" id="st-realms">—</div></div>
-    </div>
-
     <div class="card">
-      <div class="card-head">
-        <span>Recent Uploads</span>
-        <span class="mono" id="last-refreshed"></span>
-      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -797,95 +750,41 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
               <th>Flavor</th>
               <th>Region / Ruleset</th>
               <th>Items</th>
-              <th>Backup File</th>
+              <th>Backup</th>
             </tr>
           </thead>
           <tbody id="uploads-body">
-            <tr><td colspan="7" class="empty">Loading uploads...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><span>Active Realms</span></div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Realm</th>
-              <th>Flavor</th>
-              <th>Region / Ruleset</th>
-              <th>Unique Items</th>
-              <th>Last Updated</th>
-            </tr>
-          </thead>
-          <tbody id="realms-body">
-            <tr><td colspan="5" class="empty">Loading realms...</td></tr>
+            <tr><td colspan="7" class="empty">Loading...</td></tr>
           </tbody>
         </table>
       </div>
     </div>
   </div>
-
   <script>
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
-    function fmtTime(sec) {
-      if (!sec) return "—";
-      return new Date(sec * 1000).toLocaleString();
-    }
-    async function loadAll() {
-      try {
-        const [health, uploads, realms] = await Promise.all([
-          fetch('/health').then(r => r.json()),
-          fetch('/api/v1/uploads?limit=100').then(r => r.json()),
-          fetch('/api/v1/realms').then(r => r.json()),
-        ]);
-        document.getElementById('st-ok').textContent = health.ok ? 'Online' : 'Error';
-        document.getElementById('st-uploads').textContent = (health.uploads ?? 0).toLocaleString();
-        document.getElementById('st-candles').textContent = (health.candles ?? 0).toLocaleString();
-        document.getElementById('st-realms').textContent = realms.length.toLocaleString();
-        document.getElementById('last-refreshed').textContent = 'Updated ' + new Date().toLocaleTimeString();
-
-        const ub = document.getElementById('uploads-body');
-        if (!uploads.length) {
-          ub.innerHTML = '<tr><td colspan="7" class="empty">No scans uploaded yet. Click Sync in LiteForge Market tab to send the first scan!</td></tr>';
-        } else {
-          ub.innerHTML = uploads.map(u => `
-            <tr>
-              <td>${esc(fmtTime(u.uploadedAt))}</td>
-              <td><span class="pill accent">${esc(u.uploader)}</span></td>
-              <td><strong>${esc(u.realm)}</strong></td>
-              <td><span class="pill">${esc(u.flavor)}</span></td>
-              <td class="mono">${esc(u.region)} / ${esc(u.ruleset)}</td>
-              <td><span class="pill ok">${Number(u.itemCount).toLocaleString()}</span></td>
-              <td class="mono">${esc(u.backupFile)}</td>
-            </tr>
-          `).join('');
-        }
-
-        const rb = document.getElementById('realms-body');
-        if (!realms.length) {
-          rb.innerHTML = '<tr><td colspan="5" class="empty">No realms indexed yet.</td></tr>';
-        } else {
-          rb.innerHTML = realms.map(r => `
-            <tr>
-              <td><strong>${esc(r.realm)}</strong></td>
-              <td><span class="pill">${esc(r.flavor)}</span></td>
-              <td class="mono">${esc(r.region)} / ${esc(r.ruleset)}</td>
-              <td>${Number(r.itemCount).toLocaleString()}</td>
-              <td>${esc(fmtTime(r.lastUpdated))}</td>
-            </tr>
-          `).join('');
-        }
-      } catch (e) {
-        document.getElementById('st-ok').textContent = 'Offline';
+    async function load() {
+      const uploads = await fetch('/api/v1/uploads?limit=200').then(r => r.json());
+      const ub = document.getElementById('uploads-body');
+      if (!uploads.length) {
+        ub.innerHTML = '<tr><td colspan="7" class="empty">No uploads yet.</td></tr>';
+        return;
       }
+      ub.innerHTML = uploads.map(u => `
+        <tr>
+          <td>${esc(u.uploadedAt ? new Date(u.uploadedAt * 1000).toLocaleString() : '—')}</td>
+          <td><span class="pill accent">${esc(u.uploader)}</span></td>
+          <td><strong>${esc(u.realm)}</strong></td>
+          <td><span class="pill">${esc(u.flavor)}</span></td>
+          <td class="mono">${esc(u.region)} / ${esc(u.ruleset)}</td>
+          <td><span class="pill ok">${Number(u.itemCount).toLocaleString()}</span></td>
+          <td class="mono">${esc(u.backupFile)}</td>
+        </tr>
+      `).join('');
     }
-    loadAll();
-    setInterval(loadAll, 30000);
+    load();
+    setInterval(load, 30000);
   </script>
 </body>
 </html>
