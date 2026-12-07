@@ -18,6 +18,7 @@ import {
   DownloadIcon,
   FilterIcon,
   FlameIcon,
+  FolderIcon,
   FolderPlusIcon,
   GridIcon,
   ListIcon,
@@ -277,7 +278,10 @@ export function App() {
   const [busySvPath, setBusySvPath] = useState<string | null>(null);
   const [backupLabel, setBackupLabel] = useState("");
   const [busyBackup, setBusyBackup] = useState(false);
-  const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
+  const [backupConfirmAction, setBackupConfirmAction] = useState<{
+    kind: "restore" | "delete";
+    backup: BackupInfo;
+  } | null>(null);
   const [packSkipped, setPackSkipped] = useState<Record<string, boolean>>({});
   const [installingPackId, setInstallingPackId] = useState<string | null>(null);
   const [showCreatePackModal, setShowCreatePackModal] = useState(false);
@@ -566,6 +570,7 @@ export function App() {
       showShareModal ||
       showNewListModal ||
       showAddItemModal ||
+      !!backupConfirmAction ||
       !!candleItem ||
       !!detailTarget;
     if (!anyModalOpen) return;
@@ -576,6 +581,8 @@ export function App() {
       } else if (detailTarget) {
         setDetailTarget(null);
         setDetailData(null);
+      } else if (backupConfirmAction) {
+        setBackupConfirmAction(null);
       } else if (candleItem) {
         setCandleItem(null);
         setCandleData(null);
@@ -606,6 +613,7 @@ export function App() {
     showShareModal,
     showNewListModal,
     showAddItemModal,
+    backupConfirmAction,
     candleItem,
     detailTarget,
   ]);
@@ -2036,7 +2044,7 @@ export function App() {
     setError(null);
     try {
       await api.restoreWtfBackup(activeClient, backupId);
-      setConfirmRestoreId(null);
+      setBackupConfirmAction(null);
       setStatusMsg(`Restored WTF snapshot cleanly for ${activeClient.name}`);
     } catch (e) {
       setError(String(e));
@@ -2049,6 +2057,7 @@ export function App() {
     if (!activeClient) return;
     try {
       await api.deleteWtfBackup(backupId);
+      setBackupConfirmAction(null);
       await refreshBackups(activeClient);
       setStatusMsg("Deleted backup snapshot");
     } catch (e) {
@@ -4196,41 +4205,33 @@ export function App() {
                         <button
                           class="ghost"
                           onClick={() => void api.revealInFileManager(b.path)}
-                          title="Open backup .zip in Explorer / Finder"
+                          title="Show backup .zip in Explorer / Finder"
                         >
-                          <FolderPlusIcon />
-                          <span>Show Folder</span>
+                          <FolderIcon />
                         </button>
-                        {confirmRestoreId === b.id ? (
-                          <>
-                            <button
-                              class="primary"
-                              disabled={busyBackup}
-                              onClick={() => handleRestoreBackup(b.id)}
-                            >
-                              Confirm Restore
-                            </button>
-                            <button
-                              class="ghost"
-                              onClick={() => setConfirmRestoreId(null)}
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            disabled={busyBackup}
-                            onClick={() => setConfirmRestoreId(b.id)}
-                          >
-                            <UndoIcon />
-                            <span>Restore</span>
-                          </button>
-                        )}
                         <button
                           class="ghost"
                           disabled={busyBackup}
-                          onClick={() => handleDeleteBackup(b.id)}
-                          title="Delete snapshot"
+                          onClick={() =>
+                            setBackupConfirmAction({
+                              kind: "restore",
+                              backup: b,
+                            })
+                          }
+                          title="Restore WTF snapshot"
+                        >
+                          <UndoIcon />
+                        </button>
+                        <button
+                          class="ghost"
+                          disabled={busyBackup}
+                          onClick={() =>
+                            setBackupConfirmAction({
+                              kind: "delete",
+                              backup: b,
+                            })
+                          }
+                          title="Delete WTF snapshot"
                         >
                           <TrashIcon />
                         </button>
@@ -5708,6 +5709,80 @@ export function App() {
       )}
 
       {/* Addon Detail Modal (CurseForge-style Tabbed View) */}
+      {backupConfirmAction && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setBackupConfirmAction(null)}
+        >
+          <div
+            class="modal"
+            style={{ maxWidth: "440px" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <h3>
+                {backupConfirmAction.kind === "restore"
+                  ? "Restore WTF Snapshot?"
+                  : "Delete WTF Snapshot?"}
+              </h3>
+              <button
+                class="modal-close"
+                onClick={() => setBackupConfirmAction(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <p class="meta" style={{ margin: "0 0 14px", lineHeight: 1.5 }}>
+              {backupConfirmAction.kind === "restore" ? (
+                <>
+                  This will overwrite your current <code>WTF/</code> folder for{" "}
+                  <strong>{activeClient?.name}</strong> with snapshot{" "}
+                  <strong>{backupConfirmAction.backup.label}</strong> (
+                  {formatBytes(backupConfirmAction.backup.sizeBytes)}).
+                </>
+              ) : (
+                <>
+                  Permanently delete snapshot{" "}
+                  <strong>{backupConfirmAction.backup.label}</strong> (
+                  {formatBytes(backupConfirmAction.backup.sizeBytes)}) from
+                  disk? This cannot be undone.
+                </>
+              )}
+            </p>
+            <div class="modal-footer">
+              <div class="spacer" />
+              <button
+                type="button"
+                onClick={() => setBackupConfirmAction(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class={
+                  backupConfirmAction.kind === "delete" ? "danger" : "primary"
+                }
+                disabled={busyBackup}
+                onClick={() => {
+                  const id = backupConfirmAction.backup.id;
+                  if (backupConfirmAction.kind === "restore") {
+                    void handleRestoreBackup(id);
+                  } else {
+                    void handleDeleteBackup(id);
+                  }
+                }}
+              >
+                {busyBackup
+                  ? "Working..."
+                  : backupConfirmAction.kind === "restore"
+                    ? "Restore Snapshot"
+                    : "Delete Snapshot"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {candleItem && (
         <div
           class="modal-backdrop"
