@@ -265,6 +265,12 @@ fn default_preferred_provider() -> ProviderKind {
     ProviderKind::CurseForge
 }
 
+pub const DEFAULT_MARKET_SERVER_URL: &str = "https://liteforge-market.fly.dev";
+
+fn default_market_server_url() -> Option<String> {
+    Some(DEFAULT_MARKET_SERVER_URL.to_string())
+}
+
 fn default_market_region() -> String {
     "us".to_string()
 }
@@ -302,7 +308,7 @@ pub struct AppConfig {
     pub hidden_staple_ids: Vec<u32>,
     #[serde(default)]
     pub extra_staple_items: Vec<MarketListItem>,
-    #[serde(default)]
+    #[serde(default = "default_market_server_url")]
     pub market_server_url: Option<String>,
     #[serde(default = "default_market_region")]
     pub market_region: String,
@@ -328,7 +334,7 @@ impl Default for AppConfig {
             custom_market_lists: Vec::new(),
             hidden_staple_ids: Vec::new(),
             extra_staple_items: Vec::new(),
-            market_server_url: None,
+            market_server_url: default_market_server_url(),
             market_region: default_market_region(),
             market_ruleset: default_market_ruleset(),
         }

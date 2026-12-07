@@ -1864,7 +1864,11 @@ async fn sync_market_to_server(
     realm: Option<String>,
 ) -> Result<models::MarketSyncResult, String> {
     let cfg = state.store.load_config();
-    let server_url = cfg.market_server_url.as_deref().unwrap_or("");
+    let server_url = cfg
+        .market_server_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(models::DEFAULT_MARKET_SERVER_URL);
     let cache_dir = state.store.data_dir();
     market::sync_market_to_server(
         &state.http,
@@ -1887,6 +1891,11 @@ async fn get_item_candles(
     days: Option<u32>,
 ) -> Result<models::ItemCandlesResponse, String> {
     let cfg = state.store.load_config();
+    let server_url = cfg
+        .market_server_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(Some(models::DEFAULT_MARKET_SERVER_URL));
     let cache_dir = state.store.data_dir();
     Ok(market::get_item_candles(
         &state.http,
@@ -1895,7 +1904,7 @@ async fn get_item_candles(
         realm.as_deref(),
         item_id,
         days.unwrap_or(30),
-        cfg.market_server_url.as_deref(),
+        server_url,
         &cfg.market_region,
         &cfg.market_ruleset,
     )

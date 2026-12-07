@@ -2812,7 +2812,7 @@ export function App() {
                       <label>Server URL</label>
                       <input
                         type="text"
-                        placeholder="https://market.yourdomain.com or http://host:8080"
+                        placeholder="https://liteforge-market.fly.dev"
                         value={marketServerUrlDraft}
                         onInput={(e) =>
                           setMarketServerUrlDraft(e.currentTarget.value)
@@ -3142,12 +3142,12 @@ export function App() {
                     ))}
                   </select>
                 )}
-                {config?.marketServerUrl && market?.hasData && (
+                {market?.hasData && (
                   <button
                     class="primary"
                     disabled={syncingMarket}
                     onClick={() => void handleSyncMarket()}
-                    title="Upload your cached Auctionator scan to the community market server"
+                    title="Upload your cached Auctionator / Auctioneer scan to the community market server"
                   >
                     <ShareIcon />
                     <span>{syncingMarket ? "Syncing..." : "Sync"}</span>
