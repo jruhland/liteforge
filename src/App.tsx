@@ -4193,6 +4193,14 @@ export function App() {
                         </div>
                       </div>
                       <div class="actions">
+                        <button
+                          class="ghost"
+                          onClick={() => void api.revealInFileManager(b.path)}
+                          title="Open backup .zip in Explorer / Finder"
+                        >
+                          <FolderPlusIcon />
+                          <span>Show Folder</span>
+                        </button>
                         {confirmRestoreId === b.id ? (
                           <>
                             <button
