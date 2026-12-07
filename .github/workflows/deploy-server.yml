@@ -10,116 +10,22 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-deploy:
+  deploy-fly:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install musl tools for static Linux binary
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: Setup Rust (musl target)
+      - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: "./server -> target"
-          shared-key: "market-server-musl"
 
       - name: Run server tests
         run: cargo test --manifest-path server/Cargo.toml
 
-      - name: Build static release binary (musl)
+      - name: Setup flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy to Fly.io
+        working-directory: server
         env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          RUSTFLAGS: "-C target-feature=+crt-static"
-        run: |
-          cargo build --release --target x86_64-unknown-linux-musl --manifest-path server/Cargo.toml
-          file server/target/x86_64-unknown-linux-musl/release/liteforge-market-server
-
-      - name: Deploy binary & restart via user-level supervisord
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          PORT="${DEPLOY_PORT:-22}"
-          SSH_OPTS="-i ~/.ssh/deploy_key -p $PORT -o StrictHostKeyChecking=accept-new"
-
-          # Create writable app directories strictly inside $HOME (zero sudo, zero system changes)
-          ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" \
-            'mkdir -p "$HOME/liteforge-market/data/backups" "$HOME/liteforge-market/logs"'
-
-          # Upload static binary atomically to .new and user-level supervisord.conf
-          scp -P "$PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
-            server/target/x86_64-unknown-linux-musl/release/liteforge-market-server \
-            "$DEPLOY_USER@$DEPLOY_HOST:liteforge-market/liteforge-market-server.new"
-
-          scp -P "$PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
-            server/deploy/liteforge-market.conf \
-            "$DEPLOY_USER@$DEPLOY_HOST:liteforge-market/supervisord.conf"
-
-          # Swap binary atomically and start/restart via user-level supervisord (or PID fallback)
-          ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'EOF'
-            set -euo pipefail
-            export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
-            APP_DIR="$HOME/liteforge-market"
-            chmod +x "$APP_DIR/liteforge-market-server.new"
-            mv -f "$APP_DIR/liteforge-market-server.new" "$APP_DIR/liteforge-market-server"
-
-            if command -v supervisord >/dev/null 2>&1 && command -v supervisorctl >/dev/null 2>&1; then
-              if [ -S "$APP_DIR/supervisord.sock" ] && supervisorctl -c "$APP_DIR/supervisord.conf" status >/dev/null 2>&1; then
-                supervisorctl -c "$APP_DIR/supervisord.conf" reread || true
-                supervisorctl -c "$APP_DIR/supervisord.conf" update || true
-                supervisorctl -c "$APP_DIR/supervisord.conf" restart liteforge-market
-              else
-                supervisord -c "$APP_DIR/supervisord.conf"
-                sleep 1
-              fi
-              supervisorctl -c "$APP_DIR/supervisord.conf" status
-            else
-              echo "supervisord not found in PATH; falling back to isolated user PID daemon"
-              if [ -f "$APP_DIR/server.pid" ]; then
-                kill "$(cat "$APP_DIR/server.pid")" 2>/dev/null || true
-                sleep 1
-              fi
-              LITEFORGE_BIND="0.0.0.0:8080" LITEFORGE_DATA_DIR="$APP_DIR/data" \
-                nohup "$APP_DIR/liteforge-market-server" \
-                >"$APP_DIR/logs/stdout.log" 2>"$APP_DIR/logs/stderr.log" </dev/null &
-              echo $! > "$APP_DIR/server.pid"
-            fi
-
-            OK=0
-            for i in 1 2 3 4 5; do
-              if curl --noproxy '*' -sf http://127.0.0.1:8080/health; then
-                OK=1
-                break
-              fi
-              sleep 1
-            done
-            echo ""
-            echo "=== Read-only host environment ==="
-            ls -la "$HOME" | head -n 25
-            for bin in supervisord supervisorctl docker podman pm2 nginx caddy litespeed; do
-              p=$(command -v "$bin" 2>/dev/null || true)
-              [ -n "$p" ] && echo "found: $bin -> $p"
-            done
-            ps -ef | head -n 30 || true
-            if [ "$OK" != "1" ]; then
-              echo "--- curl verbose ---"
-              curl --noproxy '*' -v http://127.0.0.1:8080/health 2>&1 || true
-              echo "--- stdout.log ---"
-              tail -n 20 "$APP_DIR/logs/stdout.log" || true
-              echo "--- stderr.log ---"
-              tail -n 30 "$APP_DIR/logs/stderr.log" || true
-              exit 1
-            fi
-          EOF
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only --ha=false
