@@ -35,6 +35,7 @@ struct CachedMarketItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MarketCacheFile {
+    /// Fingerprint of all source SavedVariables files (Auctionator + Auctioneer)
     source_path: String,
     mtime: u64,
     file_size: u64,
@@ -191,24 +192,42 @@ fn build_cached_item(id: u32, rec: &RawItemRecord) -> CachedMarketItem {
     }
 }
 
-fn find_newest_auctionator_file(client: &WowClient) -> Option<(std::path::PathBuf, u64, u64)> {
+#[derive(Debug, Clone)]
+struct AhSourceFile {
+    kind: AhSourceKind,
+    path: std::path::PathBuf,
+    mtime: u64,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AhSourceKind {
+    Auctionator,
+    AucStatSimple,
+    AucStatStdDev,
+}
+
+fn find_all_ah_source_files(client: &WowClient) -> Vec<AhSourceFile> {
     let account_root = Path::new(&client.path).join("WTF").join("Account");
     if !account_root.is_dir() {
-        return None;
+        return Vec::new();
     }
-    let mut best_file: Option<(u64, u64, std::path::PathBuf)> = None;
+    let mut files = Vec::new();
     for entry in WalkDir::new(&account_root).max_depth(4).into_iter().flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case("Auctionator.lua")
-        {
+        let fname = entry.file_name().to_string_lossy();
+        let kind = if fname.eq_ignore_ascii_case("Auctionator.lua") {
+            AhSourceKind::Auctionator
+        } else if fname.eq_ignore_ascii_case("Auc-Stat-Simple.lua") {
+            AhSourceKind::AucStatSimple
+        } else if fname.eq_ignore_ascii_case("Auc-Stat-StdDev.lua") {
+            AhSourceKind::AucStatStdDev
+        } else {
             continue;
-        }
+        };
         let meta = entry.metadata().ok();
         let mtime = meta
             .as_ref()
@@ -217,32 +236,149 @@ fn find_newest_auctionator_file(client: &WowClient) -> Option<(std::path::PathBu
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        if best_file.as_ref().map(|(t, _, _)| mtime >= *t).unwrap_or(true) {
-            best_file = Some((mtime, size, path.to_path_buf()));
+        if size < 32 {
+            continue;
         }
+        files.push(AhSourceFile {
+            kind,
+            path: path.to_path_buf(),
+            mtime,
+            size,
+        });
     }
-    best_file.map(|(m, s, p)| (p, m, s))
+    // Sort oldest -> newest so newer scans win when merging overlapping items
+    files.sort_by_key(|f| (f.mtime, f.size));
+    files
 }
 
-fn parse_all_realms_auctionator_db(
+/// Normalize realm keys across Auctionator ("Whitemane Alliance", "Whitemane-Alliance")
+/// and Auctioneer ("Whitemane" + "Alliance", "Whitemane-Alliance") into a single canonical key.
+fn normalize_realm_key(raw_realm: &str, faction: Option<&str>) -> String {
+    let r = raw_realm.trim();
+    if let Some(f) = faction.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let f_cap = match f.to_ascii_lowercase().as_str() {
+            "alliance" => "Alliance",
+            "horde" => "Horde",
+            "neutral" => "Neutral",
+            _ => f,
+        };
+        if r.to_ascii_lowercase().ends_with(&f_cap.to_ascii_lowercase()) {
+            return r.replace(' ', "-");
+        }
+        return format!("{}-{}", r, f_cap);
+    }
+    for suffix in [" Alliance", " Horde", " Neutral"] {
+        if r.len() > suffix.len()
+            && r[r.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            let base = r[..r.len() - suffix.len()].trim();
+            let fac = suffix.trim();
+            return format!("{}-{}", base, fac);
+        }
+    }
+    r.to_string()
+}
+
+fn find_global_lua_table<'a>(raw: &'a str, var_name: &str) -> Option<&'a str> {
+    let mut search_from = 0usize;
+    while let Some(rel) = raw[search_from..].find(var_name) {
+        let idx = search_from + rel;
+        let at_line_start = idx == 0 || matches!(raw.as_bytes()[idx - 1], b'\n' | b'\r');
+        let after = &raw[idx + var_name.len()..];
+        let trimmed = after.trim_start_matches([' ', '\t']);
+        if at_line_start && trimmed.starts_with('=') {
+            return Some(&trimmed[1..]);
+        }
+        search_from = idx + var_name.len();
+    }
+    None
+}
+
+fn parse_auctionator_item_key(item_key: &str, name_to_id: &HashMap<String, u32>) -> Option<u32> {
+    // Skip battle pets ("p:...")
+    if item_key.starts_with("p:") {
+        return None;
+    }
+    let stripped = item_key
+        .strip_prefix("gr:")
+        .or_else(|| item_key.strip_prefix("g:"))
+        .unwrap_or(item_key);
+    let numeric_part = stripped.split(':').next().unwrap_or("");
+    if let Ok(id) = numeric_part.parse::<u32>() {
+        if id > 0 {
+            return Some(id);
+        }
+    }
+    name_to_id.get(&item_key.to_ascii_lowercase()).copied()
+}
+
+fn merge_raw_item(
+    realm_items: &mut HashMap<u32, RawItemRecord>,
+    id: u32,
+    rec: RawItemRecord,
+) {
+    if rec.current == 0 && rec.history.is_empty() {
+        return;
+    }
+    realm_items
+        .entry(id)
+        .and_modify(|existing| {
+            if rec.current > 0 {
+                existing.current = rec.current;
+            }
+            if rec.available.is_some() {
+                existing.available = rec.available;
+            }
+            if !rec.history.is_empty() {
+                let mut by_day: HashMap<u32, (u64, u64, u64)> = HashMap::new();
+                for &(d, lo, hi) in &existing.history_lh {
+                    by_day.insert(d, (lo, lo, hi));
+                }
+                for &(d, p) in &existing.history {
+                    by_day.entry(d).or_insert((p, p, p));
+                }
+                for &(d, lo, hi) in &rec.history_lh {
+                    by_day
+                        .entry(d)
+                        .and_modify(|e| {
+                            e.1 = e.1.min(lo);
+                            e.2 = e.2.max(hi);
+                        })
+                        .or_insert((lo, lo, hi));
+                }
+                for &(d, p) in &rec.history {
+                    by_day
+                        .entry(d)
+                        .and_modify(|e| {
+                            e.0 = p;
+                            e.1 = e.1.min(p);
+                            e.2 = e.2.max(p);
+                        })
+                        .or_insert((p, p, p));
+                }
+                existing.history = by_day.iter().map(|(&d, &(p, _, _))| (d, p)).collect();
+                existing.history_lh = by_day
+                    .iter()
+                    .map(|(&d, &(_, lo, hi))| (d, lo, hi))
+                    .collect();
+            }
+        })
+        .or_insert(rec);
+}
+
+fn parse_auctionator_into(
     raw: &str,
     name_to_id: &HashMap<String, u32>,
-) -> (Vec<String>, HashMap<String, Vec<CachedMarketItem>>) {
-    let Some(idx) = raw.find("AUCTIONATOR_PRICE_DATABASE") else {
-        return (Vec::new(), HashMap::new());
+    out_by_realm: &mut HashMap<String, HashMap<u32, RawItemRecord>>,
+) {
+    let Some(table_src) = find_global_lua_table(raw, "AUCTIONATOR_PRICE_DATABASE") else {
+        return;
     };
-    let after = &raw[idx..];
-    let Some(eq) = after.find('=') else {
-        return (Vec::new(), HashMap::new());
-    };
-    let mut sc = Scanner::new(&after[eq + 1..]);
+    let mut sc = Scanner::new(table_src);
     if sc.peek() != Some(b'{') {
-        return (Vec::new(), HashMap::new());
+        return;
     }
     sc.p += 1;
-
-    let mut realms = Vec::new();
-    let mut by_realm: HashMap<String, Vec<CachedMarketItem>> = HashMap::new();
 
     loop {
         let Some(c) = sc.peek() else { break };
@@ -261,8 +397,9 @@ fn parse_all_realms_auctionator_db(
             sc.skip_value();
             continue;
         }
+        let norm_realm = normalize_realm_key(&realm_key, None);
+        let realm_items = out_by_realm.entry(norm_realm).or_default();
         sc.p += 1;
-        let mut realm_items: HashMap<u32, RawItemRecord> = HashMap::new();
         loop {
             let Some(ic) = sc.peek() else { break };
             if ic == b'}' {
@@ -277,66 +414,413 @@ fn parse_all_realms_auctionator_db(
                 sc.skip_value();
                 continue;
             };
-            // Parse EVERY numeric item ID (modern v4) OR known name (legacy)
-            let numeric_part = item_key
-                .strip_prefix("g:")
-                .unwrap_or(&item_key)
-                .split(':')
-                .next()
-                .unwrap_or("");
-            let resolved_id = numeric_part
-                .parse::<u32>()
-                .ok()
-                .filter(|&id| id > 0)
-                .or_else(|| name_to_id.get(&item_key.to_ascii_lowercase()).copied());
-
-            if let Some(id) = resolved_id {
+            if let Some(id) = parse_auctionator_item_key(&item_key, name_to_id) {
                 let rec = sc.parse_item_table();
-                if rec.current > 0 || !rec.history.is_empty() {
-                    realm_items
-                        .entry(id)
-                        .and_modify(|existing| {
-                            if rec.current > 0
-                                && (existing.current == 0 || rec.current < existing.current)
-                            {
-                                existing.current = rec.current;
-                            }
-                            if rec.history.len() > existing.history.len() {
-                                existing.history = rec.history.clone();
-                                existing.history_lh = rec.history_lh.clone();
-                            }
-                            if existing.available.is_none() {
-                                existing.available = rec.available;
-                            }
-                        })
-                        .or_insert(rec);
-                }
+                merge_raw_item(realm_items, id, rec);
             } else {
                 sc.skip_value();
             }
         }
-        let cached: Vec<CachedMarketItem> = realm_items
-            .iter()
-            .map(|(&id, rec)| build_cached_item(id, rec))
-            .filter(|it| it.c > 0)
-            .collect();
-        realms.push(realm_key.clone());
-        by_realm.insert(realm_key, cached);
+    }
+}
+
+fn unix_secs_to_auctionator_day(secs: u64) -> u32 {
+    let diff = (secs as i64) - AUCTIONATOR_EPOCH_SECS;
+    if diff <= 0 {
+        1
+    } else {
+        (diff / 86_400) as u32
+    }
+}
+
+fn parse_auc_simple_faction_table(
+    sc: &mut Scanner<'_>,
+    fallback_day: u32,
+    realm_items: &mut HashMap<u32, RawItemRecord>,
+) {
+    if sc.peek() != Some(b'{') {
+        sc.skip_value();
+        return;
+    }
+    sc.p += 1;
+    let mut daily_day = fallback_day;
+    let mut means_entries: Vec<(u32, u64)> = Vec::new();
+    let mut daily_entries: Vec<(u32, u64, Option<u32>)> = Vec::new();
+
+    loop {
+        let Some(c) = sc.peek() else { break };
+        if c == b'}' {
+            sc.p += 1;
+            break;
+        }
+        if c == b',' || c == b';' {
+            sc.p += 1;
+            continue;
+        }
+        let Some(sec_key) = sc.parse_key() else {
+            sc.skip_value();
+            continue;
+        };
+        match sec_key.as_str() {
+            "means" if sc.peek() == Some(b'{') => {
+                sc.p += 1;
+                loop {
+                    let Some(mc) = sc.peek() else { break };
+                    if mc == b'}' {
+                        sc.p += 1;
+                        break;
+                    }
+                    if mc == b',' || mc == b';' {
+                        sc.p += 1;
+                        continue;
+                    }
+                    let Some(k) = sc.parse_key() else {
+                        sc.skip_value();
+                        continue;
+                    };
+                    let item_id = k.split(':').next().and_then(|s| s.parse::<u32>().ok());
+                    if let (Some(id), Some(val_str)) = (item_id, sc.parse_string()) {
+                        // Format: "days_count;mean_copper" or "days;mean;..."
+                        let parts: Vec<f64> = val_str
+                            .split(';')
+                            .filter_map(|p| p.trim().parse::<f64>().ok())
+                            .collect();
+                        let mean = if parts.len() >= 2 && parts[1] > 0.0 {
+                            parts[1].round() as u64
+                        } else if parts.len() == 1 && parts[0] > 0.0 {
+                            parts[0].round() as u64
+                        } else {
+                            0
+                        };
+                        if id > 0 && mean > 0 {
+                            means_entries.push((id, mean));
+                        }
+                    } else {
+                        sc.skip_value();
+                    }
+                }
+            }
+            "daily" if sc.peek() == Some(b'{') => {
+                sc.p += 1;
+                loop {
+                    let Some(dc) = sc.peek() else { break };
+                    if dc == b'}' {
+                        sc.p += 1;
+                        break;
+                    }
+                    if dc == b',' || dc == b';' {
+                        sc.p += 1;
+                        continue;
+                    }
+                    let Some(k) = sc.parse_key() else {
+                        sc.skip_value();
+                        continue;
+                    };
+                    if k == "created" {
+                        if let Some(ts) = sc.parse_u64() {
+                            if ts > 1_500_000_000 {
+                                daily_day = unix_secs_to_auctionator_day(ts);
+                            }
+                        } else {
+                            sc.skip_value();
+                        }
+                        continue;
+                    }
+                    let item_id = k.split(':').next().and_then(|s| s.parse::<u32>().ok());
+                    if let (Some(id), Some(val_str)) = (item_id, sc.parse_string()) {
+                        // Format: "seen_count;total_copper;min_buyout_copper"
+                        let parts: Vec<f64> = val_str
+                            .split(';')
+                            .filter_map(|p| p.trim().parse::<f64>().ok())
+                            .collect();
+                        let qty = parts
+                            .first()
+                            .copied()
+                            .filter(|&v| v > 0.0)
+                            .map(|v| v.round() as u32);
+                        let price = if parts.len() >= 3 && parts[2] > 0.0 {
+                            parts[2].round() as u64
+                        } else if parts.len() >= 2 && parts[0] > 0.0 && parts[1] > 0.0 {
+                            (parts[1] / parts[0]).round() as u64
+                        } else {
+                            0
+                        };
+                        if id > 0 && price > 0 {
+                            daily_entries.push((id, price, qty));
+                        }
+                    } else {
+                        sc.skip_value();
+                    }
+                }
+            }
+            _ => sc.skip_value(),
+        }
     }
 
-    (realms, by_realm)
+    for (id, mean) in means_entries {
+        let prev_day = daily_day.saturating_sub(1).max(1);
+        merge_raw_item(
+            realm_items,
+            id,
+            RawItemRecord {
+                current: mean,
+                history: vec![(prev_day, mean)],
+                history_lh: vec![(prev_day, mean, mean)],
+                available: None,
+            },
+        );
+    }
+    for (id, price, qty) in daily_entries {
+        merge_raw_item(
+            realm_items,
+            id,
+            RawItemRecord {
+                current: price,
+                history: vec![(daily_day, price)],
+                history_lh: vec![(daily_day, price, price)],
+                available: qty,
+            },
+        );
+    }
+}
+
+/// Parses Auctioneer `Auc-Stat-Simple.lua` (`AucAdvancedStatSimpleData`).
+fn parse_auc_stat_simple_into(
+    raw: &str,
+    file_mtime: u64,
+    out_by_realm: &mut HashMap<String, HashMap<u32, RawItemRecord>>,
+) {
+    let Some(table_src) = find_global_lua_table(raw, "AucAdvancedStatSimpleData") else {
+        return;
+    };
+    let mut sc = Scanner::new(table_src);
+    if sc.peek() != Some(b'{') {
+        return;
+    }
+    sc.p += 1;
+    let fallback_day = unix_secs_to_auctionator_day(file_mtime);
+
+    loop {
+        let Some(c) = sc.peek() else { break };
+        if c == b'}' {
+            break;
+        }
+        if c == b',' || c == b';' {
+            sc.p += 1;
+            continue;
+        }
+        let Some(top_key) = sc.parse_key() else {
+            sc.skip_value();
+            continue;
+        };
+        if top_key != "RealmData" || sc.peek() != Some(b'{') {
+            sc.skip_value();
+            continue;
+        }
+        sc.p += 1;
+        loop {
+            let Some(rc) = sc.peek() else { break };
+            if rc == b'}' {
+                sc.p += 1;
+                break;
+            }
+            if rc == b',' || rc == b';' {
+                sc.p += 1;
+                continue;
+            }
+            let Some(realm_key) = sc.parse_key() else {
+                sc.skip_value();
+                continue;
+            };
+            if sc.peek() != Some(b'{') {
+                sc.skip_value();
+                continue;
+            }
+            // Could be RealmData["Whitemane-Horde"] = { means = ..., daily = ... }
+            // OR nested RealmData["Whitemane"] = { ["Horde"] = { means = ..., daily = ... } }
+            let saved_p = sc.p;
+            sc.p += 1;
+            let first_sub_key = sc.parse_key();
+            sc.p = saved_p;
+            if matches!(
+                first_sub_key.as_deref(),
+                Some("means") | Some("daily")
+            ) {
+                let norm = normalize_realm_key(&realm_key, None);
+                let realm_items = out_by_realm.entry(norm).or_default();
+                parse_auc_simple_faction_table(&mut sc, fallback_day, realm_items);
+            } else {
+                sc.p += 1;
+                loop {
+                    let Some(fc) = sc.peek() else { break };
+                    if fc == b'}' {
+                        sc.p += 1;
+                        break;
+                    }
+                    if fc == b',' || fc == b';' {
+                        sc.p += 1;
+                        continue;
+                    }
+                    let Some(fac_key) = sc.parse_key() else {
+                        sc.skip_value();
+                        continue;
+                    };
+                    let norm = normalize_realm_key(&realm_key, Some(&fac_key));
+                    let realm_items = out_by_realm.entry(norm).or_default();
+                    parse_auc_simple_faction_table(&mut sc, fallback_day, realm_items);
+                }
+            }
+        }
+    }
+}
+
+/// Parses Auctioneer `Auc-Stat-StdDev.lua` (`AucAdvancedStatStdDevData`) multi-day price samples.
+fn parse_auc_stat_stddev_into(
+    raw: &str,
+    file_mtime: u64,
+    out_by_realm: &mut HashMap<String, HashMap<u32, RawItemRecord>>,
+) {
+    let Some(table_src) = find_global_lua_table(raw, "AucAdvancedStatStdDevData") else {
+        return;
+    };
+    let mut sc = Scanner::new(table_src);
+    if sc.peek() != Some(b'{') {
+        return;
+    }
+    sc.p += 1;
+    let today = unix_secs_to_auctionator_day(file_mtime);
+
+    loop {
+        let Some(c) = sc.peek() else { break };
+        if c == b'}' {
+            break;
+        }
+        if c == b',' || c == b';' {
+            sc.p += 1;
+            continue;
+        }
+        let Some(top_key) = sc.parse_key() else {
+            sc.skip_value();
+            continue;
+        };
+        if top_key != "RealmData" || sc.peek() != Some(b'{') {
+            sc.skip_value();
+            continue;
+        }
+        sc.p += 1;
+        loop {
+            let Some(rc) = sc.peek() else { break };
+            if rc == b'}' {
+                sc.p += 1;
+                break;
+            }
+            if rc == b',' || rc == b';' {
+                sc.p += 1;
+                continue;
+            }
+            let Some(realm_key) = sc.parse_key() else {
+                sc.skip_value();
+                continue;
+            };
+            if sc.peek() != Some(b'{') {
+                sc.skip_value();
+                continue;
+            }
+            let norm = normalize_realm_key(&realm_key, None);
+            let realm_items = out_by_realm.entry(norm).or_default();
+            sc.p += 1;
+            loop {
+                let Some(kc) = sc.peek() else { break };
+                if kc == b'}' {
+                    sc.p += 1;
+                    break;
+                }
+                if kc == b',' || kc == b';' {
+                    sc.p += 1;
+                    continue;
+                }
+                let Some(sub_key) = sc.parse_key() else {
+                    sc.skip_value();
+                    continue;
+                };
+                if sub_key == "means" && sc.peek() == Some(b'{') {
+                    sc.p += 1;
+                    loop {
+                        let Some(mc) = sc.peek() else { break };
+                        if mc == b'}' {
+                            sc.p += 1;
+                            break;
+                        }
+                        if mc == b',' || mc == b';' {
+                            sc.p += 1;
+                            continue;
+                        }
+                        let Some(ik) = sc.parse_key() else {
+                            sc.skip_value();
+                            continue;
+                        };
+                        let item_id = ik.split(':').next().and_then(|s| s.parse::<u32>().ok());
+                        if let (Some(id), Some(val_str)) = (item_id, sc.parse_string()) {
+                            let samples: Vec<u64> = val_str
+                                .split(';')
+                                .filter_map(|p| p.trim().parse::<f64>().ok())
+                                .filter(|&v| v > 0.0)
+                                .map(|v| v.round() as u64)
+                                .collect();
+                            if id > 0 && !samples.is_empty() {
+                                let len = samples.len();
+                                let mut hist = Vec::with_capacity(len);
+                                let mut hist_lh = Vec::with_capacity(len);
+                                for (idx, &p) in samples.iter().enumerate() {
+                                    let d = today.saturating_sub((len - 1 - idx) as u32).max(1);
+                                    hist.push((d, p));
+                                    hist_lh.push((d, p, p));
+                                }
+                                let latest = *samples.last().unwrap();
+                                merge_raw_item(
+                                    realm_items,
+                                    id,
+                                    RawItemRecord {
+                                        current: latest,
+                                        history: hist,
+                                        history_lh: hist_lh,
+                                        available: None,
+                                    },
+                                );
+                            }
+                        } else {
+                            sc.skip_value();
+                        }
+                    }
+                } else {
+                    sc.skip_value();
+                }
+            }
+        }
+    }
 }
 
 fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<MarketCacheFile> {
-    let (path, mtime, file_size) = find_newest_auctionator_file(client)?;
-    let source_path = path.to_string_lossy().to_string();
+    let sources = find_all_ah_source_files(client);
+    if sources.is_empty() {
+        return None;
+    }
+
+    // Build a deterministic fingerprint across all Auctionator & Auctioneer files
+    let source_fp = sources
+        .iter()
+        .map(|f| format!("{}:{}:{}", f.path.to_string_lossy(), f.mtime, f.size))
+        .collect::<Vec<_>>()
+        .join("|");
+    let newest_mtime = sources.iter().map(|f| f.mtime).max().unwrap_or(0);
+    let total_size: u64 = sources.iter().map(|f| f.size).sum();
 
     // 1. Hot path: in-memory cache (0 ms)
     if let Ok(guard) = mem_market_cache().lock() {
         if let Some(ref cached) = *guard {
-            if cached.source_path == source_path
-                && cached.mtime == mtime
-                && cached.file_size == file_size
+            if cached.source_path == source_fp
+                && cached.mtime == newest_mtime
+                && cached.file_size == total_size
             {
                 return Some(cached.clone());
             }
@@ -347,9 +831,9 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
     let cache_path = cache_dir.join("market-cache.json");
     if let Ok(raw_cache) = fs::read_to_string(&cache_path) {
         if let Ok(cached) = serde_json::from_str::<MarketCacheFile>(&raw_cache) {
-            if cached.source_path == source_path
-                && cached.mtime == mtime
-                && cached.file_size == file_size
+            if cached.source_path == source_fp
+                && cached.mtime == newest_mtime
+                && cached.file_size == total_size
             {
                 if let Ok(mut guard) = mem_market_cache().lock() {
                     *guard = Some(cached.clone());
@@ -359,21 +843,52 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
         }
     }
 
-    // 3. Cold / updated scan path: stream Auctionator.lua once, cache to disk + memory
-    let raw = fs::read_to_string(&path).ok()?;
+    // 3. Cold / updated scan path: stream & normalize all Auctionator + Auctioneer files
     let mut name_to_id: HashMap<String, u32> = HashMap::new();
     for item in FOREVER_ITEMS.iter().chain(EXTRA_CLASSIC_CATALOG.iter()) {
         name_to_id.insert(item.name.to_ascii_lowercase(), item.id);
     }
-    let (realms, by_realm) = parse_all_realms_auctionator_db(&raw, &name_to_id);
+
+    let mut merged: HashMap<String, HashMap<u32, RawItemRecord>> = HashMap::new();
+    for src in &sources {
+        let Ok(raw) = fs::read_to_string(&src.path) else {
+            continue;
+        };
+        match src.kind {
+            AhSourceKind::Auctionator => parse_auctionator_into(&raw, &name_to_id, &mut merged),
+            AhSourceKind::AucStatSimple => {
+                parse_auc_stat_simple_into(&raw, src.mtime, &mut merged)
+            }
+            AhSourceKind::AucStatStdDev => {
+                parse_auc_stat_stddev_into(&raw, src.mtime, &mut merged)
+            }
+        }
+    }
+
+    let mut realms: Vec<String> = merged.keys().cloned().collect();
+    realms.sort();
+    let mut by_realm: HashMap<String, Vec<CachedMarketItem>> = HashMap::new();
+    for realm in &realms {
+        if let Some(items_map) = merged.get(realm) {
+            let cached: Vec<CachedMarketItem> = items_map
+                .iter()
+                .map(|(&id, rec)| build_cached_item(id, rec))
+                .filter(|it| it.c > 0)
+                .collect();
+            if !cached.is_empty() {
+                by_realm.insert(realm.clone(), cached);
+            }
+        }
+    }
+    realms.retain(|r| by_realm.contains_key(r));
     if realms.is_empty() {
         return None;
     }
 
     let built = MarketCacheFile {
-        source_path,
-        mtime,
-        file_size,
+        source_path: source_fp,
+        mtime: newest_mtime,
+        file_size: total_size,
         realms,
         by_realm,
     };
@@ -1394,21 +1909,40 @@ impl<'a> Scanner<'a> {
     fn parse_u64(&mut self) -> Option<u64> {
         self.skip_ws();
         let start = self.p;
-        while self.p < self.b.len() && self.b[self.p].is_ascii_digit() {
+        if self.b.get(self.p) == Some(&b'-') {
             self.p += 1;
         }
-        if self.p == start {
-            return None;
+        let mut has_digit = false;
+        while self.p < self.b.len() && self.b[self.p].is_ascii_digit() {
+            has_digit = true;
+            self.p += 1;
         }
-        let s = std::str::from_utf8(&self.b[start..self.p]).ok()?;
-        // Skip optional decimal fraction
         if self.b.get(self.p) == Some(&b'.') {
             self.p += 1;
+            while self.p < self.b.len() && self.b[self.p].is_ascii_digit() {
+                has_digit = true;
+                self.p += 1;
+            }
+        }
+        if has_digit && matches!(self.b.get(self.p), Some(b'e') | Some(b'E')) {
+            self.p += 1;
+            if matches!(self.b.get(self.p), Some(b'+') | Some(b'-')) {
+                self.p += 1;
+            }
             while self.p < self.b.len() && self.b[self.p].is_ascii_digit() {
                 self.p += 1;
             }
         }
-        s.parse::<u64>().ok()
+        if !has_digit {
+            self.p = start;
+            return None;
+        }
+        let s = std::str::from_utf8(&self.b[start..self.p]).ok()?;
+        let val: f64 = s.parse().ok()?;
+        if val < 0.0 || !val.is_finite() {
+            return None;
+        }
+        Some(val.round() as u64)
     }
 
     fn skip_value(&mut self) {
@@ -1769,5 +2303,76 @@ AUCTIONATOR_PRICE_DATABASE = {
         assert_eq!(bar.current, 680000);
         assert_eq!(bar.available, Some(19));
         assert_eq!(bar.history.len(), 2);
+    }
+
+    #[test]
+    fn parses_auctionator_edge_cases_and_normalizes_with_auctioneer() {
+        let auctionator_lua = r#"
+AUCTIONATOR_CONFIG = {
+  ["last_db"] = "AUCTIONATOR_PRICE_DATABASE",
+}
+AUCTIONATOR_PRICE_DATABASE = {
+  ["__dbversion"] = 7,
+  ["Whitemane Alliance"] = {
+    ["gr:12360:0"] = {
+      ["m"] = 6.8e+05,
+      ["h"] = { ["2150"] = 700000.5, ["2151"] = 690000 },
+      ["l"] = { ["2150"] = 620000, ["2151"] = 660000 },
+      ["a"] = { ["2151"] = 14 },
+    },
+    ["p:1234"] = { ["m"] = 9999 },
+  },
+}
+"#;
+        let auc_simple_lua = r#"
+AucAdvancedStatSimpleData = {
+  ["Version"] = "2.0",
+  ["RealmData"] = {
+    ["Whitemane"] = {
+      ["Alliance"] = {
+        ["means"] = {
+          [13468] = "12;850000",
+        },
+        ["daily"] = {
+          ["created"] = 1733529600,
+          [13468] = "6;5100000;820000",
+        },
+      },
+    },
+  },
+}
+"#;
+        let auc_stddev_lua = r#"
+AucAdvancedStatStdDevData = {
+  ["RealmData"] = {
+    ["Whitemane-Alliance"] = {
+      ["means"] = {
+        [13463] = "21000;22500;19800",
+      },
+    },
+  },
+}
+"#;
+
+        let names: HashMap<String, u32> = FOREVER_ITEMS
+            .iter()
+            .map(|i| (i.name.to_ascii_lowercase(), i.id))
+            .collect();
+        let mut merged: HashMap<String, HashMap<u32, RawItemRecord>> = HashMap::new();
+        parse_auctionator_into(auctionator_lua, &names, &mut merged);
+        parse_auc_stat_simple_into(auc_simple_lua, 1_733_529_600, &mut merged);
+        parse_auc_stat_stddev_into(auc_stddev_lua, 1_733_529_600, &mut merged);
+
+        // Both Auctionator ("Whitemane Alliance") and Auctioneer ("Whitemane"/"Alliance" + "Whitemane-Alliance")
+        // normalize into the exact same canonical realm key!
+        assert_eq!(merged.len(), 1);
+        let realm = merged.get("Whitemane-Alliance").expect("normalized realm");
+        assert_eq!(realm[&12360].current, 680000);
+        assert_eq!(realm[&12360].available, Some(14));
+        assert!(!realm.contains_key(&1234)); // battle pet skipped
+        assert_eq!(realm[&13468].current, 820000);
+        assert_eq!(realm[&13468].available, Some(6));
+        assert_eq!(realm[&13463].current, 19800);
+        assert_eq!(realm[&13463].history.len(), 3);
     }
 }

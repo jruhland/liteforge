@@ -3117,8 +3117,8 @@ export function App() {
               <div class="stage-title-group">
                 <h1 class="stage-title">Market</h1>
                 <div class="stage-subtitle">
-                  Auctionator price trends, cooldown profits &amp; raid shopping
-                  for <strong>{activeClient.name}</strong>
+                  Auctionator &amp; Auctioneer price trends, cooldown profits
+                  &amp; raid shopping for <strong>{activeClient.name}</strong>
                   {market?.lastScannedAt
                     ? ` • Updated ${new Date(market.lastScannedAt * 1000).toLocaleString()}`
                     : ""}
@@ -3184,12 +3184,13 @@ export function App() {
               {!market?.hasData ? (
                 <div class="empty-card">
                   <TrendingUpIcon />
-                  <h4>No Auctionator Price Data Found</h4>
+                  <h4>No Auctionator or Auctioneer Price Data Found</h4>
                   <p>
                     LiteForge reads your{" "}
-                    <code>WTF/Account/*/SavedVariables/Auctionator.lua</code>{" "}
-                    directly with zero in-game overhead. Install{" "}
-                    <strong>Auctionator</strong>, run a full AH scan in{" "}
+                    <code>Auctionator.lua</code> or{" "}
+                    <code>Auc-Stat-Simple.lua</code> directly with zero
+                    in-game overhead. Install <strong>Auctionator</strong> or{" "}
+                    <strong>Auctioneer</strong>, run an AH scan in{" "}
                     <strong>{activeClient.name}</strong>, then{" "}
                     <code>/reload</code> or log out.
                   </p>

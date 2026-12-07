@@ -15,20 +15,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Rust
+      - name: Install musl tools for static Linux binary
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Setup Rust (musl target)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./server -> target"
-          shared-key: "market-server-ubuntu"
+          shared-key: "market-server-musl"
 
       - name: Run server tests
         run: cargo test --manifest-path server/Cargo.toml
 
-      - name: Build release binary
-        run: cargo build --release --manifest-path server/Cargo.toml
+      - name: Build static release binary (musl)
+        run: cargo build --release --target x86_64-unknown-linux-musl --manifest-path server/Cargo.toml
 
       - name: Deploy binary & restart via user-level supervisord
         env:
@@ -44,13 +49,13 @@ jobs:
           PORT="${DEPLOY_PORT:-22}"
           SSH_OPTS="-i ~/.ssh/deploy_key -p $PORT -o StrictHostKeyChecking=accept-new"
 
-          # Create writable app directories inside $HOME (no sudo required)
+          # Create writable app directories strictly inside $HOME (zero sudo, zero system changes)
           ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" \
             'mkdir -p "$HOME/liteforge-market/data/backups" "$HOME/liteforge-market/logs"'
 
-          # Upload new binary atomically to .new and user-level supervisord.conf
+          # Upload static binary atomically to .new and user-level supervisord.conf
           scp -P "$PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
-            server/target/release/liteforge-market-server \
+            server/target/x86_64-unknown-linux-musl/release/liteforge-market-server \
             "$DEPLOY_USER@$DEPLOY_HOST:liteforge-market/liteforge-market-server.new"
 
           scp -P "$PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
@@ -60,6 +65,7 @@ jobs:
           # Swap binary atomically and start/restart via user-level supervisord (or PID fallback)
           ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'EOF'
             set -euo pipefail
+            export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
             APP_DIR="$HOME/liteforge-market"
             chmod +x "$APP_DIR/liteforge-market-server.new"
             mv -f "$APP_DIR/liteforge-market-server.new" "$APP_DIR/liteforge-market-server"
@@ -75,7 +81,7 @@ jobs:
               fi
               supervisorctl -c "$APP_DIR/supervisord.conf" status
             else
-              echo "supervisord not found in PATH; falling back to user PID daemon"
+              echo "supervisord not found in PATH; falling back to isolated user PID daemon"
               if [ -f "$APP_DIR/server.pid" ]; then
                 kill "$(cat "$APP_DIR/server.pid")" 2>/dev/null || true
                 sleep 1
@@ -85,8 +91,12 @@ jobs:
                 >>"$APP_DIR/logs/stdout.log" 2>>"$APP_DIR/logs/stderr.log" </dev/null &
               echo $! > "$APP_DIR/server.pid"
               sleep 1
-              ps -p "$(cat "$APP_DIR/server.pid")" -o pid,cmd
             fi
 
-            curl -sf http://127.0.0.1:8080/health && echo ""
+            if ! curl -sf http://127.0.0.1:8080/health; then
+              echo "--- stderr.log ---"
+              tail -n 30 "$APP_DIR/logs/stderr.log" || true
+              exit 1
+            fi
+            echo ""
           EOF
