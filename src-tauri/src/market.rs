@@ -1476,15 +1476,24 @@ pub async fn sync_market_to_server(
         region: &'a str,
         ruleset: &'a str,
         realm: &'a str,
+        uploader: String,
         scanned_at: u64,
         items: Vec<UploadItem<'a>>,
     }
+
+    let uploader = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "player".to_string());
 
     let payload = UploadPayload {
         flavor: flavor_wire_name(client.flavor),
         region: if region.trim().is_empty() { "us" } else { region.trim() },
         ruleset: if ruleset.trim().is_empty() { "default" } else { ruleset.trim() },
         realm: &active_realm,
+        uploader,
         scanned_at: cache.mtime,
         items: realm_items
             .iter()

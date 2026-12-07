@@ -2,7 +2,7 @@ use axum::{
     body::Bytes,
     extract::{Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{Html, IntoResponse},
     routing::{get, post},
     Json, Router,
 };
@@ -49,6 +49,8 @@ struct UploadPayload {
     #[serde(default = "default_ruleset")]
     ruleset: String,
     realm: String,
+    #[serde(default)]
+    uploader: Option<String>,
     #[serde(default)]
     scanned_at: Option<u64>,
     items: Vec<UploadItem>,
@@ -217,12 +219,18 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
             region        TEXT NOT NULL,
             ruleset       TEXT NOT NULL,
             realm         TEXT NOT NULL,
+            uploader      TEXT NOT NULL DEFAULT 'anonymous',
             item_count    INTEGER NOT NULL,
             backup_file   TEXT NOT NULL,
             uploaded_at   INTEGER NOT NULL
         );
         ",
     )?;
+    // Safe migration for existing databases created before the uploader column existed
+    let _ = conn.execute(
+        "ALTER TABLE uploads_log ADD COLUMN uploader TEXT NOT NULL DEFAULT 'anonymous'",
+        [],
+    );
     Ok(conn)
 }
 
@@ -363,10 +371,27 @@ fn upsert_payload(
         }
     }
 
+    let uploader = payload
+        .uploader
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(48).collect::<String>())
+        .unwrap_or_else(|| "anonymous".to_string());
+
     tx.execute(
-        "INSERT INTO uploads_log (flavor, region, ruleset, realm, item_count, backup_file, uploaded_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![flavor, region, ruleset, realm, accepted as i64, backup_rel, ts as i64],
+        "INSERT INTO uploads_log (flavor, region, ruleset, realm, uploader, item_count, backup_file, uploaded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            flavor,
+            region,
+            ruleset,
+            realm,
+            uploader,
+            accepted as i64,
+            backup_rel,
+            ts as i64
+        ],
     )
     .map_err(|e| format!("Insert uploads_log failed: {}", e))?;
 
@@ -611,6 +636,261 @@ async fn list_realms(
     Json(out)
 }
 
+#[derive(Debug, Deserialize)]
+struct UploadsQuery {
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadLogEntry {
+    id: i64,
+    uploader: String,
+    flavor: String,
+    region: String,
+    ruleset: String,
+    realm: String,
+    item_count: i64,
+    backup_file: String,
+    uploaded_at: i64,
+}
+
+async fn list_uploads(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<UploadsQuery>,
+) -> impl IntoResponse {
+    let limit = q.limit.unwrap_or(100).clamp(1, 500) as i64;
+    let db = state.db.lock().unwrap();
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT id, uploader, flavor, region, ruleset, realm, item_count, backup_file, uploaded_at
+         FROM uploads_log
+         ORDER BY id DESC
+         LIMIT ?1",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![limit], |r| {
+            Ok(UploadLogEntry {
+                id: r.get(0)?,
+                uploader: r.get(1)?,
+                flavor: r.get(2)?,
+                region: r.get(3)?,
+                ruleset: r.get(4)?,
+                realm: r.get(5)?,
+                item_count: r.get(6)?,
+                backup_file: r.get(7)?,
+                uploaded_at: r.get(8)?,
+            })
+        }) {
+            out.extend(rows.flatten());
+        }
+    }
+    Json(out)
+}
+
+async fn dashboard_ui() -> Html<&'static str> {
+    Html(DASHBOARD_HTML)
+}
+
+const DASHBOARD_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>LiteForge Market Server</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #09090b;
+      --surface: #111115;
+      --surface2: #18181f;
+      --border: rgba(255,255,255,0.08);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #6366f1;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 48px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 22px; flex-wrap: wrap;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    button {
+      background: var(--accent); color: #fff; border: none; border-radius: 8px;
+      padding: 7px 14px; font-size: 13px; font-weight: 500; cursor: pointer;
+    }
+    button:hover { opacity: 0.92; }
+    .stats {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin-bottom: 22px;
+    }
+    .stat {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px 16px;
+    }
+    .stat-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; overflow: hidden; margin-bottom: 20px;
+    }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      font-size: 13.5px; font-weight: 600;
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.45px; color: var(--muted); background: #0d0d11; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 600; background: var(--surface2);
+      border: 1px solid var(--border); color: var(--text);
+    }
+    .pill.ok { color: var(--ok); border-color: rgba(52,211,153,0.3); background: rgba(52,211,153,0.08); }
+    .pill.accent { color: #a5b4fc; border-color: rgba(99,102,241,0.35); background: rgba(99,102,241,0.12); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+    .empty { padding: 28px; text-align: center; color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>LiteForge Market Server</h1>
+        <div class="sub">Community Auctionator &amp; Auctioneer OHLC sync monitor</div>
+      </div>
+      <button onclick="loadAll()">Refresh</button>
+    </header>
+
+    <div class="stats">
+      <div class="stat"><div class="stat-label">Status</div><div class="stat-val" id="st-ok" style="color:var(--ok)">—</div></div>
+      <div class="stat"><div class="stat-label">Total Uploads</div><div class="stat-val" id="st-uploads">—</div></div>
+      <div class="stat"><div class="stat-label">OHLC Candles</div><div class="stat-val" id="st-candles">—</div></div>
+      <div class="stat"><div class="stat-label">Tracked Realms</div><div class="stat-val" id="st-realms">—</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span>Recent Uploads</span>
+        <span class="mono" id="last-refreshed"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>User</th>
+              <th>Realm</th>
+              <th>Flavor</th>
+              <th>Region / Ruleset</th>
+              <th>Items</th>
+              <th>Backup File</th>
+            </tr>
+          </thead>
+          <tbody id="uploads-body">
+            <tr><td colspan="7" class="empty">Loading uploads...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span>Active Realms</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Realm</th>
+              <th>Flavor</th>
+              <th>Region / Ruleset</th>
+              <th>Unique Items</th>
+              <th>Last Updated</th>
+            </tr>
+          </thead>
+          <tbody id="realms-body">
+            <tr><td colspan="5" class="empty">Loading realms...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function fmtTime(sec) {
+      if (!sec) return "—";
+      return new Date(sec * 1000).toLocaleString();
+    }
+    async function loadAll() {
+      try {
+        const [health, uploads, realms] = await Promise.all([
+          fetch('/health').then(r => r.json()),
+          fetch('/api/v1/uploads?limit=100').then(r => r.json()),
+          fetch('/api/v1/realms').then(r => r.json()),
+        ]);
+        document.getElementById('st-ok').textContent = health.ok ? 'Online' : 'Error';
+        document.getElementById('st-uploads').textContent = (health.uploads ?? 0).toLocaleString();
+        document.getElementById('st-candles').textContent = (health.candles ?? 0).toLocaleString();
+        document.getElementById('st-realms').textContent = realms.length.toLocaleString();
+        document.getElementById('last-refreshed').textContent = 'Updated ' + new Date().toLocaleTimeString();
+
+        const ub = document.getElementById('uploads-body');
+        if (!uploads.length) {
+          ub.innerHTML = '<tr><td colspan="7" class="empty">No scans uploaded yet. Click Sync in LiteForge Market tab to send the first scan!</td></tr>';
+        } else {
+          ub.innerHTML = uploads.map(u => `
+            <tr>
+              <td>${esc(fmtTime(u.uploadedAt))}</td>
+              <td><span class="pill accent">${esc(u.uploader)}</span></td>
+              <td><strong>${esc(u.realm)}</strong></td>
+              <td><span class="pill">${esc(u.flavor)}</span></td>
+              <td class="mono">${esc(u.region)} / ${esc(u.ruleset)}</td>
+              <td><span class="pill ok">${Number(u.itemCount).toLocaleString()}</span></td>
+              <td class="mono">${esc(u.backupFile)}</td>
+            </tr>
+          `).join('');
+        }
+
+        const rb = document.getElementById('realms-body');
+        if (!realms.length) {
+          rb.innerHTML = '<tr><td colspan="5" class="empty">No realms indexed yet.</td></tr>';
+        } else {
+          rb.innerHTML = realms.map(r => `
+            <tr>
+              <td><strong>${esc(r.realm)}</strong></td>
+              <td><span class="pill">${esc(r.flavor)}</span></td>
+              <td class="mono">${esc(r.region)} / ${esc(r.ruleset)}</td>
+              <td>${Number(r.itemCount).toLocaleString()}</td>
+              <td>${esc(fmtTime(r.lastUpdated))}</td>
+            </tr>
+          `).join('');
+        }
+      } catch (e) {
+        document.getElementById('st-ok').textContent = 'Offline';
+      }
+    }
+    loadAll();
+    setInterval(loadAll, 30000);
+  </script>
+</body>
+</html>
+"##;
+
 #[tokio::main]
 async fn main() {
     let bind_addr =
@@ -634,8 +914,10 @@ async fn main() {
         .allow_headers(Any);
 
     let app = Router::new()
+        .route("/", get(dashboard_ui))
         .route("/health", get(health))
         .route("/api/v1/upload", post(upload_scan))
+        .route("/api/v1/uploads", get(list_uploads))
         .route("/api/v1/candles", get(get_batch_candles))
         .route("/api/v1/item/{item_id}/candles", get(get_single_item_candles))
         .route("/api/v1/realms", get(list_realms))
@@ -685,7 +967,8 @@ mod tests {
             CREATE TABLE uploads_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
-                realm TEXT NOT NULL, item_count INTEGER NOT NULL,
+                realm TEXT NOT NULL, uploader TEXT NOT NULL DEFAULT 'anonymous',
+                item_count INTEGER NOT NULL,
                 backup_file TEXT NOT NULL, uploaded_at INTEGER NOT NULL
             );
             ",
@@ -697,6 +980,7 @@ mod tests {
             region: "us".into(),
             ruleset: "pvp".into(),
             realm: "Whitemane".into(),
+            uploader: Some("jarrod".into()),
             scanned_at: Some(1_733_550_000), // morning
             items: vec![UploadItem {
                 item_id: 12360,
@@ -710,6 +994,7 @@ mod tests {
             region: "us".into(),
             ruleset: "pvp".into(),
             realm: "Whitemane".into(),
+            uploader: Some("jarrod".into()),
             scanned_at: Some(1_733_560_000), // midday spike
             items: vec![UploadItem {
                 item_id: 12360,
@@ -723,6 +1008,7 @@ mod tests {
             region: "us".into(),
             ruleset: "pvp".into(),
             realm: "Whitemane".into(),
+            uploader: Some("jarrod".into()),
             scanned_at: Some(1_733_570_000), // evening dip
             items: vec![UploadItem {
                 item_id: 12360,
