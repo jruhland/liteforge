@@ -2151,6 +2151,24 @@ export function App() {
     (a) => a.status === "update_available" && !a.pinned,
   ).length;
 
+  const companionOutdated = useMemo(() => {
+    if (!tradeskills?.companionInstalled || !appVersion) return false;
+    const comp = installed.find((a) =>
+      a.folders.some((f) => f.toLowerCase() === "liteforgecompanion"),
+    );
+    const cur = (comp?.installedVersion ?? "").trim().replace(/^v/i, "");
+    const target = appVersion.trim().replace(/^v/i, "");
+    if (!cur || !target) return false;
+    const parse = (s: string) =>
+      s
+        .split(".")
+        .slice(0, 3)
+        .map((n) => parseInt(n, 10) || 0);
+    const [a0, a1, a2] = parse(cur);
+    const [b0, b1, b2] = parse(target);
+    return b0 > a0 || (b0 === a0 && (b1 > a1 || (b1 === a1 && b2 > a2)));
+  }, [tradeskills?.companionInstalled, installed, appVersion]);
+
   const filteredInstalled = useMemo(() => {
     const q = installedQuery.trim().toLowerCase();
     return installed.filter((a) => {
@@ -2967,10 +2985,15 @@ export function App() {
                 </div>
               </div>
               <div class="header-actions">
-                <button onClick={() => void handleInstallCompanion()}>
-                  <FlameIcon />
-                  <span>Update Companion</span>
-                </button>
+                {companionOutdated && (
+                  <button
+                    class="primary"
+                    onClick={() => void handleInstallCompanion()}
+                  >
+                    <FlameIcon />
+                    <span>Update Companion</span>
+                  </button>
+                )}
                 <button onClick={() => void refreshTradeskills(activeClient)}>
                   <RefreshIcon />
                   <span>Refresh</span>
