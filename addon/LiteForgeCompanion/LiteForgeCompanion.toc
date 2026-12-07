@@ -2,7 +2,7 @@
 ## Title: |cFFD4A853LiteForge|r Companion
 ## Notes: Lightweight cooldown tracker that exports long tradeskill cooldowns to LiteForge.
 ## Author: LiteForge
-## Version: 0.22.0
+## Version: 0.23.0
 ## SavedVariables: LiteForgeCompanionDB
 
 LiteForgeCompanion.lua

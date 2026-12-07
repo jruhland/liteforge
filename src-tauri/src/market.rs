@@ -366,15 +366,369 @@ fn merge_raw_item(
         .or_insert(rec);
 }
 
+fn find_global_lua_table_bytes<'a>(raw: &'a [u8], var_name: &[u8]) -> Option<&'a [u8]> {
+    if var_name.is_empty() || raw.len() < var_name.len() {
+        return None;
+    }
+    let mut i = 0usize;
+    while i + var_name.len() <= raw.len() {
+        if &raw[i..i + var_name.len()] == var_name {
+            let at_line_start = i == 0 || matches!(raw[i - 1], b'\n' | b'\r');
+            if at_line_start {
+                let mut j = i + var_name.len();
+                while j < raw.len() && matches!(raw[j], b' ' | b'\t') {
+                    j += 1;
+                }
+                if j < raw.len() && raw[j] == b'=' {
+                    return Some(&raw[j + 1..]);
+                }
+            }
+            i += var_name.len();
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+// --- Zero-dependency RFC 8949 CBOR decoder for Auctionator __dbversion >= 8 ---
+
+struct CborReader<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+
+impl<'a> CborReader<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Self { b, p: 0 }
+    }
+
+    fn read_byte(&mut self) -> Option<u8> {
+        let v = *self.b.get(self.p)?;
+        self.p += 1;
+        Some(v)
+    }
+
+    fn read_arg(&mut self, ai: u8) -> Option<u64> {
+        match ai {
+            0..=23 => Some(ai as u64),
+            24 => Some(self.read_byte()? as u64),
+            25 => {
+                let slice = self.b.get(self.p..self.p + 2)?;
+                self.p += 2;
+                Some(u16::from_be_bytes([slice[0], slice[1]]) as u64)
+            }
+            26 => {
+                let slice = self.b.get(self.p..self.p + 4)?;
+                self.p += 4;
+                Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]) as u64)
+            }
+            27 => {
+                let slice = self.b.get(self.p..self.p + 8)?;
+                self.p += 8;
+                Some(u64::from_be_bytes([
+                    slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+                ]))
+            }
+            _ => None,
+        }
+    }
+
+    fn read_string(&mut self) -> Option<String> {
+        let head = self.read_byte()?;
+        let major = head >> 5;
+        let ai = head & 0x1f;
+        if major != 2 && major != 3 {
+            // Rewind and fail
+            self.p -= 1;
+            return None;
+        }
+        let len = self.read_arg(ai)? as usize;
+        let slice = self.b.get(self.p..self.p + len)?;
+        self.p += len;
+        Some(String::from_utf8_lossy(slice).into_owned())
+    }
+
+    fn read_u64(&mut self) -> Option<u64> {
+        let head = self.read_byte()?;
+        let major = head >> 5;
+        let ai = head & 0x1f;
+        match major {
+            0 => self.read_arg(ai),
+            7 => match ai {
+                26 => {
+                    let s = self.b.get(self.p..self.p + 4)?;
+                    self.p += 4;
+                    let f = f32::from_be_bytes([s[0], s[1], s[2], s[3]]) as f64;
+                    if f >= 0.0 && f.is_finite() {
+                        Some(f.round() as u64)
+                    } else {
+                        None
+                    }
+                }
+                27 => {
+                    let s = self.b.get(self.p..self.p + 8)?;
+                    self.p += 8;
+                    let f = f64::from_be_bytes([
+                        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+                    ]);
+                    if f >= 0.0 && f.is_finite() {
+                        Some(f.round() as u64)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            _ => {
+                self.p -= 1;
+                None
+            }
+        }
+    }
+
+    fn skip_value(&mut self) -> Option<()> {
+        let head = self.read_byte()?;
+        let major = head >> 5;
+        let ai = head & 0x1f;
+        match major {
+            0 | 1 => {
+                let _ = self.read_arg(ai)?;
+            }
+            2 | 3 => {
+                if ai == 31 {
+                    while *self.b.get(self.p)? != 0xff {
+                        self.skip_value()?;
+                    }
+                    self.p += 1;
+                } else {
+                    let len = self.read_arg(ai)? as usize;
+                    if self.p + len > self.b.len() {
+                        return None;
+                    }
+                    self.p += len;
+                }
+            }
+            4 => {
+                if ai == 31 {
+                    while *self.b.get(self.p)? != 0xff {
+                        self.skip_value()?;
+                    }
+                    self.p += 1;
+                } else {
+                    let count = self.read_arg(ai)?;
+                    for _ in 0..count {
+                        self.skip_value()?;
+                    }
+                }
+            }
+            5 => {
+                if ai == 31 {
+                    while *self.b.get(self.p)? != 0xff {
+                        self.skip_value()?;
+                        self.skip_value()?;
+                    }
+                    self.p += 1;
+                } else {
+                    let count = self.read_arg(ai)?;
+                    for _ in 0..count {
+                        self.skip_value()?;
+                        self.skip_value()?;
+                    }
+                }
+            }
+            6 => {
+                let _ = self.read_arg(ai)?;
+                self.skip_value()?;
+            }
+            7 => match ai {
+                0..=23 | 31 => {}
+                24 => {
+                    self.p = self.p.checked_add(1)?;
+                }
+                25 => {
+                    self.p = self.p.checked_add(2)?;
+                }
+                26 => {
+                    self.p = self.p.checked_add(4)?;
+                }
+                27 => {
+                    self.p = self.p.checked_add(8)?;
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn read_day_map(&mut self) -> Vec<(u32, u64)> {
+        let mut out = Vec::new();
+        let Some(head) = self.read_byte() else {
+            return out;
+        };
+        let major = head >> 5;
+        let ai = head & 0x1f;
+        if major != 5 {
+            self.p -= 1;
+            let _ = self.skip_value();
+            return out;
+        }
+        let count = if ai == 31 {
+            usize::MAX
+        } else {
+            match self.read_arg(ai) {
+                Some(n) => n as usize,
+                None => return out,
+            }
+        };
+        for _ in 0..count {
+            if ai == 31 && self.b.get(self.p) == Some(&0xff) {
+                self.p += 1;
+                break;
+            }
+            let day_opt = if let Some(k) = self.read_string() {
+                k.parse::<u32>().ok()
+            } else if let Some(n) = self.read_u64() {
+                Some(n as u32)
+            } else {
+                let _ = self.skip_value();
+                None
+            };
+            if let (Some(day), Some(val)) = (day_opt, self.read_u64()) {
+                out.push((day, val));
+            } else {
+                let _ = self.skip_value();
+            }
+        }
+        out
+    }
+
+    fn read_item_record(&mut self) -> Option<RawItemRecord> {
+        let head = self.read_byte()?;
+        let major = head >> 5;
+        let ai = head & 0x1f;
+        if major != 5 {
+            self.p -= 1;
+            self.skip_value()?;
+            return None;
+        }
+        let count = if ai == 31 {
+            usize::MAX
+        } else {
+            self.read_arg(ai)? as usize
+        };
+        let mut rec = RawItemRecord::default();
+        let mut high_map: HashMap<u32, u64> = HashMap::new();
+        let mut low_map: HashMap<u32, u64> = HashMap::new();
+        let mut avail_map: Vec<(u32, u64)> = Vec::new();
+
+        for _ in 0..count {
+            if ai == 31 && self.b.get(self.p) == Some(&0xff) {
+                self.p += 1;
+                break;
+            }
+            let Some(k) = self.read_string() else {
+                self.skip_value()?;
+                self.skip_value()?;
+                continue;
+            };
+            match k.as_str() {
+                "m" | "mr" => {
+                    if let Some(v) = self.read_u64() {
+                        rec.current = v;
+                    } else {
+                        let _ = self.skip_value();
+                    }
+                }
+                "h" => {
+                    for (d, v) in self.read_day_map() {
+                        high_map.insert(d, v);
+                    }
+                }
+                "l" => {
+                    for (d, v) in self.read_day_map() {
+                        low_map.insert(d, v);
+                    }
+                }
+                "a" => {
+                    avail_map = self.read_day_map();
+                }
+                _ => {
+                    let _ = self.skip_value();
+                }
+            }
+        }
+
+        let mut all_days: HashSet<u32> = high_map.keys().copied().collect();
+        all_days.extend(low_map.keys().copied());
+        for d in all_days {
+            let lo = low_map.get(&d).copied();
+            let hi = high_map.get(&d).copied();
+            if let Some(v) = lo.or(hi) {
+                rec.history.push((d, v));
+                let low_val = lo.unwrap_or(v);
+                let high_val = hi.unwrap_or(low_val).max(low_val);
+                rec.history_lh.push((d, low_val, high_val));
+            }
+        }
+        if let Some((_, qty)) = avail_map.into_iter().max_by_key(|(d, _)| *d) {
+            rec.available = Some(qty as u32);
+        }
+        Some(rec)
+    }
+}
+
+fn parse_cbor_realm_chunk(
+    chunk: &[u8],
+    name_to_id: &HashMap<String, u32>,
+    realm_items: &mut HashMap<u32, RawItemRecord>,
+) {
+    let mut rd = CborReader::new(chunk);
+    let Some(head) = rd.read_byte() else { return };
+    let major = head >> 5;
+    let ai = head & 0x1f;
+    if major != 5 {
+        return;
+    }
+    let count = if ai == 31 {
+        usize::MAX
+    } else {
+        match rd.read_arg(ai) {
+            Some(n) => n as usize,
+            None => return,
+        }
+    };
+
+    for _ in 0..count {
+        if ai == 31 && rd.b.get(rd.p) == Some(&0xff) {
+            break;
+        }
+        let Some(item_key) = rd.read_string() else {
+            if rd.skip_value().is_none() || rd.skip_value().is_none() {
+                break;
+            }
+            continue;
+        };
+        if let Some(id) = parse_auctionator_item_key(&item_key, name_to_id) {
+            if let Some(rec) = rd.read_item_record() {
+                merge_raw_item(realm_items, id, rec);
+            }
+        } else if rd.skip_value().is_none() {
+            break;
+        }
+    }
+}
+
 fn parse_auctionator_into(
-    raw: &str,
+    raw: &[u8],
     name_to_id: &HashMap<String, u32>,
     out_by_realm: &mut HashMap<String, HashMap<u32, RawItemRecord>>,
 ) {
-    let Some(table_src) = find_global_lua_table(raw, "AUCTIONATOR_PRICE_DATABASE") else {
+    let Some(table_src) = find_global_lua_table_bytes(raw, b"AUCTIONATOR_PRICE_DATABASE") else {
         return;
     };
-    let mut sc = Scanner::new(table_src);
+    let mut sc = Scanner::from_bytes(table_src);
     if sc.peek() != Some(b'{') {
         return;
     }
@@ -410,10 +764,28 @@ fn parse_auctionator_into(
                 sc.p += 1;
                 continue;
             }
+            // Modern Auctionator __dbversion >= 8 stores CBOR chunks as bare string array elements!
+            if ic == b'"' || ic == b'\'' {
+                if let Some(chunk_bytes) = sc.parse_lua_byte_string() {
+                    parse_cbor_realm_chunk(&chunk_bytes, name_to_id, realm_items);
+                }
+                continue;
+            }
             let Some(item_key) = sc.parse_key() else {
                 sc.skip_value();
                 continue;
             };
+            if item_key == "serialized" {
+                sc.skip_value();
+                continue;
+            }
+            // Numeric index [1] = "<cbor>" just in case
+            if sc.peek() == Some(b'"') || sc.peek() == Some(b'\'') {
+                if let Some(chunk_bytes) = sc.parse_lua_byte_string() {
+                    parse_cbor_realm_chunk(&chunk_bytes, name_to_id, realm_items);
+                }
+                continue;
+            }
             if let Some(id) = parse_auctionator_item_key(&item_key, name_to_id) {
                 let rec = sc.parse_item_table();
                 merge_raw_item(realm_items, id, rec);
@@ -851,16 +1223,21 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
 
     let mut merged: HashMap<String, HashMap<u32, RawItemRecord>> = HashMap::new();
     for src in &sources {
-        let Ok(raw) = fs::read_to_string(&src.path) else {
-            continue;
-        };
         match src.kind {
-            AhSourceKind::Auctionator => parse_auctionator_into(&raw, &name_to_id, &mut merged),
+            AhSourceKind::Auctionator => {
+                if let Ok(raw_bytes) = fs::read(&src.path) {
+                    parse_auctionator_into(&raw_bytes, &name_to_id, &mut merged);
+                }
+            }
             AhSourceKind::AucStatSimple => {
-                parse_auc_stat_simple_into(&raw, src.mtime, &mut merged)
+                if let Ok(raw) = fs::read_to_string(&src.path) {
+                    parse_auc_stat_simple_into(&raw, src.mtime, &mut merged);
+                }
             }
             AhSourceKind::AucStatStdDev => {
-                parse_auc_stat_stddev_into(&raw, src.mtime, &mut merged)
+                if let Ok(raw) = fs::read_to_string(&src.path) {
+                    parse_auc_stat_stddev_into(&raw, src.mtime, &mut merged);
+                }
             }
         }
     }
@@ -1871,6 +2248,62 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    fn from_bytes(b: &'a [u8]) -> Self {
+        Self { b, p: 0 }
+    }
+
+    /// Parses a Lua string literal into raw bytes, handling Lua escapes (\n, \r, \t, \\, \", \', and decimal \ddd).
+    fn parse_lua_byte_string(&mut self) -> Option<Vec<u8>> {
+        self.skip_ws();
+        let q = *self.b.get(self.p)?;
+        if q != b'"' && q != b'\'' {
+            return None;
+        }
+        self.p += 1;
+        let mut buf = Vec::new();
+        while self.p < self.b.len() {
+            let c = self.b[self.p];
+            self.p += 1;
+            if c == q {
+                return Some(buf);
+            }
+            if c == b'\\' && self.p < self.b.len() {
+                let next = self.b[self.p];
+                self.p += 1;
+                match next {
+                    b'n' => buf.push(b'\n'),
+                    b'r' => buf.push(b'\r'),
+                    b't' => buf.push(b'\t'),
+                    b'a' => buf.push(0x07),
+                    b'b' => buf.push(0x08),
+                    b'f' => buf.push(0x0c),
+                    b'v' => buf.push(0x0b),
+                    b'\\' => buf.push(b'\\'),
+                    b'"' => buf.push(b'"'),
+                    b'\'' => buf.push(b'\''),
+                    b'0'..=b'9' => {
+                        let mut val = (next - b'0') as u16;
+                        for _ in 0..2 {
+                            if let Some(&d) = self.b.get(self.p) {
+                                if d.is_ascii_digit() {
+                                    val = val * 10 + (d - b'0') as u16;
+                                    self.p += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        buf.push((val & 0xff) as u8);
+                    }
+                    other => buf.push(other),
+                }
+            } else {
+                buf.push(c);
+            }
+        }
+        Some(buf)
+    }
+
     fn skip_ws(&mut self) {
         while self.p < self.b.len() {
             let c = self.b[self.p];
@@ -2368,7 +2801,7 @@ AucAdvancedStatStdDevData = {
             .map(|i| (i.name.to_ascii_lowercase(), i.id))
             .collect();
         let mut merged: HashMap<String, HashMap<u32, RawItemRecord>> = HashMap::new();
-        parse_auctionator_into(auctionator_lua, &names, &mut merged);
+        parse_auctionator_into(auctionator_lua.as_bytes(), &names, &mut merged);
         parse_auc_stat_simple_into(auc_simple_lua, 1_733_529_600, &mut merged);
         parse_auc_stat_stddev_into(auc_stddev_lua, 1_733_529_600, &mut merged);
 
@@ -2383,5 +2816,48 @@ AucAdvancedStatStdDevData = {
         assert_eq!(realm[&13468].available, Some(6));
         assert_eq!(realm[&13463].current, 19800);
         assert_eq!(realm[&13463].history.len(), 3);
+    }
+
+    #[test]
+    fn parses_auctionator_dbversion_8_cbor_chunks() {
+        // Real RFC 8949 CBOR map: { "12360": { "m": 680000, "h": { "2530": 700000 }, "a": { "2530": 12 } } }
+        let mut cbor = Vec::new();
+        cbor.push(0xa1); // map(1)
+        cbor.push(0x45); // bytes(5) "12360"
+        cbor.extend_from_slice(b"12360");
+        cbor.push(0xa3); // map(3)
+        cbor.extend_from_slice(&[0x41, b'm', 0x1a]); // "m": u32(680000)
+        cbor.extend_from_slice(&680000u32.to_be_bytes());
+        cbor.extend_from_slice(&[0x41, b'h', 0xa1, 0x44]); // "h": { "2530": u32(700000) }
+        cbor.extend_from_slice(b"2530");
+        cbor.push(0x1a);
+        cbor.extend_from_slice(&700000u32.to_be_bytes());
+        cbor.extend_from_slice(&[0x41, b'a', 0xa1, 0x44]); // "a": { "2530": 12 }
+        cbor.extend_from_slice(b"2530");
+        cbor.push(12);
+
+        // Escape as a Lua string literal (including \000 for 0x00 bytes)
+        let mut lua = Vec::new();
+        lua.extend_from_slice(b"AUCTIONATOR_PRICE_DATABASE = {\n[\"__dbversion\"] = 8,\n[\"PvP Horde\"] = {\n\"");
+        for &b in &cbor {
+            match b {
+                0 => lua.extend_from_slice(b"\\000"),
+                b'\\' => lua.extend_from_slice(b"\\\\"),
+                b'"' => lua.extend_from_slice(b"\\\""),
+                b'\n' => lua.extend_from_slice(b"\\n"),
+                b'\r' => lua.extend_from_slice(b"\\r"),
+                _ => lua.push(b),
+            }
+        }
+        lua.extend_from_slice(b"\",\n[\"serialized\"] = true,\n},\n}\n");
+
+        let names: HashMap<String, u32> = HashMap::new();
+        let mut merged: HashMap<String, HashMap<u32, RawItemRecord>> = HashMap::new();
+        parse_auctionator_into(&lua, &names, &mut merged);
+
+        let realm = merged.get("PvP-Horde").expect("PvP-Horde realm parsed");
+        assert_eq!(realm[&12360].current, 680000);
+        assert_eq!(realm[&12360].available, Some(12));
+        assert_eq!(realm[&12360].history, vec![(2530, 700000)]);
     }
 }
