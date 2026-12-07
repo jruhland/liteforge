@@ -131,8 +131,23 @@ pub fn read_tradeskill_cooldowns(client: &WowClient) -> TradeskillSnapshot {
         }
     }
 
-    // Sort cooldowns inside each character by soonest readyAt first
+    // Deduplicate cooldowns per character by lowercased name (preferring active/highest readyAt),
+    // then sort by soonest readyAt first
     for ch in &mut characters {
+        let mut by_name: std::collections::HashMap<String, TradeskillCooldown> =
+            std::collections::HashMap::new();
+        for cd in ch.cooldowns.drain(..) {
+            let k = cd.name.trim().to_ascii_lowercase();
+            by_name
+                .entry(k)
+                .and_modify(|existing| {
+                    if cd.ready_at > existing.ready_at {
+                        *existing = cd.clone();
+                    }
+                })
+                .or_insert(cd);
+        }
+        ch.cooldowns = by_name.into_values().collect();
         ch.cooldowns.sort_by(|a, b| {
             a.ready_at
                 .cmp(&b.ready_at)

@@ -1152,7 +1152,22 @@ export function App() {
   async function refreshTradeskills(client: WowClient) {
     try {
       const snap = await api.readTradeskillCooldowns(client);
-      setTradeskills(snap);
+      // Deduplicate cooldowns per character by name (handles legacy SavedVariables with both spell:ID and classic:Prof:Name keys)
+      const dedupedChars = snap.characters.map((ch) => {
+        const byName = new Map<string, (typeof ch.cooldowns)[number]>();
+        for (const cd of ch.cooldowns) {
+          const k = cd.name.trim().toLowerCase();
+          const prev = byName.get(k);
+          if (!prev || cd.readyAt > prev.readyAt) {
+            byName.set(k, cd);
+          }
+        }
+        const cooldowns = Array.from(byName.values()).sort(
+          (a, b) => a.readyAt - b.readyAt || a.name.localeCompare(b.name),
+        );
+        return { ...ch, cooldowns };
+      });
+      setTradeskills({ ...snap, characters: dedupedChars });
     } catch {
       setTradeskills(null);
     }

@@ -102,10 +102,31 @@ local function recordCooldown(rec, now, key, name, profession, remainingSec, all
   if not allowReady and rem < MIN_COOLDOWN_SECONDS then
     return
   end
-  rec.cooldowns[tostring(key)] = {
-    name = tostring(name or key),
+  local label = tostring(name or key)
+  local lowerLabel = string.lower(label)
+  local normKey = "cd:" .. lowerLabel
+  local readyAt = math.floor(now + rem)
+
+  -- Remove any legacy/duplicate keys with the same cooldown name (e.g. "spell:17187" vs "classic:Alchemy:Transmute: Arcanite")
+  for k, v in pairs(rec.cooldowns) do
+    if k ~= normKey and type(v) == "table" and type(v.name) == "string" and string.lower(v.name) == lowerLabel then
+      if type(v.readyAt) == "number" and v.readyAt > readyAt then
+        readyAt = v.readyAt
+      end
+      rec.cooldowns[k] = nil
+    end
+  end
+
+  local existing = rec.cooldowns[normKey]
+  if type(existing) == "table" and type(existing.readyAt) == "number" and rem == 0 and existing.readyAt > now then
+    -- Don't overwrite an active cooldown with a stale 0s ready scan
+    readyAt = existing.readyAt
+  end
+
+  rec.cooldowns[normKey] = {
+    name = label,
     profession = tostring(profession or "Trade Skill"),
-    readyAt = math.floor(now + rem),
+    readyAt = readyAt,
   }
 end
 
