@@ -99,18 +99,27 @@ jobs:
 
             OK=0
             for i in 1 2 3 4 5; do
-              if curl -sf http://127.0.0.1:8080/health; then
+              if curl --noproxy '*' -sf http://127.0.0.1:8080/health; then
                 OK=1
                 break
               fi
               sleep 1
             done
+            echo ""
+            echo "=== Read-only host environment ==="
+            ls -la "$HOME" | head -n 25
+            for bin in supervisord supervisorctl docker podman pm2 nginx caddy litespeed; do
+              p=$(command -v "$bin" 2>/dev/null || true)
+              [ -n "$p" ] && echo "found: $bin -> $p"
+            done
+            ps -ef | head -n 30 || true
             if [ "$OK" != "1" ]; then
+              echo "--- curl verbose ---"
+              curl --noproxy '*' -v http://127.0.0.1:8080/health 2>&1 || true
               echo "--- stdout.log ---"
               tail -n 20 "$APP_DIR/logs/stdout.log" || true
               echo "--- stderr.log ---"
               tail -n 30 "$APP_DIR/logs/stderr.log" || true
               exit 1
             fi
-            echo ""
           EOF
