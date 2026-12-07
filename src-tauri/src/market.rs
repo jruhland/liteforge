@@ -805,6 +805,35 @@ fn unix_secs_to_auctionator_day(secs: u64) -> u32 {
     }
 }
 
+/// Unpacks Auctioneer's `PackStats` string format: `"property:v1;v2;v3,property2:..."`.
+/// Prefers property `"0"` (base item without random enchant) or falls back to the first entry.
+fn unpack_auctioneer_stat_values(val_str: &str) -> Vec<f64> {
+    let mut chosen: Option<&str> = None;
+    for entry in val_str.split(',') {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((prop, info)) = trimmed.split_once(':') {
+            if prop.trim() == "0" {
+                chosen = Some(info);
+                break;
+            }
+            if chosen.is_none() {
+                chosen = Some(info);
+            }
+        } else if chosen.is_none() {
+            chosen = Some(trimmed);
+        }
+    }
+    let Some(info) = chosen else {
+        return Vec::new();
+    };
+    info.split(';')
+        .filter_map(|p| p.trim().parse::<f64>().ok())
+        .collect()
+}
+
 fn parse_auc_simple_faction_table(
     sc: &mut Scanner<'_>,
     fallback_day: u32,
@@ -852,11 +881,8 @@ fn parse_auc_simple_faction_table(
                     };
                     let item_id = k.split(':').next().and_then(|s| s.parse::<u32>().ok());
                     if let (Some(id), Some(val_str)) = (item_id, sc.parse_string()) {
-                        // Format: "days_count;mean_copper" or "days;mean;..."
-                        let parts: Vec<f64> = val_str
-                            .split(';')
-                            .filter_map(|p| p.trim().parse::<f64>().ok())
-                            .collect();
+                        // Real StatSimple.lua PackStats format: "0:days;mean_all;mean_3d;mean_7d;..."
+                        let parts = unpack_auctioneer_stat_values(&val_str);
                         let mean = if parts.len() >= 2 && parts[1] > 0.0 {
                             parts[1].round() as u64
                         } else if parts.len() == 1 && parts[0] > 0.0 {
@@ -900,20 +926,17 @@ fn parse_auc_simple_faction_table(
                     }
                     let item_id = k.split(':').next().and_then(|s| s.parse::<u32>().ok());
                     if let (Some(id), Some(val_str)) = (item_id, sc.parse_string()) {
-                        // Format: "seen_count;total_copper;min_buyout_copper"
-                        let parts: Vec<f64> = val_str
-                            .split(';')
-                            .filter_map(|p| p.trim().parse::<f64>().ok())
-                            .collect();
+                        // Real StatSimple.lua PackStats format: "0:total_copper;seen_qty;min_buyout"
+                        let parts = unpack_auctioneer_stat_values(&val_str);
                         let qty = parts
-                            .first()
+                            .get(1)
                             .copied()
                             .filter(|&v| v > 0.0)
                             .map(|v| v.round() as u32);
                         let price = if parts.len() >= 3 && parts[2] > 0.0 {
                             parts[2].round() as u64
                         } else if parts.len() >= 2 && parts[0] > 0.0 && parts[1] > 0.0 {
-                            (parts[1] / parts[0]).round() as u64
+                            (parts[0] / parts[1]).round() as u64
                         } else {
                             0
                         };
@@ -1133,9 +1156,8 @@ fn parse_auc_stat_stddev_into(
                         };
                         let item_id = ik.split(':').next().and_then(|s| s.parse::<u32>().ok());
                         if let (Some(id), Some(val_str)) = (item_id, sc.parse_string()) {
-                            let samples: Vec<u64> = val_str
-                                .split(';')
-                                .filter_map(|p| p.trim().parse::<f64>().ok())
+                            let samples: Vec<u64> = unpack_auctioneer_stat_values(&val_str)
+                                .into_iter()
                                 .filter(|&v| v > 0.0)
                                 .map(|v| v.round() as u64)
                                 .collect();
@@ -2773,11 +2795,11 @@ AucAdvancedStatSimpleData = {
     ["Whitemane"] = {
       ["Alliance"] = {
         ["means"] = {
-          [13468] = "12;850000",
+          [13468] = "0:12;850000",
         },
         ["daily"] = {
           ["created"] = 1733529600,
-          [13468] = "6;5100000;820000",
+          [13468] = "0:5100000;6;820000",
         },
       },
     },
@@ -2789,7 +2811,7 @@ AucAdvancedStatStdDevData = {
   ["RealmData"] = {
     ["Whitemane-Alliance"] = {
       ["means"] = {
-        [13463] = "21000;22500;19800",
+        [13463] = "0:21000;22500;19800",
       },
     },
   },
