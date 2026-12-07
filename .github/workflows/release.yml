@@ -15,10 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            args: "--target aarch64-apple-darwin --bundles dmg,app"
-          - platform: macos-latest
-            args: "--target x86_64-apple-darwin --bundles dmg,app"
           - platform: ubuntu-22.04
             args: "--bundles deb,appimage"
           - platform: windows-latest
@@ -175,6 +171,45 @@ jobs:
             echo "::error::Refusing to publish $TAG because Windows installer or latest.json is missing."
             exit 1
           fi
+
+  publish-macos:
+    needs: publish-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - args: "--target aarch64-apple-darwin --bundles dmg,app"
+          - args: "--target x86_64-apple-darwin --bundles dmg,app"
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: "release-macos-${{ matrix.args }}"
+      - run: pnpm install --frozen-lockfile
+      - name: Build and upload macOS binaries
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "LiteForge v__VERSION__"
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
 
   publish-apt-repo:
     needs: publish-tauri
