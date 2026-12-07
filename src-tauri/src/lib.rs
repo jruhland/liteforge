@@ -1857,6 +1857,51 @@ async fn resolve_market_item(
     market::resolve_item_by_input(&state.http, &input).await
 }
 
+#[tauri::command]
+async fn sync_market_to_server(
+    state: State<'_, AppState>,
+    client: WowClient,
+    realm: Option<String>,
+) -> Result<models::MarketSyncResult, String> {
+    let cfg = state.store.load_config();
+    let server_url = cfg.market_server_url.as_deref().unwrap_or("");
+    let cache_dir = state.store.data_dir();
+    market::sync_market_to_server(
+        &state.http,
+        &client,
+        &cache_dir,
+        realm.as_deref(),
+        server_url,
+        &cfg.market_region,
+        &cfg.market_ruleset,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_item_candles(
+    state: State<'_, AppState>,
+    client: WowClient,
+    realm: Option<String>,
+    item_id: u32,
+    days: Option<u32>,
+) -> Result<models::ItemCandlesResponse, String> {
+    let cfg = state.store.load_config();
+    let cache_dir = state.store.data_dir();
+    Ok(market::get_item_candles(
+        &state.http,
+        &client,
+        &cache_dir,
+        realm.as_deref(),
+        item_id,
+        days.unwrap_or(30),
+        cfg.market_server_url.as_deref(),
+        &cfg.market_region,
+        &cfg.market_ruleset,
+    )
+    .await)
+}
+
 fn bnet_launch_code(client: &WowClient) -> String {
     let lower_dir = client.flavor_dir.to_ascii_lowercase();
     if lower_dir == "_classic_beta_" {
@@ -2301,6 +2346,8 @@ pub fn run() {
             resolve_market_item_names,
             get_market_catalog,
             resolve_market_item,
+            sync_market_to_server,
+            get_item_candles,
             launch_wow_client,
             is_wow_running,
             launch_uninstaller,

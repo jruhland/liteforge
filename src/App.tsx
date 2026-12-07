@@ -3,6 +3,7 @@ import { api, type AppUpdateCheckResult, type DeepLinkInstall } from "./api";
 import { renderRichDescription } from "./richText";
 import { STARTER_PACKS, type StarterPack } from "./starterPacks";
 import {
+  CandlestickChart,
   CopperPrice,
   formatCopperText,
   matchCooldownProfit,
@@ -45,6 +46,7 @@ import type {
   CustomAddonPack,
   CustomMarketList,
   InstalledAddonView,
+  ItemCandlesResponse,
   MarketListItem,
   MarketSnapshot,
   ProviderKind,
@@ -217,6 +219,17 @@ export function App() {
   const [resolvedItemNames, setResolvedItemNames] = useState<
     Record<number, string>
   >({});
+  const [syncingMarket, setSyncingMarket] = useState(false);
+  const [candleItem, setCandleItem] = useState<{
+    itemId: number;
+    name: string;
+    category: string;
+  } | null>(null);
+  const [candleDays, setCandleDays] = useState<number>(30);
+  const [candleData, setCandleData] = useState<ItemCandlesResponse | null>(
+    null,
+  );
+  const [loadingCandles, setLoadingCandles] = useState(false);
   const [marketWatchlist, setMarketWatchlist] = useState<number[]>(() => {
     try {
       const raw = localStorage.getItem("lf:marketWatchlist");
@@ -325,6 +338,9 @@ export function App() {
     useState<ProviderKind>("curse_forge");
   const [autoBackupDraft, setAutoBackupDraft] = useState(false);
   const [bgAutoUpdateDraft, setBgAutoUpdateDraft] = useState(false);
+  const [marketServerUrlDraft, setMarketServerUrlDraft] = useState("");
+  const [marketRegionDraft, setMarketRegionDraft] = useState("us");
+  const [marketRulesetDraft, setMarketRulesetDraft] = useState("default");
   const [confirmUninstallApp, setConfirmUninstallApp] = useState(false);
 
   const [appVersion, setAppVersion] = useState("");
@@ -550,6 +566,7 @@ export function App() {
       showShareModal ||
       showNewListModal ||
       showAddItemModal ||
+      !!candleItem ||
       !!detailTarget;
     if (!anyModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -559,6 +576,9 @@ export function App() {
       } else if (detailTarget) {
         setDetailTarget(null);
         setDetailData(null);
+      } else if (candleItem) {
+        setCandleItem(null);
+        setCandleData(null);
       } else if (showAddItemModal) {
         setShowAddItemModal(false);
       } else if (showNewListModal) {
@@ -586,6 +606,7 @@ export function App() {
     showShareModal,
     showNewListModal,
     showAddItemModal,
+    candleItem,
     detailTarget,
   ]);
 
@@ -739,6 +760,9 @@ export function App() {
         setPreferredDraft(cfg.preferredProvider);
         setAutoBackupDraft(cfg.autoBackupWtf);
         setBgAutoUpdateDraft(cfg.autoUpdateInBackground);
+        setMarketServerUrlDraft(cfg.marketServerUrl ?? "");
+        setMarketRegionDraft(cfg.marketRegion ?? "us");
+        setMarketRulesetDraft(cfg.marketRuleset ?? "default");
         setApiKeyStatus(keyStat);
         const ordered = orderClients(found, cfg.clientOrder ?? []);
         setClients(ordered);
@@ -1174,6 +1198,45 @@ export function App() {
     await api.saveConfig(nextCfg);
     if (activeClient) {
       void refreshMarket(activeClient, undefined, nextCfg);
+    }
+  }
+
+  async function handleSyncMarket() {
+    if (!activeClient) return;
+    setSyncingMarket(true);
+    setError(null);
+    try {
+      const res = await api.syncMarketToServer(activeClient, marketRealm);
+      setStatusMsg(
+        `Synced ${res.accepted.toLocaleString()} items to market server (${res.day})`,
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSyncingMarket(false);
+    }
+  }
+
+  async function openItemCandles(
+    item: { itemId: number; name: string; category: string },
+    days = 30,
+  ) {
+    if (!activeClient) return;
+    setCandleItem(item);
+    setCandleDays(days);
+    setLoadingCandles(true);
+    try {
+      const res = await api.getItemCandles(
+        activeClient,
+        marketRealm,
+        item.itemId,
+        days,
+      );
+      setCandleData(res);
+    } catch {
+      setCandleData(null);
+    } finally {
+      setLoadingCandles(false);
     }
   }
 
@@ -2023,6 +2086,9 @@ export function App() {
       autoBackupWtf: autoBackupDraft,
       backgroundCheckMinutes: 0,
       autoUpdateInBackground: bgAutoUpdateDraft,
+      marketServerUrl: marketServerUrlDraft.trim() || null,
+      marketRegion: marketRegionDraft,
+      marketRuleset: marketRulesetDraft,
     };
     await api.saveConfig(next);
     setConfig(next);
@@ -2736,6 +2802,56 @@ export function App() {
                   </div>
 
                   <div class="settings-card">
+                    <h4>Community Market Server</h4>
+                    <div class="meta">
+                      Sync your Auctionator scans to a LiteForge Market Server
+                      to combine intraday Open/High/Low/Close candlestick history
+                      across players.
+                    </div>
+                    <div class="field">
+                      <label>Server URL</label>
+                      <input
+                        type="text"
+                        placeholder="https://market.yourdomain.com or http://host:8080"
+                        value={marketServerUrlDraft}
+                        onInput={(e) =>
+                          setMarketServerUrlDraft(e.currentTarget.value)
+                        }
+                      />
+                    </div>
+                    <div style={{ display: "flex", gap: "10px" }}>
+                      <div class="field" style={{ flex: 1 }}>
+                        <label>Region</label>
+                        <select
+                          value={marketRegionDraft}
+                          onChange={(e) =>
+                            setMarketRegionDraft(e.currentTarget.value)
+                          }
+                        >
+                          <option value="us">US</option>
+                          <option value="eu">EU</option>
+                          <option value="kr">KR</option>
+                          <option value="tw">TW</option>
+                        </select>
+                      </div>
+                      <div class="field" style={{ flex: 1 }}>
+                        <label>Ruleset</label>
+                        <select
+                          value={marketRulesetDraft}
+                          onChange={(e) =>
+                            setMarketRulesetDraft(e.currentTarget.value)
+                          }
+                        >
+                          <option value="default">Default</option>
+                          <option value="pvp">PvP</option>
+                          <option value="pve">PvE</option>
+                          <option value="hc">Hardcore</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="settings-card">
                     <h4>LiteForge Companion Addon</h4>
                     <div class="meta">
                       Installs a lightweight in-game WoW addon (compatible with
@@ -3025,6 +3141,17 @@ export function App() {
                       </option>
                     ))}
                   </select>
+                )}
+                {config?.marketServerUrl && market?.hasData && (
+                  <button
+                    class="primary"
+                    disabled={syncingMarket}
+                    onClick={() => void handleSyncMarket()}
+                    title="Upload your cached Auctionator scan to the community market server"
+                  >
+                    <ShareIcon />
+                    <span>{syncingMarket ? "Syncing..." : "Sync"}</span>
+                  </button>
                 )}
                 <button onClick={() => void refreshMarket(activeClient)}>
                   <RefreshIcon />
@@ -3451,11 +3578,25 @@ export function App() {
                               ? `${item.pctVsAvg > 0 ? "+" : ""}${item.pctVsAvg.toFixed(1)}%`
                               : "—";
                             return (
-                              <div class="market-row" key={row.itemId}>
+                              <div
+                                class="market-row"
+                                key={row.itemId}
+                                style={{ cursor: "pointer" }}
+                                onClick={() =>
+                                  void openItemCandles({
+                                    itemId: row.itemId,
+                                    name: row.name,
+                                    category: row.category,
+                                  })
+                                }
+                              >
                                 <button
                                   type="button"
                                   class={`market-star ${starred ? "active" : ""}`}
-                                  onClick={() => toggleMarketWatch(row.itemId)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleMarketWatch(row.itemId);
+                                  }}
                                   title={
                                     starred
                                       ? "Remove from Watchlist"
@@ -3541,7 +3682,8 @@ export function App() {
                                     type="button"
                                     class="market-remove-btn"
                                     style={{ opacity: 0.75 }}
-                                    onClick={() => {
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       setActiveMarketListId("staples");
                                       void handleAddItemToActiveList({
                                         itemId: row.itemId,
@@ -3557,11 +3699,12 @@ export function App() {
                                   <button
                                     type="button"
                                     class="market-remove-btn"
-                                    onClick={() =>
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       void handleRemoveItemFromActiveList(
                                         row.itemId,
-                                      )
-                                    }
+                                      );
+                                    }}
                                     title={
                                       activeMarketListId === "staples"
                                         ? "Remove from Staples"
@@ -5518,6 +5661,97 @@ export function App() {
       )}
 
       {/* Addon Detail Modal (CurseForge-style Tabbed View) */}
+      {candleItem && (
+        <div
+          class="modal-backdrop"
+          onClick={() => {
+            setCandleItem(null);
+            setCandleData(null);
+          }}
+        >
+          <div
+            class="modal"
+            style={{ maxWidth: "740px", width: "92vw" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <div>
+                <h3 style={{ margin: 0 }}>{candleItem.name}</h3>
+                <div class="meta" style={{ marginTop: "2px" }}>
+                  #{candleItem.itemId} • {candleItem.category}
+                  {candleData && (
+                    <>
+                      {" "}
+                      •{" "}
+                      <span
+                        class={`pill ${candleData.source === "community" ? "ok" : ""}`}
+                        style={{ marginLeft: "4px" }}
+                      >
+                        {candleData.source === "community"
+                          ? "Community OHLC"
+                          : "Local OHLC"}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <div class="segmented">
+                  {[14, 30, 90].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      class={`seg-btn ${candleDays === d ? "active" : ""}`}
+                      onClick={() => void openItemCandles(candleItem, d)}
+                    >
+                      {d}d
+                    </button>
+                  ))}
+                </div>
+                <button
+                  class="modal-close"
+                  onClick={() => {
+                    setCandleItem(null);
+                    setCandleData(null);
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            <div style={{ padding: "6px 0 12px" }}>
+              {loadingCandles ? (
+                <div
+                  class="meta"
+                  style={{ padding: "48px 16px", textAlign: "center" }}
+                >
+                  Loading daily candlestick history...
+                </div>
+              ) : (
+                <CandlestickChart candles={candleData?.candles ?? []} />
+              )}
+            </div>
+
+            <div class="modal-footer">
+              <span class="meta">
+                Green = closed higher than open • Red = closed lower • Wicks =
+                intraday high/low
+              </span>
+              <div class="spacer" />
+              <button
+                onClick={() => {
+                  setCandleItem(null);
+                  setCandleData(null);
+                }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showNewListModal && (
         <div
           class="modal-backdrop"

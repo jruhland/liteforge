@@ -123,6 +123,9 @@ export interface AppConfig {
   customMarketLists?: CustomMarketList[];
   hiddenStapleIds?: number[];
   extraStapleItems?: MarketListItem[];
+  marketServerUrl?: string | null;
+  marketRegion?: string;
+  marketRuleset?: string;
 }
 
 export interface MarketListItem {
@@ -250,6 +253,28 @@ export interface AllMarketSearchResult {
   totalMatched: number;
   activeRealm: string;
   items: MarketItemTrend[];
+}
+
+export interface OhlcCandle {
+  day: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  qty: number | null;
+  samples: number;
+}
+
+export interface ItemCandlesResponse {
+  itemId: number;
+  source: "community" | "local" | string;
+  candles: OhlcCandle[];
+}
+
+export interface MarketSyncResult {
+  ok: boolean;
+  accepted: number;
+  day: string;
 }
 
 export interface SavedVarItem {

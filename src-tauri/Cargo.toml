@@ -1,6 +1,6 @@
 [package]
 name = "liteforge"
-version = "0.17.0"
+version = "0.18.0"
 description = "Lightweight, ad-free World of Warcraft addon manager"
 authors = ["Jarrod Ruhland"]
 edition = "2021"
@@ -28,6 +28,7 @@ tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
 base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
 walkdir = "2"
 dirs = "5"
 regex = "1"

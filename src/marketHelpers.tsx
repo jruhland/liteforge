@@ -1,4 +1,5 @@
-import type { CooldownProfit, MarketPricePoint } from "./types";
+import { useState } from "preact/hooks";
+import type { CooldownProfit, MarketPricePoint, OhlcCandle } from "./types";
 
 export interface RaidPresetItem {
   itemId: number;
@@ -169,6 +170,196 @@ export function Sparkline({
       />
       <circle cx={last[0]} cy={last[1]} r="2.2" fill={stroke} />
     </svg>
+  );
+}
+
+export function CandlestickChart({ candles }: { candles: OhlcCandle[] }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  if (!candles || candles.length === 0) {
+    return (
+      <div class="meta" style={{ padding: "36px 16px", textAlign: "center" }}>
+        No candlestick history available yet for this item.
+      </div>
+    );
+  }
+
+  const w = 640;
+  const h = 230;
+  const padL = 62;
+  const padR = 16;
+  const padT = 14;
+  const padB = 28;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const minP = Math.min(...candles.map((c) => c.low));
+  const maxP = Math.max(...candles.map((c) => c.high));
+  const span = maxP - minP || Math.max(1, Math.round(maxP * 0.05));
+  const yMin = Math.max(0, minP - span * 0.08);
+  const yMax = maxP + span * 0.08;
+  const ySpan = yMax - yMin || 1;
+
+  const toY = (val: number) => padT + plotH - ((val - yMin) / ySpan) * plotH;
+  const step = plotW / Math.max(1, candles.length);
+  const bodyW = Math.max(3, Math.min(14, step * 0.62));
+
+  const gridTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+    y: padT + plotH * (1 - t),
+    val: yMin + ySpan * t,
+  }));
+
+  const activeCandle =
+    hoverIdx !== null ? candles[hoverIdx] : candles[candles.length - 1];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "10px",
+          fontSize: "12px",
+          padding: "6px 10px",
+          background: "#0d0d10",
+          border: "1px solid var(--border)",
+          borderRadius: "8px",
+        }}
+      >
+        <strong style={{ color: "var(--text)" }}>{activeCandle.day}</strong>
+        <span>
+          O: <CopperPrice copper={activeCandle.open} />
+        </span>
+        <span>
+          H: <CopperPrice copper={activeCandle.high} />
+        </span>
+        <span>
+          L: <CopperPrice copper={activeCandle.low} />
+        </span>
+        <span>
+          C: <CopperPrice copper={activeCandle.close} />
+        </span>
+        <span class="meta">
+          {activeCandle.samples} sample{activeCandle.samples === 1 ? "" : "s"}
+          {activeCandle.qty != null ? ` • ${activeCandle.qty} posted` : ""}
+        </span>
+      </div>
+
+      <svg
+        width="100%"
+        viewBox={`0 0 ${w} ${h}`}
+        style={{
+          display: "block",
+          background: "#0b0b0e",
+          border: "1px solid var(--border)",
+          borderRadius: "10px",
+        }}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {/* Horizontal price gridlines */}
+        {gridTicks.map((t, i) => (
+          <g key={i}>
+            <line
+              x1={padL}
+              y1={t.y}
+              x2={w - padR}
+              y2={t.y}
+              stroke="rgba(255,255,255,0.06)"
+              stroke-width="1"
+            />
+            <text
+              x={padL - 8}
+              y={t.y + 3.5}
+              text-anchor="end"
+              fill="#71717a"
+              font-size="10"
+              font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            >
+              {formatCopperText(t.val)}
+            </text>
+          </g>
+        ))}
+
+        {/* OHLC Candlesticks */}
+        {candles.map((c, i) => {
+          const cx = padL + step * i + step / 2;
+          const yHigh = toY(c.high);
+          const yLow = toY(c.low);
+          const yOpen = toY(c.open);
+          const yClose = toY(c.close);
+          const isUp = c.close >= c.open;
+          const color = isUp ? "#34d399" : "#fb7185";
+          const bodyTop = Math.min(yOpen, yClose);
+          const bodyHeight = Math.max(2, Math.abs(yClose - yOpen));
+          const isHovered = hoverIdx === i;
+
+          return (
+            <g
+              key={c.day}
+              onMouseEnter={() => setHoverIdx(i)}
+              style={{ cursor: "crosshair" }}
+            >
+              {isHovered && (
+                <rect
+                  x={cx - step / 2}
+                  y={padT}
+                  width={step}
+                  height={plotH}
+                  fill="rgba(99,102,241,0.09)"
+                />
+              )}
+              <line
+                x1={cx}
+                y1={yHigh}
+                x2={cx}
+                y2={yLow}
+                stroke={color}
+                stroke-width="1.5"
+              />
+              <rect
+                x={cx - bodyW / 2}
+                y={bodyTop}
+                width={bodyW}
+                height={bodyHeight}
+                rx="1.5"
+                fill={color}
+                opacity={isHovered ? 1 : 0.9}
+              />
+              {/* Transparent wider hit target */}
+              <rect
+                x={cx - step / 2}
+                y={padT}
+                width={step}
+                height={plotH}
+                fill="transparent"
+              />
+            </g>
+          );
+        })}
+
+        {/* Date axis labels (first, middle, last) */}
+        {[0, Math.floor(candles.length / 2), candles.length - 1]
+          .filter((idx, pos, arr) => arr.indexOf(idx) === pos)
+          .map((idx) => {
+            const cx = padL + step * idx + step / 2;
+            return (
+              <text
+                key={idx}
+                x={cx}
+                y={h - 8}
+                text-anchor="middle"
+                fill="#71717a"
+                font-size="10"
+                font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+              >
+                {candles[idx].day.slice(5)}
+              </text>
+            );
+          })}
+      </svg>
+    </div>
   );
 }
 

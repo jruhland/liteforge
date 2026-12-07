@@ -265,6 +265,14 @@ fn default_preferred_provider() -> ProviderKind {
     ProviderKind::CurseForge
 }
 
+fn default_market_region() -> String {
+    "us".to_string()
+}
+
+fn default_market_ruleset() -> String {
+    "default".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -294,6 +302,12 @@ pub struct AppConfig {
     pub hidden_staple_ids: Vec<u32>,
     #[serde(default)]
     pub extra_staple_items: Vec<MarketListItem>,
+    #[serde(default)]
+    pub market_server_url: Option<String>,
+    #[serde(default = "default_market_region")]
+    pub market_region: String,
+    #[serde(default = "default_market_ruleset")]
+    pub market_ruleset: String,
 }
 
 impl Default for AppConfig {
@@ -314,6 +328,9 @@ impl Default for AppConfig {
             custom_market_lists: Vec::new(),
             hidden_staple_ids: Vec::new(),
             extra_staple_items: Vec::new(),
+            market_server_url: None,
+            market_region: default_market_region(),
+            market_ruleset: default_market_ruleset(),
         }
     }
 }
@@ -402,6 +419,34 @@ pub struct AllMarketSearchResult {
     pub total_matched: usize,
     pub active_realm: String,
     pub items: Vec<MarketItemTrend>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OhlcCandle {
+    pub day: String,
+    pub open: u64,
+    pub high: u64,
+    pub low: u64,
+    pub close: u64,
+    pub qty: Option<u32>,
+    pub samples: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemCandlesResponse {
+    pub item_id: u32,
+    pub source: String,
+    pub candles: Vec<OhlcCandle>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSyncResult {
+    pub ok: bool,
+    pub accepted: usize,
+    pub day: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

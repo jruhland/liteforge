@@ -1,14 +1,18 @@
 use crate::models::{
-    AllMarketSearchResult, CooldownProfit, MarketItemTrend, MarketListItem, MarketPricePoint,
-    MarketSnapshot, WowClient,
+    AllMarketSearchResult, CooldownProfit, ItemCandlesResponse, MarketItemTrend, MarketListItem,
+    MarketPricePoint, MarketSnapshot, MarketSyncResult, OhlcCandle, WowClient,
 };
+use flate2::{write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
+
+const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedMarketItem {
@@ -24,6 +28,9 @@ struct CachedMarketItem {
     q: Option<u32>,
     #[serde(default)]
     h: Vec<(u32, u64)>,
+    /// Daily (day, low_copper, high_copper) for OHLC candlestick charts & server upload
+    #[serde(default)]
+    hl: Vec<(u32, u64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +171,11 @@ fn build_cached_item(id: u32, rec: &RawItemRecord) -> CachedMarketItem {
     } else {
         "fair"
     };
+    let mut hl = rec.history_lh.clone();
+    hl.sort_by_key(|(d, _, _)| *d);
+    if hl.len() > 90 {
+        hl = hl[hl.len() - 90..].to_vec();
+    }
     CachedMarketItem {
         id,
         c: current,
@@ -175,6 +187,7 @@ fn build_cached_item(id: u32, rec: &RawItemRecord) -> CachedMarketItem {
         sig: sig.to_string(),
         q: rec.available,
         h: pts,
+        hl,
     }
 }
 
@@ -290,6 +303,7 @@ fn parse_all_realms_auctionator_db(
                             }
                             if rec.history.len() > existing.history.len() {
                                 existing.history = rec.history.clone();
+                                existing.history_lh = rec.history_lh.clone();
                             }
                             if existing.available.is_none() {
                                 existing.available = rec.available;
@@ -860,7 +874,262 @@ const FOREVER_COOLDOWN_RECIPES: &[CooldownRecipe] = &[
 struct RawItemRecord {
     current: u64,
     history: Vec<(u32, u64)>,
+    history_lh: Vec<(u32, u64, u64)>,
     available: Option<u32>,
+}
+
+fn unix_secs_to_ymd(secs: i64) -> String {
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}", year, m, d)
+}
+
+fn auctionator_day_to_ymd(day: u32) -> String {
+    let secs = if day > 15_000 {
+        (day as i64) * 86_400
+    } else {
+        AUCTIONATOR_EPOCH_SECS + (day as i64) * 86_400
+    };
+    unix_secs_to_ymd(secs)
+}
+
+fn flavor_wire_name(flavor: crate::models::WowFlavor) -> &'static str {
+    match flavor {
+        crate::models::WowFlavor::Retail => "retail",
+        crate::models::WowFlavor::RetailPtr => "retail_ptr",
+        crate::models::WowFlavor::RetailBeta => "retail_beta",
+        crate::models::WowFlavor::Classic => "classic",
+        crate::models::WowFlavor::ClassicEra => "classic_era",
+        crate::models::WowFlavor::ClassicAnniversary => "classic_anniversary",
+        crate::models::WowFlavor::ClassicPtr => "classic_ptr",
+        crate::models::WowFlavor::Forever => "forever",
+        crate::models::WowFlavor::Unknown => "unknown",
+    }
+}
+
+pub async fn sync_market_to_server(
+    http: &reqwest::Client,
+    client: &WowClient,
+    cache_dir: &Path,
+    preferred_realm: Option<&str>,
+    server_url: &str,
+    region: &str,
+    ruleset: &str,
+) -> Result<MarketSyncResult, String> {
+    let base = server_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("Market Server URL is not configured in Settings.".to_string());
+    }
+    let cache = load_or_build_market_cache(client, cache_dir)
+        .ok_or_else(|| "No local Auctionator scan found to upload.".to_string())?;
+    let active_realm = preferred_realm
+        .and_then(|pref| {
+            cache
+                .realms
+                .iter()
+                .find(|r| r.eq_ignore_ascii_case(pref))
+                .cloned()
+        })
+        .or_else(|| cache.realms.first().cloned())
+        .ok_or_else(|| "No realm found in Auctionator database.".to_string())?;
+    let realm_items = cache
+        .by_realm
+        .get(&active_realm)
+        .ok_or_else(|| format!("No items cached for realm {}", active_realm))?;
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UploadItem<'a> {
+        item_id: u32,
+        current_copper: u64,
+        available_qty: Option<u32>,
+        history: &'a [(u32, u64, u64)],
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UploadPayload<'a> {
+        flavor: &'a str,
+        region: &'a str,
+        ruleset: &'a str,
+        realm: &'a str,
+        scanned_at: u64,
+        items: Vec<UploadItem<'a>>,
+    }
+
+    let payload = UploadPayload {
+        flavor: flavor_wire_name(client.flavor),
+        region: if region.trim().is_empty() { "us" } else { region.trim() },
+        ruleset: if ruleset.trim().is_empty() { "default" } else { ruleset.trim() },
+        realm: &active_realm,
+        scanned_at: cache.mtime,
+        items: realm_items
+            .iter()
+            .map(|it| UploadItem {
+                item_id: it.id,
+                current_copper: it.c,
+                available_qty: it.q,
+                history: &it.hl,
+            })
+            .collect(),
+    };
+
+    let json_bytes =
+        serde_json::to_vec(&payload).map_err(|e| format!("Failed encoding upload: {}", e))?;
+    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(&json_bytes)
+        .map_err(|e| format!("Failed compressing upload: {}", e))?;
+    let gz_bytes = enc
+        .finish()
+        .map_err(|e| format!("Failed finishing gzip: {}", e))?;
+
+    let url = format!("{}/api/v1/upload", base);
+    let resp = http
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Content-Encoding", "gzip")
+        .header("User-Agent", "LiteForge/1.0")
+        .body(gz_bytes)
+        .send()
+        .await
+        .map_err(|e| format!("Failed connecting to market server: {}", e))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("Market server returned HTTP {}: {}", status, text));
+    }
+
+    resp.json::<MarketSyncResult>()
+        .await
+        .map_err(|e| format!("Invalid response from market server: {}", e))
+}
+
+pub async fn get_item_candles(
+    http: &reqwest::Client,
+    client: &WowClient,
+    cache_dir: &Path,
+    preferred_realm: Option<&str>,
+    item_id: u32,
+    days: u32,
+    server_url: Option<&str>,
+    region: &str,
+    ruleset: &str,
+) -> ItemCandlesResponse {
+    let cache = load_or_build_market_cache(client, cache_dir);
+    let active_realm = preferred_realm
+        .map(|s| s.to_string())
+        .or_else(|| cache.as_ref().and_then(|c| c.realms.first().cloned()))
+        .unwrap_or_default();
+
+    // 1. Try community server first if configured
+    if let Some(base) = server_url.map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()) {
+        if !active_realm.is_empty() {
+            let url = format!(
+                "{}/api/v1/item/{}/candles?flavor={}&region={}&ruleset={}&realm={}&days={}",
+                base,
+                item_id,
+                flavor_wire_name(client.flavor),
+                url::form_urlencoded::byte_serialize(
+                    (if region.trim().is_empty() { "us" } else { region.trim() }).as_bytes()
+                )
+                .collect::<String>(),
+                url::form_urlencoded::byte_serialize(
+                    (if ruleset.trim().is_empty() { "default" } else { ruleset.trim() }).as_bytes()
+                )
+                .collect::<String>(),
+                url::form_urlencoded::byte_serialize(active_realm.as_bytes()).collect::<String>(),
+                days.clamp(1, 365)
+            );
+            #[derive(Deserialize)]
+            struct ServerItemCandles {
+                candles: Vec<OhlcCandle>,
+            }
+            if let Ok(resp) = http
+                .get(&url)
+                .header("User-Agent", "LiteForge/1.0")
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(parsed) = resp.json::<ServerItemCandles>().await {
+                        if !parsed.candles.is_empty() {
+                            return ItemCandlesResponse {
+                                item_id,
+                                source: "community".to_string(),
+                                candles: parsed.candles,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: build daily OHLC candles directly from local Auctionator cache
+    let mut candles = Vec::new();
+    if let Some(c) = cache {
+        if let Some(realm_items) = c.by_realm.get(&active_realm) {
+            if let Some(item) = realm_items.iter().find(|it| it.id == item_id) {
+                let mut prev_close: Option<u64> = None;
+                let source_hl: Vec<(u32, u64, u64)> = if !item.hl.is_empty() {
+                    item.hl.clone()
+                } else {
+                    item.h.iter().map(|&(d, p)| (d, p, p)).collect()
+                };
+                let start = source_hl.len().saturating_sub(days as usize);
+                for &(day, lo, hi) in &source_hl[start..] {
+                    let low = if lo > 0 { lo } else { hi };
+                    let high = if hi >= low { hi } else { low };
+                    let close = if lo > 0 && hi > 0 { (lo + hi) / 2 } else { low };
+                    let open = prev_close.unwrap_or(low).clamp(low, high);
+                    candles.push(OhlcCandle {
+                        day: auctionator_day_to_ymd(day),
+                        open,
+                        high,
+                        low,
+                        close,
+                        qty: None,
+                        samples: 1,
+                    });
+                    prev_close = Some(close);
+                }
+                // Update last candle's close with current price if available
+                if let Some(last) = candles.last_mut() {
+                    if item.c > 0 {
+                        last.close = item.c;
+                        last.high = last.high.max(item.c);
+                        last.low = last.low.min(item.c);
+                        last.qty = item.q;
+                    }
+                } else if item.c > 0 {
+                    candles.push(OhlcCandle {
+                        day: unix_secs_to_ymd(c.mtime as i64),
+                        open: item.c,
+                        high: item.c,
+                        low: item.c,
+                        close: item.c,
+                        qty: item.q,
+                        samples: 1,
+                    });
+                }
+            }
+        }
+    }
+
+    ItemCandlesResponse {
+        item_id,
+        source: "local".to_string(),
+        candles,
+    }
 }
 
 pub fn read_market_snapshot(
@@ -992,6 +1261,7 @@ fn empty_snapshot() -> MarketSnapshot {
     }
 }
 
+#[allow(dead_code)]
 fn build_item_trend(id: u32, name: &str, category: &str, rec: &RawItemRecord) -> MarketItemTrend {
     let mut pts = rec.history.clone();
     pts.sort_by_key(|(d, _)| *d);
@@ -1057,6 +1327,7 @@ fn build_item_trend(id: u32, name: &str, category: &str, rec: &RawItemRecord) ->
 
 // --- Streaming zero-bloat Auctionator.lua parser (handles 20MB+ files in milliseconds) ---
 
+#[allow(dead_code)]
 struct ParsedAuctionator {
     realms: Vec<String>,
     active_realm: String,
@@ -1314,12 +1585,17 @@ impl<'a> Scanner<'a> {
             }
         }
 
-        // Prefer daily low if available, otherwise daily high-of-lows
+        // Prefer daily low if available, otherwise daily high-of-lows; keep both (day, low, high) for OHLC candles
         let mut all_days: HashSet<u32> = high_map.keys().copied().collect();
         all_days.extend(low_map.keys().copied());
         for d in all_days {
-            if let Some(&v) = low_map.get(&d).or_else(|| high_map.get(&d)) {
+            let lo = low_map.get(&d).copied();
+            let hi = high_map.get(&d).copied();
+            if let Some(v) = lo.or(hi) {
                 rec.history.push((d, v));
+                let low_val = lo.unwrap_or(v);
+                let high_val = hi.unwrap_or(low_val).max(low_val);
+                rec.history_lh.push((d, low_val, high_val));
             }
         }
         if let Some((_, qty)) = avail_map.into_iter().max_by_key(|(d, _)| *d) {

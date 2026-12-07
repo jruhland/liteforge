@@ -1,0 +1,755 @@
+use axum::{
+    body::Bytes,
+    extract::{Path as AxumPath, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+
+const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
+const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;   // 8 MB body limit
+// Auctionator day 0 epoch = 2020-01-01 00:00:00 UTC (Unix timestamp 1577836800)
+const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
+
+struct AppState {
+    db: Mutex<Connection>,
+    backups_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadItem {
+    item_id: u32,
+    current_copper: u64,
+    #[serde(default)]
+    available_qty: Option<u32>,
+    /// Optional historical daily tuples: [auctionator_day_or_unix_day, low_copper, high_copper]
+    #[serde(default)]
+    history: Vec<(u32, u64, u64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadPayload {
+    flavor: String,
+    #[serde(default = "default_region")]
+    region: String,
+    #[serde(default = "default_ruleset")]
+    ruleset: String,
+    realm: String,
+    #[serde(default)]
+    scanned_at: Option<u64>,
+    items: Vec<UploadItem>,
+}
+
+fn default_region() -> String {
+    "us".to_string()
+}
+
+fn default_ruleset() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadResponse {
+    ok: bool,
+    accepted: usize,
+    day: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OhlcCandle {
+    day: String,
+    open: u64,
+    high: u64,
+    low: u64,
+    close: u64,
+    qty: Option<u32>,
+    samples: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemCandles {
+    item_id: u32,
+    candles: Vec<OhlcCandle>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchCandlesResponse {
+    flavor: String,
+    region: String,
+    ruleset: String,
+    realm: String,
+    items: Vec<ItemCandles>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CandlesQuery {
+    flavor: String,
+    #[serde(default = "default_region")]
+    region: String,
+    #[serde(default = "default_ruleset")]
+    ruleset: String,
+    realm: String,
+    #[serde(default)]
+    item_ids: Option<String>,
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RealmsQuery {
+    flavor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RealmSummary {
+    flavor: String,
+    region: String,
+    ruleset: String,
+    realm: String,
+    item_count: i64,
+    last_updated: i64,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn sanitize_part(s: &str, max_len: usize) -> String {
+    let cleaned: String = s
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == ' ')
+        .take(max_len)
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Convert Unix timestamp (seconds) to UTC "YYYY-MM-DD" without external chrono dependency.
+fn unix_secs_to_ymd(secs: i64) -> String {
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}", year, m, d)
+}
+
+fn auctionator_day_to_ymd(day: u32) -> String {
+    // Auctionator v4 days are days since 2020-01-01 (roughly 1..5000).
+    // Legacy Auctionator days are days since 1970-01-01 (~18000+).
+    let secs = if day > 15_000 {
+        (day as i64) * 86_400
+    } else {
+        AUCTIONATOR_EPOCH_SECS + (day as i64) * 86_400
+    };
+    unix_secs_to_ymd(secs)
+}
+
+fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
+    if let Some(parent) = db_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let conn = Connection::open(db_path)?;
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -16000;
+
+        CREATE TABLE IF NOT EXISTS candles (
+            flavor        TEXT NOT NULL,
+            region        TEXT NOT NULL,
+            ruleset       TEXT NOT NULL,
+            realm         TEXT NOT NULL,
+            item_id       INTEGER NOT NULL,
+            day           TEXT NOT NULL,
+            open_copper   INTEGER NOT NULL,
+            high_copper   INTEGER NOT NULL,
+            low_copper    INTEGER NOT NULL,
+            close_copper  INTEGER NOT NULL,
+            volume_qty    INTEGER,
+            sample_count  INTEGER NOT NULL DEFAULT 1,
+            first_seen_ts INTEGER NOT NULL,
+            last_seen_ts  INTEGER NOT NULL,
+            PRIMARY KEY (flavor, region, ruleset, realm, item_id, day)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_candles_lookup
+            ON candles (flavor, region, ruleset, realm, item_id, day);
+
+        CREATE TABLE IF NOT EXISTS uploads_log (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            flavor        TEXT NOT NULL,
+            region        TEXT NOT NULL,
+            ruleset       TEXT NOT NULL,
+            realm         TEXT NOT NULL,
+            item_count    INTEGER NOT NULL,
+            backup_file   TEXT NOT NULL,
+            uploaded_at   INTEGER NOT NULL
+        );
+        ",
+    )?;
+    Ok(conn)
+}
+
+fn write_backup_gz(
+    backups_dir: &Path,
+    day: &str,
+    flavor: &str,
+    region: &str,
+    ruleset: &str,
+    realm: &str,
+    ts: u64,
+    raw_json: &[u8],
+) -> Result<String, String> {
+    let day_dir = backups_dir.join(day);
+    fs::create_dir_all(&day_dir).map_err(|e| format!("Failed creating backup dir: {}", e))?;
+    let safe_realm: String = realm
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let filename = format!(
+        "{}_{}_{}_{}_{}.json.gz",
+        flavor, region, ruleset, safe_realm, ts
+    );
+    let full_path = day_dir.join(&filename);
+    let file = fs::File::create(&full_path)
+        .map_err(|e| format!("Failed creating backup file: {}", e))?;
+    let mut enc = GzEncoder::new(file, Compression::fast());
+    enc.write_all(raw_json)
+        .map_err(|e| format!("Failed writing gzip backup: {}", e))?;
+    enc.finish()
+        .map_err(|e| format!("Failed finalizing gzip backup: {}", e))?;
+    Ok(format!("{}/{}", day, filename))
+}
+
+fn upsert_payload(
+    conn: &mut Connection,
+    payload: &UploadPayload,
+    backup_rel: &str,
+    ts: u64,
+) -> Result<(usize, String), String> {
+    let flavor = sanitize_part(&payload.flavor, 32);
+    let region = sanitize_part(&payload.region, 16);
+    let ruleset = sanitize_part(&payload.ruleset, 24);
+    let realm = payload.realm.trim().to_string();
+    if realm.is_empty() {
+        return Err("realm is required".to_string());
+    }
+
+    let scan_ts = payload.scanned_at.unwrap_or(ts) as i64;
+    let today = unix_secs_to_ymd(scan_ts);
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("DB transaction error: {}", e))?;
+    let mut accepted = 0usize;
+
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "
+                INSERT INTO candles (
+                    flavor, region, ruleset, realm, item_id, day,
+                    open_copper, high_copper, low_copper, close_copper,
+                    volume_qty, sample_count, first_seen_ts, last_seen_ts
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12)
+                ON CONFLICT(flavor, region, ruleset, realm, item_id, day) DO UPDATE SET
+                    open_copper   = CASE WHEN excluded.first_seen_ts < candles.first_seen_ts THEN excluded.open_copper ELSE candles.open_copper END,
+                    high_copper   = MAX(candles.high_copper, excluded.high_copper),
+                    low_copper    = MIN(candles.low_copper, excluded.low_copper),
+                    close_copper  = CASE WHEN excluded.last_seen_ts >= candles.last_seen_ts THEN excluded.close_copper ELSE candles.close_copper END,
+                    volume_qty    = COALESCE(excluded.volume_qty, candles.volume_qty),
+                    sample_count  = candles.sample_count + 1,
+                    first_seen_ts = MIN(candles.first_seen_ts, excluded.first_seen_ts),
+                    last_seen_ts  = MAX(candles.last_seen_ts, excluded.last_seen_ts)
+                ",
+            )
+            .map_err(|e| format!("Prepare failed: {}", e))?;
+
+        for item in &payload.items {
+            if item.item_id == 0 {
+                continue;
+            }
+            // Live current observation updates today's OHLC candle
+            if item.current_copper > 0 && item.current_copper <= MAX_REASONABLE_COPPER {
+                let p = item.current_copper as i64;
+                let qty = item.available_qty.map(|q| q as i64);
+                stmt.execute(params![
+                    flavor,
+                    region,
+                    ruleset,
+                    realm,
+                    item.item_id as i64,
+                    today,
+                    p,
+                    p,
+                    p,
+                    p,
+                    qty,
+                    scan_ts
+                ])
+                .map_err(|e| format!("Insert live candle failed: {}", e))?;
+                accepted += 1;
+            }
+
+            // Historical daily (day, low, high) tuples seed prior days' OHLC candles
+            for &(h_day, h_low, h_high) in &item.history {
+                if h_low == 0 && h_high == 0 {
+                    continue;
+                }
+                let low = if h_low > 0 { h_low } else { h_high };
+                let high = if h_high >= low { h_high } else { low };
+                if low > MAX_REASONABLE_COPPER || high > MAX_REASONABLE_COPPER {
+                    continue;
+                }
+                let day_str = auctionator_day_to_ymd(h_day);
+                // Anchor historical timestamp at noon UTC of that day
+                let day_ts = if h_day > 15_000 {
+                    (h_day as i64) * 86_400 + 43_200
+                } else {
+                    AUCTIONATOR_EPOCH_SECS + (h_day as i64) * 86_400 + 43_200
+                };
+                stmt.execute(params![
+                    flavor,
+                    region,
+                    ruleset,
+                    realm,
+                    item.item_id as i64,
+                    day_str,
+                    low as i64,
+                    high as i64,
+                    low as i64,
+                    high as i64,
+                    Option::<i64>::None,
+                    day_ts
+                ])
+                .map_err(|e| format!("Insert historical candle failed: {}", e))?;
+            }
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO uploads_log (flavor, region, ruleset, realm, item_count, backup_file, uploaded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![flavor, region, ruleset, realm, accepted as i64, backup_rel, ts as i64],
+    )
+    .map_err(|e| format!("Insert uploads_log failed: {}", e))?;
+
+    tx.commit().map_err(|e| format!("DB commit failed: {}", e))?;
+    Ok((accepted, today))
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let candles: i64 = db
+        .query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0))
+        .unwrap_or(0);
+    let uploads: i64 = db
+        .query_row("SELECT COUNT(*) FROM uploads_log", [], |r| r.get(0))
+        .unwrap_or(0);
+    Json(serde_json::json!({
+        "ok": true,
+        "candles": candles,
+        "uploads": uploads,
+    }))
+}
+
+async fn upload_scan(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    // Support both plain JSON and Content-Encoding: gzip
+    let is_gzip = headers
+        .get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("gzip"))
+        .unwrap_or(false)
+        || (body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b);
+
+    let json_bytes: Vec<u8> = if is_gzip {
+        let mut dec = GzDecoder::new(&body[..]);
+        let mut out = Vec::new();
+        if let Err(e) = dec.read_to_end(&mut out) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("Invalid gzip body: {}", e) })),
+            )
+                .into_response();
+        }
+        out
+    } else {
+        body.to_vec()
+    };
+
+    let payload: UploadPayload = match serde_json::from_slice(&json_bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("Invalid JSON payload: {}", e) })),
+            )
+                .into_response();
+        }
+    };
+
+    let ts = now_secs();
+    let day = unix_secs_to_ymd(payload.scanned_at.unwrap_or(ts) as i64);
+    let flavor = sanitize_part(&payload.flavor, 32);
+    let region = sanitize_part(&payload.region, 16);
+    let ruleset = sanitize_part(&payload.ruleset, 24);
+
+    let backup_rel = match write_backup_gz(
+        &state.backups_dir,
+        &day,
+        &flavor,
+        &region,
+        &ruleset,
+        payload.realm.trim(),
+        ts,
+        &json_bytes,
+    ) {
+        Ok(rel) => rel,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut db = state.db.lock().unwrap();
+    match upsert_payload(&mut db, &payload, &backup_rel, ts) {
+        Ok((accepted, day)) => (
+            StatusCode::OK,
+            Json(UploadResponse {
+                ok: true,
+                accepted,
+                day,
+            }),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+fn query_item_candles(
+    conn: &Connection,
+    flavor: &str,
+    region: &str,
+    ruleset: &str,
+    realm: &str,
+    item_id: u32,
+    days: u32,
+) -> Vec<OhlcCandle> {
+    let limit = days.clamp(1, 365) as i64;
+    let mut stmt = match conn.prepare_cached(
+        "
+        SELECT day, open_copper, high_copper, low_copper, close_copper, volume_qty, sample_count
+        FROM candles
+        WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND realm = ?4 AND item_id = ?5
+        ORDER BY day DESC
+        LIMIT ?6
+        ",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+
+    let rows = stmt
+        .query_map(
+            params![flavor, region, ruleset, realm, item_id as i64, limit],
+            |r| {
+                Ok(OhlcCandle {
+                    day: r.get(0)?,
+                    open: r.get::<_, i64>(1)? as u64,
+                    high: r.get::<_, i64>(2)? as u64,
+                    low: r.get::<_, i64>(3)? as u64,
+                    close: r.get::<_, i64>(4)? as u64,
+                    qty: r.get::<_, Option<i64>>(5)?.map(|v| v as u32),
+                    samples: r.get::<_, i64>(6)? as u32,
+                })
+            },
+        )
+        .ok();
+
+    let mut out: Vec<OhlcCandle> = rows
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default();
+    out.reverse(); // chronological ascending
+    out
+}
+
+async fn get_batch_candles(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<CandlesQuery>,
+) -> impl IntoResponse {
+    let flavor = sanitize_part(&q.flavor, 32);
+    let region = sanitize_part(&q.region, 16);
+    let ruleset = sanitize_part(&q.ruleset, 24);
+    let realm = q.realm.trim().to_string();
+    let days = q.days.unwrap_or(30).clamp(1, 365);
+
+    let ids: Vec<u32> = q
+        .item_ids
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.trim().parse::<u32>().ok())
+        .take(200)
+        .collect();
+
+    let db = state.db.lock().unwrap();
+    let mut items = Vec::with_capacity(ids.len());
+    for id in ids {
+        let candles = query_item_candles(&db, &flavor, &region, &ruleset, &realm, id, days);
+        if !candles.is_empty() {
+            items.push(ItemCandles { item_id: id, candles });
+        }
+    }
+
+    Json(BatchCandlesResponse {
+        flavor,
+        region,
+        ruleset,
+        realm,
+        items,
+    })
+}
+
+async fn get_single_item_candles(
+    State(state): State<Arc<AppState>>,
+    AxumPath(item_id): AxumPath<u32>,
+    Query(q): Query<CandlesQuery>,
+) -> impl IntoResponse {
+    let flavor = sanitize_part(&q.flavor, 32);
+    let region = sanitize_part(&q.region, 16);
+    let ruleset = sanitize_part(&q.ruleset, 24);
+    let realm = q.realm.trim().to_string();
+    let days = q.days.unwrap_or(90).clamp(1, 365);
+
+    let db = state.db.lock().unwrap();
+    let candles = query_item_candles(&db, &flavor, &region, &ruleset, &realm, item_id, days);
+    Json(ItemCandles { item_id, candles })
+}
+
+async fn list_realms(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<RealmsQuery>,
+) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let mut out = Vec::new();
+    let sql = if q.flavor.is_some() {
+        "SELECT flavor, region, ruleset, realm, COUNT(DISTINCT item_id), MAX(last_seen_ts)
+         FROM candles WHERE flavor = ?1
+         GROUP BY flavor, region, ruleset, realm ORDER BY MAX(last_seen_ts) DESC"
+    } else {
+        "SELECT flavor, region, ruleset, realm, COUNT(DISTINCT item_id), MAX(last_seen_ts)
+         FROM candles
+         GROUP BY flavor, region, ruleset, realm ORDER BY MAX(last_seen_ts) DESC"
+    };
+
+    if let Ok(mut stmt) = db.prepare(sql) {
+        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<RealmSummary> {
+            Ok(RealmSummary {
+                flavor: r.get(0)?,
+                region: r.get(1)?,
+                ruleset: r.get(2)?,
+                realm: r.get(3)?,
+                item_count: r.get(4)?,
+                last_updated: r.get(5)?,
+            })
+        };
+        if let Some(fl) = q.flavor {
+            let fl = sanitize_part(&fl, 32);
+            if let Ok(rows) = stmt.query_map(params![fl], mapper) {
+                out.extend(rows.flatten());
+            }
+        } else if let Ok(rows) = stmt.query_map([], mapper) {
+            out.extend(rows.flatten());
+        }
+    }
+    Json(out)
+}
+
+#[tokio::main]
+async fn main() {
+    let bind_addr =
+        std::env::var("LITEFORGE_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    let data_dir = PathBuf::from(
+        std::env::var("LITEFORGE_DATA_DIR").unwrap_or_else(|_| "./data".to_string()),
+    );
+    let db_path = data_dir.join("market.db");
+    let backups_dir = data_dir.join("backups");
+    fs::create_dir_all(&backups_dir).expect("failed to create backups directory");
+
+    let conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
+    let state = Arc::new(AppState {
+        db: Mutex::new(conn),
+        backups_dir,
+    });
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/api/v1/upload", post(upload_scan))
+        .route("/api/v1/candles", get(get_batch_candles))
+        .route("/api/v1/item/{item_id}/candles", get(get_single_item_candles))
+        .route("/api/v1/realms", get(list_realms))
+        .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES))
+        .layer(cors)
+        .with_state(state);
+
+    let addr: SocketAddr = bind_addr.parse().expect("invalid LITEFORGE_BIND address");
+    println!(
+        "LiteForge Market Server listening on {} (data dir: {})",
+        addr,
+        data_dir.display()
+    );
+
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("failed to bind TCP listener");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("server error");
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    println!("Shutting down LiteForge Market Server cleanly...");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregates_intraday_ohlc_candles_from_multiple_uploads() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE candles (
+                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
+                realm TEXT NOT NULL, item_id INTEGER NOT NULL, day TEXT NOT NULL,
+                open_copper INTEGER NOT NULL, high_copper INTEGER NOT NULL,
+                low_copper INTEGER NOT NULL, close_copper INTEGER NOT NULL,
+                volume_qty INTEGER, sample_count INTEGER NOT NULL DEFAULT 1,
+                first_seen_ts INTEGER NOT NULL, last_seen_ts INTEGER NOT NULL,
+                PRIMARY KEY (flavor, region, ruleset, realm, item_id, day)
+            );
+            CREATE TABLE uploads_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
+                realm TEXT NOT NULL, item_count INTEGER NOT NULL,
+                backup_file TEXT NOT NULL, uploaded_at INTEGER NOT NULL
+            );
+            ",
+        )
+        .unwrap();
+
+        let p1 = UploadPayload {
+            flavor: "forever".into(),
+            region: "us".into(),
+            ruleset: "pvp".into(),
+            realm: "Whitemane".into(),
+            scanned_at: Some(1_733_550_000), // morning
+            items: vec![UploadItem {
+                item_id: 12360,
+                current_copper: 650_000,
+                available_qty: Some(20),
+                history: vec![(1800, 600_000, 700_000)],
+            }],
+        };
+        let p2 = UploadPayload {
+            flavor: "forever".into(),
+            region: "us".into(),
+            ruleset: "pvp".into(),
+            realm: "Whitemane".into(),
+            scanned_at: Some(1_733_560_000), // midday spike
+            items: vec![UploadItem {
+                item_id: 12360,
+                current_copper: 740_000,
+                available_qty: Some(14),
+                history: vec![],
+            }],
+        };
+        let p3 = UploadPayload {
+            flavor: "forever".into(),
+            region: "us".into(),
+            ruleset: "pvp".into(),
+            realm: "Whitemane".into(),
+            scanned_at: Some(1_733_570_000), // evening dip
+            items: vec![UploadItem {
+                item_id: 12360,
+                current_copper: 610_000,
+                available_qty: Some(31),
+                history: vec![],
+            }],
+        };
+
+        upsert_payload(&mut conn, &p1, "b1.json.gz", 1_733_550_000).unwrap();
+        upsert_payload(&mut conn, &p2, "b2.json.gz", 1_733_560_000).unwrap();
+        upsert_payload(&mut conn, &p3, "b3.json.gz", 1_733_570_000).unwrap();
+
+        let candles = query_item_candles(&conn, "forever", "us", "pvp", "Whitemane", 12360, 30);
+        assert_eq!(candles.len(), 2); // 1 historical day + 1 intraday aggregated day
+        let today = candles.last().unwrap();
+        assert_eq!(today.open, 650_000);
+        assert_eq!(today.high, 740_000);
+        assert_eq!(today.low, 610_000);
+        assert_eq!(today.close, 610_000);
+        assert_eq!(today.samples, 3);
+        assert_eq!(today.qty, Some(31));
+    }
+
+    #[test]
+    fn converts_unix_timestamps_to_ymd() {
+        assert_eq!(unix_secs_to_ymd(1_577_836_800), "2020-01-01");
+        assert_eq!(unix_secs_to_ymd(1_733_529_600), "2024-12-07");
+    }
+}

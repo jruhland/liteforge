@@ -26,8 +26,10 @@ import type {
   BackupInfo,
   ExportedAddonPack,
   InstalledAddonView,
+  ItemCandlesResponse,
   MarketListItem,
   MarketSnapshot,
+  MarketSyncResult,
   OtaUiUpdateInfo,
   ProviderKind,
   SavedVarItem,
@@ -211,6 +213,20 @@ export const api = {
   getMarketCatalog: () => invoke<MarketListItem[]>("get_market_catalog"),
   resolveMarketItem: (input: string) =>
     invoke<MarketListItem>("resolve_market_item", { input }),
+  syncMarketToServer: (client: WowClient, realm: string | null) =>
+    invoke<MarketSyncResult>("sync_market_to_server", { client, realm }),
+  getItemCandles: (
+    client: WowClient,
+    realm: string | null,
+    itemId: number,
+    days = 30,
+  ) =>
+    invoke<ItemCandlesResponse>("get_item_candles", {
+      client,
+      realm,
+      itemId,
+      days,
+    }),
   isWowRunning: () => invoke<boolean>("is_wow_running"),
   launchUninstaller: () => invoke<string>("launch_uninstaller"),
   onTrayCheckUpdates: (cb: () => void) =>

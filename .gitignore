@@ -3,6 +3,8 @@ dist/
 dist-ota/
 src-tauri/target/
 src-tauri/gen/
+server/target/
+server/data/
 .DS_Store
 *.log
 .env
