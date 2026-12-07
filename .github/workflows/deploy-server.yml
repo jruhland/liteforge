@@ -33,7 +33,12 @@ jobs:
         run: cargo test --manifest-path server/Cargo.toml
 
       - name: Build static release binary (musl)
-        run: cargo build --release --target x86_64-unknown-linux-musl --manifest-path server/Cargo.toml
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl --manifest-path server/Cargo.toml
+          file server/target/x86_64-unknown-linux-musl/release/liteforge-market-server
 
       - name: Deploy binary & restart via user-level supervisord
         env:
@@ -88,12 +93,21 @@ jobs:
               fi
               LITEFORGE_BIND="0.0.0.0:8080" LITEFORGE_DATA_DIR="$APP_DIR/data" \
                 nohup "$APP_DIR/liteforge-market-server" \
-                >>"$APP_DIR/logs/stdout.log" 2>>"$APP_DIR/logs/stderr.log" </dev/null &
+                >"$APP_DIR/logs/stdout.log" 2>"$APP_DIR/logs/stderr.log" </dev/null &
               echo $! > "$APP_DIR/server.pid"
-              sleep 1
             fi
 
-            if ! curl -sf http://127.0.0.1:8080/health; then
+            OK=0
+            for i in 1 2 3 4 5; do
+              if curl -sf http://127.0.0.1:8080/health; then
+                OK=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$OK" != "1" ]; then
+              echo "--- stdout.log ---"
+              tail -n 20 "$APP_DIR/logs/stdout.log" || true
               echo "--- stderr.log ---"
               tail -n 30 "$APP_DIR/logs/stderr.log" || true
               exit 1
