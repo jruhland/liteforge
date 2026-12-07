@@ -98,10 +98,16 @@ pub fn clear_ota_ui() -> Result<(), String> {
 }
 
 async fn fetch_manifest(http: &Client) -> Result<Option<OtaUiManifest>, String> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let url = format!("{}?t={}", UI_MANIFEST_URL, ts);
     let resp = http
-        .get(UI_MANIFEST_URL)
+        .get(&url)
         .header("User-Agent", "LiteForge")
         .header("Accept", "application/json")
+        .header("Cache-Control", "no-cache")
         .send()
         .await
         .map_err(|e| format!("OTA UI manifest request failed: {}", e))?;
@@ -153,9 +159,16 @@ pub async fn install_ota_ui_update(http: &Client) -> Result<String, String> {
         ));
     }
 
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let sep = if manifest.bundle_url.contains('?') { "&" } else { "?" };
+    let bundle_url = format!("{}{}t={}", manifest.bundle_url, sep, ts);
     let resp = http
-        .get(&manifest.bundle_url)
+        .get(&bundle_url)
         .header("User-Agent", "LiteForge")
+        .header("Cache-Control", "no-cache")
         .send()
         .await
         .map_err(|e| format!("Failed to download OTA UI bundle: {}", e))?;
