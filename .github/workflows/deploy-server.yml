@@ -30,7 +30,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --manifest-path server/Cargo.toml
 
-      - name: Deploy binary & restart via supervisord
+      - name: Deploy binary & restart via user-level supervisord
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -44,42 +44,49 @@ jobs:
           PORT="${DEPLOY_PORT:-22}"
           SSH_OPTS="-i ~/.ssh/deploy_key -p $PORT -o StrictHostKeyChecking=accept-new"
 
-          # Ensure target directories exist on the server
+          # Create writable app directories inside $HOME (no sudo required)
           ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" \
-            "mkdir -p /opt/liteforge-market/data/backups /opt/liteforge-market/logs"
+            'mkdir -p "$HOME/liteforge-market/data/backups" "$HOME/liteforge-market/logs"'
 
-          # Upload new binary atomically to .new and supervisord config
+          # Upload new binary atomically to .new and user-level supervisord.conf
           scp -P "$PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
             server/target/release/liteforge-market-server \
-            "$DEPLOY_USER@$DEPLOY_HOST:/opt/liteforge-market/liteforge-market-server.new"
+            "$DEPLOY_USER@$DEPLOY_HOST:liteforge-market/liteforge-market-server.new"
 
           scp -P "$PORT" -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
             server/deploy/liteforge-market.conf \
-            "$DEPLOY_USER@$DEPLOY_HOST:/opt/liteforge-market/liteforge-market.conf"
+            "$DEPLOY_USER@$DEPLOY_HOST:liteforge-market/supervisord.conf"
 
-          # Swap binary atomically, install supervisord conf if missing, and restart service
+          # Swap binary atomically and start/restart via user-level supervisord (or PID fallback)
           ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" 'bash -s' <<'EOF'
             set -euo pipefail
-            chmod +x /opt/liteforge-market/liteforge-market-server.new
-            mv -f /opt/liteforge-market/liteforge-market-server.new /opt/liteforge-market/liteforge-market-server
+            APP_DIR="$HOME/liteforge-market"
+            chmod +x "$APP_DIR/liteforge-market-server.new"
+            mv -f "$APP_DIR/liteforge-market-server.new" "$APP_DIR/liteforge-market-server"
 
-            if [ -d /etc/supervisor/conf.d ]; then
-              if [ -w /etc/supervisor/conf.d ]; then
-                cp /opt/liteforge-market/liteforge-market.conf /etc/supervisor/conf.d/liteforge-market.conf
-              elif command -v sudo >/dev/null 2>&1; then
-                sudo cp /opt/liteforge-market/liteforge-market.conf /etc/supervisor/conf.d/liteforge-market.conf || true
+            if command -v supervisord >/dev/null 2>&1 && command -v supervisorctl >/dev/null 2>&1; then
+              if [ -S "$APP_DIR/supervisord.sock" ] && supervisorctl -c "$APP_DIR/supervisord.conf" status >/dev/null 2>&1; then
+                supervisorctl -c "$APP_DIR/supervisord.conf" reread || true
+                supervisorctl -c "$APP_DIR/supervisord.conf" update || true
+                supervisorctl -c "$APP_DIR/supervisord.conf" restart liteforge-market
+              else
+                supervisord -c "$APP_DIR/supervisord.conf"
+                sleep 1
               fi
+              supervisorctl -c "$APP_DIR/supervisord.conf" status
+            else
+              echo "supervisord not found in PATH; falling back to user PID daemon"
+              if [ -f "$APP_DIR/server.pid" ]; then
+                kill "$(cat "$APP_DIR/server.pid")" 2>/dev/null || true
+                sleep 1
+              fi
+              LITEFORGE_BIND="0.0.0.0:8080" LITEFORGE_DATA_DIR="$APP_DIR/data" \
+                nohup "$APP_DIR/liteforge-market-server" \
+                >>"$APP_DIR/logs/stdout.log" 2>>"$APP_DIR/logs/stderr.log" </dev/null &
+              echo $! > "$APP_DIR/server.pid"
+              sleep 1
+              ps -p "$(cat "$APP_DIR/server.pid")" -o pid,cmd
             fi
 
-            if command -v supervisorctl >/dev/null 2>&1; then
-              if supervisorctl status >/dev/null 2>&1; then
-                supervisorctl reread || true
-                supervisorctl update || true
-                supervisorctl restart liteforge-market || supervisorctl start liteforge-market
-              elif command -v sudo >/dev/null 2>&1; then
-                sudo supervisorctl reread || true
-                sudo supervisorctl update || true
-                sudo supervisorctl restart liteforge-market || sudo supervisorctl start liteforge-market
-              fi
-            fi
+            curl -sf http://127.0.0.1:8080/health && echo ""
           EOF
