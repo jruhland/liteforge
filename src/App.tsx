@@ -156,6 +156,8 @@ function formatUpdated(raw: string | null): string {
   return `${Math.floor(days / 365)}y ago`;
 }
 
+const ADDON_UPDATE_CONCURRENCY = 8;
+
 async function runWithConcurrency<T>(
   items: T[],
   limit: number,
@@ -696,7 +698,7 @@ export function App() {
           if (cfg.autoBackupWtf) {
             await api.createWtfBackup(c, "auto-update").catch(() => {});
           }
-          await runWithConcurrency(pending, 4, async (addon) => {
+          await runWithConcurrency(pending, ADDON_UPDATE_CONCURRENCY, async (addon) => {
             await api
               .installAddon(
                 c,
@@ -819,7 +821,7 @@ export function App() {
             if (cfg.autoBackupWtf) {
               await api.createWtfBackup(c, "auto-update").catch(() => {});
             }
-            await runWithConcurrency(pending, 4, async (addon) => {
+            await runWithConcurrency(pending, ADDON_UPDATE_CONCURRENCY, async (addon) => {
               await api
                 .installAddon(
                   c,
@@ -1802,7 +1804,7 @@ export function App() {
         .catch(() => {});
     }
 
-    await runWithConcurrency(pending, 4, async (addon) => {
+    await runWithConcurrency(pending, ADDON_UPDATE_CONCURRENCY, async (addon) => {
       await handleInstall(
         addon.provider,
         addon.externalId!,

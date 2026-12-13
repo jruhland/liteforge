@@ -1,10 +1,12 @@
 use crate::models::{ApiKeyStatus, AppConfig, PersistedState, TrackedAddon};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub struct Store {
     config_path: PathBuf,
     state_path: PathBuf,
+    state_write_lock: Mutex<()>,
 }
 
 impl Store {
@@ -20,6 +22,7 @@ impl Store {
         Ok(Self {
             config_path: base.join("config.json"),
             state_path: base.join("state.json"),
+            state_write_lock: Mutex::new(()),
         })
     }
 
@@ -29,6 +32,7 @@ impl Store {
         Self {
             config_path: dir.join("config.json"),
             state_path: dir.join("state.json"),
+            state_write_lock: Mutex::new(()),
         }
     }
 
@@ -63,8 +67,10 @@ impl Store {
     pub fn save_state(&self, state: &PersistedState) -> Result<(), String> {
         let data = serde_json::to_string_pretty(state)
             .map_err(|e| format!("Failed to serialize state: {}", e))?;
-        fs::write(&self.state_path, data)
-            .map_err(|e| format!("Failed to write state: {}", e))
+        // Write-then-rename so concurrent readers never see a truncated file and fall back to empty state.
+        let tmp = self.state_path.with_extension("json.tmp");
+        fs::write(&tmp, data).map_err(|e| format!("Failed to write state: {}", e))?;
+        fs::rename(&tmp, &self.state_path).map_err(|e| format!("Failed to write state: {}", e))
     }
 
     pub fn normalize_client_key(addons_path: &str) -> String {
@@ -105,6 +111,7 @@ impl Store {
         addons_path: &str,
         addon: TrackedAddon,
     ) -> Result<(), String> {
+        let _guard = self.state_write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state();
         let key = Self::normalize_client_key(addons_path);
         // Migrate any legacy un-normalized key into the normalized key
@@ -176,6 +183,7 @@ impl Store {
         provider: crate::models::ProviderKind,
         external_id: &str,
     ) -> Result<Option<TrackedAddon>, String> {
+        let _guard = self.state_write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state();
         let norm = Self::normalize_client_key(addons_path);
         let mut removed = None;
@@ -201,6 +209,7 @@ impl Store {
         external_id: &str,
         pinned: bool,
     ) -> Result<bool, String> {
+        let _guard = self.state_write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_state();
         let norm = Self::normalize_client_key(addons_path);
         for (k, list) in state.clients.iter_mut() {
@@ -254,6 +263,37 @@ mod tests {
     use super::*;
     use crate::models::{ProviderKind, ReleaseChannel};
     use tempfile::tempdir;
+
+    #[test]
+    fn parallel_update_all_keeps_every_installed_addon_tracked() {
+        let tmp = tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::with_dir(tmp.path().to_path_buf()));
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    let addon = TrackedAddon {
+                        provider: ProviderKind::CurseForge,
+                        external_id: i.to_string(),
+                        name: format!("Addon {i}"),
+                        author: String::new(),
+                        installed_version: "1.0".to_string(),
+                        installed_file_id: None,
+                        folders: vec![format!("Addon{i}")],
+                        website_url: None,
+                        thumbnail_url: None,
+                        release_channel: ReleaseChannel::Release,
+                        pinned: false,
+                    };
+                    store.upsert_tracked_addon("/wow/AddOns", addon).unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(store.get_tracked_addons("/wow/AddOns").len(), 16);
+    }
 
     #[test]
     fn tracked_addons_survive_unc_prefix_and_trailing_slash_differences() {
