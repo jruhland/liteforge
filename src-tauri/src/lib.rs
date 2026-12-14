@@ -2194,6 +2194,30 @@ fn versions_look_same(installed: &str, remote: &str) -> bool {
     a == b || b.contains(&a)
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.show();
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+
+        // On Linux (GTK), `window.show()` queues `Visible(true)` onto the glib loop
+        // asynchronously, so an immediate `set_focus()` is ignored while `get_visible()`
+        // is still false. Re-focus once GTK maps the window so it raises to the front.
+        #[cfg(target_os = "linux")]
+        {
+            let window = window.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let _ = window.set_focus();
+            });
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_state = AppState::new().expect("Failed to initialize LiteForge state");
@@ -2202,10 +2226,7 @@ pub fn run() {
 
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        show_main_window(app);
         for arg in argv {
             if let Some(dl) = deeplink::parse_deeplink(&arg) {
                 let _ = app.emit("deep-link-install", dl);
@@ -2239,18 +2260,10 @@ pub fn run() {
                 .tooltip("LiteForge — WoW Addon Manager")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "tray_show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
+                        show_main_window(app);
                     }
                     "tray_check" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
+                        show_main_window(app);
                         let _ = app.emit("tray-check-updates", ());
                     }
                     "tray_quit" => {
@@ -2258,19 +2271,19 @@ pub fn run() {
                     }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } = event
-                    {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
                     }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        show_main_window(tray.app_handle());
+                    }
+                    _ => {}
                 });
 
             if let Some(icon) = app.default_window_icon() {
@@ -2361,6 +2374,15 @@ pub fn run() {
             is_wow_running,
             launch_uninstaller,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LiteForge");
+        .build(tauri::generate_context!())
+        .expect("error while building LiteForge")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(
+                _event,
+                tauri::RunEvent::Reopen { .. } | tauri::RunEvent::Opened { .. }
+            ) {
+                show_main_window(_app);
+            }
+        });
 }
