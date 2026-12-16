@@ -65,14 +65,18 @@ interface CategoryDef {
 }
 
 const CATEGORIES: CategoryDef[] = [
-  { label: "Boss Encounters", cfId: 1008, wowiId: 26 },
-  { label: "Action Bars", cfId: 1004, wowiId: 19 },
-  { label: "Bags & Inventory", cfId: 1006, wowiId: 20 },
-  { label: "Combat", cfId: 1011, wowiId: 25 },
-  { label: "Unit Frames", cfId: 1027, wowiId: 21 },
-  { label: "Map & Minimap", cfId: 1016, wowiId: 24 },
-  { label: "Quests", cfId: 1020, wowiId: 18 },
-  { label: "Classic", cfId: null, wowiId: 160 },
+  { label: "Boss Encounters", cfId: 1014, wowiId: 26 },
+  { label: "Action Bars", cfId: 1018, wowiId: 19 },
+  { label: "Bags & Inventory", cfId: 1009, wowiId: 20 },
+  { label: "Combat", cfId: 1019, wowiId: 25 },
+  { label: "Unit Frames", cfId: 1016, wowiId: 21 },
+  { label: "Map & Minimap", cfId: 1011, wowiId: 24 },
+  { label: "Quests & Leveling", cfId: 1013, wowiId: 18 },
+  { label: "Auction & Economy", cfId: 1002, wowiId: null },
+  { label: "Buffs & Debuffs", cfId: 1005, wowiId: 22 },
+  { label: "Professions", cfId: 1015, wowiId: 40 },
+  { label: "Chat", cfId: 1001, wowiId: null },
+  { label: "PvP", cfId: 1004, wowiId: null },
   { label: "UI & Misc", cfId: 1017, wowiId: 27 },
 ];
 
@@ -154,6 +158,36 @@ function formatUpdated(raw: string | null): string {
   if (days < 30) return `${days}d ago`;
   if (days < 365) return `${Math.floor(days / 30)}mo ago`;
   return `${Math.floor(days / 365)}y ago`;
+}
+
+function plural(
+  count: number,
+  singular: string,
+  pluralForm = `${singular}s`,
+): string {
+  return `${count.toLocaleString()} ${count === 1 ? singular : pluralForm}`;
+}
+
+function cleanVersionLabel(ver: string | null | undefined): string {
+  if (!ver) return "";
+  return ver.trim().replace(/\.zip$/i, "");
+}
+
+function friendlyError(err: unknown): string {
+  const raw = String(err ?? "")
+    .replace(/^Error:\s*/i, "")
+    .trim();
+  if (!raw) return "Something went wrong. Please try again.";
+  if (/dns error|failed to lookup address|network|connect error|timed out/i.test(raw)) {
+    return "Could not connect right now. Check your internet connection and try again.";
+  }
+  if (/os error 13|permission denied|access is denied/i.test(raw)) {
+    return "LiteForge doesn't have permission to write to that WoW folder.";
+  }
+  if (/os error 32|sharing violation|being used by another process/i.test(raw)) {
+    return "A file is currently locked by World of Warcraft. Try again after closing WoW.";
+  }
+  return raw;
 }
 
 const ADDON_UPDATE_CONCURRENCY = 8;
@@ -632,7 +666,7 @@ export function App() {
       pendingDeeplinksRef.current.push(dl);
       return;
     }
-    setStatusMsg(`Installing CurseForge addon #${dl.addonId} from link...`);
+    setStatusMsg("Installing addon from CurseForge link...");
     setError(null);
     try {
       const view = await api.installAddon(
@@ -641,12 +675,13 @@ export function App() {
         dl.addonId,
         dl.fileId,
       );
+      const ver = cleanVersionLabel(view.installedVersion);
       setStatusMsg(
-        `Installed ${view.name} (${view.installedVersion}) into ${targetClient.name}`,
+        `Installed ${view.name}${ver ? ` (${ver})` : ""} in ${targetClient.name}`,
       );
       await refreshInstalled(targetClient, true);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     }
   }
 
@@ -694,23 +729,32 @@ export function App() {
         const pending = list.filter(
           (a) => a.status === "update_available" && !a.pinned && a.externalId,
         );
-        if (pending.length > 0 && cfg.autoUpdateInBackground && !wowRunning) {
+        const autoUpdatable = pending.filter((a) => !a.manualDownloadUrl);
+        if (
+          autoUpdatable.length > 0 &&
+          cfg.autoUpdateInBackground &&
+          !wowRunning
+        ) {
           if (cfg.autoBackupWtf) {
             await api.createWtfBackup(c, "auto-update").catch(() => {});
           }
-          await runWithConcurrency(pending, ADDON_UPDATE_CONCURRENCY, async (addon) => {
-            await api
-              .installAddon(
-                c,
-                addon.provider,
-                addon.externalId!,
-                addon.latestFileId,
-                addon.id,
-              )
-              .catch(() => {});
-          });
+          await runWithConcurrency(
+            autoUpdatable,
+            ADDON_UPDATE_CONCURRENCY,
+            async (addon) => {
+              await api
+                .installAddon(
+                  c,
+                  addon.provider,
+                  addon.externalId!,
+                  addon.latestFileId,
+                  addon.id,
+                )
+                .catch(() => {});
+            },
+          );
           await refreshInstalled(c, true);
-          const msg = `Background auto-updated ${pending.length} addon(s) for ${c.name}`;
+          const msg = `Updated ${plural(autoUpdatable.length, "addon")} in the background for ${c.name}`;
           setStatusMsg(msg);
           void api.sendDesktopNotification("LiteForge — Addons Updated", msg);
         } else if (pending.length > 0) {
@@ -784,7 +828,7 @@ export function App() {
           "";
         setSelectedClientId(initial);
       } catch (e) {
-        setError(String(e));
+        setError(friendlyError(e));
       }
 
       const upd = await api.checkAppUpdate();
@@ -814,26 +858,32 @@ export function App() {
         );
         if (pending.length > 0) {
           const cfg = configRef.current;
-          const wowRunning = cfg?.autoUpdateInBackground
-            ? await api.isWowRunning().catch(() => true)
-            : true;
-          if (cfg?.autoUpdateInBackground && !wowRunning) {
+          const autoUpdatable = pending.filter((a) => !a.manualDownloadUrl);
+          const wowRunning =
+            cfg?.autoUpdateInBackground && autoUpdatable.length > 0
+              ? await api.isWowRunning().catch(() => true)
+              : true;
+          if (cfg?.autoUpdateInBackground && autoUpdatable.length > 0 && !wowRunning) {
             if (cfg.autoBackupWtf) {
               await api.createWtfBackup(c, "auto-update").catch(() => {});
             }
-            await runWithConcurrency(pending, ADDON_UPDATE_CONCURRENCY, async (addon) => {
-              await api
-                .installAddon(
-                  c,
-                  addon.provider,
-                  addon.externalId!,
-                  addon.latestFileId,
-                  addon.id,
-                )
-                .catch(() => {});
-            });
+            await runWithConcurrency(
+              autoUpdatable,
+              ADDON_UPDATE_CONCURRENCY,
+              async (addon) => {
+                await api
+                  .installAddon(
+                    c,
+                    addon.provider,
+                    addon.externalId!,
+                    addon.latestFileId,
+                    addon.id,
+                  )
+                  .catch(() => {});
+              },
+            );
             await refreshInstalled(c, true);
-            const msg = `Auto-updated ${pending.length} addon(s) for ${c.name}`;
+            const msg = `Automatically updated ${plural(autoUpdatable.length, "addon")} for ${c.name}`;
             setStatusMsg(msg);
             void api.sendDesktopNotification("LiteForge — Addons Updated", msg);
           } else {
@@ -1113,14 +1163,21 @@ export function App() {
         targetPage,
       );
       if (seq !== searchSeqRef.current) return;
-      setSearchResults((prev) => (append ? [...prev, ...res] : res));
+      setSearchResults((prev) => {
+        if (!append) return res;
+        const seen = new Set(prev.map((r) => `${r.provider}:${r.externalId}`));
+        const additions = res.filter(
+          (r) => !seen.has(`${r.provider}:${r.externalId}`),
+        );
+        return [...prev, ...additions];
+      });
       setPage(targetPage);
       setHasMore(
-        res.length >= 24 && provider !== "tukui" && provider !== "github",
+        res.length >= 18 && provider !== "tukui" && provider !== "github",
       );
     } catch (err) {
       if (seq !== searchSeqRef.current) return;
-      setError(String(err));
+      setError(friendlyError(err));
     } finally {
       if (seq === searchSeqRef.current) {
         setSearching(false);
@@ -1135,7 +1192,7 @@ export function App() {
       const list = await api.scanInstalled(client, checkRemote);
       setInstalled(list);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setLoadingInstalled(false);
     }
@@ -1232,11 +1289,9 @@ export function App() {
     setError(null);
     try {
       const res = await api.syncMarketToServer(activeClient, marketRealm);
-      setStatusMsg(
-        `Synced ${res.accepted.toLocaleString()} items to market server (${res.day})`,
-      );
+      setStatusMsg(`Uploaded prices for ${plural(res.accepted, "item")}`);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setSyncingMarket(false);
     }
@@ -1378,7 +1433,7 @@ export function App() {
       setAddItemInput("");
       setShowAddItemModal(false);
     } catch (err) {
-      setAddItemErr(String(err));
+      setAddItemErr(friendlyError(err));
     } finally {
       setResolvingItem(false);
     }
@@ -1404,14 +1459,14 @@ export function App() {
     try {
       await api.installCompanionAddon(activeClient);
       setStatusMsg(
-        `Installed LiteForge Companion into ${activeClient.name}! Log in & open your professions to populate Trade Skills.`,
+        `Installed LiteForge Companion in ${activeClient.name}. Open your professions in-game to sync cooldowns.`,
       );
       await Promise.all([
         refreshTradeskills(activeClient),
         refreshInstalled(activeClient, false),
       ]);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1423,14 +1478,14 @@ export function App() {
       await api.resetSavedVariable(activeClient, item.path, true);
       setConfirmResetSvPath(null);
       setStatusMsg(
-        `Backed up WTF & reset ${item.fileName} (${formatBytes(item.sizeBytes)} freed)`,
+        `Backed up settings and reset ${item.addonName} (${formatBytes(item.sizeBytes)} freed)`,
       );
       await Promise.all([
         refreshSavedVars(activeClient),
         refreshBackups(activeClient),
       ]);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBusySvPath(null);
     }
@@ -1463,9 +1518,9 @@ export function App() {
         })),
       });
       await navigator.clipboard.writeText(code);
-      setStatusMsg(`Copied share code for "${pack.name}" to clipboard!`);
+      setStatusMsg(`Copied share code for "${pack.name}" to clipboard`);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1478,13 +1533,13 @@ export function App() {
         !newPackExcluded[`${a.provider}:${a.externalId}`],
     );
     if (shareableAddons.length === 0) {
-      setError("Select at least one remote addon to include in the pack.");
+      setError("Select at least one addon to include in the pack.");
       return;
     }
     const name = newPackName.trim() || `${activeClient.name} Setup`;
     const tagline =
       newPackTagline.trim() ||
-      `Custom ${activeClient.name} loadout (${shareableAddons.length} addons)`;
+      `Custom ${activeClient.name} loadout (${plural(shareableAddons.length, "addon")})`;
     const custom: CustomAddonPack = {
       id: `custom-${Date.now()}`,
       name,
@@ -1516,7 +1571,7 @@ export function App() {
         addons: custom.addons,
       });
       await navigator.clipboard.writeText(code);
-      setStatusMsg(`Saved "${name}" and copied LF1: share code to clipboard!`);
+      setStatusMsg(`Saved "${name}" and copied share code to clipboard`);
     } else {
       setStatusMsg(`Saved custom pack "${name}"`);
     }
@@ -1528,7 +1583,7 @@ export function App() {
     try {
       const parsed = await api.parseAddonPack(importPackCode);
       if (parsed.addons.length === 0) {
-        setError("Share code contains no remote addons.");
+        setError("That share code doesn't contain any downloadable addons.");
         return;
       }
       const custom: CustomAddonPack = {
@@ -1536,7 +1591,7 @@ export function App() {
         name: parsed.name?.trim() || "Shared Community Pack",
         tagline:
           parsed.tagline?.trim() ||
-          `Imported loadout (${parsed.addons.length} addons)`,
+          `Imported loadout (${plural(parsed.addons.length, "addon")})`,
         flavor: parsed.flavor,
         addons: parsed.addons,
       };
@@ -1548,9 +1603,9 @@ export function App() {
       setConfig(nextConfig);
       setShowImportPackModal(false);
       setImportPackCode("");
-      setStatusMsg(`Saved "${custom.name}" to your Starter Packs!`);
+      setStatusMsg(`Saved "${custom.name}" to your Starter Packs`);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1577,16 +1632,16 @@ export function App() {
 
     setInstallingPackId(pack.id);
     setError(null);
-    setStatusMsg(`Installing ${toInstall.length} addon(s) from ${pack.name}...`);
+    setStatusMsg(`Installing ${plural(toInstall.length, "addon")} from ${pack.name}...`);
     try {
-      await runWithConcurrency(toInstall, 4, async (addon) => {
+      await runWithConcurrency(toInstall, ADDON_UPDATE_CONCURRENCY, async (addon) => {
         const key = `${addon.provider}:${addon.externalId}`;
         await handleInstall(addon.provider, addon.externalId, null, key, true);
       });
       await refreshInstalled(activeClient, true);
-      setStatusMsg(`Installed ${toInstall.length} addon(s) from ${pack.name}`);
+      setStatusMsg(`Installed ${plural(toInstall.length, "addon")} from ${pack.name}`);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setInstallingPackId(null);
     }
@@ -1607,13 +1662,13 @@ export function App() {
     setError(null);
     try {
       const removed = await api.cleanAddonFolders(activeClient, folders);
-      setStatusMsg(`Cleaned ${removed.length} folder(s) from Interface/AddOns`);
+      setStatusMsg(`Removed ${plural(removed.length, "unused folder")}`);
       await Promise.all([
         refreshHealth(activeClient),
         refreshInstalled(activeClient, false),
       ]);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setCleaningHealth(false);
     }
@@ -1715,9 +1770,9 @@ export function App() {
       if (!selectedClientId && ordered.length > 0) {
         handleSelectClient(ordered[0].id);
       }
-      setStatusMsg(`Added folder: ${folder}`);
+      setStatusMsg(`Added WoW folder: ${folder}`);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1728,7 +1783,7 @@ export function App() {
     if (ordered.length > 0 && !ordered.some((c) => c.id === selectedClientId)) {
       handleSelectClient(ordered[0].id);
     }
-    setStatusMsg(`Found ${ordered.length} WoW client(s)`);
+    setStatusMsg(`Found ${plural(ordered.length, "WoW installation")}`);
   }
 
   async function handleSearchSubmit(e?: Event) {
@@ -1764,7 +1819,8 @@ export function App() {
         key,
       );
       if (!skipRefresh) {
-        setStatusMsg(`Installed ${view.name} (${view.installedVersion})`);
+        const ver = cleanVersionLabel(view.installedVersion);
+        setStatusMsg(`Installed ${view.name}${ver ? ` (${ver})` : ""}`);
       }
       setSearchResults((prev) =>
         prev.map((r) =>
@@ -1784,7 +1840,7 @@ export function App() {
         await refreshInstalled(activeClient, true);
       }
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     } finally {
       setBusyIds((b) => ({ ...b, [key]: false }));
     }
@@ -1814,7 +1870,7 @@ export function App() {
       );
     });
     await refreshInstalled(activeClient, true);
-    setStatusMsg(`Updated ${pending.length} addon(s) in parallel`);
+    setStatusMsg(`Updated ${plural(pending.length, "addon")}`);
   }
 
   async function handleTogglePin(addon: InstalledAddonView) {
@@ -1828,12 +1884,12 @@ export function App() {
       );
       setStatusMsg(
         next
-          ? `Pinned ${addon.name} (skipped by Update All)`
+          ? `Pinned ${addon.name} (skipped during Update All)`
           : `Unpinned ${addon.name}`,
       );
       await refreshInstalled(activeClient, true);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     }
   }
 
@@ -1843,10 +1899,10 @@ export function App() {
     setError(null);
     try {
       await api.rollbackAddon(activeClient, addon.provider, addon.externalId);
-      setStatusMsg(`Rolled back ${addon.name} and pinned it`);
+      setStatusMsg(`Restored previous version of ${addon.name} and pinned it`);
       await refreshInstalled(activeClient, true);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     } finally {
       setBusyIds((b) => ({ ...b, [addon.id]: false }));
     }
@@ -1859,7 +1915,7 @@ export function App() {
       const msg = await api.launchWowClient(activeClient);
       setStatusMsg(msg);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1877,7 +1933,7 @@ export function App() {
       );
       setCloneExcluded({});
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
       setCloneSourceAddons([]);
     } finally {
       setLoadingCloneSource(false);
@@ -1921,7 +1977,7 @@ export function App() {
         const existing = [...installed];
         if (existing.length > 0) {
           setStatusMsg(
-            `Clean clone: removing ${existing.length} existing addon(s)...`,
+            `Removing ${plural(existing.length, "existing addon")} before cloning...`,
           );
           for (const addon of existing) {
             await api.uninstallAddon(
@@ -1935,18 +1991,18 @@ export function App() {
       }
 
       setStatusMsg(
-        `Cloning ${toClone.length} addon(s) into ${activeClient.name}...`,
+        `Cloning ${plural(toClone.length, "addon")} into ${activeClient.name}...`,
       );
-      await runWithConcurrency(toClone, 4, async (addon) => {
+      await runWithConcurrency(toClone, ADDON_UPDATE_CONCURRENCY, async (addon) => {
         const key = `${addon.provider}:${addon.externalId}`;
         await handleInstall(addon.provider, addon.externalId!, null, key, true);
       });
       await refreshInstalled(activeClient, true);
       setStatusMsg(
-        `Cloned ${toClone.length} addon(s) into ${activeClient.name}`,
+        `Cloned ${plural(toClone.length, "addon")} into ${activeClient.name}`,
       );
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setCloning(false);
     }
@@ -1961,7 +2017,7 @@ export function App() {
       const code = await api.exportAddonList(activeClient);
       setExportCode(code);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -1972,7 +2028,7 @@ export function App() {
     try {
       const pack = await api.parseAddonPack(importInput);
       if (pack.addons.length === 0) {
-        setStatusMsg("Share code contains no remote addons.");
+        setStatusMsg("That share code doesn't contain any downloadable addons.");
         return;
       }
       const cleanInstall = importCleanInstall;
@@ -1988,7 +2044,7 @@ export function App() {
         const existing = [...installed];
         if (existing.length > 0) {
           setStatusMsg(
-            `Clean install: removing ${existing.length} existing addon(s)...`,
+            `Removing ${plural(existing.length, "existing addon")} before importing...`,
           );
           for (const addon of existing) {
             await api.uninstallAddon(
@@ -2002,18 +2058,18 @@ export function App() {
       }
 
       setStatusMsg(
-        `${cleanInstall ? "Clean-importing" : "Importing"} ${pack.addons.length} addon(s)...`,
+        `Importing ${plural(pack.addons.length, "addon")}...`,
       );
-      await runWithConcurrency(pack.addons, 4, async (entry) => {
+      await runWithConcurrency(pack.addons, ADDON_UPDATE_CONCURRENCY, async (entry) => {
         const key = `${entry.provider}:${entry.externalId}`;
         await handleInstall(entry.provider, entry.externalId, null, key, true);
       });
       await refreshInstalled(activeClient, true);
       setStatusMsg(
-        `${cleanInstall ? "Clean-imported" : "Imported"} ${pack.addons.length} addon(s)`,
+        `Imported ${plural(pack.addons.length, "addon")}`,
       );
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setImporting(false);
     }
@@ -2031,10 +2087,10 @@ export function App() {
       setBackupLabel("");
       await refreshBackups(activeClient);
       setStatusMsg(
-        `Saved WTF backup (${formatBytes(info.sizeBytes)}) for ${activeClient.name}`,
+        `Saved settings backup (${formatBytes(info.sizeBytes)}) for ${activeClient.name}`,
       );
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBusyBackup(false);
     }
@@ -2047,9 +2103,9 @@ export function App() {
     try {
       await api.restoreWtfBackup(activeClient, backupId);
       setBackupConfirmAction(null);
-      setStatusMsg(`Restored WTF snapshot cleanly for ${activeClient.name}`);
+      setStatusMsg(`Restored settings backup for ${activeClient.name}`);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     } finally {
       setBusyBackup(false);
     }
@@ -2061,9 +2117,9 @@ export function App() {
       await api.deleteWtfBackup(backupId);
       setBackupConfirmAction(null);
       await refreshBackups(activeClient);
-      setStatusMsg("Deleted backup snapshot");
+      setStatusMsg("Deleted settings backup");
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -2074,10 +2130,14 @@ export function App() {
     setError(null);
     try {
       const folders = await api.installLocalZip(activeClient, zip);
-      setStatusMsg(`Extracted ${folders.join(", ")}`);
+      const extra =
+        folders.length > 1
+          ? ` (+${plural(folders.length - 1, "other folder")})`
+          : "";
+      setStatusMsg(`Installed ${folders[0] ?? "addon"}${extra} from .zip`);
       await refreshInstalled(activeClient, true);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     }
   }
 
@@ -2095,7 +2155,7 @@ export function App() {
       setStatusMsg(`Removed ${addon.name}`);
       await refreshInstalled(activeClient, false);
     } catch (err) {
-      setError(String(err));
+      setError(friendlyError(err));
     } finally {
       setBusyIds((b) => ({ ...b, [addon.id]: false }));
     }
@@ -2133,7 +2193,7 @@ export function App() {
       setConfirmUninstallApp(false);
       setStatusMsg(msg);
     } catch (e) {
-      setError(String(e));
+      setError(friendlyError(e));
     }
   }
 
@@ -2151,7 +2211,7 @@ export function App() {
     try {
       await api.installAppUpdate(appUpdate, (pct) => setAppUpdatePercent(pct));
     } catch (e) {
-      setError(`OTA update failed: ${e}`);
+      setError(`Could not install update: ${friendlyError(e)}`);
     } finally {
       setUpdatingApp(false);
       setAppUpdatePercent(null);
@@ -2288,7 +2348,7 @@ export function App() {
       }
       items.push({
         id: "nav:market",
-        label: "Open Auctionator Market Trends",
+        label: "Open Auction House Market Trends",
         group: "Navigate",
         run: () => {
           setPageView("market");
@@ -2297,7 +2357,7 @@ export function App() {
       });
       items.push({
         id: "act:share",
-        label: "Share / Import Addon List (LF1:)",
+        label: "Share or Import Addon List",
         group: "Action",
         run: () => void handleOpenShareModal(),
       });
@@ -2416,7 +2476,12 @@ export function App() {
   function renderProgress(key: string) {
     const p = progressMap[key];
     if (!p) return null;
-    const pct = p.stage === "extracting" ? 100 : (p.percent ?? 15);
+    const pct =
+      p.stage === "extracting"
+        ? 100
+        : p.stage === "browser_download"
+          ? 55
+          : (p.percent ?? 15);
     return (
       <div class="progress-wrap">
         <div class="progress-track">
@@ -2425,9 +2490,11 @@ export function App() {
         <span class="progress-label">
           {p.stage === "extracting"
             ? "Extracting..."
-            : p.percent != null
-              ? `${p.percent}%`
-              : "Downloading..."}
+            : p.stage === "browser_download"
+              ? "Finish download in browser..."
+              : p.percent != null
+                ? `${p.percent}%`
+                : "Downloading..."}
         </span>
       </div>
     );
@@ -2666,11 +2733,8 @@ export function App() {
         {appUpdate && (
           <div class="update-banner">
             <span>
-              LiteForge <strong>v{appUpdate.version}</strong>{" "}
-              {appUpdate.kind === "ota_ui"
-                ? "hot UI update"
-                : "is available"}
-              {appVersion ? ` (installed: v${appVersion})` : ""}
+              LiteForge <strong>v{appUpdate.version}</strong> is ready
+              {appVersion ? ` (currently v${appVersion})` : ""}
             </span>
             <div class="actions">
               {appUpdate.fallback && (
@@ -2692,10 +2756,10 @@ export function App() {
                     ? `Updating (${appUpdatePercent}%)...`
                     : "Updating..."
                   : appUpdate.kind === "ota_ui"
-                    ? "Instant Reload"
+                    ? "Apply Update"
                     : appUpdate.kind === "binary_ota"
                       ? "Update & Relaunch"
-                      : "Download Release"}
+                      : "Download Update"}
               </button>
             </div>
           </div>
@@ -2761,16 +2825,16 @@ export function App() {
                   </div>
 
                   <div class="settings-card">
-                    <h4>CurseForge API Key</h4>
+                    <h4>CurseForge Connection</h4>
                     <div class="field">
                       <label>
                         {apiKeyStatus?.configured
-                          ? `Active via ${apiKeyStatus.source}`
-                          : "Not configured — GitHub Releases, WoWInterface, and TukUI work without a key"}
+                          ? `Connected (${apiKeyStatus.source})`
+                          : "Using open addon sources (GitHub, WoWInterface, TukUI)"}
                       </label>
                       <input
                         type="password"
-                        placeholder="Paste your CurseForge developer API key (optional)"
+                        placeholder="Optional: paste a personal CurseForge API key"
                         value={cfKeyDraft}
                         onInput={(e) => setCfKeyDraft(e.currentTarget.value)}
                       />
@@ -2848,9 +2912,9 @@ export function App() {
                   <div class="settings-card">
                     <h4>Community Market Server</h4>
                     <div class="meta">
-                      Sync your Auctionator scans to a LiteForge Market Server
-                      to combine intraday Open/High/Low/Close candlestick history
-                      across players.
+                      Automatically loads historic Auction House prices even
+                      without Auctionator installed, and lets you upload local
+                      scans to keep community prices fresh.
                     </div>
                     <div class="field">
                       <label>Server URL</label>
@@ -3166,8 +3230,12 @@ export function App() {
               <div class="stage-title-group">
                 <h1 class="stage-title">Market</h1>
                 <div class="stage-subtitle">
-                  Auctionator &amp; Auctioneer price trends, cooldown profits
-                  &amp; raid shopping for <strong>{activeClient.name}</strong>
+                  {market?.source === "community"
+                    ? "Community historic Auction House prices, cooldown profits & raid shopping for "
+                    : market?.source === "hybrid"
+                      ? "Local + community Auction House prices, cooldown profits & raid shopping for "
+                      : "Auction House price trends, cooldown profits & raid shopping for "}
+                  <strong>{activeClient.name}</strong>
                   {market?.lastScannedAt
                     ? ` • Updated ${new Date(market.lastScannedAt * 1000).toLocaleString()}`
                     : ""}
@@ -3182,7 +3250,7 @@ export function App() {
                       setMarketRealm(nextRealm);
                       void refreshMarket(activeClient, nextRealm);
                     }}
-                    title="Select Auctionator realm database"
+                    title="Select realm"
                   >
                     {market.realms.map((r) => (
                       <option key={r} value={r}>
@@ -3191,15 +3259,15 @@ export function App() {
                     ))}
                   </select>
                 )}
-                {market?.hasData && (
+                {market?.hasLocalScan && (
                   <button
                     class="primary"
                     disabled={syncingMarket}
                     onClick={() => void handleSyncMarket()}
-                    title="Upload your cached Auctionator / Auctioneer scan to the community market server"
+                    title="Upload your local Auctionator / Auctioneer scan to the community market server"
                   >
                     <ShareIcon />
-                    <span>{syncingMarket ? "Syncing..." : "Sync"}</span>
+                    <span>{syncingMarket ? "Uploading..." : "Upload Scan"}</span>
                   </button>
                 )}
                 <button onClick={() => void refreshMarket(activeClient)}>
@@ -3233,19 +3301,18 @@ export function App() {
               {!market?.hasData ? (
                 <div class="empty-card">
                   <TrendingUpIcon />
-                  <h4>No Auctionator or Auctioneer Price Data Found</h4>
+                  <h4>No Market Prices Available Yet</h4>
                   <p>
-                    LiteForge reads your{" "}
-                    <code>Auctionator.lua</code> or{" "}
-                    <code>Auc-Stat-Simple.lua</code> directly with zero
-                    in-game overhead. Install <strong>Auctionator</strong> or{" "}
-                    <strong>Auctioneer</strong>, run an AH scan in{" "}
-                    <strong>{activeClient.name}</strong>, then{" "}
-                    <code>/reload</code> or log out.
+                    LiteForge automatically pulls historic prices from the
+                    community market server when available, or reads local{" "}
+                    <strong>Auctionator</strong> / <strong>Auctioneer</strong>{" "}
+                    scans from <strong>{activeClient.name}</strong>. Check your
+                    internet connection or run an in-game Auction House scan and{" "}
+                    <code>/reload</code>.
                   </p>
                   <button onClick={() => void refreshMarket(activeClient)}>
                     <RefreshIcon />
-                    <span>Check Again</span>
+                    <span>Refresh Prices</span>
                   </button>
                 </div>
               ) : marketTab === "trends" ? (
@@ -3301,11 +3368,17 @@ export function App() {
                     });
                   } else {
                     // Built-in Staples (customizable: minus hiddenStapleIds, plus extraStapleItems)
+                    const hasCoreStaples = market.items.some(
+                      (tr) =>
+                        tr.category === "Cooldowns & Mats" ||
+                        tr.category === "Herbs & Flasks" ||
+                        tr.category === "Consumables",
+                    );
                     const seen = new Set<number>();
                     for (const tr of market.items) {
                       if (hiddenSet.has(tr.itemId)) continue;
-                      // Include built-in staples (category in core 3) OR user-added extra staples
                       const isCore =
+                        !hasCoreStaples ||
                         tr.category === "Cooldowns & Mats" ||
                         tr.category === "Herbs & Flasks" ||
                         tr.category === "Consumables";
@@ -4199,8 +4272,7 @@ export function App() {
                           <span class="pill">{formatBytes(b.sizeBytes)}</span>
                         </div>
                         <div class="meta">
-                          {new Date(b.createdAt * 1000).toLocaleString()} •{" "}
-                          {b.id}
+                          {new Date(b.createdAt * 1000).toLocaleString()}
                         </div>
                       </div>
                       <div class="actions">
@@ -4523,10 +4595,12 @@ export function App() {
                           )}
                         </div>
                         <div class="meta">
-                          {addon.installedVersion || "Unknown version"}
+                          {cleanVersionLabel(addon.installedVersion) ||
+                            "Installed"}
                           {addon.latestVersion &&
-                          addon.latestVersion !== addon.installedVersion
-                            ? ` → ${addon.latestVersion}`
+                          cleanVersionLabel(addon.latestVersion) !==
+                            cleanVersionLabel(addon.installedVersion)
+                            ? ` → ${cleanVersionLabel(addon.latestVersion)}`
                             : ""}
                           {addon.folders.length > 1
                             ? ` • ${addon.folders.length} folders`
@@ -4682,7 +4756,7 @@ export function App() {
                       <h4>No starter packs for {activeClient.name} yet</h4>
                       <p>
                         Create a custom pack from your installed addons or
-                        import a friend's <code>LF1:</code> pack code.
+                        import a friend's share code.
                       </p>
                     </div>
                   );
@@ -4761,7 +4835,7 @@ export function App() {
                               <button
                                 class="ghost"
                                 onClick={() => void handleSharePack(pack)}
-                                title="Copy LF1: share code for this pack"
+                                title="Copy share code for this pack"
                               >
                                 <ShareIcon />
                                 <span>Share</span>
@@ -4840,7 +4914,7 @@ export function App() {
                   <SearchIcon />
                   <input
                     type="text"
-                    placeholder="Search all sources (CurseForge, WoWInterface, TukUI, GitHub) or paste owner/repo..."
+                    placeholder="Search addons or paste a CurseForge or GitHub link..."
                     value={searchQuery}
                     onInput={(e) => setSearchQuery(e.currentTarget.value)}
                   />
@@ -5533,11 +5607,10 @@ export function App() {
             </h3>
             <div class="field">
               <label>
-                Paste a friend's <code>LF1:...</code> share code to save it as a
-                reusable pack card
+                Paste a friend's share code to save it as a reusable pack card
               </label>
               <textarea
-                placeholder="Paste LF1:... share code here"
+                placeholder="Paste LiteForge share code here..."
                 value={importPackCode}
                 onInput={(e) => setImportPackCode(e.currentTarget.value)}
               />
@@ -5670,9 +5743,9 @@ export function App() {
               </div>
             </div>
             <div class="field">
-              <label>Import a LiteForge share code (`LF1:...` or JSON)</label>
+              <label>Import a LiteForge share code</label>
               <textarea
-                placeholder="Paste LF1:... share code here to bulk-install addons into this client"
+                placeholder="Paste LiteForge share code here to install addons into this client..."
                 value={importInput}
                 onInput={(e) => setImportInput(e.currentTarget.value)}
               />
@@ -5812,8 +5885,8 @@ export function App() {
                         style={{ marginLeft: "4px" }}
                       >
                         {candleData.source === "community"
-                          ? "Community OHLC"
-                          : "Local OHLC"}
+                          ? "Community History"
+                          : "Local Scan"}
                       </span>
                     </>
                   )}
@@ -5859,8 +5932,8 @@ export function App() {
 
             <div class="modal-footer">
               <span class="meta">
-                Green = closed higher than open • Red = closed lower • Wicks =
-                intraday high/low
+                Green = price rose • Red = price fell • Thin lines = daily high
+                &amp; low
               </span>
               <div class="spacer" />
               <button

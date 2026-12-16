@@ -131,15 +131,15 @@ pub async fn fetch_wowi_catalog(http: &Client) -> Result<Vec<WowiEntry>, String>
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| format!("WoWInterface catalog request failed: {}", e))?;
+        .map_err(|_| "Could not reach WoWInterface right now.".to_string())?;
 
     if !resp.status().is_success() {
-        return Err(format!("WoWInterface returned HTTP {}", resp.status()));
+        return Err("WoWInterface is temporarily unavailable.".to_string());
     }
 
     resp.json::<Vec<WowiEntry>>()
         .await
-        .map_err(|e| format!("Failed to parse WoWInterface catalog: {}", e))
+        .map_err(|_| "Received an unexpected catalog response from WoWInterface.".to_string())
 }
 
 pub async fn fetch_wowi_file_detail(http: &Client, id: &str) -> Result<WowiFileDetail, String> {
@@ -150,21 +150,18 @@ pub async fn fetch_wowi_file_detail(http: &Client, id: &str) -> Result<WowiFileD
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| format!("WoWInterface filedetails request failed: {}", e))?;
+        .map_err(|_| "Could not reach WoWInterface to load addon details.".to_string())?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "WoWInterface filedetails returned HTTP {}",
-            resp.status()
-        ));
+        return Err("Could not load addon details from WoWInterface.".to_string());
     }
 
     let mut list: Vec<WowiFileDetail> = resp
         .json()
         .await
-        .map_err(|e| format!("Failed to parse WoWInterface filedetails: {}", e))?;
+        .map_err(|_| "Received invalid addon details from WoWInterface.".to_string())?;
     list.pop()
-        .ok_or_else(|| format!("WoWInterface addon {} not found", id))
+        .ok_or_else(|| "Addon was not found on WoWInterface.".to_string())
 }
 
 pub fn wowi_category_name(id: u32) -> Option<&'static str> {
@@ -185,6 +182,13 @@ pub fn wowi_category_name(id: u32) -> Option<&'static str> {
     }
 }
 
+fn clean_alnum(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 pub fn search_wowi_catalog(
     catalog: &[WowiEntry],
     query: &str,
@@ -195,24 +199,59 @@ pub fn search_wowi_catalog(
     installed_ids: &HashSet<String>,
 ) -> Vec<SearchResult> {
     let q = query.trim().to_ascii_lowercase();
-    let mut matches: Vec<&WowiEntry> = catalog
+    let q_alnum = clean_alnum(&q);
+    let q_tokens: Vec<&str> = q.split_whitespace().filter(|t| !t.is_empty()).collect();
+
+    let mut matches: Vec<(&WowiEntry, u8)> = catalog
         .iter()
-        .filter(|e| {
+        .filter_map(|e| {
             let flavor_ok = flavor.patch_prefixes().is_empty()
                 || e.game_versions.iter().any(|v| flavor.matches_game_version(v));
             let cat_ok = category_ids.is_empty() || category_ids.contains(&e.category_id);
-            let q_ok = q.is_empty()
-                || e.title.to_ascii_lowercase().contains(&q)
-                || e.author.to_ascii_lowercase().contains(&q);
-            flavor_ok && cat_ok && q_ok
+            if !flavor_ok || !cat_ok {
+                return None;
+            }
+            if q.is_empty() {
+                return Some((e, 0));
+            }
+            let title_low = e.title.to_ascii_lowercase();
+            let title_alnum = clean_alnum(&e.title);
+            let author_low = e.author.to_ascii_lowercase();
+
+            let rank = if title_low == q || (!q_alnum.is_empty() && title_alnum == q_alnum) {
+                0
+            } else if title_low.starts_with(&q)
+                || (!q_alnum.is_empty() && title_alnum.starts_with(&q_alnum))
+            {
+                1
+            } else if title_low.contains(&q)
+                || (!q_alnum.is_empty() && title_alnum.contains(&q_alnum))
+                || (!q_tokens.is_empty() && q_tokens.iter().all(|tok| title_low.contains(tok)))
+            {
+                2
+            } else if author_low.contains(&q)
+                || (!q_tokens.is_empty()
+                    && q_tokens
+                        .iter()
+                        .all(|tok| title_low.contains(tok) || author_low.contains(tok)))
+            {
+                3
+            } else {
+                return None;
+            };
+            Some((e, rank))
         })
         .collect();
 
-    if sort_field == 3 {
-        matches.sort_by(|a, b| b.last_update.cmp(&a.last_update));
-    } else {
-        matches.sort_by(|a, b| b.downloads.cmp(&a.downloads));
-    }
+    matches.sort_by(|(a, ra), (b, rb)| {
+        ra.cmp(rb).then_with(|| {
+            if sort_field == 3 {
+                b.last_update.cmp(&a.last_update)
+            } else {
+                b.downloads.cmp(&a.downloads)
+            }
+        })
+    });
 
     let page_size = 24usize;
     let skip = (page as usize) * page_size;
@@ -221,7 +260,7 @@ pub fn search_wowi_catalog(
         .into_iter()
         .skip(skip)
         .take(page_size)
-        .map(|e| {
+        .map(|(e, _)| {
             let ext_id = e.id.to_string();
             let categories = wowi_category_name(e.category_id)
                 .map(|c| vec![c.to_string()])
@@ -241,6 +280,8 @@ pub fn search_wowi_catalog(
                 } else {
                     Some(e.file_info_uri.clone())
                 },
+                manual_download_url: None,
+                source_url: None,
                 latest_version: Some(e.version.clone()),
                 latest_file_id: Some(e.version.clone()),
                 allow_mod_distribution: true,
@@ -283,6 +324,8 @@ pub async fn get_wowi_details(http: &Client, id: &str) -> Result<AddonDetails, S
             "https://www.wowinterface.com/downloads/info{}.html",
             detail.id
         )),
+        manual_download_url: None,
+        source_url: None,
         last_updated: detail.last_update.map(|ms| format!("ms:{}", ms)),
         categories: Vec::new(),
         game_versions: Vec::new(),
@@ -391,15 +434,15 @@ pub async fn fetch_tukui_addon(http: &Client, slug: &str) -> Result<TukuiEntry, 
         .header("User-Agent", "LiteForge/0.1")
         .send()
         .await
-        .map_err(|e| format!("TukUI request failed: {}", e))?;
+        .map_err(|_| "Could not reach Tukui.org right now.".to_string())?;
 
     if !resp.status().is_success() {
-        return Err(format!("TukUI API returned HTTP {}", resp.status()));
+        return Err("Tukui.org is temporarily unavailable.".to_string());
     }
 
     resp.json::<TukuiEntry>()
         .await
-        .map_err(|e| format!("Failed to parse TukUI response: {}", e))
+        .map_err(|_| "Received an invalid addon response from Tukui.org.".to_string())
 }
 
 pub async fn search_tukui(
@@ -432,6 +475,8 @@ pub async fn search_tukui(
                     website_url: entry
                         .web_url
                         .or_else(|| Some(format!("https://www.tukui.org/{}", slug))),
+                    manual_download_url: None,
+                    source_url: None,
                     latest_version: Some(entry.version.clone()),
                     latest_file_id: Some(entry.version),
                     allow_mod_distribution: true,
@@ -493,20 +538,20 @@ pub async fn resolve_github_latest(
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("GitHub API request failed: {}", e))?;
+        .map_err(|_| "Could not reach GitHub right now.".to_string())?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "GitHub repo '{}' latest release returned HTTP {}",
-            repo,
-            resp.status()
-        ));
+        let code = resp.status().as_u16();
+        if code == 403 || code == 429 {
+            return Err("GitHub rate limit reached. Please wait a minute and try again.".to_string());
+        }
+        return Err(format!("No published releases found on GitHub for '{}'.", repo));
     }
 
     let release: GhRelease = resp
         .json()
         .await
-        .map_err(|e| format!("Failed to parse GitHub release: {}", e))?;
+        .map_err(|_| "Received an invalid release response from GitHub.".to_string())?;
 
     // 1. Check for BigWigsMods/packager `release.json`
     if let Some(rj_asset) = release.assets.iter().find(|a| a.name == "release.json") {
@@ -558,7 +603,7 @@ pub async fn resolve_github_latest(
 
                 if has_flavor_metadata && chosen.is_none() {
                     return Err(format!(
-                        "GitHub repo '{}' does not have a {} build in its latest release",
+                        "'{}' does not include a build for {} in its latest release.",
                         repo,
                         flavor.display_name()
                     ));
@@ -599,7 +644,7 @@ pub async fn resolve_github_latest(
                 .iter()
                 .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
         })
-        .ok_or_else(|| format!("No .zip release asset found in GitHub repo '{}'", repo))?;
+        .ok_or_else(|| format!("No downloadable addon .zip was found in the latest release of '{}'.", repo))?;
 
     Ok(ResolvedGitHubRelease {
         repo: repo.to_string(),

@@ -248,8 +248,9 @@ impl Store {
 
     pub fn cf_api_key_status(&self) -> ApiKeyStatus {
         let source = match self.user_cf_api_key() {
-            Some((_, src)) => format!("polymc, falling back to {}", src),
-            None => "polymc".to_string(),
+            Some((_, "settings")) => "your personal API key".to_string(),
+            Some((_, _)) => "environment variable".to_string(),
+            None => "built-in key".to_string(),
         };
         ApiKeyStatus {
             configured: true,

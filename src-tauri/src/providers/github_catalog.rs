@@ -1,7 +1,36 @@
-use crate::models::{ProviderKind, SearchResult};
+use crate::models::{ProviderKind, SearchResult, WowFlavor};
 use reqwest::Client;
 use serde::Deserialize;
 use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlavorScope {
+    All,
+    NotForever,
+    RetailOnly,
+    ClassicFamily,
+}
+
+impl FlavorScope {
+    pub fn matches(self, flavor: WowFlavor) -> bool {
+        match self {
+            Self::All => true,
+            Self::NotForever => flavor != WowFlavor::Forever,
+            Self::RetailOnly => matches!(
+                flavor,
+                WowFlavor::Retail | WowFlavor::RetailPtr | WowFlavor::RetailBeta | WowFlavor::Unknown
+            ),
+            Self::ClassicFamily => matches!(
+                flavor,
+                WowFlavor::Classic
+                    | WowFlavor::ClassicEra
+                    | WowFlavor::ClassicAnniversary
+                    | WowFlavor::ClassicPtr
+                    | WowFlavor::Forever
+            ),
+        }
+    }
+}
 
 pub struct CuratedGitHubAddon {
     pub repo: &'static str,
@@ -9,6 +38,8 @@ pub struct CuratedGitHubAddon {
     pub author: &'static str,
     pub category: &'static str,
     pub category_id: u32,
+    pub cf_category_id: u32,
+    pub scope: FlavorScope,
     pub summary: &'static str,
 }
 
@@ -22,6 +53,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "BigWigsMods",
         category: "Boss Encounters",
         category_id: 26,
+        cf_category_id: 1014,
+        scope: FlavorScope::All,
         summary: "Modular, lightweight, non-intrusive raid boss encounter warnings and timers.",
     },
     CuratedGitHubAddon {
@@ -30,14 +63,18 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "BigWigsMods",
         category: "Boss Encounters",
         category_id: 26,
+        cf_category_id: 1014,
+        scope: FlavorScope::RetailOnly,
         summary: "Dungeon and Mythic+ boss encounter modules for BigWigs.",
     },
     CuratedGitHubAddon {
-        repo: "DeadlyBossMods/DBM-Retail",
+        repo: "DeadlyBossMods/DeadlyBossMods",
         name: "Deadly Boss Mods (DBM)",
         author: "MysticalOS",
         category: "Boss Encounters",
         category_id: 26,
+        cf_category_id: 1014,
+        scope: FlavorScope::All,
         summary: "Raid and dungeon boss timers, alerts, and voice warnings.",
     },
     CuratedGitHubAddon {
@@ -46,6 +83,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "WeakAuras Team",
         category: "Combat",
         category_id: 25,
+        cf_category_id: 1019,
+        scope: FlavorScope::NotForever,
         summary: "Flexible framework for displaying customizable graphics for buffs, debuffs, and events.",
     },
     CuratedGitHubAddon {
@@ -54,6 +93,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Tercioo",
         category: "Unit Frames",
         category_id: 21,
+        cf_category_id: 1016,
+        scope: FlavorScope::All,
         summary: "Highly customizable enemy & friendly nameplates with threat, castbars, and scripting.",
     },
     CuratedGitHubAddon {
@@ -62,6 +103,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Questie Team",
         category: "Quests",
         category_id: 18,
+        cf_category_id: 1013,
+        scope: FlavorScope::ClassicFamily,
         summary: "Classic & Era quest helper showing available quests, objectives, and turn-ins on your map.",
     },
     CuratedGitHubAddon {
@@ -70,7 +113,19 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Raider.IO",
         category: "Combat",
         category_id: 25,
+        cf_category_id: 1019,
+        scope: FlavorScope::RetailOnly,
         summary: "In-game Mythic+ scores, raid progression, and tooltip stats.",
+    },
+    CuratedGitHubAddon {
+        repo: "Nnoggie/MythicDungeonTools",
+        name: "Mythic Dungeon Tools",
+        author: "Nnoggie",
+        category: "Boss Encounters",
+        category_id: 26,
+        cf_category_id: 1014,
+        scope: FlavorScope::RetailOnly,
+        summary: "Plan and share Mythic+ dungeon routes, pulls, and enemy forces.",
     },
     CuratedGitHubAddon {
         repo: "Nevcairiel/Bartender4",
@@ -78,6 +133,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Nevcairiel",
         category: "Action Bars",
         category_id: 19,
+        cf_category_id: 1018,
+        scope: FlavorScope::All,
         summary: "Full action bar replacement with custom layouts, keybinding, and visibility rules.",
     },
     CuratedGitHubAddon {
@@ -86,6 +143,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Tuller",
         category: "Action Bars",
         category_id: 19,
+        cf_category_id: 1018,
+        scope: FlavorScope::All,
         summary: "Clean, lightweight modular action bar and cast bar replacement.",
     },
     CuratedGitHubAddon {
@@ -94,6 +153,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Tuller",
         category: "Action Bars",
         category_id: 19,
+        cf_category_id: 1018,
+        scope: FlavorScope::All,
         summary: "Displays numeric cooldown timers directly on action buttons and items.",
     },
     CuratedGitHubAddon {
@@ -102,6 +163,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Tuller",
         category: "Action Bars",
         category_id: 19,
+        cf_category_id: 1018,
+        scope: FlavorScope::All,
         summary: "Colors action buttons when out of range or lacking mana/energy.",
     },
     CuratedGitHubAddon {
@@ -110,6 +173,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Cidan",
         category: "Bags & Inventory",
         category_id: 20,
+        cf_category_id: 1009,
+        scope: FlavorScope::All,
         summary: "Modern categorized all-in-one bag replacement inspired by AdiBags.",
     },
     CuratedGitHubAddon {
@@ -118,6 +183,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "AdiAddons",
         category: "Bags & Inventory",
         category_id: 20,
+        cf_category_id: 1009,
+        scope: FlavorScope::All,
         summary: "Classic categorized bag addon grouping items automatically into sections.",
     },
     CuratedGitHubAddon {
@@ -126,6 +193,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Nevcairiel",
         category: "Unit Frames",
         category_id: 21,
+        cf_category_id: 1016,
+        scope: FlavorScope::All,
         summary: "Lightweight, highly configurable unit frames for player, target, party, and raid.",
     },
     CuratedGitHubAddon {
@@ -134,6 +203,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Hekili",
         category: "Combat",
         category_id: 25,
+        cf_category_id: 1019,
+        scope: FlavorScope::RetailOnly,
         summary: "Real-time DPS and tank rotation priority recommendations.",
     },
     CuratedGitHubAddon {
@@ -142,7 +213,19 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Nevcairiel",
         category: "Map & Minimap",
         category_id: 24,
+        cf_category_id: 1011,
+        scope: FlavorScope::All,
         summary: "Enhanced World Map with coordinates, fog-of-war clearing, and scaling.",
+    },
+    CuratedGitHubAddon {
+        repo: "Nevcairiel/GatherMate2",
+        name: "GatherMate2",
+        author: "Nevcairiel",
+        category: "Map & Minimap",
+        category_id: 24,
+        cf_category_id: 1011,
+        scope: FlavorScope::All,
+        summary: "Collects and displays herb, mining, fishing, and treasure nodes on your map and minimap.",
     },
     CuratedGitHubAddon {
         repo: "Stanzilla/AdvancedInterfaceOptions",
@@ -150,6 +233,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Stanzilla",
         category: "UI & Misc",
         category_id: 27,
+        cf_category_id: 1017,
+        scope: FlavorScope::All,
         summary: "Restores hidden WoW interface settings and provides a CVar browser.",
     },
     CuratedGitHubAddon {
@@ -158,6 +243,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "funkydude",
         category: "UI & Misc",
         category_id: 27,
+        cf_category_id: 1017,
+        scope: FlavorScope::All,
         summary: "Catches Lua errors cleanly in a minimap sack instead of interrupting gameplay.",
     },
     CuratedGitHubAddon {
@@ -166,6 +253,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "funkydude",
         category: "UI & Misc",
         category_id: 27,
+        cf_category_id: 1001,
+        scope: FlavorScope::All,
         summary: "Minimalist chat improvements: copy text, timestamps, URLs, and history.",
     },
     CuratedGitHubAddon {
@@ -174,6 +263,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Sylvanaar",
         category: "UI & Misc",
         category_id: 27,
+        cf_category_id: 1001,
+        scope: FlavorScope::All,
         summary: "Modular chat frame enhancement suite with class colors, copy, and sounds.",
     },
     CuratedGitHubAddon {
@@ -182,6 +273,8 @@ pub const CURATED_GITHUB_ADDONS: &[CuratedGitHubAddon] = &[
         author: "Ketho",
         category: "Combat",
         category_id: 25,
+        cf_category_id: 1019,
+        scope: FlavorScope::All,
         summary: "Clean, readable combat log viewer for World of Warcraft.",
     },
 ];
@@ -213,22 +306,79 @@ struct GhRepoOwner {
     avatar_url: Option<String>,
 }
 
+fn clean_alnum(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+pub fn is_curated_github_repo(repo: &str) -> bool {
+    CURATED_GITHUB_ADDONS
+        .iter()
+        .any(|a| a.repo.eq_ignore_ascii_case(repo))
+        || repo.eq_ignore_ascii_case("DeadlyBossMods/DBM-Retail")
+}
+
+pub fn find_curated_github_mirror(addon_name: &str, flavor: WowFlavor) -> Option<&'static str> {
+    let target = clean_alnum(addon_name);
+    if target.is_empty() {
+        return None;
+    }
+    CURATED_GITHUB_ADDONS.iter().find_map(|a| {
+        if !a.scope.matches(flavor) {
+            return None;
+        }
+        let c_name = clean_alnum(a.name);
+        let repo_tail = a.repo.split('/').nth(1).map(clean_alnum).unwrap_or_default();
+        if c_name == target
+            || repo_tail == target
+            || (target.contains("deadlybossmods") && c_name.contains("deadlybossmods"))
+            || (target.starts_with("mythicdung") && c_name.starts_with("mythicdung"))
+        {
+            Some(a.repo)
+        } else {
+            None
+        }
+    })
+}
+
 pub fn search_curated_github(
     query: &str,
+    flavor: WowFlavor,
     category_ids: &[u32],
     installed_ids: &HashSet<String>,
 ) -> Vec<SearchResult> {
     let q = query.trim().to_ascii_lowercase();
+    let q_alnum = clean_alnum(&q);
+    let q_tokens: Vec<&str> = q.split_whitespace().filter(|t| !t.is_empty()).collect();
+
     CURATED_GITHUB_ADDONS
         .iter()
         .filter(|a| {
-            let cat_ok = category_ids.is_empty() || category_ids.contains(&a.category_id);
-            let q_ok = q.is_empty()
-                || a.name.to_ascii_lowercase().contains(&q)
-                || a.repo.to_ascii_lowercase().contains(&q)
-                || a.author.to_ascii_lowercase().contains(&q)
-                || a.summary.to_ascii_lowercase().contains(&q);
-            cat_ok && q_ok
+            if !a.scope.matches(flavor) {
+                return false;
+            }
+            let cat_ok = category_ids.is_empty()
+                || category_ids.contains(&a.category_id)
+                || category_ids.contains(&a.cf_category_id);
+            if !cat_ok {
+                return false;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            let hay = format!(
+                "{} {} {} {}",
+                a.name.to_ascii_lowercase(),
+                a.repo.to_ascii_lowercase(),
+                a.author.to_ascii_lowercase(),
+                a.summary.to_ascii_lowercase()
+            );
+            let name_alnum = clean_alnum(a.name);
+            hay.contains(&q)
+                || (!q_alnum.is_empty() && name_alnum.contains(&q_alnum))
+                || (!q_tokens.is_empty() && q_tokens.iter().all(|tok| hay.contains(tok)))
         })
         .map(|a| SearchResult {
             provider: ProviderKind::GitHub,
@@ -240,6 +390,8 @@ pub fn search_curated_github(
             download_count: 0,
             thumbnail_url: None,
             website_url: Some(format!("https://github.com/{}", a.repo)),
+            manual_download_url: None,
+            source_url: Some(format!("https://github.com/{}", a.repo)),
             latest_version: None,
             latest_file_id: None,
             allow_mod_distribution: true,
@@ -290,7 +442,9 @@ pub async fn search_github_live(
                 .unwrap_or_else(|| "GitHub World of Warcraft addon repository".to_string()),
             download_count: r.stargazers_count,
             thumbnail_url: r.owner.avatar_url,
-            website_url: Some(r.html_url),
+            website_url: Some(r.html_url.clone()),
+            manual_download_url: None,
+            source_url: Some(r.html_url),
             latest_version: None,
             latest_file_id: None,
             allow_mod_distribution: true,
@@ -307,20 +461,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curated_github_catalog_filters_by_query_and_category() {
+    fn curated_github_catalog_filters_by_query_category_and_flavor() {
         let empty = HashSet::new();
-        let all = search_curated_github("", &[], &empty);
-        assert!(all.len() >= 20);
+        let all_retail = search_curated_github("", WowFlavor::Retail, &[], &empty);
+        assert!(all_retail.len() >= 20);
+        // Questie is Classic-family only, so excluded on Retail
+        assert!(!all_retail.iter().any(|a| a.external_id == "Questie/Questie"));
 
-        let bosses = search_curated_github("", &[26], &empty);
+        // Forever excludes Retail-only Raider.IO / LittleWigs and WeakAuras2
+        let all_forever = search_curated_github("", WowFlavor::Forever, &[], &empty);
+        assert!(all_forever.iter().any(|a| a.external_id == "Questie/Questie"));
+        assert!(!all_forever.iter().any(|a| a.external_id == "RaiderIO/raiderio-addon"));
+        assert!(!all_forever.iter().any(|a| a.external_id == "WeakAuras/WeakAuras2"));
+
+        let bosses = search_curated_github("", WowFlavor::Retail, &[1014], &empty);
         assert!(bosses.iter().any(|a| a.external_id == "BigWigsMods/BigWigs"));
-        assert!(bosses.iter().any(|a| a.external_id == "DeadlyBossMods/DBM-Retail"));
+        assert!(bosses
+            .iter()
+            .any(|a| a.external_id == "DeadlyBossMods/DeadlyBossMods"));
 
-        let multi = search_curated_github("", &[26, 18], &empty);
+        let multi = search_curated_github("", WowFlavor::ClassicEra, &[26, 18], &empty);
         assert!(multi.iter().any(|a| a.external_id == "BigWigsMods/BigWigs"));
         assert!(multi.iter().any(|a| a.external_id == "Questie/Questie"));
 
-        let q = search_curated_github("weakauras", &[], &empty);
+        let q = search_curated_github("weak auras", WowFlavor::Retail, &[], &empty);
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].external_id, "WeakAuras/WeakAuras2");
     }

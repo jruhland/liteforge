@@ -179,7 +179,7 @@ async fn e2e_live_tukui_and_github_releases() {
             assert!(gh_retail.download_url.ends_with(".zip"));
             assert!(!gh_retail.version.is_empty());
         }
-        Err(e) if e.contains("403") => {
+        Err(e) if e.contains("403") || e.to_ascii_lowercase().contains("rate limit") => {
             // Skip cleanly if unauthenticated GitHub IP rate limit (60/hr) is temporarily hit
         }
         Err(e) => panic!("Live GitHub BigWigs resolution failed: {}", e),
@@ -197,7 +197,7 @@ async fn e2e_live_github_app_update_detection() {
     let available = match updater::check_github_release(&http, "0.1.0").await {
         Ok(Some(upd)) => upd,
         Ok(None) => panic!("v0.1.0 must detect v0.2.0+ as an available update"),
-        Err(e) if e.contains("403") => return, // unauthenticated GitHub rate limit
+        Err(e) if e.contains("403") || e.to_ascii_lowercase().contains("rate limit") => return, // unauthenticated GitHub rate limit
         Err(e) => panic!("GitHub release update check failed: {}", e),
     };
 
@@ -213,10 +213,11 @@ async fn e2e_live_github_app_update_detection() {
     );
 
     // Simulating an already up-to-date install
-    let none = updater::check_github_release(&http, "99.0.0")
-        .await
-        .expect("GitHub release check failed for high version");
-    assert!(none.is_none(), "v99.0.0 should not report an update");
+    match updater::check_github_release(&http, "99.0.0").await {
+        Ok(none) => assert!(none.is_none(), "v99.0.0 should not report an update"),
+        Err(e) if e.contains("403") || e.to_ascii_lowercase().contains("rate limit") => return,
+        Err(e) => panic!("GitHub release check failed for high version: {}", e),
+    }
 }
 
 #[tokio::test]
@@ -248,7 +249,7 @@ async fn e2e_live_curseforge_forever_search_and_download_url() {
         79434
     );
 
-    // 2. Search popular WoW Forever addons on CurseForge
+    // 2. Search popular WoW Forever addons on CurseForge (including restricted top addons!)
     let empty = HashSet::new();
     let results = cf
         .search("", WowFlavor::Forever, 2, &[], 0, &empty, ReleaseChannel::Release)
@@ -256,11 +257,18 @@ async fn e2e_live_curseforge_forever_search_and_download_url() {
         .expect("Live CurseForge Forever search failed");
     assert!(
         !results.is_empty(),
-        "Expected distributable WoW Forever addons on CurseForge"
+        "Expected WoW Forever addons on CurseForge"
+    );
+    assert!(
+        results.iter().any(|r| !r.allow_mod_distribution && r.manual_download_url.is_some()),
+        "Expected restricted CurseForge addons (e.g. Auctionator, Details!, DBM) to appear in search instead of being silently hidden"
     );
 
-    // 3. Verify top result has a real downloadable file URL
-    let first = &results[0];
+    // 3. Verify direct-distribution result has a real downloadable file URL
+    let first = results
+        .iter()
+        .find(|r| r.allow_mod_distribution)
+        .expect("Expected at least one direct-download addon in top results");
     let mod_id: u32 = first.external_id.parse().unwrap();
     let file_id: u32 = first.latest_file_id.as_ref().unwrap().parse().unwrap();
     let cf_file = cf

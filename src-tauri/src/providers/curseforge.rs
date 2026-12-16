@@ -68,10 +68,11 @@ pub struct CfCategory {
     pub name: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CfLinks {
     pub website_url: Option<String>,
+    pub source_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,19 +210,16 @@ impl ProxiedCfKey {
             .send()
             .await
             .and_then(|r| r.error_for_status())
-            .map_err(|e| {
-                format!(
-                    "Failed fetching CurseForge API key from cf.polymc.org: {}",
-                    e
-                )
+            .map_err(|_| {
+                "Could not reach CurseForge right now. Check your internet connection or add a personal API key in Settings.".to_string()
             })?
             .json()
             .await
-            .map_err(|e| format!("Invalid key response from cf.polymc.org: {}", e))?;
+            .map_err(|_| "Received an invalid key response while connecting to CurseForge.".to_string())?;
         resp.token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
-            .ok_or_else(|| "cf.polymc.org returned no CurseForge API key".to_string())
+            .ok_or_else(|| "CurseForge key service is temporarily unavailable.".to_string())
     }
 }
 
@@ -340,10 +338,45 @@ impl CurseForgeClient {
         }
         flavor.default_cf_version_type_id().ok_or_else(|| {
             format!(
-                "Could not resolve CurseForge version type ID for {} (refusing to fall back to another WoW flavor)",
+                "CurseForge does not list addons for {} yet.",
                 flavor.display_name()
             )
         })
+    }
+
+    async fn fetch_search_mods(&self, params: &[(&str, String)]) -> Result<Vec<CfMod>, String> {
+        let resp = self
+            .send(|key| {
+                self.http
+                    .get(format!("{}/mods/search", CF_API_BASE))
+                    .header("x-api-key", key)
+                    .header("Accept", "application/json")
+                    .query(params)
+            })
+            .await
+            .map_err(|_| {
+                "Could not reach CurseForge. Please check your internet connection.".to_string()
+            })?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            if is_key_rejected(status) {
+                return Err(
+                    "CurseForge rejected the API key. Check your CurseForge key in Settings."
+                        .to_string(),
+                );
+            }
+            return Err(format!(
+                "CurseForge is temporarily unavailable (status {}).",
+                status.as_u16()
+            ));
+        }
+
+        let body: ApiResponse<Vec<CfMod>> = resp
+            .json()
+            .await
+            .map_err(|_| "Received an unexpected response from CurseForge.".to_string())?;
+        Ok(body.data)
     }
 
     pub async fn search(
@@ -357,113 +390,104 @@ impl CurseForgeClient {
         channel: ReleaseChannel,
     ) -> Result<Vec<SearchResult>, String> {
         let vt_id = self.resolve_version_type_id(flavor).await?;
-        let page_size: u32 = 24;
-        let mut params = vec![
-            ("gameId", WOW_GAME_ID.to_string()),
-            ("gameVersionTypeId", vt_id.to_string()),
-            ("searchFilter", query.to_string()),
-            ("sortField", sort_field.to_string()),
-            ("sortOrder", "desc".to_string()),
-            ("pageSize", page_size.to_string()),
-            ("index", (page * page_size).to_string()),
-        ];
-        if category_ids.len() == 1 {
-            params.push(("categoryId", category_ids[0].to_string()));
-        } else if category_ids.len() > 1 {
-            let joined = category_ids
-                .iter()
-                .map(|id| id.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            params.push(("categoryIds", format!("[{}]", joined)));
+        let trimmed = query.trim();
+
+        // Direct CurseForge addon URL lookup (e.g. https://www.curseforge.com/wow/addons/details)
+        if let Some(url_slug) = parse_curseforge_slug(trimmed) {
+            let slug_params = vec![
+                ("gameId", WOW_GAME_ID.to_string()),
+                ("classId", "1".to_string()),
+                ("slug", url_slug),
+            ];
+            let mods = self.fetch_search_mods(&slug_params).await?;
+            return Ok(mods
+                .into_iter()
+                .filter_map(|m| cf_mod_to_search_result(m, vt_id, flavor, channel, installed_ids))
+                .collect());
         }
 
-        let resp = self
-            .send(|key| {
-                self.http
-                    .get(format!("{}/mods/search", CF_API_BASE))
-                    .header("x-api-key", key)
-                    .header("Accept", "application/json")
-                    .query(&params)
-            })
-            .await
-            .map_err(|e| format!("CurseForge request failed: {}", e))?;
-
-        if !resp.status().is_success() {
-            return Err(format!(
-                "CurseForge API returned HTTP {} (check your API key)",
-                resp.status()
-            ));
-        }
-
-        let body: ApiResponse<Vec<CfMod>> = resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse CurseForge search response: {}", e))?;
-
-        let results = body
-            .data
-            .into_iter()
-            .filter(|m| m.allow_mod_distribution != Some(false))
-            .filter_map(|m| {
-                let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, flavor, channel)?;
-                let latest_file_id = Some(best_idx.file_id.to_string());
-                let latest_version = Some(best_idx.filename.clone());
-                let mut game_versions: Vec<String> = m
-                    .latest_files_indexes
+        let page_size: u32 = 50;
+        let build_params = |sf: u32, ps: u32, idx: u32, q_str: &str| {
+            let mut params = vec![
+                ("gameId", WOW_GAME_ID.to_string()),
+                ("classId", "1".to_string()),
+                ("gameVersionTypeId", vt_id.to_string()),
+                ("searchFilter", q_str.to_string()),
+                ("sortField", sf.to_string()),
+                ("sortOrder", "desc".to_string()),
+                ("pageSize", ps.to_string()),
+                ("index", idx.to_string()),
+            ];
+            if category_ids.len() == 1 {
+                params.push(("categoryId", category_ids[0].to_string()));
+            } else if category_ids.len() > 1 {
+                let joined = category_ids
                     .iter()
-                    .map(|i| i.game_version.clone())
-                    .collect();
-                game_versions.sort();
-                game_versions.dedup();
-                game_versions.truncate(4);
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                params.push(("categoryIds", format!("[{}]", joined)));
+            }
+            params
+        };
 
-                let screenshots = m
-                    .screenshots
-                    .into_iter()
-                    .filter(|s| !s.url.is_empty())
-                    .map(|s| Screenshot {
-                        title: s.title,
-                        thumbnail_url: if s.thumbnail_url.is_empty() {
-                            s.url.clone()
-                        } else {
-                            s.thumbnail_url
-                        },
-                        url: s.url,
-                    })
-                    .collect();
+        let primary_params = build_params(sort_field, page_size, page * page_size, trimmed);
 
-                let categories = m
-                    .categories
-                    .into_iter()
-                    .map(|c| c.name)
-                    .take(3)
-                    .collect();
+        let all_mods = if page == 0 && !trimmed.is_empty() {
+            let rel_fut = async {
+                if sort_field != 1 {
+                    let rel_params = build_params(1, 25, 0, trimmed);
+                    self.fetch_search_mods(&rel_params).await.ok()
+                } else {
+                    None
+                }
+            };
+            let slug_candidate = candidate_slug_from_query(trimmed);
+            let slug_fut = async {
+                if category_ids.is_empty() {
+                    if let Some(slug) = slug_candidate {
+                        let sp = vec![
+                            ("gameId", WOW_GAME_ID.to_string()),
+                            ("classId", "1".to_string()),
+                            ("slug", slug),
+                        ];
+                        return self.fetch_search_mods(&sp).await.ok();
+                    }
+                }
+                None
+            };
 
-                let ext_id = m.id.to_string();
-                Some(SearchResult {
-                    provider: ProviderKind::CurseForge,
-                    installed: installed_ids.contains(&ext_id),
-                    external_id: ext_id,
-                    name: m.name,
-                    author: m
-                        .authors
-                        .first()
-                        .map(|a| a.name.clone())
-                        .unwrap_or_default(),
-                    summary: m.summary,
-                    download_count: m.download_count as u64,
-                    thumbnail_url: m.logo.and_then(|l| l.thumbnail_url),
-                    website_url: m.links.and_then(|l| l.website_url),
-                    latest_version,
-                    latest_file_id,
-                    allow_mod_distribution: true,
-                    categories,
-                    game_versions,
-                    last_updated: m.date_modified,
-                    screenshots,
-                })
-            })
+            let (primary_res, rel_opt, slug_opt) =
+                tokio::join!(self.fetch_search_mods(&primary_params), rel_fut, slug_fut);
+            let mut combined = Vec::new();
+            let mut seen_ids = HashSet::new();
+            if let Some(slug_mods) = slug_opt {
+                for m in slug_mods {
+                    if seen_ids.insert(m.id) {
+                        combined.push(m);
+                    }
+                }
+            }
+            for m in primary_res? {
+                if seen_ids.insert(m.id) {
+                    combined.push(m);
+                }
+            }
+            if let Some(rel_mods) = rel_opt {
+                for m in rel_mods {
+                    if seen_ids.insert(m.id) {
+                        combined.push(m);
+                    }
+                }
+            }
+            combined
+        } else {
+            self.fetch_search_mods(&primary_params).await?
+        };
+
+        let results = all_mods
+            .into_iter()
+            .filter_map(|m| cf_mod_to_search_result(m, vt_id, flavor, channel, installed_ids))
             .collect();
 
         Ok(results)
@@ -538,6 +562,15 @@ impl CurseForgeClient {
             }
         }
 
+        let allow_dist = m.allow_mod_distribution.unwrap_or(true);
+        let manual_url = if allow_dist {
+            None
+        } else {
+            best_idx.map(|i| manual_download_url(&m.slug, i.file_id))
+        };
+        let website_url = m.links.as_ref().and_then(|l| l.website_url.clone());
+        let source_url = m.links.and_then(|l| l.source_url);
+
         Ok(AddonDetails {
             provider: ProviderKind::CurseForge,
             external_id: m.id.to_string(),
@@ -551,7 +584,9 @@ impl CurseForgeClient {
             description: html_desc,
             download_count: m.download_count as u64,
             thumbnail_url: m.logo.and_then(|l| l.thumbnail_url),
-            website_url: m.links.and_then(|l| l.website_url),
+            website_url,
+            manual_download_url: manual_url,
+            source_url,
             last_updated: m.date_modified,
             categories: m.categories.into_iter().map(|c| c.name).collect(),
             game_versions,
@@ -569,7 +604,7 @@ impl CurseForgeClient {
                     url: s.url,
                 })
                 .collect(),
-            allow_mod_distribution: m.allow_mod_distribution.unwrap_or(true),
+            allow_mod_distribution: allow_dist,
             latest_version: best_idx.map(|i| i.filename.clone()),
             latest_file_id: best_idx.map(|i| i.file_id.to_string()),
             files,
@@ -589,16 +624,16 @@ impl CurseForgeClient {
                     .json(&serde_json::json!({ "modIds": mod_ids }))
             })
             .await
-            .map_err(|e| format!("CurseForge batch mods failed: {}", e))?;
+            .map_err(|_| "Could not reach CurseForge to check addon updates.".to_string())?;
 
         if !resp.status().is_success() {
-            return Err(format!("CurseForge batch mods HTTP {}", resp.status()));
+            return Err("CurseForge update check is temporarily unavailable.".to_string());
         }
 
         let body: ApiResponse<Vec<CfMod>> = resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse batch mods: {}", e))?;
+            .map_err(|_| "Received an unexpected response from CurseForge.".to_string())?;
         Ok(body.data)
     }
 
@@ -611,16 +646,16 @@ impl CurseForgeClient {
                     .header("Accept", "application/json")
             })
             .await
-            .map_err(|e| format!("CurseForge get_mod failed: {}", e))?;
+            .map_err(|_| "Could not reach CurseForge right now.".to_string())?;
 
         if !resp.status().is_success() {
-            return Err(format!("CurseForge get_mod HTTP {}", resp.status()));
+            return Err("Could not load addon details from CurseForge.".to_string());
         }
 
         let body: ApiResponse<CfMod> = resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse mod: {}", e))?;
+            .map_err(|_| "Received invalid addon details from CurseForge.".to_string())?;
         Ok(body.data)
     }
 
@@ -633,16 +668,16 @@ impl CurseForgeClient {
                     .header("Accept", "application/json")
             })
             .await
-            .map_err(|e| format!("CurseForge get_file failed: {}", e))?;
+            .map_err(|_| "Could not reach CurseForge to fetch the addon release.".to_string())?;
 
         if !resp.status().is_success() {
-            return Err(format!("CurseForge get_file HTTP {}", resp.status()));
+            return Err("Could not find that addon version on CurseForge.".to_string());
         }
 
         let body: ApiResponse<CfFile> = resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse file: {}", e))?;
+            .map_err(|_| "Received invalid release metadata from CurseForge.".to_string())?;
         Ok(body.data)
     }
 
@@ -658,16 +693,16 @@ impl CurseForgeClient {
                     .header("Accept", "application/json")
             })
             .await
-            .map_err(|e| format!("CurseForge changelog request failed: {}", e))?;
+            .map_err(|_| "Could not load changelog from CurseForge.".to_string())?;
 
         if !resp.status().is_success() {
-            return Err(format!("CurseForge changelog HTTP {}", resp.status()));
+            return Err("Changelog is currently unavailable on CurseForge.".to_string());
         }
 
         let body: ApiResponse<String> = resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse changelog: {}", e))?;
+            .map_err(|_| "Could not read changelog from CurseForge.".to_string())?;
         Ok(body.data)
     }
 
@@ -690,19 +725,16 @@ impl CurseForgeClient {
                     .json(&serde_json::json!({ "fingerprints": fingerprints }))
             })
             .await
-            .map_err(|e| format!("CurseForge fingerprint lookup failed: {}", e))?;
+            .map_err(|_| "Could not reach CurseForge to match installed addons.".to_string())?;
 
         if !resp.status().is_success() {
-            return Err(format!(
-                "CurseForge fingerprint lookup HTTP {}",
-                resp.status()
-            ));
+            return Err("CurseForge addon matching is temporarily unavailable.".to_string());
         }
 
         let body: ApiResponse<CfFingerprintResult> = resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse fingerprint matches: {}", e))?;
+            .map_err(|_| "Received an invalid addon match response from CurseForge.".to_string())?;
         Ok(body.data)
     }
 }
@@ -731,6 +763,134 @@ pub fn pick_best_index(
     }
     // 2. Exact flavor with any release type (e.g., Forever addon currently in Beta)
     indexes.iter().find(matches_flavor)
+}
+
+pub fn parse_curseforge_slug(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let idx = lower.find("curseforge.com/wow/addons/")?;
+    let rest = &lower[idx + "curseforge.com/wow/addons/".len()..];
+    let slug = rest
+        .split(['/', '?', '#'])
+        .next()
+        .map(|s| s.trim())
+        .filter(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })?;
+    Some(slug.to_string())
+}
+
+fn candidate_slug_from_query(query: &str) -> Option<String> {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in query.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if (ch.is_ascii_whitespace() || ch == '-' || ch == '_') && !slug.is_empty() && !prev_dash
+        {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.len() >= 2 && slug.len() <= 40 {
+        Some(slug)
+    } else {
+        None
+    }
+}
+
+pub fn cf_mod_to_search_result(
+    m: CfMod,
+    vt_id: u32,
+    flavor: WowFlavor,
+    channel: ReleaseChannel,
+    installed_ids: &HashSet<String>,
+) -> Option<SearchResult> {
+    let best_idx = pick_best_index(&m.latest_files_indexes, vt_id, flavor, channel)?;
+    let best_file_id = best_idx.file_id;
+    let latest_file_id = Some(best_file_id.to_string());
+    let latest_version = Some(best_idx.filename.clone());
+
+    let allow_dist = m.allow_mod_distribution.unwrap_or(true);
+    let manual_url = if allow_dist {
+        None
+    } else {
+        Some(manual_download_url(&m.slug, best_file_id))
+    };
+
+    // Prioritize versions matching the active WoW flavor first on card badges
+    let mut matching_gvs: Vec<String> = Vec::new();
+    let mut other_gvs: Vec<String> = Vec::new();
+    for idx in &m.latest_files_indexes {
+        if idx.game_version_type_id == Some(vt_id)
+            || (!flavor.patch_prefixes().is_empty() && flavor.matches_game_version(&idx.game_version))
+        {
+            if !matching_gvs.contains(&idx.game_version) {
+                matching_gvs.push(idx.game_version.clone());
+            }
+        } else if !other_gvs.contains(&idx.game_version) {
+            other_gvs.push(idx.game_version.clone());
+        }
+    }
+    matching_gvs.extend(other_gvs);
+    matching_gvs.truncate(4);
+
+    let screenshots = m
+        .screenshots
+        .into_iter()
+        .filter(|s| !s.url.is_empty())
+        .map(|s| Screenshot {
+            title: s.title,
+            thumbnail_url: if s.thumbnail_url.is_empty() {
+                s.url.clone()
+            } else {
+                s.thumbnail_url
+            },
+            url: s.url,
+        })
+        .collect();
+
+    let categories = m
+        .categories
+        .into_iter()
+        .map(|c| c.name)
+        .take(3)
+        .collect();
+
+    let website_url = m.links.as_ref().and_then(|l| l.website_url.clone());
+    let source_url = m.links.and_then(|l| l.source_url);
+    let ext_id = m.id.to_string();
+
+    Some(SearchResult {
+        provider: ProviderKind::CurseForge,
+        installed: installed_ids.contains(&ext_id),
+        external_id: ext_id,
+        name: m.name,
+        author: m
+            .authors
+            .first()
+            .map(|a| a.name.clone())
+            .unwrap_or_default(),
+        summary: m.summary,
+        download_count: m.download_count as u64,
+        thumbnail_url: m.logo.and_then(|l| l.thumbnail_url),
+        website_url,
+        manual_download_url: manual_url,
+        source_url,
+        latest_version,
+        latest_file_id,
+        allow_mod_distribution: allow_dist,
+        categories,
+        game_versions: matching_gvs,
+        last_updated: m.date_modified,
+        screenshots,
+    })
 }
 
 pub fn manual_download_url(slug: &str, file_id: u32) -> String {
@@ -779,5 +939,64 @@ mod tests {
         assert!(
             pick_best_index(&indexes, 99999, WowFlavor::Forever, ReleaseChannel::Release).is_none()
         );
+    }
+
+    #[test]
+    fn restricted_curseforge_mods_remain_visible_in_search_with_manual_url() {
+        let m = CfMod {
+            id: 61284,
+            name: "Details! Damage Meter".to_string(),
+            slug: "details".to_string(),
+            summary: "Damage meter".to_string(),
+            download_count: 382_000_000.0,
+            allow_mod_distribution: Some(false),
+            links: Some(CfLinks {
+                website_url: Some("https://www.curseforge.com/wow/addons/details".to_string()),
+                source_url: Some("https://github.com/Tercioo/Details-Damage-Meter".to_string()),
+            }),
+            logo: None,
+            screenshots: Vec::new(),
+            categories: Vec::new(),
+            date_modified: None,
+            authors: vec![CfAuthor {
+                name: "Tercioo".to_string(),
+            }],
+            latest_files: Vec::new(),
+            latest_files_indexes: vec![CfFileIndex {
+                game_version: "1.60.1".to_string(),
+                file_id: 77777,
+                filename: "Details-Forever.zip".to_string(),
+                release_type: 1,
+                game_version_type_id: Some(88568),
+            }],
+        };
+
+        let res = cf_mod_to_search_result(
+            m,
+            88568,
+            WowFlavor::Forever,
+            ReleaseChannel::Release,
+            &HashSet::new(),
+        )
+        .expect("restricted mod must still appear in search");
+
+        assert!(!res.allow_mod_distribution);
+        assert_eq!(
+            res.manual_download_url.as_deref(),
+            Some("https://www.curseforge.com/wow/addons/details/download/77777")
+        );
+        assert_eq!(
+            res.source_url.as_deref(),
+            Some("https://github.com/Tercioo/Details-Damage-Meter")
+        );
+    }
+
+    #[test]
+    fn parses_curseforge_addon_urls() {
+        assert_eq!(
+            parse_curseforge_slug("https://www.curseforge.com/wow/addons/leatrix-plus/files"),
+            Some("leatrix-plus".to_string())
+        );
+        assert_eq!(parse_curseforge_slug("details"), None);
     }
 }

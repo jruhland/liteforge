@@ -214,6 +214,10 @@ pub struct SearchResult {
     pub download_count: u64,
     pub thumbnail_url: Option<String>,
     pub website_url: Option<String>,
+    #[serde(default)]
+    pub manual_download_url: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub latest_version: Option<String>,
     pub latest_file_id: Option<String>,
     pub allow_mod_distribution: bool,
@@ -245,6 +249,10 @@ pub struct AddonDetails {
     pub download_count: u64,
     pub thumbnail_url: Option<String>,
     pub website_url: Option<String>,
+    #[serde(default)]
+    pub manual_download_url: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub last_updated: Option<String>,
     pub categories: Vec<String>,
     pub game_versions: Vec<String>,
@@ -409,6 +417,10 @@ pub struct CooldownProfit {
 #[serde(rename_all = "camelCase")]
 pub struct MarketSnapshot {
     pub has_data: bool,
+    #[serde(default)]
+    pub has_local_scan: bool,
+    #[serde(default)]
+    pub source: String,
     pub realms: Vec<String>,
     pub active_realm: String,
     pub last_scanned_at: Option<u64>,

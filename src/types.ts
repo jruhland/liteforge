@@ -70,6 +70,8 @@ export interface SearchResult {
   downloadCount: number;
   thumbnailUrl: string | null;
   websiteUrl: string | null;
+  manualDownloadUrl?: string | null;
+  sourceUrl?: string | null;
   latestVersion: string | null;
   latestFileId: string | null;
   allowModDistribution: boolean;
@@ -97,6 +99,8 @@ export interface AddonDetails {
   downloadCount: number;
   thumbnailUrl: string | null;
   websiteUrl: string | null;
+  manualDownloadUrl?: string | null;
+  sourceUrl?: string | null;
   lastUpdated: string | null;
   categories: string[];
   gameVersions: string[];
@@ -159,7 +163,7 @@ export interface BackupInfo {
 
 export interface AddonProgressEvent {
   key: string;
-  stage: "downloading" | "extracting" | "done";
+  stage: "downloading" | "extracting" | "browser_download" | "done";
   percent: number | null;
 }
 
@@ -240,6 +244,8 @@ export interface CooldownProfit {
 
 export interface MarketSnapshot {
   hasData: boolean;
+  hasLocalScan?: boolean;
+  source?: "local" | "community" | "hybrid" | string;
   realms: string[];
   activeRealm: string;
   lastScannedAt: number | null;

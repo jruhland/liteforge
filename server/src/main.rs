@@ -132,6 +132,28 @@ struct RealmSummary {
     last_updated: i64,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerMarketItem {
+    id: u32,
+    c: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    q: Option<u32>,
+    /// Daily [day_ymd, low_copper, high_copper, close_copper]
+    candles: Vec<(String, u64, u64, u64)>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RealmMarketResponse {
+    flavor: String,
+    region: String,
+    ruleset: String,
+    realm: String,
+    last_updated: i64,
+    items: Vec<ServerMarketItem>,
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -498,6 +520,55 @@ async fn upload_scan(
     }
 }
 
+fn resolve_realm_coords(
+    conn: &Connection,
+    flavor: &str,
+    region: &str,
+    ruleset: &str,
+    realm: &str,
+) -> Option<(String, String, String, i64)> {
+    // 1. Exact match (case-insensitive realm)
+    if !realm.is_empty() {
+        if let Ok(found) = conn.query_row(
+            "SELECT region, ruleset, realm, MAX(last_seen_ts)
+             FROM candles
+             WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND LOWER(realm) = LOWER(?4)
+             GROUP BY region, ruleset, realm",
+            params![flavor, region, ruleset, realm],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ) {
+            return Some(found);
+        }
+
+        // 2. Fallback across ruleset/region when only realm + flavor are known
+        if let Ok(found) = conn.query_row(
+            "SELECT region, ruleset, realm, MAX(last_seen_ts)
+             FROM candles
+             WHERE flavor = ?1 AND LOWER(realm) = LOWER(?2)
+             GROUP BY region, ruleset, realm
+             ORDER BY (region = ?3) DESC, MAX(last_seen_ts) DESC
+             LIMIT 1",
+            params![flavor, realm, region],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ) {
+            return Some(found);
+        }
+    }
+
+    // 3. When no realm specified, pick most active/recent realm for this flavor
+    conn.query_row(
+        "SELECT region, ruleset, realm, MAX(last_seen_ts)
+         FROM candles
+         WHERE flavor = ?1
+         GROUP BY region, ruleset, realm
+         ORDER BY (region = ?2) DESC, COUNT(DISTINCT item_id) DESC, MAX(last_seen_ts) DESC
+         LIMIT 1",
+        params![flavor, region],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .ok()
+}
+
 fn query_item_candles(
     conn: &Connection,
     flavor: &str,
@@ -507,6 +578,12 @@ fn query_item_candles(
     item_id: u32,
     days: u32,
 ) -> Vec<OhlcCandle> {
+    let (res_region, res_ruleset, res_realm) =
+        match resolve_realm_coords(conn, flavor, region, ruleset, realm) {
+            Some((rg, rs, rm, _)) => (rg, rs, rm),
+            None => (region.to_string(), ruleset.to_string(), realm.to_string()),
+        };
+
     let limit = days.clamp(1, 365) as i64;
     let mut stmt = match conn.prepare_cached(
         "
@@ -523,7 +600,7 @@ fn query_item_candles(
 
     let rows = stmt
         .query_map(
-            params![flavor, region, ruleset, realm, item_id as i64, limit],
+            params![flavor, res_region, res_ruleset, res_realm, item_id as i64, limit],
             |r| {
                 Ok(OhlcCandle {
                     day: r.get(0)?,
@@ -543,6 +620,101 @@ fn query_item_candles(
         .unwrap_or_default();
     out.reverse(); // chronological ascending
     out
+}
+
+fn query_realm_market(
+    conn: &Connection,
+    flavor: &str,
+    region: &str,
+    ruleset: &str,
+    realm: &str,
+    days: u32,
+) -> RealmMarketResponse {
+    let Some((res_region, res_ruleset, res_realm, last_updated)) =
+        resolve_realm_coords(conn, flavor, region, ruleset, realm)
+    else {
+        return RealmMarketResponse {
+            flavor: flavor.to_string(),
+            region: region.to_string(),
+            ruleset: ruleset.to_string(),
+            realm: realm.to_string(),
+            last_updated: 0,
+            items: Vec::new(),
+        };
+    };
+
+    // Anchor cutoff relative to the realm's latest scan timestamp so historic data never ages out to empty
+    let anchor_ts = if last_updated > 0 {
+        last_updated
+    } else {
+        now_secs() as i64
+    };
+    let cutoff_ymd = unix_secs_to_ymd(anchor_ts - (days.clamp(7, 365) as i64) * 86_400);
+
+    let mut items: Vec<ServerMarketItem> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare_cached(
+        "
+        SELECT item_id, day, low_copper, high_copper, close_copper, volume_qty
+        FROM candles
+        WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND realm = ?4 AND day >= ?5
+        ORDER BY item_id ASC, day ASC
+        ",
+    ) {
+        if let Ok(rows) = stmt.query_map(
+            params![flavor, res_region, res_ruleset, res_realm, cutoff_ymd],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u32,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? as u64,
+                    r.get::<_, i64>(3)? as u64,
+                    r.get::<_, i64>(4)? as u64,
+                    r.get::<_, Option<i64>>(5)?.map(|v| v as u32),
+                ))
+            },
+        ) {
+            for row in rows.flatten() {
+                let (item_id, day, low, high, close, qty) = row;
+                if let Some(last) = items.last_mut().filter(|it| it.id == item_id) {
+                    last.c = close;
+                    if qty.is_some() {
+                        last.q = qty;
+                    }
+                    last.candles.push((day, low, high, close));
+                } else {
+                    items.push(ServerMarketItem {
+                        id: item_id,
+                        c: close,
+                        q: qty,
+                        candles: vec![(day, low, high, close)],
+                    });
+                }
+            }
+        }
+    }
+
+    RealmMarketResponse {
+        flavor: flavor.to_string(),
+        region: res_region,
+        ruleset: res_ruleset,
+        realm: res_realm,
+        last_updated,
+        items,
+    }
+}
+
+async fn get_realm_market(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<CandlesQuery>,
+) -> impl IntoResponse {
+    let flavor = sanitize_part(&q.flavor, 32);
+    let region = sanitize_part(&q.region, 16);
+    let ruleset = sanitize_part(&q.ruleset, 24);
+    let realm = q.realm.trim().to_string();
+    let days = q.days.unwrap_or(30).clamp(7, 180);
+
+    let db = state.db.lock().unwrap();
+    Json(query_realm_market(&db, &flavor, &region, &ruleset, &realm, days))
 }
 
 async fn get_batch_candles(
@@ -817,6 +989,7 @@ async fn main() {
         .route("/health", get(health))
         .route("/api/v1/upload", post(upload_scan))
         .route("/api/v1/uploads", get(list_uploads))
+        .route("/api/v1/market", get(get_realm_market))
         .route("/api/v1/candles", get(get_batch_candles))
         .route("/api/v1/item/{item_id}/candles", get(get_single_item_candles))
         .route("/api/v1/realms", get(list_realms))
@@ -930,6 +1103,16 @@ mod tests {
         assert_eq!(today.close, 610_000);
         assert_eq!(today.samples, 3);
         assert_eq!(today.qty, Some(31));
+
+        // Full realm historic market snapshot works even with mismatched ruleset ("default" vs "pvp") or empty realm
+        let snap = query_realm_market(&conn, "forever", "us", "default", "", 30);
+        assert_eq!(snap.realm, "Whitemane");
+        assert_eq!(snap.ruleset, "pvp");
+        assert_eq!(snap.items.len(), 1);
+        assert_eq!(snap.items[0].id, 12360);
+        assert_eq!(snap.items[0].c, 610_000);
+        assert_eq!(snap.items[0].q, Some(31));
+        assert_eq!(snap.items[0].candles.len(), 2);
     }
 
     #[test]

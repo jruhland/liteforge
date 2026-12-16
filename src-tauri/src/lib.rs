@@ -341,6 +341,20 @@ async fn scan_installed_addons(
                                         view.status = UpdateStatus::UpToDate;
                                     } else {
                                         view.status = UpdateStatus::UpdateAvailable;
+                                        if m.allow_mod_distribution == Some(false)
+                                            && github_catalog::find_curated_github_mirror(
+                                                &m.name,
+                                                client.flavor,
+                                            )
+                                            .is_none()
+                                        {
+                                            view.manual_download_url = Some(
+                                                curseforge::manual_download_url(
+                                                    &m.slug,
+                                                    best.file_id,
+                                                ),
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -499,6 +513,13 @@ async fn scan_installed_addons(
                         view.status = UpdateStatus::UpToDate;
                     } else if installed_file_id.is_some() || !view.installed_version.is_empty() {
                         view.status = UpdateStatus::UpdateAvailable;
+                        if m.allow_mod_distribution == Some(false)
+                            && github_catalog::find_curated_github_mirror(&m.name, client.flavor)
+                                .is_none()
+                        {
+                            view.manual_download_url =
+                                Some(curseforge::manual_download_url(&m.slug, best.file_id));
+                        }
                     } else {
                         view.status = UpdateStatus::Unknown;
                     }
@@ -642,38 +663,280 @@ async fn scan_installed_addons(
     Ok(views)
 }
 
+fn clean_alnum_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn tokenize_words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect()
+}
+
+fn split_primary_title_and_acronyms(name: &str) -> (String, Vec<String>) {
+    let mut acronyms: Vec<String> = Vec::new();
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'(' || bytes[i] == b'[' {
+            let close = if bytes[i] == b'(' { b')' } else { b']' };
+            if let Some(rel_end) = bytes[i + 1..].iter().position(|&b| b == close) {
+                let inside = &name[i + 1..i + 1 + rel_end];
+                let clean = clean_alnum_lower(inside);
+                if (2..=8).contains(&clean.len())
+                    && !matches!(
+                        clean.as_str(),
+                        "classic" | "retail" | "forever" | "era" | "mop" | "tbc" | "wotlk" | "beta"
+                    )
+                {
+                    acronyms.push(clean);
+                }
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    let mut primary = name;
+    for sep in [
+        " - ", " – ", " — ", " | ", ": ", " // ", " (", " [",
+    ] {
+        if let Some((head, _)) = primary.split_once(sep) {
+            if !head.trim().is_empty() {
+                primary = head;
+            }
+        }
+    }
+    let lower_primary = primary.to_ascii_lowercase();
+    for kw in [" for ", " by "] {
+        if let Some(idx) = lower_primary.find(kw) {
+            let head = &primary[..idx];
+            if !head.trim().is_empty() {
+                primary = head;
+                break;
+            }
+        }
+    }
+
+    let primary_trimmed = primary.trim().trim_end_matches('!').trim().to_string();
+    let p_words = tokenize_words(&primary_trimmed);
+    if p_words.len() >= 3 {
+        let initials: String = p_words
+            .iter()
+            .filter_map(|w| w.chars().next())
+            .collect();
+        if (2..=6).contains(&initials.len()) && !acronyms.contains(&initials) {
+            acronyms.push(initials);
+        }
+    }
+
+    (primary_trimmed, acronyms)
+}
+
 fn normalize_addon_dedupe_key(name: &str) -> String {
-    let mut s = name.to_ascii_lowercase();
+    let mut s = name.trim().to_ascii_lowercase();
     for suffix in [
+        " (classic)",
+        " - classic",
+        " classic",
+        " (forever)",
+        " - forever",
+        " (era)",
+        " - era",
+        " (retail)",
+        " - retail",
+        " - mists of pandaria",
+        " (dbm)",
+        " (mdt)",
         " bossmods",
         " nameplates",
         " damage meter",
-        " - classic",
-        " (classic)",
-        " - era",
-        " - retail",
-        " - forever",
         " addon",
     ] {
         if let Some(stripped) = s.strip_suffix(suffix) {
-            s = stripped.to_string();
+            if !stripped.trim().is_empty() {
+                s = stripped.trim().to_string();
+            }
         }
     }
-    let clean: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if clean == "weakauras2" {
-        return "weakauras".to_string();
+    let clean = clean_alnum_lower(&s);
+    match clean.as_str() {
+        "weakauras2" => "weakauras".to_string(),
+        "deadlybossmodsdbm" => "deadlybossmods".to_string(),
+        "mythicdungeontoolsmdt" => "mythicdungeontools".to_string(),
+        _ => clean,
     }
-    clean
 }
 
-fn provider_dedupe_rank(p: ProviderKind) -> u8 {
-    match p {
+fn provider_dedupe_rank(item: &SearchResult) -> u8 {
+    match item.provider {
         ProviderKind::TukUi => 0,
         ProviderKind::CurseForge => 1,
         ProviderKind::WowInterface => 2,
-        ProviderKind::GitHub => 3,
+        ProviderKind::GitHub => {
+            if github_catalog::is_curated_github_repo(&item.external_id) {
+                3
+            } else {
+                5
+            }
+        }
         ProviderKind::Local => 4,
     }
+}
+
+fn is_unverified_github_fork(candidate: &SearchResult, other: &SearchResult) -> bool {
+    if candidate.provider != ProviderKind::GitHub {
+        return false;
+    }
+    if github_catalog::is_curated_github_repo(&candidate.external_id) {
+        return false;
+    }
+    if let Some(src_repo) = other
+        .source_url
+        .as_deref()
+        .and_then(open_sources::parse_github_repo)
+    {
+        if src_repo.eq_ignore_ascii_case(&candidate.external_id) {
+            return false;
+        }
+    }
+    matches!(
+        other.provider,
+        ProviderKind::CurseForge | ProviderKind::WowInterface | ProviderKind::TukUi
+    )
+}
+
+fn enrich_search_result(winner: &mut SearchResult, other: &SearchResult) {
+    if other.download_count > winner.download_count {
+        winner.download_count = other.download_count;
+    }
+    if winner.thumbnail_url.is_none() && other.thumbnail_url.is_some() {
+        winner.thumbnail_url = other.thumbnail_url.clone();
+    }
+    if winner.screenshots.is_empty() && !other.screenshots.is_empty() {
+        winner.screenshots = other.screenshots.clone();
+    }
+    if winner.website_url.is_none() && other.website_url.is_some() {
+        winner.website_url = other.website_url.clone();
+    }
+    if winner.source_url.is_none() && other.source_url.is_some() {
+        winner.source_url = other.source_url.clone();
+    }
+    if winner.last_updated.is_none() && other.last_updated.is_some() {
+        winner.last_updated = other.last_updated.clone();
+    }
+    if winner.categories.is_empty() && !other.categories.is_empty() {
+        winner.categories = other.categories.clone();
+    }
+    if (winner.summary.is_empty() || winner.summary.starts_with("WoWInterface addon"))
+        && !other.summary.is_empty()
+        && !other.summary.starts_with("WoWInterface addon")
+    {
+        winner.summary = other.summary.clone();
+    }
+    if other.installed {
+        winner.installed = true;
+    }
+}
+
+/// Multi-tier search relevance scorer (0 = best, 7 = description-only noise).
+fn score_search_relevance(item: &SearchResult, query: &str) -> u8 {
+    let q_trim = query.trim().to_ascii_lowercase();
+    if q_trim.is_empty() {
+        return 0;
+    }
+    if let Some(slug) = curseforge::parse_curseforge_slug(&q_trim) {
+        return score_search_relevance(item, &slug);
+    }
+
+    let q_alnum = clean_alnum_lower(&q_trim);
+    let q_words = tokenize_words(&q_trim);
+
+    let full_low = item.name.trim().to_ascii_lowercase();
+    let full_alnum = clean_alnum_lower(&item.name);
+    let full_words = tokenize_words(&item.name);
+    let (primary, acronyms) = split_primary_title_and_acronyms(&item.name);
+    let primary_low = primary.to_ascii_lowercase();
+    let primary_alnum = clean_alnum_lower(&primary);
+    let primary_words = tokenize_words(&primary);
+
+    // Tier 0: Exact normalized title, primary title, or canonical acronym (e.g. "dbm", "mdt")
+    if full_low == q_trim
+        || primary_low == q_trim
+        || (!q_alnum.is_empty()
+            && (full_alnum == q_alnum
+                || primary_alnum == q_alnum
+                || acronyms.iter().any(|a| a == &q_alnum)))
+    {
+        return 0;
+    }
+
+    // Tier 1: Exact base name + version number (e.g. "Bartender4", "GatherMate2", "WeakAuras 2")
+    // or primary title starts with the exact query word(s) (e.g. "Details! Damage Meter", "Leatrix Plus")
+    if !q_alnum.is_empty() {
+        if let Some(rest) = primary_alnum.strip_prefix(&q_alnum) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return 1;
+            }
+        }
+    }
+    if !q_words.is_empty()
+        && primary_words.len() >= q_words.len()
+        && primary_words[..q_words.len()] == q_words[..]
+    {
+        return 1;
+    }
+
+    // Tier 2: Primary title starts with query prefix, or all query tokens appear as words/prefixes in primary title
+    if primary_low.starts_with(&q_trim)
+        || (!q_alnum.is_empty() && primary_alnum.starts_with(&q_alnum))
+        || (!q_words.is_empty()
+            && q_words
+                .iter()
+                .all(|qw| primary_words.iter().any(|pw| pw == qw || pw.starts_with(qw))))
+    {
+        return 2;
+    }
+
+    // Tier 3: Primary title contains query substring
+    if primary_low.contains(&q_trim)
+        || (!q_alnum.is_empty() && primary_alnum.contains(&q_alnum))
+    {
+        return 3;
+    }
+
+    // Tier 4: Full title / subtitle / plugin match (e.g. "Masque: Caith", "DBM - Dungeons")
+    if full_low.contains(&q_trim)
+        || (!q_alnum.is_empty() && full_alnum.contains(&q_alnum))
+        || (!q_words.is_empty()
+            && q_words
+                .iter()
+                .all(|qw| full_words.iter().any(|fw| fw.contains(qw))))
+    {
+        return 4;
+    }
+
+    // Tier 5: Author match
+    let author_low = item.author.to_ascii_lowercase();
+    if author_low == q_trim || (q_alnum.len() >= 3 && author_low.contains(&q_trim)) {
+        return 5;
+    }
+
+    // Tier 6: Visible summary match
+    let summary_low = item.summary.to_ascii_lowercase();
+    if summary_low.contains(&q_trim)
+        || (!q_words.is_empty() && q_words.iter().all(|qw| summary_low.contains(qw)))
+    {
+        return 6;
+    }
+
+    // Tier 7: Description-only match (invisible keyword mention in HTML body)
+    7
 }
 
 fn merge_and_dedupe_search_results(
@@ -682,58 +945,66 @@ fn merge_and_dedupe_search_results(
     sort_field: u32,
 ) -> Vec<SearchResult> {
     let mut deduped: HashMap<String, SearchResult> = HashMap::new();
-    for item in results {
+    for mut item in results {
         let key = normalize_addon_dedupe_key(&item.name);
         if key.is_empty() {
             continue;
         }
-        match deduped.get(&key) {
+        match deduped.remove(&key) {
             None => {
                 deduped.insert(key, item);
             }
-            Some(existing) => {
-                // Prefer installed entry, then canonical provider rank, then higher download count
+            Some(mut existing) => {
+                if is_unverified_github_fork(&item, &existing) {
+                    // Never allow an uncurated GitHub repo/fork to overwrite or pollute an official provider card
+                    deduped.insert(key, existing);
+                    continue;
+                }
+                if is_unverified_github_fork(&existing, &item) {
+                    deduped.insert(key, item);
+                    continue;
+                }
+
                 let replace = (item.installed && !existing.installed)
                     || (item.installed == existing.installed
-                        && (provider_dedupe_rank(item.provider)
-                            < provider_dedupe_rank(existing.provider)
-                            || (provider_dedupe_rank(item.provider)
-                                == provider_dedupe_rank(existing.provider)
+                        && (provider_dedupe_rank(&item) < provider_dedupe_rank(&existing)
+                            || (provider_dedupe_rank(&item) == provider_dedupe_rank(&existing)
                                 && item.download_count > existing.download_count)));
                 if replace {
+                    enrich_search_result(&mut item, &existing);
                     deduped.insert(key, item);
+                } else {
+                    enrich_search_result(&mut existing, &item);
+                    deduped.insert(key, existing);
                 }
             }
         }
     }
 
-    let q_norm = query.trim().to_ascii_lowercase();
-    let mut out: Vec<SearchResult> = deduped.into_values().collect();
-    out.sort_by(|a, b| {
-        if !q_norm.is_empty() {
-            let a_name = a.name.to_ascii_lowercase();
-            let b_name = b.name.to_ascii_lowercase();
-            let a_rank: u8 = if a_name == q_norm {
-                0
-            } else if a_name.starts_with(&q_norm) {
-                1
-            } else if a_name.contains(&q_norm) {
-                2
+    let has_query = !query.trim().is_empty();
+    let mut scored: Vec<(SearchResult, u8)> = deduped
+        .into_values()
+        .map(|item| {
+            let tier = if has_query {
+                score_search_relevance(&item, query)
             } else {
-                3
-            };
-            let b_rank: u8 = if b_name == q_norm {
                 0
-            } else if b_name.starts_with(&q_norm) {
-                1
-            } else if b_name.contains(&q_norm) {
-                2
-            } else {
-                3
             };
-            if a_rank != b_rank {
-                return a_rank.cmp(&b_rank);
-            }
+            (item, tier)
+        })
+        .collect();
+
+    if has_query {
+        let head_matches = scored.iter().filter(|(_, t)| *t <= 1).count();
+        let visible_matches = scored.iter().filter(|(_, t)| *t <= 6).count();
+        if head_matches >= 1 || visible_matches >= 3 {
+            scored.retain(|(_, t)| *t <= 6);
+        }
+    }
+
+    scored.sort_by(|(a, a_tier), (b, b_tier)| {
+        if has_query && a_tier != b_tier {
+            return a_tier.cmp(b_tier);
         }
 
         if sort_field == 3 {
@@ -743,11 +1014,12 @@ fn merge_and_dedupe_search_results(
         } else {
             b.download_count
                 .cmp(&a.download_count)
-                .then_with(|| provider_dedupe_rank(a.provider).cmp(&provider_dedupe_rank(b.provider)))
+                .then_with(|| provider_dedupe_rank(a).cmp(&provider_dedupe_rank(b)))
                 .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
         }
     });
-    out
+
+    scored.into_iter().map(|(item, _)| item).collect()
 }
 
 #[tauri::command]
@@ -771,8 +1043,11 @@ async fn search_addons(
 
     let cfg = state.store.load_config();
 
-    // Direct GitHub repo URL or `owner/repo` lookup
-    if query.contains('/') && open_sources::parse_github_repo(&query).is_some() {
+    // Direct GitHub repo URL or `owner/repo` lookup (excluding CurseForge URLs)
+    if query.contains('/')
+        && curseforge::parse_curseforge_slug(&query).is_none()
+        && open_sources::parse_github_repo(&query).is_some()
+    {
         let repo = open_sources::parse_github_repo(&query).unwrap();
         let rel = open_sources::resolve_github_latest(&state.http, &repo, client.flavor).await?;
         return Ok(vec![SearchResult {
@@ -784,7 +1059,9 @@ async fn search_addons(
             summary: rel.summary,
             download_count: 0,
             thumbnail_url: None,
-            website_url: Some(rel.html_url),
+            website_url: Some(rel.html_url.clone()),
+            manual_download_url: None,
+            source_url: Some(format!("https://github.com/{}", repo)),
             latest_version: Some(rel.version.clone()),
             latest_file_id: Some(rel.version),
             allow_mod_distribution: true,
@@ -801,16 +1078,28 @@ async fn search_addons(
             let wowi_cats: Vec<u32> = cats.iter().copied().filter(|&id| id < 1000).collect();
             let cf = state.cf_client();
 
-            let cf_fut = cf.search(
-                &query,
-                client.flavor,
-                sort_field,
-                &cf_cats,
-                page,
-                &installed_ids,
-                cfg.default_channel,
-            );
+            let cf_fut = async {
+                if !cats.is_empty() && cf_cats.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    cf.search(
+                        &query,
+                        client.flavor,
+                        sort_field,
+                        &cf_cats,
+                        page,
+                        &installed_ids,
+                        cfg.default_channel,
+                    )
+                    .await
+                }
+            };
             let wowi_fut = async {
+                if (!cats.is_empty() && wowi_cats.is_empty())
+                    || curseforge::parse_curseforge_slug(&query).is_some()
+                {
+                    return Vec::new();
+                }
                 match state.get_wowi_catalog().await {
                     Ok(catalog) => open_sources::search_wowi_catalog(
                         &catalog,
@@ -825,7 +1114,8 @@ async fn search_addons(
                 }
             };
             let tukui_fut = async {
-                if page == 0 && cats.is_empty() {
+                if page == 0 && cats.is_empty() && curseforge::parse_curseforge_slug(&query).is_none()
+                {
                     open_sources::search_tukui(&state.http, &query, client.flavor, &installed_ids)
                         .await
                 } else {
@@ -833,10 +1123,14 @@ async fn search_addons(
                 }
             };
             let gh_fut = async {
-                if page == 0 {
-                    let mut curated =
-                        github_catalog::search_curated_github(&query, &wowi_cats, &installed_ids);
-                    if !query.trim().is_empty() && curated.len() < 4 {
+                if page == 0 && curseforge::parse_curseforge_slug(&query).is_none() {
+                    let mut curated = github_catalog::search_curated_github(
+                        &query,
+                        client.flavor,
+                        &cats,
+                        &installed_ids,
+                    );
+                    if cats.is_empty() && !query.trim().is_empty() && curated.is_empty() {
                         if let Ok(live) =
                             github_catalog::search_github_live(&state.http, &query, &installed_ids)
                                 .await
@@ -867,8 +1161,8 @@ async fn search_addons(
         }
         "github" => {
             let mut curated =
-                github_catalog::search_curated_github(&query, &cats, &installed_ids);
-            if !query.trim().is_empty() && curated.len() < 5 {
+                github_catalog::search_curated_github(&query, client.flavor, &cats, &installed_ids);
+            if cats.is_empty() && !query.trim().is_empty() && curated.len() < 5 {
                 if let Ok(live) =
                     github_catalog::search_github_live(&state.http, &query, &installed_ids).await
                 {
@@ -929,7 +1223,7 @@ async fn get_addon_details(
             let cf = state.cf_client();
             let mod_id: u32 = external_id
                 .parse()
-                .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
+                .map_err(|_| "Could not look up that CurseForge addon.".to_string())?;
             cf.get_mod_details(mod_id, client.flavor, cfg.default_channel)
                 .await
         }
@@ -948,6 +1242,8 @@ async fn get_addon_details(
                 website_url: entry
                     .web_url
                     .or_else(|| Some(format!("https://www.tukui.org/{}", external_id))),
+                manual_download_url: None,
+                source_url: None,
                 last_updated: entry.last_update,
                 categories: vec!["UI Suite".to_string()],
                 game_versions: entry.patch,
@@ -981,6 +1277,8 @@ async fn get_addon_details(
                 download_count: 0,
                 thumbnail_url: None,
                 website_url: Some(rel.html_url),
+                manual_download_url: None,
+                source_url: Some(format!("https://github.com/{}", external_id)),
                 last_updated: None,
                 categories: vec!["GitHub".to_string()],
                 game_versions: Vec::new(),
@@ -996,7 +1294,7 @@ async fn get_addon_details(
                 }],
             })
         }
-        ProviderKind::Local => Err("No remote details available for local-only addons".to_string()),
+        ProviderKind::Local => Err("Details aren't available for local-only addons.".to_string()),
     }
 }
 
@@ -1014,7 +1312,7 @@ async fn get_addon_changelog(
             let cf = state.cf_client();
             let mod_id: u32 = external_id
                 .parse()
-                .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
+                .map_err(|_| "Could not load release notes for that addon.".to_string())?;
             let resolved_file_id: u32 = match file_id.and_then(|s| s.parse::<u32>().ok()) {
                 Some(id) => id,
                 None => {
@@ -1027,7 +1325,7 @@ async fn get_addon_changelog(
                         cfg.default_channel,
                     )
                     .map(|i| i.file_id)
-                    .ok_or_else(|| "No compatible file found for changelog".to_string())?
+                    .ok_or_else(|| "No release notes found for this WoW version.".to_string())?
                 }
             };
             cf.get_file_changelog(mod_id, resolved_file_id).await
@@ -1141,6 +1439,147 @@ fn clean_addon_folders(client: WowClient, folders: Vec<String>) -> Result<Vec<St
     Ok(removed)
 }
 
+async fn extract_zip_blocking(
+    bytes: Vec<u8>,
+    addons_path: String,
+    old_folders: Vec<String>,
+) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        installer::extract_addon_zip(&bytes, Path::new(&addons_path), &old_folders)
+    })
+    .await
+    .map_err(|_| "Could not finish extracting the addon archive.".to_string())?
+}
+
+async fn save_rollback_blocking(
+    addons_path: String,
+    provider: ProviderKind,
+    external_id: String,
+    old_folders: Vec<String>,
+) {
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = backup::save_rollback_snapshot(
+            Path::new(&addons_path),
+            provider,
+            &external_id,
+            &old_folders,
+        );
+    })
+    .await;
+}
+
+fn snapshot_downloads_dir(dir: &Path) -> HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>)> {
+    let mut map = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_zip = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("zip"))
+                .unwrap_or(false);
+            if is_zip {
+                if let Ok(meta) = entry.metadata() {
+                    map.insert(path, (meta.len(), meta.modified().ok()));
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Watches the user's Downloads folder after opening an official CurseForge download page in their browser,
+/// automatically reading and returning the newly saved `.zip` once the browser finishes writing it.
+async fn wait_for_browser_downloaded_zip(
+    download_dir: &Path,
+    before: &HashMap<std::path::PathBuf, (u64, Option<std::time::SystemTime>)>,
+    expected_filename: &str,
+    slug: &str,
+) -> Option<Vec<u8>> {
+    let expected_stem = expected_filename
+        .strip_suffix(".zip")
+        .or_else(|| expected_filename.strip_suffix(".ZIP"))
+        .unwrap_or(expected_filename);
+    let expected_alnum = clean_alnum_lower(expected_stem);
+    let slug_alnum = clean_alnum_lower(slug);
+
+    let mut observed_sizes: HashMap<std::path::PathBuf, u64> = HashMap::new();
+
+    for _ in 0..180 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let Ok(entries) = std::fs::read_dir(download_dir) else {
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_zip = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("zip"))
+                .unwrap_or(false);
+            if !is_zip {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let len = meta.len();
+            if len == 0 {
+                continue;
+            }
+            let mtime = meta.modified().ok();
+            if let Some(&(old_len, old_mtime)) = before.get(&path) {
+                if old_len == len && old_mtime == mtime {
+                    continue;
+                }
+            }
+
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let stem_alnum = clean_alnum_lower(stem);
+            let name_matches = (!expected_alnum.is_empty()
+                && stem_alnum.starts_with(&expected_alnum))
+                || (slug_alnum.len() >= 4 && stem_alnum.starts_with(&slug_alnum));
+            if !name_matches {
+                continue;
+            }
+
+            // Skip if an active browser partial-download file is still present alongside it
+            let raw_path = path.to_string_lossy();
+            if Path::new(&format!("{}.crdownload", raw_path)).exists()
+                || Path::new(&format!("{}.part", raw_path)).exists()
+                || Path::new(&format!("{}.download", raw_path)).exists()
+            {
+                continue;
+            }
+
+            // Wait for file size to stabilize across two consecutive 500ms polls
+            let prev_len = observed_sizes.insert(path.clone(), len);
+            if prev_len != Some(len) {
+                continue;
+            }
+
+            let candidate = path.clone();
+            let verified = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+                let bytes = installer::read_local_zip(&candidate).ok()?;
+                let _ = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).ok()?;
+                Some(bytes)
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some(bytes) = verified {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 async fn install_addon(
     app: tauri::AppHandle,
@@ -1152,7 +1591,6 @@ async fn install_addon(
     progress_key: Option<String>,
 ) -> Result<InstalledAddonView, String> {
     let cfg = state.store.load_config();
-    let addons_dir = Path::new(&client.addons_path);
     let pkey = progress_key.unwrap_or_else(|| format!("{:?}:{}", provider, external_id));
 
     let emit_progress = |stage: &str, percent: Option<u8>| {
@@ -1185,9 +1623,15 @@ async fn install_addon(
         })
         .unwrap_or_default();
 
-    // Save rollback snapshot of currently installed folders before overwriting
+    // Save rollback snapshot of currently installed folders on blocking thread pool before overwriting
     if !old_folders.is_empty() {
-        let _ = backup::save_rollback_snapshot(addons_dir, provider, &external_id, &old_folders);
+        save_rollback_blocking(
+            client.addons_path.clone(),
+            provider,
+            external_id.clone(),
+            old_folders.clone(),
+        )
+        .await;
     }
 
     let result: Result<InstalledAddonView, String> = match provider {
@@ -1195,7 +1639,7 @@ async fn install_addon(
             let cf = state.cf_client();
             let mod_id: u32 = external_id
                 .parse()
-                .map_err(|_| format!("Invalid CurseForge mod ID: {}", external_id))?;
+                .map_err(|_| "Could not look up that CurseForge addon.".to_string())?;
 
             let cf_mod = cf.get_mod(mod_id).await?;
             let vt_id = cf.resolve_version_type_id(client.flavor).await?;
@@ -1210,88 +1654,143 @@ async fn install_addon(
                 .map(|i| i.file_id)
                 .ok_or_else(|| {
                     format!(
-                        "No compatible {} file found for '{}' on CurseForge",
+                        "{} does not have a compatible release for {} yet.",
+                        cf_mod.name,
                         client.flavor.display_name(),
-                        cf_mod.name
                     )
                 })?,
             };
 
             let cf_file = cf.get_file(mod_id, resolved_file_id).await?;
-            let Some(download_url) = cf_file.download_url else {
-                if let Ok(catalog) = state.get_wowi_catalog().await {
-                    let target_name = cf_mod.name.trim().to_ascii_lowercase();
-                    if let Some(wowi_match) = catalog.iter().find(|e| {
-                        e.title.trim().eq_ignore_ascii_case(&target_name)
-                            && (client.flavor.patch_prefixes().is_empty()
-                                || e.game_versions
-                                    .iter()
-                                    .any(|v| client.flavor.matches_game_version(v)))
-                    }) {
-                        let detail = open_sources::fetch_wowi_file_detail(
-                            &state.http,
-                            &wowi_match.id.to_string(),
-                        )
-                        .await?;
-                        let bytes =
-                            download_bytes_with_progress(&state.http, &detail.download_uri, &emit_progress)
-                                .await?;
-                        emit_progress("extracting", None);
-                        let folders =
-                            installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
-                        let website_url = Some(format!(
-                            "https://www.wowinterface.com/downloads/info{}.html",
-                            detail.id
-                        ));
-                        let tracked = TrackedAddon {
-                            provider: ProviderKind::WowInterface,
-                            external_id: detail.id.to_string(),
-                            name: detail.title.clone(),
-                            author: detail.author.clone(),
-                            installed_version: detail.version.clone(),
-                            installed_file_id: Some(detail.version.clone()),
-                            folders: folders.clone(),
-                            website_url: website_url.clone(),
-                            thumbnail_url: None,
-                            release_channel: ReleaseChannel::Release,
-                            pinned: was_pinned,
-                        };
-                        state
-                            .store
-                            .upsert_tracked_addon(&client.addons_path, tracked)?;
-                        emit_progress("done", Some(100));
-                        return Ok(InstalledAddonView {
-                            id: format!("wow_interface:{}", detail.id),
-                            provider: ProviderKind::WowInterface,
-                            external_id: Some(detail.id.to_string()),
-                            name: detail.title,
-                            author: detail.author,
-                            summary: String::new(),
-                            installed_version: detail.version.clone(),
-                            latest_version: Some(detail.version.clone()),
-                            latest_file_id: Some(detail.version),
-                            status: UpdateStatus::UpToDate,
-                            folders,
-                            website_url,
-                            manual_download_url: None,
-                            thumbnail_url: None,
-                            game_version: None,
-                            pinned: was_pinned,
-                            has_rollback: !old_folders.is_empty(),
-                        });
+            let bytes: Vec<u8> = if let Some(download_url) = cf_file.download_url.as_deref() {
+                download_bytes_with_progress(&state.http, download_url, &emit_progress).await?
+            } else {
+                // 1. Try official GitHub Release mirror (author's linked sourceUrl or curated open-source mirror)
+                let mut mirrored_bytes: Option<Vec<u8>> = None;
+                let mut gh_candidates: Vec<String> = Vec::new();
+                if let Some(repo) = cf_mod
+                    .links
+                    .as_ref()
+                    .and_then(|l| l.source_url.as_deref())
+                    .and_then(open_sources::parse_github_repo)
+                {
+                    gh_candidates.push(repo);
+                }
+                if let Some(curated_repo) =
+                    github_catalog::find_curated_github_mirror(&cf_mod.name, client.flavor)
+                {
+                    if !gh_candidates
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(curated_repo))
+                    {
+                        gh_candidates.push(curated_repo.to_string());
                     }
                 }
-                return Err(format!(
-                    "'{}' has third-party API downloads disabled by its author on CurseForge and no matching {} mirror was found on WoWInterface.",
-                    cf_mod.name,
-                    client.flavor.display_name()
-                ));
+                for repo in gh_candidates {
+                    if let Ok(rel) =
+                        open_sources::resolve_github_latest(&state.http, &repo, client.flavor).await
+                    {
+                        if let Ok(b) = download_bytes_with_progress(
+                            &state.http,
+                            &rel.download_url,
+                            &emit_progress,
+                        )
+                        .await
+                        {
+                            mirrored_bytes = Some(b);
+                            break;
+                        }
+                    }
+                }
+
+                // 2. Try official WoWInterface mirror matching normalized addon title + WoW flavor
+                if mirrored_bytes.is_none() {
+                    if let Ok(catalog) = state.get_wowi_catalog().await {
+                        let target_key = normalize_addon_dedupe_key(&cf_mod.name);
+                        if let Some(wowi_match) = catalog.iter().find(|e| {
+                            !target_key.is_empty()
+                                && normalize_addon_dedupe_key(&e.title) == target_key
+                                && (client.flavor.patch_prefixes().is_empty()
+                                    || e.game_versions
+                                        .iter()
+                                        .any(|v| client.flavor.matches_game_version(v)))
+                        }) {
+                            if let Ok(detail) = open_sources::fetch_wowi_file_detail(
+                                &state.http,
+                                &wowi_match.id.to_string(),
+                            )
+                            .await
+                            {
+                                if let Ok(b) = download_bytes_with_progress(
+                                    &state.http,
+                                    &detail.download_uri,
+                                    &emit_progress,
+                                )
+                                .await
+                                {
+                                    mirrored_bytes = Some(b);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Official CurseForge browser download + automatic ~/Downloads watcher
+                match mirrored_bytes {
+                    Some(b) => b,
+                    None => {
+                        let manual_url =
+                            curseforge::manual_download_url(&cf_mod.slug, resolved_file_id);
+                        let dl_dir = dirs::download_dir();
+                        let before = dl_dir
+                            .as_deref()
+                            .map(snapshot_downloads_dir)
+                            .unwrap_or_default();
+
+                        emit_progress("browser_download", None);
+                        {
+                            use tauri_plugin_opener::OpenerExt;
+                            app.opener()
+                                .open_url(&manual_url, None::<&str>)
+                                .map_err(|_| {
+                                    format!(
+                                        "Could not open your browser to download {}.",
+                                        cf_mod.name
+                                    )
+                                })?;
+                        }
+
+                        let watched = match dl_dir.as_deref() {
+                            Some(dir) => {
+                                wait_for_browser_downloaded_zip(
+                                    dir,
+                                    &before,
+                                    &cf_file.file_name,
+                                    &cf_mod.slug,
+                                )
+                                .await
+                            }
+                            None => None,
+                        };
+
+                        match watched {
+                            Some(b) => b,
+                            None => {
+                                emit_progress("done", Some(100));
+                                return Err(format!(
+                                    "Opened {} in your browser to download. Once it finishes, add it via Tools → Install from .zip.",
+                                    cf_mod.name
+                                ));
+                            }
+                        }
+                    }
+                }
             };
 
-            let bytes =
-                download_bytes_with_progress(&state.http, &download_url, &emit_progress).await?;
             emit_progress("extracting", None);
-            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+            let folders =
+                extract_zip_blocking(bytes, client.addons_path.clone(), old_folders.clone())
+                    .await?;
 
             let author = cf_mod
                 .authors
@@ -1347,8 +1846,12 @@ async fn install_addon(
                                 )
                                 .await
                                 {
-                                    if let Ok(dep_folders) =
-                                        installer::extract_addon_zip(&dep_bytes, addons_dir, &[])
+                                    if let Ok(dep_folders) = extract_zip_blocking(
+                                        dep_bytes,
+                                        client.addons_path.clone(),
+                                        Vec::new(),
+                                    )
+                                    .await
                                     {
                                         let dep_tracked = TrackedAddon {
                                             provider: ProviderKind::CurseForge,
@@ -1424,7 +1927,8 @@ async fn install_addon(
                 download_bytes_with_progress(&state.http, &detail.download_uri, &emit_progress)
                     .await?;
             emit_progress("extracting", None);
-            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+            let folders =
+                extract_zip_blocking(bytes, client.addons_path.clone(), old_folders).await?;
             let website_url = Some(format!(
                 "https://www.wowinterface.com/downloads/info{}.html",
                 detail.id
@@ -1476,7 +1980,8 @@ async fn install_addon(
             let bytes =
                 download_bytes_with_progress(&state.http, &entry.url, &emit_progress).await?;
             emit_progress("extracting", None);
-            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+            let folders =
+                extract_zip_blocking(bytes, client.addons_path.clone(), old_folders).await?;
             let author = entry.author.unwrap_or_else(|| "Tukui".to_string());
             let website_url = entry
                 .web_url
@@ -1531,7 +2036,8 @@ async fn install_addon(
                 download_bytes_with_progress(&state.http, &rel.download_url, &emit_progress)
                     .await?;
             emit_progress("extracting", None);
-            let folders = installer::extract_addon_zip(&bytes, addons_dir, &old_folders)?;
+            let folders =
+                extract_zip_blocking(bytes, client.addons_path.clone(), old_folders).await?;
             let name = external_id
                 .split('/')
                 .nth(1)
@@ -1580,7 +2086,7 @@ async fn install_addon(
                 ),
             })
         }
-        ProviderKind::Local => Err("Cannot remotely install a local-only addon".to_string()),
+        ProviderKind::Local => Err("Local-only addons cannot be updated online.".to_string()),
     };
 
     emit_progress("done", Some(100));
@@ -1588,9 +2094,13 @@ async fn install_addon(
 }
 
 #[tauri::command]
-fn install_local_zip(client: WowClient, zip_path: String) -> Result<Vec<String>, String> {
-    let bytes = installer::read_local_zip(Path::new(&zip_path))?;
-    installer::extract_addon_zip(&bytes, Path::new(&client.addons_path), &[])
+async fn install_local_zip(client: WowClient, zip_path: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = installer::read_local_zip(Path::new(&zip_path))?;
+        installer::extract_addon_zip(&bytes, Path::new(&client.addons_path), &[])
+    })
+    .await
+    .map_err(|_| "Could not finish extracting the .zip file.".to_string())?
 }
 
 #[tauri::command]
@@ -1640,13 +2150,20 @@ fn toggle_pin_addon(
 }
 
 #[tauri::command]
-fn rollback_addon(
+async fn rollback_addon(
     state: State<'_, AppState>,
     client: WowClient,
     provider: ProviderKind,
     external_id: String,
 ) -> Result<Vec<String>, String> {
-    let bytes = backup::read_rollback_snapshot(&client.addons_path, provider, &external_id)?;
+    let addons_path = client.addons_path.clone();
+    let ext_clone = external_id.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        backup::read_rollback_snapshot(&addons_path, provider, &ext_clone)
+    })
+    .await
+    .map_err(|_| "Could not read the previous version backup.".to_string())??;
+
     let owned_by_others =
         state
             .store
@@ -1664,7 +2181,7 @@ fn rollback_addon(
         })
         .unwrap_or_default();
 
-    let folders = installer::extract_addon_zip(&bytes, Path::new(&client.addons_path), &old_folders)?;
+    let folders = extract_zip_blocking(bytes, client.addons_path.clone(), old_folders).await?;
     // Pin the rolled-back addon so Auto-Update / Update All doesn't immediately re-apply the broken version
     let _ = state
         .store
@@ -1673,11 +2190,13 @@ fn rollback_addon(
 }
 
 #[tauri::command]
-fn create_wtf_backup(
+async fn create_wtf_backup(
     client: WowClient,
     label: Option<String>,
 ) -> Result<backup::BackupInfo, String> {
-    backup::create_wtf_backup(&client, label)
+    tokio::task::spawn_blocking(move || backup::create_wtf_backup(&client, label))
+        .await
+        .map_err(|_| "Could not finish creating the WTF backup.".to_string())?
 }
 
 #[tauri::command]
@@ -1686,11 +2205,13 @@ fn list_wtf_backups(client: WowClient) -> Vec<backup::BackupInfo> {
 }
 
 #[tauri::command]
-fn restore_wtf_backup(client: WowClient, backup_id: String) -> Result<(), String> {
+async fn restore_wtf_backup(client: WowClient, backup_id: String) -> Result<(), String> {
     if is_wow_running() {
         return Err("Close World of Warcraft before restoring a WTF backup.".to_string());
     }
-    backup::restore_wtf_backup(&client, &backup_id)
+    tokio::task::spawn_blocking(move || backup::restore_wtf_backup(&client, &backup_id))
+        .await
+        .map_err(|_| "Could not finish restoring the WTF backup.".to_string())?
 }
 
 #[tauri::command]
@@ -1699,8 +2220,10 @@ fn delete_wtf_backup(backup_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn scan_saved_variables(client: WowClient) -> Vec<SavedVarItem> {
-    backup::scan_saved_variables(&client)
+async fn scan_saved_variables(client: WowClient) -> Vec<SavedVarItem> {
+    tokio::task::spawn_blocking(move || backup::scan_saved_variables(&client))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1768,7 +2291,7 @@ fn export_addon_list(state: State<'_, AppState>, client: WowClient) -> Result<St
 #[tauri::command]
 fn encode_addon_pack(pack: ExportedAddonPack) -> Result<String, String> {
     let json = serde_json::to_vec(&pack)
-        .map_err(|e| format!("Failed serializing addon pack: {}", e))?;
+        .map_err(|_| "Could not create a share code for this addon list.".to_string())?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(json);
     Ok(format!("LF1:{}", encoded))
 }
@@ -1779,12 +2302,17 @@ fn parse_addon_pack(payload: String) -> Result<ExportedAddonPack, String> {
     if let Some(b64) = trimmed.strip_prefix("LF1:") {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
-            .map_err(|e| format!("Invalid LiteForge share code: {}", e))?;
-        serde_json::from_slice::<ExportedAddonPack>(&bytes)
-            .map_err(|e| format!("Invalid share code contents: {}", e))
+            .map_err(|_| {
+                "That share code looks incomplete or damaged. Try copying it again.".to_string()
+            })?;
+        serde_json::from_slice::<ExportedAddonPack>(&bytes).map_err(|_| {
+            "That share code could not be read. Make sure you copied the full code.".to_string()
+        })
     } else {
-        serde_json::from_str::<ExportedAddonPack>(trimmed)
-            .map_err(|e| format!("Invalid addon pack JSON: {}", e))
+        serde_json::from_str::<ExportedAddonPack>(trimmed).map_err(|_| {
+            "Could not read that share code. Paste a valid LiteForge share code and try again."
+                .to_string()
+        })
     }
 }
 
@@ -1802,19 +2330,35 @@ fn read_tradeskill_cooldowns(client: WowClient) -> TradeskillSnapshot {
 }
 
 #[tauri::command]
-fn read_market_snapshot(
+async fn read_market_snapshot(
     state: State<'_, AppState>,
     client: WowClient,
     realm: Option<String>,
     extra_items: Option<Vec<models::MarketListItem>>,
-) -> MarketSnapshot {
+) -> Result<MarketSnapshot, String> {
     let extras = extra_items.unwrap_or_default();
+    let cfg = state.store.load_config();
+    let server_url = cfg
+        .market_server_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(Some(models::DEFAULT_MARKET_SERVER_URL));
     let cache_dir = state.store.data_dir();
-    market::read_market_snapshot(&client, &cache_dir, realm.as_deref(), &extras)
+    Ok(market::read_market_snapshot(
+        &state.http,
+        &client,
+        &cache_dir,
+        realm.as_deref(),
+        &extras,
+        server_url,
+        &cfg.market_region,
+        &cfg.market_ruleset,
+    )
+    .await)
 }
 
 #[tauri::command]
-fn search_all_market_items(
+async fn search_all_market_items(
     state: State<'_, AppState>,
     client: WowClient,
     realm: Option<String>,
@@ -1822,9 +2366,16 @@ fn search_all_market_items(
     signal_filter: Option<String>,
     sort_by: Option<String>,
     limit: Option<usize>,
-) -> models::AllMarketSearchResult {
+) -> Result<models::AllMarketSearchResult, String> {
+    let cfg = state.store.load_config();
+    let server_url = cfg
+        .market_server_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(Some(models::DEFAULT_MARKET_SERVER_URL));
     let cache_dir = state.store.data_dir();
-    market::search_all_market_items(
+    Ok(market::search_all_market_items(
+        &state.http,
         &client,
         &cache_dir,
         realm.as_deref(),
@@ -1832,7 +2383,11 @@ fn search_all_market_items(
         signal_filter.as_deref(),
         sort_by.as_deref(),
         limit.unwrap_or(80),
+        server_url,
+        &cfg.market_region,
+        &cfg.market_ruleset,
     )
+    .await)
 }
 
 #[tauri::command]
@@ -2096,9 +2651,9 @@ where
         .header("User-Agent", "LiteForge/0.4.0")
         .send()
         .await
-        .map_err(|e| format!("Download failed: {}", e))?;
+        .map_err(|_| "Could not download the addon archive. Check your internet connection.".to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("Download returned HTTP {}", resp.status()));
+        return Err("The addon download link is temporarily unavailable. Please try again.".to_string());
     }
     let total = resp.content_length();
     let mut buf = Vec::with_capacity(total.unwrap_or(0) as usize);
@@ -2106,7 +2661,8 @@ where
     let mut last_pct: u8 = 0;
 
     while let Some(chunk) = stream.next().await {
-        let data = chunk.map_err(|e| format!("Failed reading download stream: {}", e))?;
+        let data = chunk
+            .map_err(|_| "The download was interrupted before finishing. Please try again.".to_string())?;
         buf.extend_from_slice(&data);
         if let Some(len) = total.filter(|&l| l > 0) {
             let pct = ((buf.len() as u64 * 100) / len).min(99) as u8;
@@ -2385,4 +2941,187 @@ pub fn run() {
                 show_main_window(_app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mock_result(
+        provider: ProviderKind,
+        external_id: &str,
+        name: &str,
+        author: &str,
+        summary: &str,
+        download_count: u64,
+    ) -> SearchResult {
+        SearchResult {
+            provider,
+            external_id: external_id.to_string(),
+            name: name.to_string(),
+            author: author.to_string(),
+            summary: summary.to_string(),
+            download_count,
+            thumbnail_url: None,
+            website_url: None,
+            manual_download_url: None,
+            source_url: None,
+            latest_version: Some("1.0.0".to_string()),
+            latest_file_id: Some("1".to_string()),
+            allow_mod_distribution: true,
+            installed: false,
+            categories: Vec::new(),
+            game_versions: vec!["1.60.1".to_string()],
+            last_updated: None,
+            screenshots: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn relevance_ranks_primary_addon_ahead_of_plugins_and_drops_description_noise() {
+        let items = vec![
+            // High-download unrelated addon that only matched "TomTom" inside HTML description on CurseForge
+            mock_result(
+                ProviderKind::CurseForge,
+                "99999",
+                "Kaliel's Tracker",
+                "Kaliel",
+                "Quest and world quest objective tracker",
+                45_000_000,
+            ),
+            // Plugin mentioning TomTom in subtitle
+            mock_result(
+                ProviderKind::CurseForge,
+                "22222",
+                "HandyNotes: TomTom Waypoints",
+                "Someone",
+                "Adds TomTom waypoints from HandyNotes pins",
+                2_000_000,
+            ),
+            // Primary addon
+            mock_result(
+                ProviderKind::CurseForge,
+                "11111",
+                "TomTom",
+                "Cladhaire",
+                "Your personal navigation assistant in World of Warcraft",
+                32_000_000,
+            ),
+        ];
+
+        let ranked = merge_and_dedupe_search_results(items, "tomtom", 2);
+        assert_eq!(ranked.len(), 2, "Description-only noise should be filtered out");
+        assert_eq!(ranked[0].name, "TomTom");
+        assert_eq!(ranked[1].name, "HandyNotes: TomTom Waypoints");
+    }
+
+    #[test]
+    fn keeps_masque_and_masque_skin_plugins_distinct_while_ranking_masque_first() {
+        let items = vec![
+            mock_result(
+                ProviderKind::CurseForge,
+                "13592",
+                "Masque: Caith",
+                "StormFX",
+                "Caith skin for Masque",
+                9_000_000,
+            ),
+            mock_result(
+                ProviderKind::CurseForge,
+                "13588",
+                "Masque",
+                "StormFX",
+                "Button skinning engine for World of Warcraft",
+                25_000_000,
+            ),
+            mock_result(
+                ProviderKind::CurseForge,
+                "13600",
+                "Masque: Shadow",
+                "StormFX",
+                "Shadow skin for Masque",
+                3_000_000,
+            ),
+        ];
+
+        let ranked = merge_and_dedupe_search_results(items, "masque", 2);
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0].name, "Masque");
+        assert_eq!(ranked[1].name, "Masque: Caith");
+        assert_eq!(ranked[2].name, "Masque: Shadow");
+    }
+
+    #[test]
+    fn matches_acronyms_and_numbered_titles_cleanly() {
+        let items = vec![
+            mock_result(
+                ProviderKind::CurseForge,
+                "3358",
+                "Deadly Boss Mods (DBM)",
+                "MysticalOS",
+                "Ultimate boss encounter alerts",
+                120_000_000,
+            ),
+            mock_result(
+                ProviderKind::CurseForge,
+                "9001",
+                "DBM - Dungeons, Delves, Events",
+                "MysticalOS",
+                "Dungeon boss module",
+                20_000_000,
+            ),
+        ];
+        let dbm_ranked = merge_and_dedupe_search_results(items, "dbm", 2);
+        assert_eq!(dbm_ranked[0].name, "Deadly Boss Mods (DBM)");
+
+        let bt_items = vec![
+            mock_result(
+                ProviderKind::CurseForge,
+                "13501",
+                "Bartender4",
+                "Nevcairiel",
+                "Full action bar replacement mod",
+                65_000_000,
+            ),
+            mock_result(
+                ProviderKind::CurseForge,
+                "88888",
+                "My Bartender Helper",
+                "Someone",
+                "Extra profile helper",
+                50_000,
+            ),
+        ];
+        let bt_ranked = merge_and_dedupe_search_results(bt_items, "bartender", 2);
+        assert_eq!(bt_ranked[0].name, "Bartender4");
+    }
+
+    #[test]
+    fn blocks_unverified_github_forks_from_hijacking_official_provider_cards() {
+        let mut cf_details = mock_result(
+            ProviderKind::CurseForge,
+            "61284",
+            "Details! Damage Meter",
+            "Tercioo",
+            "Comprehensive combat analysis",
+            95_000_000,
+        );
+        cf_details.allow_mod_distribution = false;
+        cf_details.thumbnail_url = Some("https://media.forgecdn.net/details.png".to_string());
+
+        let fork = mock_result(
+            ProviderKind::GitHub,
+            "random-forker/Details-Damage-Meter",
+            "Details! Damage Meter",
+            "random-forker",
+            "My personal fork",
+            0,
+        );
+
+        let merged = merge_and_dedupe_search_results(vec![fork, cf_details], "details", 2);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].provider, ProviderKind::CurseForge);
+        assert_eq!(merged[0].external_id, "61284");
+        assert_eq!(merged[0].download_count, 95_000_000);
+    }
 }

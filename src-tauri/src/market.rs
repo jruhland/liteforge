@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
+const REMOTE_MARKET_TTL: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedMarketItem {
@@ -43,11 +44,37 @@ struct MarketCacheFile {
     by_realm: HashMap<String, Vec<CachedMarketItem>>,
 }
 
-static MEM_MARKET_CACHE: OnceLock<Mutex<Option<MarketCacheFile>>> = OnceLock::new();
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteRealmEntry {
+    region: String,
+    ruleset: String,
+    realm: String,
+    item_count: usize,
+    last_updated: u64,
+    is_full_dump: bool,
+    #[serde(default)]
+    queried_ids: HashSet<u32>,
+    items: Vec<CachedMarketItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteFlavorCache {
+    server_url: String,
+    flavor: String,
+    realms: Vec<RemoteRealmEntry>,
+}
+
+static MEM_MARKET_CACHE: OnceLock<Mutex<HashMap<String, MarketCacheFile>>> = OnceLock::new();
+static MEM_REMOTE_CACHE: OnceLock<Mutex<HashMap<String, (Instant, RemoteFlavorCache)>>> =
+    OnceLock::new();
 static MEM_NAME_CACHE: OnceLock<Mutex<Option<HashMap<u32, String>>>> = OnceLock::new();
 
-fn mem_market_cache() -> &'static Mutex<Option<MarketCacheFile>> {
-    MEM_MARKET_CACHE.get_or_init(|| Mutex::new(None))
+fn mem_market_cache() -> &'static Mutex<HashMap<String, MarketCacheFile>> {
+    MEM_MARKET_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn mem_remote_cache() -> &'static Mutex<HashMap<String, (Instant, RemoteFlavorCache)>> {
+    MEM_REMOTE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn mem_name_cache() -> &'static Mutex<Option<HashMap<u32, String>>> {
@@ -208,43 +235,63 @@ enum AhSourceKind {
 }
 
 fn find_all_ah_source_files(client: &WowClient) -> Vec<AhSourceFile> {
-    let account_root = Path::new(&client.path).join("WTF").join("Account");
-    if !account_root.is_dir() {
+    let mut candidate_roots: Vec<PathBuf> = Vec::new();
+    let direct = Path::new(&client.path).join("WTF").join("Account");
+    if direct.is_dir() {
+        candidate_roots.push(direct);
+    }
+    if let Some(via_addons) = Path::new(&client.addons_path)
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("WTF").join("Account"))
+    {
+        if via_addons.is_dir() && !candidate_roots.contains(&via_addons) {
+            candidate_roots.push(via_addons);
+        }
+    }
+    if candidate_roots.is_empty() {
         return Vec::new();
     }
+
+    let mut seen_paths = HashSet::new();
     let mut files = Vec::new();
-    for entry in WalkDir::new(&account_root).max_depth(4).into_iter().flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
+    for account_root in candidate_roots {
+        for entry in WalkDir::new(&account_root).max_depth(6).into_iter().flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy();
+            let kind = if fname.eq_ignore_ascii_case("Auctionator.lua") {
+                AhSourceKind::Auctionator
+            } else if fname.eq_ignore_ascii_case("Auc-Stat-Simple.lua") {
+                AhSourceKind::AucStatSimple
+            } else if fname.eq_ignore_ascii_case("Auc-Stat-StdDev.lua") {
+                AhSourceKind::AucStatStdDev
+            } else {
+                continue;
+            };
+            if !seen_paths.insert(path.to_path_buf()) {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let mtime = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            if size < 32 {
+                continue;
+            }
+            files.push(AhSourceFile {
+                kind,
+                path: path.to_path_buf(),
+                mtime,
+                size,
+            });
         }
-        let fname = entry.file_name().to_string_lossy();
-        let kind = if fname.eq_ignore_ascii_case("Auctionator.lua") {
-            AhSourceKind::Auctionator
-        } else if fname.eq_ignore_ascii_case("Auc-Stat-Simple.lua") {
-            AhSourceKind::AucStatSimple
-        } else if fname.eq_ignore_ascii_case("Auc-Stat-StdDev.lua") {
-            AhSourceKind::AucStatStdDev
-        } else {
-            continue;
-        };
-        let meta = entry.metadata().ok();
-        let mtime = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        if size < 32 {
-            continue;
-        }
-        files.push(AhSourceFile {
-            kind,
-            path: path.to_path_buf(),
-            mtime,
-            size,
-        });
     }
     // Sort oldest -> newest so newer scans win when merging overlapping items
     files.sort_by_key(|f| (f.mtime, f.size));
@@ -294,22 +341,130 @@ fn find_global_lua_table<'a>(raw: &'a str, var_name: &str) -> Option<&'a str> {
     None
 }
 
-fn parse_auctionator_item_key(item_key: &str, name_to_id: &HashMap<String, u32>) -> Option<u32> {
-    // Skip battle pets ("p:...")
-    if item_key.starts_with("p:") {
+/// Returns `(item_id, is_plain_base_key)`.
+/// Plain numeric keys (`"12360"`) represent exact base items; `"g:<id>:..."` / `"gr:<id>:..."`
+/// represent gear/enchant variants and fold using minimum price without overwriting an exact base key.
+fn parse_auctionator_item_key_with_kind(
+    item_key: &str,
+    name_to_id: &HashMap<String, u32>,
+) -> Option<(u32, bool)> {
+    let trimmed = item_key.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("p:")
+        || trimmed.starts_with("__")
+        || trimmed == "version"
+        || trimmed == "serialized"
+    {
         return None;
     }
-    let stripped = item_key
-        .strip_prefix("gr:")
-        .or_else(|| item_key.strip_prefix("g:"))
-        .unwrap_or(item_key);
-    let numeric_part = stripped.split(':').next().unwrap_or("");
-    if let Ok(id) = numeric_part.parse::<u32>() {
-        if id > 0 {
-            return Some(id);
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(id) = trimmed.parse::<u32>() {
+            if id > 0 {
+                return Some((id, true));
+            }
         }
     }
-    name_to_id.get(&item_key.to_ascii_lowercase()).copied()
+    let stripped = trimmed
+        .strip_prefix("gr:")
+        .or_else(|| trimmed.strip_prefix("g:"))
+        .or_else(|| trimmed.strip_prefix("s:"))
+        .or_else(|| trimmed.strip_prefix("i:"))
+        .or_else(|| trimmed.strip_prefix("item:"))
+        .unwrap_or(trimmed);
+    let numeric_part = stripped.split(':').next().unwrap_or("");
+    if !numeric_part.is_empty() && numeric_part.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(id) = numeric_part.parse::<u32>() {
+            if id > 0 {
+                return Some((id, !stripped.contains(':')));
+            }
+        }
+    }
+    name_to_id
+        .get(&trimmed.to_ascii_lowercase())
+        .copied()
+        .map(|id| (id, true))
+}
+
+/// Folds multiple keys within the SAME Auctionator realm scan:
+/// - Exact plain keys (`"12360"`) always take precedence over gear variants (`"g:12360:..."`).
+/// - Multiple gear variants for the same item ID fold by keeping the lowest buyout floor.
+fn fold_within_scan_item(
+    scan_items: &mut HashMap<u32, (bool, RawItemRecord)>,
+    id: u32,
+    is_plain: bool,
+    rec: RawItemRecord,
+) {
+    if rec.current == 0 && rec.history.is_empty() {
+        return;
+    }
+    match scan_items.get_mut(&id) {
+        None => {
+            scan_items.insert(id, (is_plain, rec));
+        }
+        Some((existing_plain, existing)) => {
+            if *existing_plain && !is_plain {
+                // Exact plain base item already present; don't let a gear suffix variant clobber it
+                return;
+            }
+            if is_plain && !*existing_plain {
+                *existing_plain = true;
+                *existing = rec;
+                return;
+            }
+            // Same specificity (e.g. two gear variants, or two chunks): prefer minimum non-zero floor price
+            if rec.current > 0 {
+                if existing.current == 0 || rec.current < existing.current {
+                    existing.current = rec.current;
+                }
+            }
+            if let Some(q) = rec.available {
+                existing.available = Some(existing.available.unwrap_or(0).saturating_add(q));
+            }
+            if !rec.history.is_empty() {
+                let mut by_day: HashMap<u32, (u64, u64, u64)> = HashMap::new();
+                for &(d, lo, hi) in &existing.history_lh {
+                    by_day.insert(d, (lo, lo, hi));
+                }
+                for &(d, p) in &existing.history {
+                    by_day.entry(d).or_insert((p, p, p));
+                }
+                for &(d, lo, hi) in &rec.history_lh {
+                    by_day
+                        .entry(d)
+                        .and_modify(|e| {
+                            e.0 = e.0.min(lo);
+                            e.1 = e.1.min(lo);
+                            e.2 = e.2.max(hi);
+                        })
+                        .or_insert((lo, lo, hi));
+                }
+                for &(d, p) in &rec.history {
+                    by_day
+                        .entry(d)
+                        .and_modify(|e| {
+                            e.0 = e.0.min(p);
+                            e.1 = e.1.min(p);
+                            e.2 = e.2.max(p);
+                        })
+                        .or_insert((p, p, p));
+                }
+                existing.history = by_day.iter().map(|(&d, &(p, _, _))| (d, p)).collect();
+                existing.history_lh = by_day
+                    .iter()
+                    .map(|(&d, &(_, lo, hi))| (d, lo, hi))
+                    .collect();
+            }
+        }
+    }
+}
+
+fn commit_scan_items(
+    realm_items: &mut HashMap<u32, RawItemRecord>,
+    scan_items: HashMap<u32, (bool, RawItemRecord)>,
+) {
+    for (id, (_, rec)) in scan_items {
+        merge_raw_item(realm_items, id, rec);
+    }
 }
 
 fn merge_raw_item(
@@ -367,6 +522,7 @@ fn merge_raw_item(
 }
 
 fn find_global_lua_table_bytes<'a>(raw: &'a [u8], var_name: &[u8]) -> Option<&'a [u8]> {
+    let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
     if var_name.is_empty() || raw.len() < var_name.len() {
         return None;
     }
@@ -389,6 +545,27 @@ fn find_global_lua_table_bytes<'a>(raw: &'a [u8], var_name: &[u8]) -> Option<&'a
         }
     }
     None
+}
+
+fn decode_f16(bits: u16) -> f64 {
+    let sign = if (bits & 0x8000) != 0 { -1.0 } else { 1.0 };
+    let exp = ((bits >> 10) & 0x1f) as i32;
+    let frac = (bits & 0x03ff) as u32;
+    if exp == 0 {
+        if frac == 0 {
+            0.0 * sign
+        } else {
+            sign * (frac as f64) * 2f64.powi(-24)
+        }
+    } else if exp == 31 {
+        if frac == 0 {
+            sign * f64::INFINITY
+        } else {
+            f64::NAN
+        }
+    } else {
+        sign * ((1024 + frac) as f64) * 2f64.powi(exp - 25)
+    }
 }
 
 // --- Zero-dependency RFC 8949 CBOR decoder for Auctionator __dbversion >= 8 ---
@@ -435,56 +612,105 @@ impl<'a> CborReader<'a> {
     }
 
     fn read_string(&mut self) -> Option<String> {
-        let head = self.read_byte()?;
-        let major = head >> 5;
-        let ai = head & 0x1f;
-        if major != 2 && major != 3 {
-            // Rewind and fail
-            self.p -= 1;
-            return None;
+        let saved = self.p;
+        let res = (|| -> Option<String> {
+            let mut head = self.read_byte()?;
+            while (head >> 5) == 6 {
+                let _ = self.read_arg(head & 0x1f)?;
+                head = self.read_byte()?;
+            }
+            let major = head >> 5;
+            let ai = head & 0x1f;
+            if major != 2 && major != 3 {
+                return None;
+            }
+            if ai == 31 {
+                let mut combined = Vec::new();
+                while *self.b.get(self.p)? != 0xff {
+                    let chunk_head = self.read_byte()?;
+                    let cm = chunk_head >> 5;
+                    let cai = chunk_head & 0x1f;
+                    if cm != major || cai == 31 {
+                        return None;
+                    }
+                    let len = self.read_arg(cai)? as usize;
+                    let slice = self.b.get(self.p..self.p + len)?;
+                    self.p += len;
+                    combined.extend_from_slice(slice);
+                }
+                self.p += 1;
+                return Some(String::from_utf8_lossy(&combined).into_owned());
+            }
+            let len = self.read_arg(ai)? as usize;
+            let slice = self.b.get(self.p..self.p + len)?;
+            self.p += len;
+            Some(String::from_utf8_lossy(slice).into_owned())
+        })();
+        if res.is_none() {
+            self.p = saved;
         }
-        let len = self.read_arg(ai)? as usize;
-        let slice = self.b.get(self.p..self.p + len)?;
-        self.p += len;
-        Some(String::from_utf8_lossy(slice).into_owned())
+        res
     }
 
     fn read_u64(&mut self) -> Option<u64> {
-        let head = self.read_byte()?;
-        let major = head >> 5;
-        let ai = head & 0x1f;
-        match major {
-            0 => self.read_arg(ai),
-            7 => match ai {
-                26 => {
-                    let s = self.b.get(self.p..self.p + 4)?;
-                    self.p += 4;
-                    let f = f32::from_be_bytes([s[0], s[1], s[2], s[3]]) as f64;
-                    if f >= 0.0 && f.is_finite() {
-                        Some(f.round() as u64)
-                    } else {
-                        None
-                    }
-                }
-                27 => {
-                    let s = self.b.get(self.p..self.p + 8)?;
-                    self.p += 8;
-                    let f = f64::from_be_bytes([
-                        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-                    ]);
-                    if f >= 0.0 && f.is_finite() {
-                        Some(f.round() as u64)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            },
-            _ => {
-                self.p -= 1;
-                None
+        let saved = self.p;
+        let res = (|| -> Option<u64> {
+            let mut head = self.read_byte()?;
+            while (head >> 5) == 6 {
+                let _ = self.read_arg(head & 0x1f)?;
+                head = self.read_byte()?;
             }
+            let major = head >> 5;
+            let ai = head & 0x1f;
+            match major {
+                0 => self.read_arg(ai),
+                7 => match ai {
+                    25 => {
+                        let s = self.b.get(self.p..self.p + 2)?;
+                        self.p += 2;
+                        let f = decode_f16(u16::from_be_bytes([s[0], s[1]]));
+                        if f >= 0.0 && f.is_finite() {
+                            Some(f.round() as u64)
+                        } else {
+                            None
+                        }
+                    }
+                    26 => {
+                        let s = self.b.get(self.p..self.p + 4)?;
+                        self.p += 4;
+                        let f = f32::from_be_bytes([s[0], s[1], s[2], s[3]]) as f64;
+                        if f >= 0.0 && f.is_finite() {
+                            Some(f.round() as u64)
+                        } else {
+                            None
+                        }
+                    }
+                    27 => {
+                        let s = self.b.get(self.p..self.p + 8)?;
+                        self.p += 8;
+                        let f = f64::from_be_bytes([
+                            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+                        ]);
+                        if f >= 0.0 && f.is_finite() {
+                            Some(f.round() as u64)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        })();
+        if res.is_none() {
+            self.p = saved;
         }
+        res
+    }
+
+    fn read_key_string(&mut self) -> Option<String> {
+        self.read_string()
+            .or_else(|| self.read_u64().map(|n| n.to_string()))
     }
 
     fn skip_value(&mut self) -> Option<()> {
@@ -564,13 +790,26 @@ impl<'a> CborReader<'a> {
 
     fn read_day_map(&mut self) -> Vec<(u32, u64)> {
         let mut out = Vec::new();
-        let Some(head) = self.read_byte() else {
+        let saved = self.p;
+        let Some(mut head) = self.read_byte() else {
             return out;
         };
+        while (head >> 5) == 6 {
+            if self.read_arg(head & 0x1f).is_none() {
+                self.p = saved;
+                let _ = self.skip_value();
+                return out;
+            }
+            let Some(next) = self.read_byte() else {
+                return out;
+            };
+            head = next;
+        }
         let major = head >> 5;
         let ai = head & 0x1f;
         if major != 5 {
-            self.p -= 1;
+            // Empty Lua tables serialize as CBOR empty array 0x80 (major 4, len 0)
+            self.p = saved;
             let _ = self.skip_value();
             return out;
         }
@@ -587,29 +826,34 @@ impl<'a> CborReader<'a> {
                 self.p += 1;
                 break;
             }
-            let day_opt = if let Some(k) = self.read_string() {
-                k.parse::<u32>().ok()
-            } else if let Some(n) = self.read_u64() {
-                Some(n as u32)
-            } else {
-                let _ = self.skip_value();
-                None
-            };
-            if let (Some(day), Some(val)) = (day_opt, self.read_u64()) {
-                out.push((day, val));
-            } else {
-                let _ = self.skip_value();
+            let key_opt = self.read_key_string();
+            if key_opt.is_none() && self.skip_value().is_none() {
+                break;
+            }
+            let val_opt = self.read_u64();
+            if val_opt.is_none() && self.skip_value().is_none() {
+                break;
+            }
+            if let (Some(k), Some(val)) = (key_opt, val_opt) {
+                if let Ok(day) = k.parse::<u32>() {
+                    out.push((day, val));
+                }
             }
         }
         out
     }
 
     fn read_item_record(&mut self) -> Option<RawItemRecord> {
-        let head = self.read_byte()?;
+        let saved = self.p;
+        let mut head = self.read_byte()?;
+        while (head >> 5) == 6 {
+            let _ = self.read_arg(head & 0x1f)?;
+            head = self.read_byte()?;
+        }
         let major = head >> 5;
         let ai = head & 0x1f;
         if major != 5 {
-            self.p -= 1;
+            self.p = saved;
             self.skip_value()?;
             return None;
         }
@@ -628,7 +872,7 @@ impl<'a> CborReader<'a> {
                 self.p += 1;
                 break;
             }
-            let Some(k) = self.read_string() else {
+            let Some(k) = self.read_key_string() else {
                 self.skip_value()?;
                 self.skip_value()?;
                 continue;
@@ -638,7 +882,7 @@ impl<'a> CborReader<'a> {
                     if let Some(v) = self.read_u64() {
                         rec.current = v;
                     } else {
-                        let _ = self.skip_value();
+                        self.skip_value()?;
                     }
                 }
                 "h" => {
@@ -654,8 +898,22 @@ impl<'a> CborReader<'a> {
                 "a" => {
                     avail_map = self.read_day_map();
                 }
+                other if other.starts_with('H') => {
+                    if let (Ok(d), Some(v)) = (other[1..].parse::<u32>(), self.read_u64()) {
+                        high_map.insert(d, v);
+                    } else {
+                        self.skip_value()?;
+                    }
+                }
+                other if other.starts_with('L') => {
+                    if let (Ok(d), Some(v)) = (other[1..].parse::<u32>(), self.read_u64()) {
+                        low_map.insert(d, v);
+                    } else {
+                        self.skip_value()?;
+                    }
+                }
                 _ => {
-                    let _ = self.skip_value();
+                    self.skip_value()?;
                 }
             }
         }
@@ -682,10 +940,19 @@ impl<'a> CborReader<'a> {
 fn parse_cbor_realm_chunk(
     chunk: &[u8],
     name_to_id: &HashMap<String, u32>,
-    realm_items: &mut HashMap<u32, RawItemRecord>,
+    scan_items: &mut HashMap<u32, (bool, RawItemRecord)>,
 ) {
     let mut rd = CborReader::new(chunk);
-    let Some(head) = rd.read_byte() else { return };
+    let Some(mut head) = rd.read_byte() else {
+        return;
+    };
+    while (head >> 5) == 6 {
+        if rd.read_arg(head & 0x1f).is_none() {
+            return;
+        }
+        let Some(next) = rd.read_byte() else { return };
+        head = next;
+    }
     let major = head >> 5;
     let ai = head & 0x1f;
     if major != 5 {
@@ -704,15 +971,15 @@ fn parse_cbor_realm_chunk(
         if ai == 31 && rd.b.get(rd.p) == Some(&0xff) {
             break;
         }
-        let Some(item_key) = rd.read_string() else {
+        let Some(item_key) = rd.read_key_string() else {
             if rd.skip_value().is_none() || rd.skip_value().is_none() {
                 break;
             }
             continue;
         };
-        if let Some(id) = parse_auctionator_item_key(&item_key, name_to_id) {
+        if let Some((id, is_plain)) = parse_auctionator_item_key_with_kind(&item_key, name_to_id) {
             if let Some(rec) = rd.read_item_record() {
-                merge_raw_item(realm_items, id, rec);
+                fold_within_scan_item(scan_items, id, is_plain, rec);
             }
         } else if rd.skip_value().is_none() {
             break;
@@ -747,12 +1014,30 @@ fn parse_auctionator_into(
             sc.skip_value();
             continue;
         };
-        if realm_key.starts_with("__") || sc.peek() != Some(b'{') {
+        if realm_key.starts_with("__") {
             sc.skip_value();
             continue;
         }
+
+        let next = sc.peek();
+        // Auctionator __dbversion >= 8 stores serialized realms directly as `[realmKey] = "<CBOR string>"`!
+        if matches!(next, Some(b'"') | Some(b'\'')) || sc.is_at_long_string() {
+            if let Some(chunk_bytes) = sc.parse_lua_byte_string() {
+                let norm_realm = normalize_realm_key(&realm_key, None);
+                let mut scan_items: HashMap<u32, (bool, RawItemRecord)> = HashMap::new();
+                parse_cbor_realm_chunk(&chunk_bytes, name_to_id, &mut scan_items);
+                commit_scan_items(out_by_realm.entry(norm_realm).or_default(), scan_items);
+            }
+            continue;
+        }
+
+        if next != Some(b'{') {
+            sc.skip_value();
+            continue;
+        }
+
         let norm_realm = normalize_realm_key(&realm_key, None);
-        let realm_items = out_by_realm.entry(norm_realm).or_default();
+        let mut scan_items: HashMap<u32, (bool, RawItemRecord)> = HashMap::new();
         sc.p += 1;
         loop {
             let Some(ic) = sc.peek() else { break };
@@ -764,10 +1049,10 @@ fn parse_auctionator_into(
                 sc.p += 1;
                 continue;
             }
-            // Modern Auctionator __dbversion >= 8 stores CBOR chunks as bare string array elements!
-            if ic == b'"' || ic == b'\'' {
+            // Chunked CBOR array elements `{ "<cbor1>", "<cbor2>", ["serialized"] = true }`
+            if ic == b'"' || ic == b'\'' || sc.is_at_long_string() {
                 if let Some(chunk_bytes) = sc.parse_lua_byte_string() {
-                    parse_cbor_realm_chunk(&chunk_bytes, name_to_id, realm_items);
+                    parse_cbor_realm_chunk(&chunk_bytes, name_to_id, &mut scan_items);
                 }
                 continue;
             }
@@ -775,24 +1060,26 @@ fn parse_auctionator_into(
                 sc.skip_value();
                 continue;
             };
-            if item_key == "serialized" {
+            if item_key == "serialized" || item_key == "version" {
                 sc.skip_value();
                 continue;
             }
             // Numeric index [1] = "<cbor>" just in case
-            if sc.peek() == Some(b'"') || sc.peek() == Some(b'\'') {
+            if matches!(sc.peek(), Some(b'"') | Some(b'\'')) || sc.is_at_long_string() {
                 if let Some(chunk_bytes) = sc.parse_lua_byte_string() {
-                    parse_cbor_realm_chunk(&chunk_bytes, name_to_id, realm_items);
+                    parse_cbor_realm_chunk(&chunk_bytes, name_to_id, &mut scan_items);
                 }
                 continue;
             }
-            if let Some(id) = parse_auctionator_item_key(&item_key, name_to_id) {
+            if let Some((id, is_plain)) = parse_auctionator_item_key_with_kind(&item_key, name_to_id)
+            {
                 let rec = sc.parse_item_table();
-                merge_raw_item(realm_items, id, rec);
+                fold_within_scan_item(&mut scan_items, id, is_plain, rec);
             } else {
                 sc.skip_value();
             }
         }
+        commit_scan_items(out_by_realm.entry(norm_realm).or_default(), scan_items);
     }
 }
 
@@ -1194,6 +1481,15 @@ fn parse_auc_stat_stddev_into(
     }
 }
 
+fn client_cache_filename(client: &WowClient) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in client.id.to_ascii_lowercase().bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("market-cache-{:016x}.json", hash)
+}
+
 fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<MarketCacheFile> {
     let sources = find_all_ah_source_files(client);
     if sources.is_empty() {
@@ -1209,9 +1505,9 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
     let newest_mtime = sources.iter().map(|f| f.mtime).max().unwrap_or(0);
     let total_size: u64 = sources.iter().map(|f| f.size).sum();
 
-    // 1. Hot path: in-memory cache (0 ms)
+    // 1. Hot path: in-memory cache per client (0 ms)
     if let Ok(guard) = mem_market_cache().lock() {
-        if let Some(ref cached) = *guard {
+        if let Some(cached) = guard.get(&client.id) {
             if cached.source_path == source_fp
                 && cached.mtime == newest_mtime
                 && cached.file_size == total_size
@@ -1222,7 +1518,7 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
     }
 
     // 2. Warm path: disk cache in LiteForge's data dir (~3 ms, zero Lua parsing)
-    let cache_path = cache_dir.join("market-cache.json");
+    let cache_path = cache_dir.join(client_cache_filename(client));
     if let Ok(raw_cache) = fs::read_to_string(&cache_path) {
         if let Ok(cached) = serde_json::from_str::<MarketCacheFile>(&raw_cache) {
             if cached.source_path == source_fp
@@ -1230,7 +1526,7 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
                 && cached.file_size == total_size
             {
                 if let Ok(mut guard) = mem_market_cache().lock() {
-                    *guard = Some(cached.clone());
+                    guard.insert(client.id.clone(), cached.clone());
                 }
                 return Some(cached);
             }
@@ -1264,22 +1560,38 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
         }
     }
 
-    let mut realms: Vec<String> = merged.keys().cloned().collect();
-    realms.sort();
     let mut by_realm: HashMap<String, Vec<CachedMarketItem>> = HashMap::new();
-    for realm in &realms {
-        if let Some(items_map) = merged.get(realm) {
-            let cached: Vec<CachedMarketItem> = items_map
-                .iter()
-                .map(|(&id, rec)| build_cached_item(id, rec))
-                .filter(|it| it.c > 0)
-                .collect();
-            if !cached.is_empty() {
-                by_realm.insert(realm.clone(), cached);
-            }
+    for (realm, items_map) in &merged {
+        let cached: Vec<CachedMarketItem> = items_map
+            .iter()
+            .map(|(&id, rec)| build_cached_item(id, rec))
+            .filter(|it| it.c > 0)
+            .collect();
+        if !cached.is_empty() {
+            by_realm.insert(realm.clone(), cached);
         }
     }
-    realms.retain(|r| by_realm.contains_key(r));
+    // Order realms by latest scan day + largest item count first so empty alt realms never shadow the main AH realm
+    let mut realms: Vec<String> = by_realm.keys().cloned().collect();
+    realms.sort_by(|a, b| {
+        let a_items = by_realm.get(a).map(|v| v.as_slice()).unwrap_or(&[]);
+        let b_items = by_realm.get(b).map(|v| v.as_slice()).unwrap_or(&[]);
+        let a_max_day = a_items
+            .iter()
+            .flat_map(|it| it.h.iter().map(|(d, _)| *d))
+            .max()
+            .unwrap_or(0);
+        let b_max_day = b_items
+            .iter()
+            .flat_map(|it| it.h.iter().map(|(d, _)| *d))
+            .max()
+            .unwrap_or(0);
+        b_items
+            .len()
+            .cmp(&a_items.len())
+            .then_with(|| b_max_day.cmp(&a_max_day))
+            .then_with(|| a.cmp(b))
+    });
     if realms.is_empty() {
         return None;
     }
@@ -1292,7 +1604,7 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
         by_realm,
     };
     if let Ok(mut guard) = mem_market_cache().lock() {
-        *guard = Some(built.clone());
+        guard.insert(client.id.clone(), built.clone());
     }
     let _ = fs::create_dir_all(cache_dir);
     if let Ok(json) = serde_json::to_string(&built) {
@@ -1361,7 +1673,8 @@ pub async fn resolve_item_names_batch(
     result
 }
 
-pub fn search_all_market_items(
+pub async fn search_all_market_items(
+    http: &reqwest::Client,
     client: &WowClient,
     cache_dir: &Path,
     preferred_realm: Option<&str>,
@@ -1369,42 +1682,43 @@ pub fn search_all_market_items(
     signal_filter: Option<&str>,
     sort_by: Option<&str>,
     limit: usize,
+    server_url: Option<&str>,
+    region: &str,
+    ruleset: &str,
 ) -> AllMarketSearchResult {
-    let Some(cache) = load_or_build_market_cache(client, cache_dir) else {
+    let mut extra_ids = Vec::new();
+    if let Ok(parsed_id) = query.trim().parse::<u32>() {
+        if parsed_id > 0 {
+            extra_ids.push(parsed_id);
+        }
+    }
+    let eff = resolve_effective_market(
+        http,
+        client,
+        cache_dir,
+        preferred_realm,
+        &extra_ids,
+        server_url,
+        region,
+        ruleset,
+    )
+    .await;
+
+    if eff.items.is_empty() {
         return AllMarketSearchResult {
             total_scanned_items: 0,
             total_matched: 0,
-            active_realm: String::new(),
+            active_realm: eff.active_realm,
             items: Vec::new(),
         };
-    };
-
-    let active_realm = preferred_realm
-        .and_then(|pref| {
-            cache
-                .realms
-                .iter()
-                .find(|r| r.eq_ignore_ascii_case(pref))
-                .cloned()
-        })
-        .or_else(|| cache.realms.first().cloned())
-        .unwrap_or_default();
-
-    let Some(realm_items) = cache.by_realm.get(&active_realm) else {
-        return AllMarketSearchResult {
-            total_scanned_items: 0,
-            total_matched: 0,
-            active_realm,
-            items: Vec::new(),
-        };
-    };
+    }
 
     let name_cache = load_item_name_cache(cache_dir);
     let q = query.trim().to_ascii_lowercase();
     let sig_f = signal_filter.unwrap_or("all");
 
     let mut matched: Vec<(&CachedMarketItem, String, &'static str)> = Vec::new();
-    for it in realm_items {
+    for it in &eff.items {
         if sig_f != "all" && it.sig != sig_f {
             continue;
         }
@@ -1448,9 +1762,9 @@ pub fn search_all_market_items(
         .collect();
 
     AllMarketSearchResult {
-        total_scanned_items: realm_items.len(),
+        total_scanned_items: eff.total_scanned_items,
         total_matched,
-        active_realm,
+        active_realm: eff.active_realm,
         items,
     }
 }
@@ -1829,6 +2143,533 @@ fn flavor_wire_name(flavor: crate::models::WowFlavor) -> &'static str {
     }
 }
 
+fn ymd_to_auctionator_day(ymd: &str) -> Option<u32> {
+    let mut parts = ymd.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let mp = (if m > 2 { m - 3 } else { m + 9 }) as u64;
+    let doy = (153 * mp + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let unix_days = era * 146_097 + (doe as i64) - 719_468;
+    let secs = unix_days * 86_400;
+    let diff = secs - AUCTIONATOR_EPOCH_SECS;
+    if diff >= 0 {
+        Some((diff / 86_400) as u32)
+    } else {
+        Some(unix_days.max(1) as u32)
+    }
+}
+
+fn candles_to_cached_item(id: u32, candles: &[OhlcCandle]) -> Option<CachedMarketItem> {
+    if candles.is_empty() {
+        return None;
+    }
+    let mut rec = RawItemRecord::default();
+    for c in candles {
+        let Some(day) = ymd_to_auctionator_day(&c.day) else {
+            continue;
+        };
+        let close = if c.close > 0 { c.close } else { c.low.max(c.high) };
+        if close == 0 {
+            continue;
+        }
+        let lo = if c.low > 0 { c.low } else { close };
+        let hi = c.high.max(lo).max(close);
+        rec.history.push((day, close));
+        rec.history_lh.push((day, lo, hi));
+        rec.current = close;
+        if c.qty.is_some() {
+            rec.available = c.qty;
+        }
+    }
+    if rec.current == 0 && rec.history.is_empty() {
+        return None;
+    }
+    let built = build_cached_item(id, &rec);
+    if built.c > 0 {
+        Some(built)
+    } else {
+        None
+    }
+}
+
+fn server_tuples_to_cached_item(
+    id: u32,
+    current: u64,
+    qty: Option<u32>,
+    tuples: &[(String, u64, u64, u64)],
+) -> Option<CachedMarketItem> {
+    let mut rec = RawItemRecord {
+        current,
+        history: Vec::with_capacity(tuples.len()),
+        history_lh: Vec::with_capacity(tuples.len()),
+        available: qty,
+    };
+    for (ymd, low, high, close) in tuples {
+        let Some(day) = ymd_to_auctionator_day(ymd) else {
+            continue;
+        };
+        let p = if *close > 0 { *close } else { (*low).max(*high) };
+        if p == 0 {
+            continue;
+        }
+        let lo = if *low > 0 { *low } else { p };
+        let hi = (*high).max(lo).max(p);
+        rec.history.push((day, p));
+        rec.history_lh.push((day, lo, hi));
+    }
+    if rec.current == 0 && rec.history.is_empty() {
+        return None;
+    }
+    let built = build_cached_item(id, &rec);
+    if built.c > 0 {
+        Some(built)
+    } else {
+        None
+    }
+}
+
+fn url_enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+async fn fetch_remote_candles_batch(
+    http: &reqwest::Client,
+    base: &str,
+    flavor_wire: &str,
+    region: &str,
+    ruleset: &str,
+    realm: &str,
+    ids: &[u32],
+) -> Vec<CachedMarketItem> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ServerItemCandles {
+        item_id: u32,
+        candles: Vec<OhlcCandle>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BatchResp {
+        items: Vec<ServerItemCandles>,
+    }
+
+    let mut out = Vec::new();
+    for chunk in ids.chunks(180) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let joined = chunk
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let url = format!(
+            "{}/api/v1/candles?flavor={}&region={}&ruleset={}&realm={}&days=30&itemIds={}",
+            base,
+            url_enc(flavor_wire),
+            url_enc(region),
+            url_enc(ruleset),
+            url_enc(realm),
+            joined
+        );
+        if let Ok(resp) = http
+            .get(&url)
+            .header("User-Agent", "LiteForge/1.0")
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(parsed) = resp.json::<BatchResp>().await {
+                    for entry in parsed.items {
+                        if let Some(ci) = candles_to_cached_item(entry.item_id, &entry.candles) {
+                            out.push(ci);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn load_or_fetch_remote_market(
+    http: &reqwest::Client,
+    client: &WowClient,
+    cache_dir: &Path,
+    server_url: Option<&str>,
+    preferred_region: &str,
+    extra_ids: &[u32],
+) -> Option<RemoteFlavorCache> {
+    let base = server_url
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())?;
+    let flavor_wire = flavor_wire_name(client.flavor);
+    let mem_key = format!("{}|{}", base, flavor_wire);
+    let disk_path = cache_dir.join(format!("remote-market-{}.json", flavor_wire));
+
+    let mut required_ids: Vec<u32> = FOREVER_ITEMS
+        .iter()
+        .chain(EXTRA_CLASSIC_CATALOG.iter())
+        .map(|d| d.id)
+        .collect();
+    for &eid in extra_ids {
+        if eid > 0 && !required_ids.contains(&eid) {
+            required_ids.push(eid);
+        }
+    }
+
+    // 1. Check in-memory TTL cache (and top up any newly added custom item IDs if using batch-candles fallback)
+    let cached_hit = mem_remote_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&mem_key).cloned());
+    if let Some((fetched_at, mut cached)) = cached_hit {
+        if fetched_at.elapsed() < REMOTE_MARKET_TTL {
+            let mut topped_up = false;
+            for r in &mut cached.realms {
+                if !r.is_full_dump {
+                    let missing: Vec<u32> = extra_ids
+                        .iter()
+                        .copied()
+                        .filter(|&id| id > 0 && !r.queried_ids.contains(&id))
+                        .collect();
+                    if !missing.is_empty() {
+                        let extra_fetched = fetch_remote_candles_batch(
+                            http,
+                            base,
+                            flavor_wire,
+                            &r.region,
+                            &r.ruleset,
+                            &r.realm,
+                            &missing,
+                        )
+                        .await;
+                        for id in missing {
+                            r.queried_ids.insert(id);
+                        }
+                        let existing_ids: HashSet<u32> = r.items.iter().map(|i| i.id).collect();
+                        for ci in extra_fetched {
+                            if !existing_ids.contains(&ci.id) {
+                                r.items.push(ci);
+                            }
+                        }
+                        topped_up = true;
+                    }
+                }
+            }
+            if topped_up {
+                if let Ok(mut g) = mem_remote_cache().lock() {
+                    g.insert(mem_key, (fetched_at, cached.clone()));
+                }
+            }
+            return Some(cached);
+        }
+    }
+
+    // 2. Discover available realms on the community server for this WoW flavor
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RemoteRealmSummary {
+        region: String,
+        ruleset: String,
+        realm: String,
+        item_count: i64,
+        last_updated: i64,
+    }
+
+    let realms_url = format!("{}/api/v1/realms?flavor={}", base, url_enc(flavor_wire));
+    let realms_resp = http
+        .get(&realms_url)
+        .header("User-Agent", "LiteForge/1.0")
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await;
+
+    let mut summaries: Vec<RemoteRealmSummary> = match realms_resp {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => {
+            // Network offline: fall back to persisted remote market snapshot on disk if available
+            return fs::read_to_string(&disk_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<RemoteFlavorCache>(&s).ok());
+        }
+    };
+
+    let pref_reg = if preferred_region.trim().is_empty() {
+        "us"
+    } else {
+        preferred_region.trim()
+    };
+    summaries.sort_by(|a, b| {
+        let a_reg = a.region.eq_ignore_ascii_case(pref_reg);
+        let b_reg = b.region.eq_ignore_ascii_case(pref_reg);
+        b_reg
+            .cmp(&a_reg)
+            .then_with(|| b.item_count.cmp(&a.item_count))
+            .then_with(|| b.last_updated.cmp(&a.last_updated))
+    });
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ServerMarketItemWire {
+        id: u32,
+        c: u64,
+        #[serde(default)]
+        q: Option<u32>,
+        #[serde(default)]
+        candles: Vec<(String, u64, u64, u64)>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ServerMarketRespWire {
+        last_updated: i64,
+        items: Vec<ServerMarketItemWire>,
+    }
+
+    let mut remote_realms = Vec::new();
+    for s in summaries.into_iter().take(8) {
+        let market_url = format!(
+            "{}/api/v1/market?flavor={}&region={}&ruleset={}&realm={}&days=30",
+            base,
+            url_enc(flavor_wire),
+            url_enc(&s.region),
+            url_enc(&s.ruleset),
+            url_enc(&s.realm)
+        );
+        let mut entry_opt: Option<RemoteRealmEntry> = None;
+
+        if let Ok(resp) = http
+            .get(&market_url)
+            .header("User-Agent", "LiteForge/1.0")
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(parsed) = resp.json::<ServerMarketRespWire>().await {
+                    let items: Vec<CachedMarketItem> = parsed
+                        .items
+                        .into_iter()
+                        .filter_map(|w| server_tuples_to_cached_item(w.id, w.c, w.q, &w.candles))
+                        .collect();
+                    if !items.is_empty() {
+                        let count = (s.item_count.max(0) as usize).max(items.len());
+                        entry_opt = Some(RemoteRealmEntry {
+                            region: s.region.clone(),
+                            ruleset: s.ruleset.clone(),
+                            realm: normalize_realm_key(&s.realm, None),
+                            item_count: count,
+                            last_updated: parsed.last_updated.max(s.last_updated).max(0) as u64,
+                            is_full_dump: true,
+                            queried_ids: HashSet::new(),
+                            items,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Seamless compatibility fallback with `/api/v1/candles` batch endpoint
+        if entry_opt.is_none() {
+            let items = fetch_remote_candles_batch(
+                http,
+                base,
+                flavor_wire,
+                &s.region,
+                &s.ruleset,
+                &s.realm,
+                &required_ids,
+            )
+            .await;
+            if !items.is_empty() {
+                let count = (s.item_count.max(0) as usize).max(items.len());
+                entry_opt = Some(RemoteRealmEntry {
+                    region: s.region,
+                    ruleset: s.ruleset,
+                    realm: normalize_realm_key(&s.realm, None),
+                    item_count: count,
+                    last_updated: s.last_updated.max(0) as u64,
+                    is_full_dump: false,
+                    queried_ids: required_ids.iter().copied().collect(),
+                    items,
+                });
+            }
+        }
+
+        if let Some(entry) = entry_opt {
+            remote_realms.push(entry);
+        }
+    }
+
+    let built = RemoteFlavorCache {
+        server_url: base.to_string(),
+        flavor: flavor_wire.to_string(),
+        realms: remote_realms,
+    };
+    if let Ok(mut g) = mem_remote_cache().lock() {
+        g.insert(mem_key, (Instant::now(), built.clone()));
+    }
+    if !built.realms.is_empty() {
+        let _ = fs::create_dir_all(cache_dir);
+        if let Ok(json) = serde_json::to_string(&built) {
+            let _ = fs::write(&disk_path, json);
+        }
+    }
+    Some(built)
+}
+
+struct EffectiveMarketData {
+    has_local_scan: bool,
+    source: String,
+    realms: Vec<String>,
+    active_realm: String,
+    last_scanned_at: Option<u64>,
+    total_scanned_items: usize,
+    items: Vec<CachedMarketItem>,
+}
+
+fn merge_cached_items(
+    remote: &[CachedMarketItem],
+    remote_ts: u64,
+    local: &[CachedMarketItem],
+    local_ts: u64,
+) -> Vec<CachedMarketItem> {
+    let mut map: HashMap<u32, RawItemRecord> = HashMap::new();
+    let (older, newer) = if local_ts >= remote_ts {
+        (remote, local)
+    } else {
+        (local, remote)
+    };
+    for src in [older, newer] {
+        for ci in src {
+            let rec = RawItemRecord {
+                current: ci.c,
+                history: ci.h.clone(),
+                history_lh: ci.hl.clone(),
+                available: ci.q,
+            };
+            merge_raw_item(&mut map, ci.id, rec);
+        }
+    }
+    map.into_iter()
+        .map(|(id, rec)| build_cached_item(id, &rec))
+        .filter(|it| it.c > 0)
+        .collect()
+}
+
+async fn resolve_effective_market(
+    http: &reqwest::Client,
+    client: &WowClient,
+    cache_dir: &Path,
+    preferred_realm: Option<&str>,
+    extra_ids: &[u32],
+    server_url: Option<&str>,
+    region: &str,
+    _ruleset: &str,
+) -> EffectiveMarketData {
+    let local = load_or_build_market_cache(client, cache_dir);
+    let remote =
+        load_or_fetch_remote_market(http, client, cache_dir, server_url, region, extra_ids).await;
+
+    let has_local_scan = local.is_some();
+    let mut realms: Vec<String> = Vec::new();
+    if let Some(ref l) = local {
+        for r in &l.realms {
+            realms.push(r.clone());
+        }
+    }
+    if let Some(ref rem) = remote {
+        for r in &rem.realms {
+            if !realms.iter().any(|existing| existing.eq_ignore_ascii_case(&r.realm)) {
+                realms.push(r.realm.clone());
+            }
+        }
+    }
+
+    if realms.is_empty() {
+        return EffectiveMarketData {
+            has_local_scan: false,
+            source: String::new(),
+            realms,
+            active_realm: String::new(),
+            last_scanned_at: None,
+            total_scanned_items: 0,
+            items: Vec::new(),
+        };
+    }
+
+    let active_realm = preferred_realm
+        .and_then(|pref| realms.iter().find(|r| r.eq_ignore_ascii_case(pref)).cloned())
+        .or_else(|| realms.first().cloned())
+        .unwrap_or_default();
+
+    let local_realm = local.as_ref().and_then(|l| {
+        l.by_realm
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&active_realm))
+            .map(|(_, v)| (v.as_slice(), l.mtime))
+    });
+    let remote_realm = remote.as_ref().and_then(|rem| {
+        rem.realms
+            .iter()
+            .find(|r| r.realm.eq_ignore_ascii_case(&active_realm))
+    });
+
+    match (local_realm, remote_realm) {
+        (Some((l_items, l_ts)), Some(r_entry)) => {
+            let merged = merge_cached_items(&r_entry.items, r_entry.last_updated, l_items, l_ts);
+            let total = merged.len().max(r_entry.item_count);
+            let ts = l_ts.max(r_entry.last_updated);
+            EffectiveMarketData {
+                has_local_scan,
+                source: "hybrid".to_string(),
+                realms,
+                active_realm,
+                last_scanned_at: if ts > 0 { Some(ts) } else { None },
+                total_scanned_items: total,
+                items: merged,
+            }
+        }
+        (Some((l_items, l_ts)), None) => EffectiveMarketData {
+            has_local_scan,
+            source: "local".to_string(),
+            realms,
+            active_realm,
+            last_scanned_at: if l_ts > 0 { Some(l_ts) } else { None },
+            total_scanned_items: l_items.len(),
+            items: l_items.to_vec(),
+        },
+        (None, Some(r_entry)) => EffectiveMarketData {
+            has_local_scan,
+            source: "community".to_string(),
+            realms,
+            active_realm,
+            last_scanned_at: if r_entry.last_updated > 0 {
+                Some(r_entry.last_updated)
+            } else {
+                None
+            },
+            total_scanned_items: r_entry.item_count.max(r_entry.items.len()),
+            items: r_entry.items.clone(),
+        },
+        (None, None) => EffectiveMarketData {
+            has_local_scan,
+            source: String::new(),
+            realms,
+            active_realm,
+            last_scanned_at: None,
+            total_scanned_items: 0,
+            items: Vec::new(),
+        },
+    }
+}
+
 pub async fn sync_market_to_server(
     http: &reqwest::Client,
     client: &WowClient,
@@ -1923,17 +2764,25 @@ pub async fn sync_market_to_server(
         .body(gz_bytes)
         .send()
         .await
-        .map_err(|e| format!("Failed connecting to market server: {}", e))?;
+        .map_err(|_| "Could not connect to the market server. Please check your internet connection.".to_string())?;
 
     if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("Market server returned HTTP {}: {}", status, text));
+        return Err(format!(
+            "Market server could not accept the upload right now (status {}).",
+            resp.status().as_u16()
+        ));
     }
 
-    resp.json::<MarketSyncResult>()
+    let res = resp
+        .json::<MarketSyncResult>()
         .await
-        .map_err(|e| format!("Invalid response from market server: {}", e))
+        .map_err(|_| "Received an invalid response from the market server.".to_string())?;
+
+    // Clear remote cache TTL so subsequent reads immediately reflect the fresh upload
+    if let Ok(mut g) = mem_remote_cache().lock() {
+        g.clear();
+    }
+    Ok(res)
 }
 
 pub async fn get_item_candles(
@@ -1948,28 +2797,53 @@ pub async fn get_item_candles(
     ruleset: &str,
 ) -> ItemCandlesResponse {
     let cache = load_or_build_market_cache(client, cache_dir);
+    let remote = load_or_fetch_remote_market(
+        http,
+        client,
+        cache_dir,
+        server_url,
+        region,
+        &[item_id],
+    )
+    .await;
+
     let active_realm = preferred_realm
         .map(|s| s.to_string())
         .or_else(|| cache.as_ref().and_then(|c| c.realms.first().cloned()))
+        .or_else(|| {
+            remote
+                .as_ref()
+                .and_then(|r| r.realms.first().map(|e| e.realm.clone()))
+        })
         .unwrap_or_default();
 
+    // Match server realm coordinates (region/ruleset) if discovered via /api/v1/realms
+    let matched_remote = remote.as_ref().and_then(|rem| {
+        rem.realms
+            .iter()
+            .find(|r| r.realm.eq_ignore_ascii_case(&active_realm))
+    });
+    let eff_region = matched_remote
+        .map(|r| r.region.as_str())
+        .unwrap_or_else(|| if region.trim().is_empty() { "us" } else { region.trim() });
+    let eff_ruleset = matched_remote
+        .map(|r| r.ruleset.as_str())
+        .unwrap_or_else(|| if ruleset.trim().is_empty() { "default" } else { ruleset.trim() });
+
     // 1. Try community server first if configured
-    if let Some(base) = server_url.map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()) {
+    if let Some(base) = server_url
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
         if !active_realm.is_empty() {
             let url = format!(
                 "{}/api/v1/item/{}/candles?flavor={}&region={}&ruleset={}&realm={}&days={}",
                 base,
                 item_id,
                 flavor_wire_name(client.flavor),
-                url::form_urlencoded::byte_serialize(
-                    (if region.trim().is_empty() { "us" } else { region.trim() }).as_bytes()
-                )
-                .collect::<String>(),
-                url::form_urlencoded::byte_serialize(
-                    (if ruleset.trim().is_empty() { "default" } else { ruleset.trim() }).as_bytes()
-                )
-                .collect::<String>(),
-                url::form_urlencoded::byte_serialize(active_realm.as_bytes()).collect::<String>(),
+                url_enc(eff_region),
+                url_enc(eff_ruleset),
+                url_enc(&active_realm),
                 days.clamp(1, 365)
             );
             #[derive(Deserialize)]
@@ -1979,6 +2853,7 @@ pub async fn get_item_candles(
             if let Ok(resp) = http
                 .get(&url)
                 .header("User-Agent", "LiteForge/1.0")
+                .timeout(Duration::from_secs(8))
                 .send()
                 .await
             {
@@ -1997,91 +2872,108 @@ pub async fn get_item_candles(
         }
     }
 
-    // 2. Fallback: build daily OHLC candles directly from local Auctionator cache
+    // 2. Fallback: build daily OHLC candles from local or cached remote item history
     let mut candles = Vec::new();
-    if let Some(c) = cache {
-        if let Some(realm_items) = c.by_realm.get(&active_realm) {
-            if let Some(item) = realm_items.iter().find(|it| it.id == item_id) {
-                let mut prev_close: Option<u64> = None;
-                let source_hl: Vec<(u32, u64, u64)> = if !item.hl.is_empty() {
-                    item.hl.clone()
-                } else {
-                    item.h.iter().map(|&(d, p)| (d, p, p)).collect()
-                };
-                let start = source_hl.len().saturating_sub(days as usize);
-                for &(day, lo, hi) in &source_hl[start..] {
-                    let low = if lo > 0 { lo } else { hi };
-                    let high = if hi >= low { hi } else { low };
-                    let close = if lo > 0 && hi > 0 { (lo + hi) / 2 } else { low };
-                    let open = prev_close.unwrap_or(low).clamp(low, high);
-                    candles.push(OhlcCandle {
-                        day: auctionator_day_to_ymd(day),
-                        open,
-                        high,
-                        low,
-                        close,
-                        qty: None,
-                        samples: 1,
-                    });
-                    prev_close = Some(close);
-                }
-                // Update last candle's close with current price if available
-                if let Some(last) = candles.last_mut() {
-                    if item.c > 0 {
-                        last.close = item.c;
-                        last.high = last.high.max(item.c);
-                        last.low = last.low.min(item.c);
-                        last.qty = item.q;
-                    }
-                } else if item.c > 0 {
-                    candles.push(OhlcCandle {
-                        day: unix_secs_to_ymd(c.mtime as i64),
-                        open: item.c,
-                        high: item.c,
-                        low: item.c,
-                        close: item.c,
-                        qty: item.q,
-                        samples: 1,
-                    });
-                }
+    let local_item = cache.as_ref().and_then(|c| {
+        c.by_realm
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&active_realm))
+            .and_then(|(_, items)| items.iter().find(|it| it.id == item_id))
+            .map(|it| (it, c.mtime))
+    });
+    let fallback_item = local_item.or_else(|| {
+        matched_remote.and_then(|r| {
+            r.items
+                .iter()
+                .find(|it| it.id == item_id)
+                .map(|it| (it, r.last_updated))
+        })
+    });
+
+    if let Some((item, mtime)) = fallback_item {
+        let mut prev_close: Option<u64> = None;
+        let source_hl: Vec<(u32, u64, u64)> = if !item.hl.is_empty() {
+            item.hl.clone()
+        } else {
+            item.h.iter().map(|&(d, p)| (d, p, p)).collect()
+        };
+        let start = source_hl.len().saturating_sub(days as usize);
+        for &(day, lo, hi) in &source_hl[start..] {
+            let low = if lo > 0 { lo } else { hi };
+            let high = if hi >= low { hi } else { low };
+            let close = if lo > 0 && hi > 0 { (lo + hi) / 2 } else { low };
+            let open = prev_close.unwrap_or(low).clamp(low, high);
+            candles.push(OhlcCandle {
+                day: auctionator_day_to_ymd(day),
+                open,
+                high,
+                low,
+                close,
+                qty: None,
+                samples: 1,
+            });
+            prev_close = Some(close);
+        }
+        if let Some(last) = candles.last_mut() {
+            if item.c > 0 {
+                last.close = item.c;
+                last.high = last.high.max(item.c);
+                last.low = last.low.min(item.c);
+                last.qty = item.q;
             }
+        } else if item.c > 0 {
+            candles.push(OhlcCandle {
+                day: unix_secs_to_ymd(mtime as i64),
+                open: item.c,
+                high: item.c,
+                low: item.c,
+                close: item.c,
+                qty: item.q,
+                samples: 1,
+            });
         }
     }
 
     ItemCandlesResponse {
         item_id,
-        source: "local".to_string(),
+        source: if local_item.is_some() {
+            "local".to_string()
+        } else {
+            "community".to_string()
+        },
         candles,
     }
 }
 
-pub fn read_market_snapshot(
+pub async fn read_market_snapshot(
+    http: &reqwest::Client,
     client: &WowClient,
     cache_dir: &Path,
     preferred_realm: Option<&str>,
     extra_items: &[MarketListItem],
+    server_url: Option<&str>,
+    region: &str,
+    ruleset: &str,
 ) -> MarketSnapshot {
-    let Some(cache) = load_or_build_market_cache(client, cache_dir) else {
-        return empty_snapshot();
-    };
+    let extra_ids: Vec<u32> = extra_items.iter().map(|i| i.item_id).collect();
+    let eff = resolve_effective_market(
+        http,
+        client,
+        cache_dir,
+        preferred_realm,
+        &extra_ids,
+        server_url,
+        region,
+        ruleset,
+    )
+    .await;
 
-    let active_realm = preferred_realm
-        .and_then(|pref| {
-            cache
-                .realms
-                .iter()
-                .find(|r| r.eq_ignore_ascii_case(pref))
-                .cloned()
-        })
-        .or_else(|| cache.realms.first().cloned())
-        .unwrap_or_default();
-
-    let Some(realm_items) = cache.by_realm.get(&active_realm) else {
+    if eff.items.is_empty() {
         return empty_snapshot();
-    };
+    }
 
     let by_id: HashMap<u32, &CachedMarketItem> =
-        realm_items.iter().map(|it| (it.id, it)).collect();
+        eff.items.iter().map(|it| (it.id, it)).collect();
     let name_cache = load_item_name_cache(cache_dir);
 
     let mut price_by_id: HashMap<u32, u64> = HashMap::new();
@@ -2113,7 +3005,23 @@ pub fn read_market_snapshot(
         }
     }
 
-    // Compute Cooldown Profits from live Auctionator prices
+    // For non-Classic flavors (e.g. Retail / MoP) where Classic staple IDs aren't listed,
+    // surface the highest-volume scanned items so the default Market board is immediately populated.
+    if items.is_empty() && !eff.items.is_empty() {
+        let mut sample: Vec<&CachedMarketItem> = eff.items.iter().collect();
+        sample.sort_by(|a, b| {
+            b.q.unwrap_or(0)
+                .cmp(&a.q.unwrap_or(0))
+                .then_with(|| b.h.len().cmp(&a.h.len()))
+                .then_with(|| b.c.cmp(&a.c))
+        });
+        for ci in sample.into_iter().take(36) {
+            let (label, cat) = lookup_item_name(ci.id, &name_cache);
+            items.push(cached_item_to_trend(ci, label, cat.to_string()));
+        }
+    }
+
+    // Compute Cooldown Profits from live or historic prices
     let mut cooldown_profits: Vec<CooldownProfit> = Vec::new();
     for recipe in FOREVER_COOLDOWN_RECIPES {
         let Some(&out_unit) = price_by_id.get(&recipe.output_id) else {
@@ -2158,15 +3066,13 @@ pub fn read_market_snapshot(
     cooldown_profits.sort_by(|a, b| b.profit_copper.cmp(&a.profit_copper));
 
     MarketSnapshot {
-        has_data: !realm_items.is_empty(),
-        realms: cache.realms,
-        active_realm,
-        last_scanned_at: if cache.mtime > 0 {
-            Some(cache.mtime)
-        } else {
-            None
-        },
-        total_scanned_items: realm_items.len(),
+        has_data: !eff.items.is_empty(),
+        has_local_scan: eff.has_local_scan,
+        source: eff.source,
+        realms: eff.realms,
+        active_realm: eff.active_realm,
+        last_scanned_at: eff.last_scanned_at,
+        total_scanned_items: eff.total_scanned_items,
         items,
         cooldown_profits,
     }
@@ -2175,6 +3081,8 @@ pub fn read_market_snapshot(
 fn empty_snapshot() -> MarketSnapshot {
     MarketSnapshot {
         has_data: false,
+        has_local_scan: false,
+        source: String::new(),
         realms: Vec::new(),
         active_realm: String::new(),
         last_scanned_at: None,
@@ -2274,9 +3182,58 @@ impl<'a> Scanner<'a> {
         Self { b, p: 0 }
     }
 
-    /// Parses a Lua string literal into raw bytes, handling Lua escapes (\n, \r, \t, \\, \", \', and decimal \ddd).
+    fn is_at_long_string(&mut self) -> bool {
+        self.skip_ws();
+        if self.b.get(self.p) != Some(&b'[') {
+            return false;
+        }
+        let mut k = self.p + 1;
+        while self.b.get(k) == Some(&b'=') {
+            k += 1;
+        }
+        self.b.get(k) == Some(&b'[')
+    }
+
+    fn parse_long_byte_string(&mut self) -> Option<Vec<u8>> {
+        self.skip_ws();
+        if self.b.get(self.p) != Some(&b'[') {
+            return None;
+        }
+        let mut k = self.p + 1;
+        while self.b.get(k) == Some(&b'=') {
+            k += 1;
+        }
+        if self.b.get(k) != Some(&b'[') {
+            return None;
+        }
+        let eq_count = k - (self.p + 1);
+        let mut body_start = k + 1;
+        if self.b.get(body_start..body_start + 2) == Some(b"\r\n") {
+            body_start += 2;
+        } else if self.b.get(body_start) == Some(&b'\n') {
+            body_start += 1;
+        }
+
+        let mut close = Vec::with_capacity(eq_count + 2);
+        close.push(b']');
+        close.resize(eq_count + 1, b'=');
+        close.push(b']');
+
+        let rest = &self.b[body_start..];
+        let rel_end = rest
+            .windows(close.len())
+            .position(|w| w == close.as_slice())?;
+        self.p = body_start + rel_end + close.len();
+        Some(rest[..rel_end].to_vec())
+    }
+
+    /// Parses a Lua string literal into raw bytes, handling all Lua escapes
+    /// (\n, \r, \t, \\, \", \', decimal \ddd, hex \xHH, \z, \u{...}, and escaped Windows CRLF \\\r\n -> 0x0a).
     fn parse_lua_byte_string(&mut self) -> Option<Vec<u8>> {
         self.skip_ws();
+        if self.is_at_long_string() {
+            return self.parse_long_byte_string();
+        }
         let q = *self.b.get(self.p)?;
         if q != b'"' && q != b'\'' {
             return None;
@@ -2293,7 +3250,13 @@ impl<'a> Scanner<'a> {
                 let next = self.b[self.p];
                 self.p += 1;
                 match next {
-                    b'n' => buf.push(b'\n'),
+                    b'n' | b'\n' => buf.push(b'\n'),
+                    b'\r' => {
+                        if self.b.get(self.p) == Some(&b'\n') {
+                            self.p += 1;
+                        }
+                        buf.push(b'\n');
+                    }
                     b'r' => buf.push(b'\r'),
                     b't' => buf.push(b'\t'),
                     b'a' => buf.push(0x07),
@@ -2303,6 +3266,41 @@ impl<'a> Scanner<'a> {
                     b'\\' => buf.push(b'\\'),
                     b'"' => buf.push(b'"'),
                     b'\'' => buf.push(b'\''),
+                    b'z' => {
+                        while self.p < self.b.len() && self.b[self.p].is_ascii_whitespace() {
+                            self.p += 1;
+                        }
+                    }
+                    b'x' => {
+                        if let Some(hex_slice) = self.b.get(self.p..self.p + 2) {
+                            if let Ok(hex_str) = std::str::from_utf8(hex_slice) {
+                                if let Ok(byte_val) = u8::from_str_radix(hex_str, 16) {
+                                    buf.push(byte_val);
+                                    self.p += 2;
+                                    continue;
+                                }
+                            }
+                        }
+                        buf.push(b'x');
+                    }
+                    b'u' if self.b.get(self.p) == Some(&b'{') => {
+                        self.p += 1;
+                        let start_hex = self.p;
+                        while self.p < self.b.len() && self.b[self.p] != b'}' {
+                            self.p += 1;
+                        }
+                        if let Ok(hex_str) = std::str::from_utf8(&self.b[start_hex..self.p]) {
+                            if let Ok(cp) = u32::from_str_radix(hex_str, 16) {
+                                if let Some(ch) = char::from_u32(cp) {
+                                    let mut tmp = [0u8; 4];
+                                    buf.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+                                }
+                            }
+                        }
+                        if self.b.get(self.p) == Some(&b'}') {
+                            self.p += 1;
+                        }
+                    }
                     b'0'..=b'9' => {
                         let mut val = (next - b'0') as u16;
                         for _ in 0..2 {
@@ -2332,6 +3330,17 @@ impl<'a> Scanner<'a> {
             if c.is_ascii_whitespace() {
                 self.p += 1;
             } else if c == b'-' && self.b.get(self.p + 1) == Some(&b'-') {
+                self.p += 2;
+                if self.b.get(self.p) == Some(&b'[') {
+                    let mut k = self.p + 1;
+                    while self.b.get(k) == Some(&b'=') {
+                        k += 1;
+                    }
+                    if self.b.get(k) == Some(&b'[') {
+                        let _ = self.parse_long_byte_string();
+                        continue;
+                    }
+                }
                 while self.p < self.b.len() && self.b[self.p] != b'\n' {
                     self.p += 1;
                 }
@@ -2443,7 +3452,10 @@ impl<'a> Scanner<'a> {
                 }
             }
             b'"' | b'\'' => {
-                let _ = self.parse_string();
+                let _ = self.parse_lua_byte_string();
+            }
+            b'[' if self.is_at_long_string() => {
+                let _ = self.parse_long_byte_string();
             }
             _ => {
                 while self.p < self.b.len() {
@@ -2603,6 +3615,7 @@ impl<'a> Scanner<'a> {
     }
 }
 
+#[cfg(test)]
 fn resolve_item_id(
     key: &str,
     target_ids: &HashSet<u32>,
@@ -2619,6 +3632,7 @@ fn resolve_item_id(
     name_to_id.get(&key.to_ascii_lowercase()).copied()
 }
 
+#[cfg(test)]
 fn parse_auctionator_db(
     raw: &str,
     preferred_realm: Option<&str>,
@@ -2881,5 +3895,96 @@ AucAdvancedStatStdDevData = {
         assert_eq!(realm[&12360].current, 680000);
         assert_eq!(realm[&12360].available, Some(12));
         assert_eq!(realm[&12360].history, vec![(2530, 700000)]);
+    }
+
+    #[test]
+    fn parses_top_level_cbor_realm_string_windows_crlf_f16_and_variant_folding() {
+        // Simulates real Auctionator 345 (__dbversion = 8) on Windows:
+        //   AUCTIONATOR_PRICE_DATABASE = {
+        //     ["__dbversion"] = 8,
+        //     ["PvE"] = "<CBOR map>",
+        //   }
+        // Including:
+        // - `l = []` (0x80 empty Lua table as CBOR array)
+        // - byte `0x0a` (qty = 10) serialized by Windows Lua %q as `\` + `\r\n` (`5c 0d 0a`)
+        // - IEEE 754 float16 (0xf9 0x70 0xe2 = 10000.0) and null (0xf6) without stream desync
+        // - Plain `"12360"` taking precedence over `"g:12360:80"` variant, and two `"gr:14551:*"` variants folding to min price
+        let mut cbor = Vec::new();
+        cbor.push(0xa5); // map(5): "version", "12360", "g:12360:80", "gr:14551:1", "gr:14551:2"
+
+        // 1. "version": 2
+        cbor.extend_from_slice(b"\x47version\x02");
+
+        // 2. "12360": { "a": { "2530": 10 (0x0a!) }, "l": [] (0x80), "m": f16(10000), "h": { "2530": 12000 } }
+        cbor.extend_from_slice(b"\x4512360\xa4");
+        cbor.extend_from_slice(b"\x41a\xa1\x442530\x0a"); // 0x0a byte!
+        cbor.extend_from_slice(b"\x41l\x80"); // empty array for {}
+        cbor.extend_from_slice(&[0x41, b'm', 0xf9, 0x70, 0xe2]); // float16(10000.0)
+        cbor.extend_from_slice(&[0x41, b'h', 0xa2, 0x44, b'2', b'5', b'2', b'9', 0xf6]); // null day value skipped cleanly!
+        cbor.extend_from_slice(b"\x442530\x19\x2e\xe0"); // 12000
+
+        // 3. "g:12360:80": { "m": 999999 } -> must NOT clobber plain "12360"!
+        cbor.extend_from_slice(b"\x4ag:12360:80\xa1\x41m\x1a\x00\x0f\x42\x3f");
+
+        // 4. "gr:14551:1": { "m": 900000 } and "gr:14551:2": { "m": 450000 } -> folds to min 450000!
+        cbor.extend_from_slice(b"\x4agr:14551:1\xa1\x41m\x1a\x00\x0d\xbb\xa0");
+        cbor.extend_from_slice(b"\x4agr:14551:2\xa1\x41m\x1a\x00\x06\xdd\xd0");
+
+        let mut lua = Vec::new();
+        lua.extend_from_slice(b"\xEF\xBB\xBFAUCTIONATOR_PRICE_DATABASE = {\r\n[\"__dbversion\"] = 8,\r\n[\"PvE\"] = \"");
+        for &b in &cbor {
+            match b {
+                0 => lua.extend_from_slice(b"\\000"),
+                b'\\' => lua.extend_from_slice(b"\\\\"),
+                b'"' => lua.extend_from_slice(b"\\\""),
+                b'\n' => lua.extend_from_slice(b"\\\r\n"), // Windows CRLF %q escape for 0x0a!
+                b'\r' => lua.extend_from_slice(b"\\r"),
+                _ => lua.push(b),
+            }
+        }
+        lua.extend_from_slice(b"\",\r\n}\r\n");
+
+        let mut merged: HashMap<String, HashMap<u32, RawItemRecord>> = HashMap::new();
+        parse_auctionator_into(&lua, &HashMap::new(), &mut merged);
+
+        let pve = merged.get("PvE").expect("top-level CBOR string realm PvE parsed");
+        assert_eq!(pve[&12360].current, 10_000);
+        assert_eq!(pve[&12360].available, Some(10));
+        assert_eq!(pve[&12360].history, vec![(2530, 12_000)]);
+        assert_eq!(pve[&14551].current, 450_000);
+    }
+
+    #[test]
+    fn auctionator_day_ymd_roundtrip_and_historic_candle_conversion() {
+        for day in [0u32, 1, 1800, 2150, 2503, 2538] {
+            let ymd = auctionator_day_to_ymd(day);
+            assert_eq!(ymd_to_auctionator_day(&ymd), Some(day), "day {} -> {}", day, ymd);
+        }
+
+        let candles = vec![
+            OhlcCandle {
+                day: "2026-12-10".into(),
+                open: 300_000,
+                high: 310_000,
+                low: 290_000,
+                close: 300_000,
+                qty: Some(120),
+                samples: 3,
+            },
+            OhlcCandle {
+                day: "2026-12-12".into(),
+                open: 300_000,
+                high: 250_000,
+                low: 240_000,
+                close: 240_000,
+                qty: Some(180),
+                samples: 4,
+            },
+        ];
+        let item = candles_to_cached_item(12360, &candles).expect("cached item from historic candles");
+        assert_eq!(item.c, 240_000);
+        assert_eq!(item.q, Some(180));
+        assert_eq!(item.sig, "buy");
+        assert_eq!(item.h.len(), 2);
     }
 }

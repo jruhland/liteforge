@@ -82,19 +82,22 @@ pub async fn check_github_release(
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("Failed checking GitHub Releases: {}", e))?;
+        .map_err(|_| "Could not check for app updates right now.".to_string())?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "GitHub Releases API returned HTTP {}",
-            resp.status()
-        ));
+        let code = resp.status().as_u16();
+        if code == 403 || code == 429 {
+            return Err(
+                "GitHub rate limit reached. Please wait a minute and try again.".to_string(),
+            );
+        }
+        return Err("Could not check for app updates right now.".to_string());
     }
 
     let release: GhRelease = resp
         .json()
         .await
-        .map_err(|e| format!("Failed parsing GitHub Release JSON: {}", e))?;
+        .map_err(|_| "Received an unexpected update response from GitHub.".to_string())?;
 
     let latest_clean = release
         .tag_name

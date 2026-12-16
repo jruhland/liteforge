@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Increment this whenever Rust Tauri commands or payload schemas change in a way
 /// that requires a native binary update (Tier 2 Tauri updater) instead of a UI-only OTA bundle.
-pub const BACKEND_API_VERSION: u32 = 10;
+pub const BACKEND_API_VERSION: u32 = 11;
 
 const UI_MANIFEST_URL: &str =
     "https://github.com/jruhland/liteforge/releases/latest/download/ui-manifest.json";
@@ -110,19 +110,19 @@ async fn fetch_manifest(http: &Client) -> Result<Option<OtaUiManifest>, String> 
         .header("Cache-Control", "no-cache")
         .send()
         .await
-        .map_err(|e| format!("OTA UI manifest request failed: {}", e))?;
+        .map_err(|_| "Could not check for app updates right now.".to_string())?;
 
     if resp.status().as_u16() == 404 {
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(format!("OTA UI manifest HTTP {}", resp.status()));
+        return Err("Update server is temporarily unavailable.".to_string());
     }
 
     let manifest: OtaUiManifest = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid OTA UI manifest: {}", e))?;
+        .map_err(|_| "Received an invalid update manifest.".to_string())?;
     Ok(Some(manifest))
 }
 
@@ -153,10 +153,9 @@ pub async fn install_ota_ui_update(http: &Client) -> Result<String, String> {
         .ok_or_else(|| "No OTA UI manifest published yet".to_string())?;
 
     if manifest.backend_api_version != BACKEND_API_VERSION {
-        return Err(format!(
-            "OTA UI requires backend API v{} (running v{}); use native binary update instead",
-            manifest.backend_api_version, BACKEND_API_VERSION
-        ));
+        return Err(
+            "A full LiteForge app update is required for this version.".to_string()
+        );
     }
 
     let ts = std::time::SystemTime::now()
@@ -171,26 +170,23 @@ pub async fn install_ota_ui_update(http: &Client) -> Result<String, String> {
         .header("Cache-Control", "no-cache")
         .send()
         .await
-        .map_err(|e| format!("Failed to download OTA UI bundle: {}", e))?;
+        .map_err(|_| "Could not download the update package. Check your internet connection.".to_string())?;
 
     if !resp.status().is_success() {
-        return Err(format!("OTA UI bundle HTTP {}", resp.status()));
+        return Err("Update download is temporarily unavailable.".to_string());
     }
 
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| format!("Failed to read OTA UI bundle: {}", e))?;
+        .map_err(|_| "Interrupted while downloading the update package.".to_string())?;
 
     // Verify SHA-256 integrity
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let actual_hex = format!("{:x}", hasher.finalize());
     if !actual_hex.eq_ignore_ascii_case(manifest.sha256.trim()) {
-        return Err(format!(
-            "OTA UI SHA-256 mismatch (expected {}, got {})",
-            manifest.sha256, actual_hex
-        ));
+        return Err("Downloaded update failed integrity check. Please try again.".to_string());
     }
 
     // Extract into staging directory and atomically swap

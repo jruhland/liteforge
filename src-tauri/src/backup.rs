@@ -155,7 +155,9 @@ pub fn read_rollback_snapshot(
 pub fn create_wtf_backup(client: &WowClient, label: Option<String>) -> Result<BackupInfo, String> {
     let wtf_dir = Path::new(&client.path).join("WTF");
     if !wtf_dir.is_dir() {
-        return Err(format!("WTF folder not found at {:?}", wtf_dir));
+        return Err(
+            "No WTF settings folder found yet — log into World of Warcraft once first.".to_string(),
+        );
     }
 
     let now = SystemTime::now()
@@ -334,12 +336,12 @@ pub fn restore_wtf_backup(client: &WowClient, backup_id: &str) -> Result<(), Str
 
     let had_existing = wtf_dir.exists();
     if had_existing {
-        if let Err(e) = fs::rename(&wtf_dir, &prev_dir) {
+        if let Err(_) = fs::rename(&wtf_dir, &prev_dir) {
             let _ = fs::remove_dir_all(&stage_dir);
-            return Err(format!(
-                "Failed moving existing WTF (close WoW before restoring): {}",
-                e
-            ));
+            return Err(
+                "Could not replace your WTF folder — close World of Warcraft and try again."
+                    .to_string(),
+            );
         }
     }
 
@@ -466,8 +468,9 @@ pub fn reset_saved_variable(
         let _ = create_wtf_backup(client, Some("pre-sv-reset".to_string()));
     }
 
-    fs::remove_file(&target)
-        .map_err(|e| format!("Failed removing SavedVariables file (close WoW first): {}", e))?;
+    fs::remove_file(&target).map_err(|_| {
+        "Could not reset that SavedVariables file — close World of Warcraft first.".to_string()
+    })?;
 
     // Also remove paired .lua.bak if user reset the primary .lua file
     if lower.ends_with(".lua") {
