@@ -25,6 +25,9 @@ import type {
   AvailableAppUpdate,
   BackupInfo,
   ExportedAddonPack,
+  GuideDataset,
+  GuideRouteSettings,
+  GuideStatePayload,
   InstalledAddonView,
   ItemCandlesResponse,
   MarketListItem,
@@ -35,7 +38,12 @@ import type {
   SavedVarItem,
   SearchResult,
   TradeskillSnapshot,
+  WclAuthStatus,
+  WclCharacterProfile,
+  WclReportAnalysis,
   WowClient,
+  WowFlavor,
+  WtfCharacter,
 } from "./types";
 
 export interface AppUpdateCheckResult {
@@ -229,6 +237,139 @@ export const api = {
     }),
   isWowRunning: () => invoke<boolean>("is_wow_running"),
   launchUninstaller: () => invoke<string>("launch_uninstaller"),
+  getWclAuthStatus: (flavor: WowFlavor, verify = false) =>
+    invoke<WclAuthStatus>("get_wcl_auth_status", { flavor, verify }),
+  saveWclCredentials: (
+    clientId: string | null,
+    clientSecret: string | null,
+    flavor: WowFlavor,
+  ) =>
+    invoke<WclAuthStatus>("save_wcl_credentials", {
+      clientId,
+      clientSecret,
+      flavor,
+    }),
+  discoverWtfCharacters: (client: WowClient) =>
+    invoke<WtfCharacter[]>("discover_wtf_characters", { client }),
+  fetchWclCharacterProfile: (
+    client: WowClient,
+    opts: {
+      characterId?: number | null;
+      name?: string | null;
+      realm?: string | null;
+      region?: string | null;
+      zoneId?: number | null;
+    },
+  ) =>
+    invoke<WclCharacterProfile>("fetch_wcl_character_profile", {
+      client,
+      characterId: opts.characterId ?? null,
+      name: opts.name ?? null,
+      realm: opts.realm ?? null,
+      region: opts.region ?? null,
+      zoneId: opts.zoneId ?? null,
+    }),
+  analyzeWclReport: (
+    client: WowClient,
+    reportInput: string,
+    playerName?: string | null,
+  ) =>
+    invoke<WclReportAnalysis>("analyze_wcl_report", {
+      client,
+      reportInput,
+      playerName: playerName ?? null,
+    }),
+  getLevelingGuideDataset: () =>
+    invoke<GuideDataset>("get_leveling_guide_dataset"),
+  refreshLevelingGuide: (client: WowClient | null) =>
+    invoke<GuideDataset>("refresh_leveling_guide", { client }),
+  getGuideState: (
+    client: WowClient | null,
+    catchUpCharacterId?: string | null,
+  ) =>
+    invoke<GuideStatePayload>("get_guide_state", {
+      client,
+      catchUpCharacterId: catchUpCharacterId ?? null,
+    }),
+  selectGuideCharacter: (client: WowClient | null, characterId: string) =>
+    invoke<GuideStatePayload>("select_guide_character", {
+      client,
+      characterId,
+    }),
+  addGuideCharacter: (client: WowClient | null, name: string) =>
+    invoke<GuideStatePayload>("add_guide_character", { client, name }),
+  renameGuideCharacter: (
+    client: WowClient | null,
+    characterId: string,
+    name: string,
+  ) =>
+    invoke<GuideStatePayload>("rename_guide_character", {
+      client,
+      characterId,
+      name,
+    }),
+  deleteGuideCharacter: (client: WowClient | null, characterId: string) =>
+    invoke<GuideStatePayload>("delete_guide_character", {
+      client,
+      characterId,
+    }),
+  updateGuideRouteSettings: (
+    client: WowClient | null,
+    characterId: string,
+    settings: GuideRouteSettings,
+  ) =>
+    invoke<GuideStatePayload>("update_guide_route_settings", {
+      client,
+      characterId,
+      settings,
+    }),
+  setGuideStepStatus: (
+    client: WowClient | null,
+    characterId: string,
+    stepId: string,
+    status: string | null,
+  ) =>
+    invoke<GuideStatePayload>("set_guide_step_status", {
+      client,
+      characterId,
+      stepId,
+      status,
+    }),
+  setGuideActiveStep: (
+    client: WowClient | null,
+    characterId: string,
+    stepId: string,
+  ) =>
+    invoke<GuideStatePayload>("set_guide_active_step", {
+      client,
+      characterId,
+      stepId,
+    }),
+  setGuideStepNote: (
+    client: WowClient | null,
+    characterId: string,
+    stepId: string,
+    note: string,
+  ) =>
+    invoke<GuideStatePayload>("set_guide_step_note", {
+      client,
+      characterId,
+      stepId,
+      note,
+    }),
+  undoGuideProgress: (client: WowClient | null, characterId: string) =>
+    invoke<GuideStatePayload>("undo_guide_progress", {
+      client,
+      characterId,
+    }),
+  redoGuideProgress: (client: WowClient | null, characterId: string) =>
+    invoke<GuideStatePayload>("redo_guide_progress", {
+      client,
+      characterId,
+    }),
+  exportGuideBackup: () => invoke<string>("export_guide_backup"),
+  importGuideBackup: (client: WowClient | null, rawJson: string) =>
+    invoke<GuideStatePayload>("import_guide_backup", { client, rawJson }),
   onTrayCheckUpdates: (cb: () => void) =>
     listen<void>("tray-check-updates", () => cb()).catch(() => () => {}),
   onAddonProgress: (cb: (ev: AddonProgressEvent) => void) =>

@@ -130,6 +130,10 @@ export interface AppConfig {
   marketServerUrl?: string | null;
   marketRegion?: string;
   marketRuleset?: string;
+  wclClientId?: string | null;
+  wclClientSecret?: string | null;
+  wclLinkedCharacters?: WclLinkedCharacter[];
+  wclRecentReports?: WclSavedReport[];
 }
 
 export interface MarketListItem {
@@ -310,4 +314,380 @@ export interface AvailableAppUpdate {
   releaseUrl: string;
   downloadUrl: string | null;
   notes: string;
+}
+
+export interface WtfCharacter {
+  name: string;
+  realm: string;
+  classFile: string;
+  level: number;
+  account: string;
+  wclCharacterId: number | null;
+}
+
+export interface WclLinkedCharacter {
+  id: number;
+  name: string;
+  serverName: string;
+  serverSlug: string;
+  region: string;
+  className: string;
+  flavor: WowFlavor;
+}
+
+export interface WclSavedReport {
+  code: string;
+  title: string;
+  zoneName: string;
+  startTime: number;
+  webUrl: string;
+  playerName?: string | null;
+}
+
+export interface WclAuthStatus {
+  configured: boolean;
+  source: string;
+  clientIdPreview: string | null;
+  verified: boolean;
+  limitPerHour: number | null;
+  pointsSpentThisHour: number | null;
+  pointsResetInSec: number | null;
+  error: string | null;
+}
+
+export interface WclZoneOption {
+  id: number;
+  name: string;
+  encounterCount: number;
+}
+
+export interface WclBossRankingCard {
+  encounterId: number;
+  encounterName: string;
+  rankPercent: number | null;
+  medianPercent: number | null;
+  bestDps: number;
+  totalKills: number;
+  fastestKillMs: number | null;
+  spec: string | null;
+  target90Dps: number | null;
+  target95Dps: number | null;
+  target99Dps: number | null;
+  nextTierLabel: string | null;
+  dpsToNextTier: number | null;
+}
+
+export interface WclRecentReportItem {
+  code: string;
+  title: string;
+  startTime: number;
+  endTime: number;
+  zoneId: number;
+  zoneName: string;
+  webUrl: string;
+}
+
+export interface WclCharacterProfile {
+  id: number;
+  name: string;
+  className: string;
+  level: number;
+  serverName: string;
+  serverSlug: string;
+  region: string;
+  webUrl: string;
+  claimUrl: string;
+  zoneId: number;
+  zoneName: string;
+  availableZones: WclZoneOption[];
+  bestAvg: number | null;
+  medianAvg: number | null;
+  allStarsRank: number | null;
+  allStarsPercent: number | null;
+  bosses: WclBossRankingCard[];
+  recentReports: WclRecentReportItem[];
+}
+
+export interface WclReportPlayer {
+  id: number;
+  wclCharacterId: number | null;
+  name: string;
+  className: string;
+  spec: string | null;
+  server: string | null;
+}
+
+export interface WclAbilityBreakdown {
+  abilityId: number;
+  name: string;
+  total: number;
+  sharePct: number;
+  casts: number;
+  cpm: number;
+  hits: number;
+  ticks: number;
+  ticksPerCast: number | null;
+  critPct: number;
+  misses: number;
+  topBenchmarkSharePct: number | null;
+  topBenchmarkCpm: number | null;
+  targetsSummary: string;
+}
+
+export interface WclBuffSummary {
+  abilityId: number;
+  name: string;
+  uptimePct: number;
+  uses: number;
+}
+
+export interface WclPullAnalysis {
+  fightId: number;
+  encounterId: number;
+  bossName: string;
+  kill: boolean;
+  bossPct: number | null;
+  durationSec: number;
+  dps: number;
+  totalDamage: number;
+  raidRank: number;
+  raidDpsCount: number;
+  parsePercent: number | null;
+  spec: string | null;
+  activePct: number;
+  cpm: number;
+  missCount: number;
+  friendlyCastCount: number;
+  died: boolean;
+  deathTimeSec: number | null;
+  deathAbility: string | null;
+  estimatedDeathDpsLoss: number | null;
+  offTargetDamagePct: number;
+  topBenchmarkOffTargetPct: number | null;
+  top1Dps: number | null;
+  top1Player: string | null;
+  target90Dps: number | null;
+  target95Dps: number | null;
+  target99Dps: number | null;
+  dpsTo90: number | null;
+  missingConsumables: string[];
+  pullNotes: string[];
+  abilities: WclAbilityBreakdown[];
+  buffs: WclBuffSummary[];
+  fightWebUrl: string;
+}
+
+export interface WclCoachingFinding {
+  severity: "high" | "medium" | "good" | string;
+  category: string;
+  title: string;
+  estimatedDpsGain: string | null;
+  detail: string;
+  action: string;
+  marketSearchTerms: string[];
+}
+
+export interface WclReportAnalysis {
+  code: string;
+  title: string;
+  zoneName: string;
+  startTime: number;
+  webUrl: string;
+  players: WclReportPlayer[];
+  selectedPlayer: WclReportPlayer;
+  killsCount: number;
+  wipesCount: number;
+  avgKillParse: number | null;
+  bestKillParse: number | null;
+  totalMisses: number;
+  totalDeaths: number;
+  missingEnchants: string[];
+  findings: WclCoachingFinding[];
+  pulls: WclPullAnalysis[];
+}
+
+// ============================================================================
+// Leveling Guide (rizzydoors.com/guide + LiteForgeCompanion Sync)
+// ============================================================================
+
+export interface GuideAudience {
+  starts?: string[];
+  legs?: string[];
+  races?: string[];
+  classes?: string[];
+  excludeClasses?: string[];
+  anyOf?: GuideAudience[];
+}
+
+export interface GuideOrderRule {
+  audience?: GuideAudience;
+  stepId: string;
+}
+
+export interface GuideTextVariant {
+  audience?: GuideAudience;
+  text: string;
+}
+
+export interface GuideCardDetail {
+  label?: string;
+  text: string;
+}
+
+export interface GuideLocation {
+  name: string;
+  zone: string;
+  purpose?: string;
+  sourceUrl?: string;
+  coordinates?: number[];
+  area?: number[];
+  note?: string;
+  essential?: boolean;
+  entityId?: number;
+  entityType?: string;
+  audience?: GuideAudience;
+}
+
+export interface GuideQuestObjective {
+  quest: string;
+  questId?: number;
+  sourceUrl?: string;
+  action: "progress" | "partial" | "complete" | "start" | "follow" | string;
+  instruction?: string;
+  requirements: string[];
+  audience?: GuideAudience;
+}
+
+export interface GuideTrackerQuest {
+  id: number;
+  name: string;
+}
+
+export interface GuideTrackerVariant {
+  audience?: GuideAudience;
+  quests: GuideTrackerQuest[];
+}
+
+export interface GuideQuestTracking {
+  variants: GuideTrackerVariant[];
+}
+
+export interface GuideOptionalInstructions {
+  title: string;
+  steps: string[];
+}
+
+export interface GuidePath {
+  id: string;
+  kind?: string;
+  title: string;
+  description: string;
+}
+
+export interface GuideChapter {
+  id: string;
+  title: string;
+  status?: string;
+}
+
+export interface GuideStep {
+  id: string;
+  text: string;
+  textVariants?: GuideTextVariant[];
+  cardTitle?: string;
+  cardDetails?: GuideCardDetail[];
+  section: string;
+  chapter?: string;
+  path?: string;
+  category:
+    | "accept"
+    | "objectives"
+    | "turn-in"
+    | "travel"
+    | "train"
+    | "supplies"
+    | "note"
+    | string;
+  secondaryCategories: string[];
+  conditions: string[];
+  noteLabel: string;
+  audience?: GuideAudience;
+  orderAfter?: GuideOrderRule[];
+  orderBefore?: string;
+  completionFrom?: string[];
+  questId?: number;
+  questIds?: number[];
+  questObjectives?: GuideQuestObjective[];
+  showQuestObjectives?: boolean;
+  questTracking?: GuideQuestTracking;
+  incidentalText?: string;
+  playerNote?: string;
+  optionalInstructions?: GuideOptionalInstructions;
+  locationSummary?: string;
+  locationNote?: string;
+  locations?: GuideLocation[];
+  professionMilestone?: string;
+}
+
+export interface GuideDataset {
+  id: string;
+  title: string;
+  sourceRevision?: string;
+  paths: GuidePath[];
+  chapters: GuideChapter[];
+  steps: GuideStep[];
+}
+
+export interface GuideRouteSettings {
+  race: string;
+  class: string;
+  start: string;
+}
+
+export interface GuideActiveQuestLive {
+  questId: number;
+  complete: boolean;
+  objectivesText?: string;
+}
+
+export interface GuideCompanionLive {
+  charKey: string;
+  name: string;
+  realm: string;
+  classFile: string;
+  raceKey?: string;
+  level: number;
+  xp?: number;
+  xpMax?: number;
+  zone?: string;
+  subZone?: string;
+  x?: number;
+  y?: number;
+  lastSeen: number;
+  completedQuestIds: number[];
+  activeQuests: GuideActiveQuestLive[];
+}
+
+export interface GuideCharacterRecord {
+  id: string;
+  name: string;
+  realm?: string;
+  charKey?: string;
+  settings: GuideRouteSettings | null;
+  progress: Record<string, string>;
+  stepNotes: Record<string, string>;
+  history: Record<string, string>[];
+  redoHistory: Record<string, string>[];
+  updatedAt: number;
+  live?: GuideCompanionLive;
+}
+
+export interface GuideStatePayload {
+  companionInstalled: boolean;
+  companionGuideReady: boolean;
+  guideSource: string;
+  guideRevision: string;
+  lastCharacterId: string | null;
+  characters: GuideCharacterRecord[];
+  syncNote?: string;
 }

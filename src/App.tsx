@@ -11,6 +11,7 @@ import {
   Sparkline,
 } from "./marketHelpers";
 import {
+  BarChartIcon,
   BrandMark,
   CheckIcon,
   CompassIcon,
@@ -21,7 +22,9 @@ import {
   FolderIcon,
   FolderPlusIcon,
   GridIcon,
+  HelpCircleIcon,
   ListIcon,
+  MapIcon,
   PackageIcon,
   PinIcon,
   PlayIcon,
@@ -36,6 +39,8 @@ import {
   TrendingUpIcon,
   UndoIcon,
 } from "./icons";
+import { GuideView } from "./GuideView";
+import { ParsesView } from "./ParsesView";
 import type {
   AddonDetails,
   AddonHealthIssue,
@@ -222,6 +227,8 @@ export function App() {
     | "packs"
     | "tradeskills"
     | "market"
+    | "parses"
+    | "guide"
     | "backups"
     | "settings"
   >("installed");
@@ -381,6 +388,9 @@ export function App() {
   const [marketServerUrlDraft, setMarketServerUrlDraft] = useState("");
   const [marketRegionDraft, setMarketRegionDraft] = useState("us");
   const [marketRulesetDraft, setMarketRulesetDraft] = useState("default");
+  const [wclClientIdDraft, setWclClientIdDraft] = useState("");
+  const [wclClientSecretDraft, setWclClientSecretDraft] = useState("");
+  const [openParsesHelpOnEnter, setOpenParsesHelpOnEnter] = useState(false);
   const [confirmUninstallApp, setConfirmUninstallApp] = useState(false);
 
   const [appVersion, setAppVersion] = useState("");
@@ -817,6 +827,8 @@ export function App() {
         setMarketServerUrlDraft(cfg.marketServerUrl ?? "");
         setMarketRegionDraft(cfg.marketRegion ?? "us");
         setMarketRulesetDraft(cfg.marketRuleset ?? "default");
+        setWclClientIdDraft(cfg.wclClientId ?? "");
+        setWclClientSecretDraft(cfg.wclClientSecret ?? "");
         setApiKeyStatus(keyStat);
         const ordered = orderClients(found, cfg.clientOrder ?? []);
         setClients(ordered);
@@ -2197,8 +2209,17 @@ export function App() {
       marketServerUrl: marketServerUrlDraft.trim() || null,
       marketRegion: marketRegionDraft,
       marketRuleset: marketRulesetDraft,
+      wclClientId: wclClientIdDraft.trim() || null,
+      wclClientSecret: wclClientSecretDraft.trim() || null,
     };
     await api.saveConfig(next);
+    if (activeClient && (wclClientIdDraft.trim() || config.wclClientId)) {
+      void api.saveWclCredentials(
+        wclClientIdDraft.trim() || null,
+        wclClientSecretDraft.trim() || null,
+        activeClient.flavor,
+      );
+    }
     setConfig(next);
     const keyStat = await api.getApiKeyStatus();
     setApiKeyStatus(keyStat);
@@ -2376,6 +2397,18 @@ export function App() {
           setPageView("market");
           if (activeClient) void refreshMarket(activeClient);
         },
+      });
+      items.push({
+        id: "nav:parses",
+        label: "Open Warcraft Logs Parses & Raid Coach",
+        group: "Navigate",
+        run: () => setPageView("parses"),
+      });
+      items.push({
+        id: "nav:guide",
+        label: "Open WoW Forever Leveling Guide & Companion Sync",
+        group: "Navigate",
+        run: () => setPageView("guide"),
       });
       items.push({
         id: "act:share",
@@ -2722,6 +2755,25 @@ export function App() {
                 ) : null;
               })()}
           </button>
+          <button
+            class={`nav-item ${pageView === "parses" ? "active" : ""}`}
+            onClick={() => setPageView("parses")}
+          >
+            <BarChartIcon />
+            <span>Parses</span>
+            {(config?.wclRecentReports?.length ?? 0) > 0 && (
+              <span class="nav-badge">
+                {config!.wclRecentReports!.length}
+              </span>
+            )}
+          </button>
+          <button
+            class={`nav-item ${pageView === "guide" ? "active" : ""}`}
+            onClick={() => setPageView("guide")}
+          >
+            <MapIcon />
+            <span>Guide</span>
+          </button>
         </nav>
 
         <div class="sidebar-footer">
@@ -2864,6 +2916,48 @@ export function App() {
                   </div>
 
                   <div class="settings-card">
+                    <div
+                      class="title-line"
+                      style={{ justifyContent: "space-between" }}
+                    >
+                      <h4 style={{ margin: 0 }}>Warcraft Logs Connection</h4>
+                      <button
+                        onClick={() => {
+                          setOpenParsesHelpOnEnter(true);
+                          setPageView("parses");
+                        }}
+                      >
+                        <HelpCircleIcon />
+                        <span>(?) Setup Guide</span>
+                      </button>
+                    </div>
+                    <div class="field" style={{ marginTop: "8px" }}>
+                      <label>
+                        Client ID (Callback URL: <code>https://www.localhost</code>)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Paste WCL v2 Client ID"
+                        value={wclClientIdDraft}
+                        onInput={(e) =>
+                          setWclClientIdDraft(e.currentTarget.value)
+                        }
+                      />
+                    </div>
+                    <div class="field">
+                      <label>Client Secret (leave Public Client unchecked)</label>
+                      <input
+                        type="password"
+                        placeholder="Paste WCL v2 Client Secret"
+                        value={wclClientSecretDraft}
+                        onInput={(e) =>
+                          setWclClientSecretDraft(e.currentTarget.value)
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div class="settings-card">
                     <h4>Background Mode &amp; Safety</h4>
                     <label class="checkbox-row">
                       <input
@@ -2986,9 +3080,9 @@ export function App() {
                     <div class="meta">
                       Installs a lightweight in-game WoW addon (compatible with
                       Retail, Classic, Anniversary, Era, and Forever) that
-                      exports your long tradeskill cooldowns (≥ 1h) so the{" "}
-                      <strong>Trade Skills</strong> tab appears automatically
-                      once data is recorded.
+                      exports long tradeskill cooldowns (≥ 1h) AND provides the
+                      synced in-game <strong>Leveling Guide HUD</strong> (
+                      <code>/lfguide</code>).
                     </div>
                     <div class="settings-actions">
                       <button
@@ -3246,6 +3340,42 @@ export function App() {
               )}
             </div>
           </>
+        ) : pageView === "parses" && activeClient ? (
+          <ParsesView
+            activeClient={activeClient}
+            config={config}
+            onConfigUpdated={async () => {
+              const fresh = await api.getConfig();
+              setConfig(fresh);
+              setWclClientIdDraft(fresh.wclClientId ?? "");
+              setWclClientSecretDraft(fresh.wclClientSecret ?? "");
+            }}
+            onJumpToMarket={(q) => {
+              setMarketTab("trends");
+              setActiveMarketListId("all_ah");
+              setAllAhSignal("all");
+              setMarketQuery(q);
+              setPageView("market");
+              void refreshMarket(activeClient);
+            }}
+            showToast={(msg, isErr) => {
+              if (isErr) setError(msg);
+              else setStatusMsg(msg);
+            }}
+            externalHelpOpen={openParsesHelpOnEnter}
+            onExternalHelpHandled={() => setOpenParsesHelpOnEnter(false)}
+          />
+        ) : pageView === "guide" && activeClient ? (
+          <GuideView
+            activeClient={activeClient}
+            onInstallCompanion={async () => {
+              await handleInstallCompanion();
+            }}
+            showToast={(msg, isErr) => {
+              if (isErr) setError(msg);
+              else setStatusMsg(msg);
+            }}
+          />
         ) : pageView === "market" ? (
           <>
             <div class="stage-header has-tabs">

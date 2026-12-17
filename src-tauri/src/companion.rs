@@ -43,17 +43,25 @@ fn sanitize_ready_at(ready_at: u64, ref_time: u64) -> u64 {
 
 fn stamp_toc_version(toc: &str, version: &str) -> String {
     let mut found = false;
-    let mut lines: Vec<String> = toc
-        .lines()
-        .map(|line| {
-            if line.starts_with("## Version:") {
-                found = true;
-                format!("## Version: {}", version)
-            } else {
-                line.to_string()
+    let has_guide_data = toc.lines().any(|l| l.trim() == "LiteForgeGuideData.lua");
+    let has_guide_sync = toc.lines().any(|l| l.trim() == "LiteForgeGuideSync.lua");
+    let mut lines: Vec<String> = Vec::new();
+    for line in toc.lines() {
+        if line.starts_with("## Version:") {
+            found = true;
+            lines.push(format!("## Version: {}", version));
+        } else if line.trim() == "LiteForgeCompanion.lua" {
+            if !has_guide_data {
+                lines.push("LiteForgeGuideData.lua".to_string());
             }
-        })
-        .collect();
+            if !has_guide_sync {
+                lines.push("LiteForgeGuideSync.lua".to_string());
+            }
+            lines.push(line.to_string());
+        } else {
+            lines.push(line.to_string());
+        }
+    }
     if !found {
         lines.insert(0, format!("## Version: {}", version));
     }
@@ -215,30 +223,41 @@ pub fn read_tradeskill_cooldowns(client: &WowClient) -> TradeskillSnapshot {
 // --- Tiny, safe recursive-descent Lua table parser for SavedVariables ---
 
 #[derive(Debug, Clone)]
-enum LuaVal {
+pub(crate) enum LuaVal {
     Table(HashMap<String, LuaVal>),
     Str(String),
     Num(f64),
-    #[allow(dead_code)]
     Bool(bool),
 }
 
 impl LuaVal {
-    fn as_table(&self) -> Option<&HashMap<String, LuaVal>> {
+    pub(crate) fn as_table(&self) -> Option<&HashMap<String, LuaVal>> {
         match self {
             LuaVal::Table(m) => Some(m),
             _ => None,
         }
     }
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             LuaVal::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
-    fn as_u64(&self) -> Option<u64> {
+    pub(crate) fn as_u64(&self) -> Option<u64> {
         match self {
             LuaVal::Num(n) if *n >= 0.0 => Some(*n as u64),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_f64(&self) -> Option<f64> {
+        match self {
+            LuaVal::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_bool(&self) -> Option<bool> {
+        match self {
+            LuaVal::Bool(b) => Some(*b),
             _ => None,
         }
     }
@@ -430,19 +449,19 @@ impl<'a> Parser<'a> {
     }
 }
 
-pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills> {
-    let Some(idx) = raw.find("LiteForgeCompanionDB") else {
-        return Vec::new();
-    };
-    let after = &raw[idx..];
-    let Some(eq) = after.find('=') else {
-        return Vec::new();
-    };
+pub(crate) fn parse_lua_global_table(raw: &str, global_name: &str) -> Option<HashMap<String, LuaVal>> {
+    let idx = raw.find(global_name)?;
+    let after = &raw[idx + global_name.len()..];
+    let eq = after.find('=')?;
     let mut parser = Parser::new(&after[eq + 1..]);
-    let Some(root) = parser.parse_val() else {
-        return Vec::new();
-    };
-    let Some(root_tbl) = root.as_table() else {
+    match parser.parse_val()? {
+        LuaVal::Table(m) => Some(m),
+        _ => None,
+    }
+}
+
+pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills> {
+    let Some(root_tbl) = parse_lua_global_table(raw, "LiteForgeCompanionDB") else {
         return Vec::new();
     };
     let Some(chars_tbl) = root_tbl.get("characters").and_then(|v| v.as_table()) else {

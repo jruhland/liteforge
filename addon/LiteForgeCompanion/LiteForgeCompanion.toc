@@ -1,8 +1,10 @@
 ## Interface: 120001, 110200, 50500, 20505, 11507, 16001
 ## Title: |cFFD4A853LiteForge|r Companion
-## Notes: Lightweight cooldown tracker that exports long tradeskill cooldowns to LiteForge.
+## Notes: Lightweight cooldown exporter and synced WoW Forever leveling guide HUD for LiteForge.
 ## Author: LiteForge
-## Version: 0.25.1
+## Version: 0.26.0
 ## SavedVariables: LiteForgeCompanionDB
 
+LiteForgeGuideData.lua
+LiteForgeGuideSync.lua
 LiteForgeCompanion.lua

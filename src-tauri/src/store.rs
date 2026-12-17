@@ -257,6 +257,26 @@ impl Store {
             source,
         }
     }
+
+    /// Resolves Warcraft Logs OAuth2 Client ID & Secret from Settings first, then `WCL_CLIENT_ID` / `WCL_CLIENT_SECRET` env vars.
+    pub fn wcl_credentials(&self) -> Option<(String, String, &'static str)> {
+        let cfg = self.load_config();
+        if let (Some(cid), Some(sec)) = (cfg.wcl_client_id.as_deref(), cfg.wcl_client_secret.as_deref()) {
+            let cid = cid.trim();
+            let sec = sec.trim();
+            if !cid.is_empty() && !sec.is_empty() {
+                return Some((cid.to_string(), sec.to_string(), "settings"));
+            }
+        }
+        if let (Ok(cid), Ok(sec)) = (std::env::var("WCL_CLIENT_ID"), std::env::var("WCL_CLIENT_SECRET")) {
+            let cid = cid.trim();
+            let sec = sec.trim();
+            if !cid.is_empty() && !sec.is_empty() {
+                return Some((cid.to_string(), sec.to_string(), "env"));
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]

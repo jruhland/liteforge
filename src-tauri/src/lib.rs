@@ -3,6 +3,7 @@ pub mod companion;
 pub mod deeplink;
 pub mod discovery;
 pub mod fingerprint;
+pub mod guide;
 pub mod installer;
 pub mod market;
 pub mod models;
@@ -11,14 +12,16 @@ pub mod providers;
 pub mod store;
 pub mod toc;
 pub mod updater;
+pub mod wcl;
 
 use base64::Engine;
 use futures_util::StreamExt;
 use models::{
     AddonDetails, AddonHealthIssue, AddonProgressEvent, ApiKeyStatus, AppConfig,
-    ExportedAddonEntry, ExportedAddonPack, InstalledAddonView, MarketSnapshot, ProviderKind,
-    ReleaseChannel, SavedVarItem, SearchResult, TrackedAddon, TradeskillSnapshot, UpdateStatus,
-    WowClient,
+    ExportedAddonEntry, ExportedAddonPack, GuideDataset, GuideRouteSettings, GuideStatePayload,
+    InstalledAddonView, MarketSnapshot, ProviderKind, ReleaseChannel, SavedVarItem, SearchResult,
+    TrackedAddon, TradeskillSnapshot, UpdateStatus, WclAuthStatus, WclCharacterProfile,
+    WclReportAnalysis, WclSavedReport, WowClient, WowFlavor, WtfCharacter,
 };
 use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
 use providers::github_catalog;
@@ -40,6 +43,8 @@ pub struct AppState {
     store: Store,
     wowi_cache: Mutex<Option<Vec<WowiEntry>>>,
     cf_proxied_key: Arc<ProxiedCfKey>,
+    wcl: wcl::WclService,
+    guide: guide::GuideService,
 }
 
 impl AppState {
@@ -49,11 +54,14 @@ impl AppState {
             .build()
             .map_err(|e| format!("Failed creating HTTP client: {}", e))?;
         let store = Store::new()?;
+        let guide = guide::GuideService::new(&store);
         Ok(Self {
             cf_proxied_key: Arc::new(ProxiedCfKey::new(http.clone())),
             http,
             store,
             wowi_cache: Mutex::new(None),
+            wcl: wcl::WclService::new(),
+            guide,
         })
     }
 
@@ -2321,7 +2329,10 @@ async fn install_companion_addon(
     state: State<'_, AppState>,
     client: WowClient,
 ) -> Result<(), String> {
-    companion::install_companion_addon(&state.http, &client).await
+    companion::install_companion_addon(&state.http, &client).await?;
+    let dest = Path::new(&client.addons_path).join("LiteForgeCompanion");
+    state.guide.write_companion_guide_files(&dest, &state.store)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2734,6 +2745,320 @@ fn launch_uninstaller(app: tauri::AppHandle) -> Result<String, String> {
     }
 }
 
+#[tauri::command]
+async fn get_wcl_auth_status(
+    state: State<'_, AppState>,
+    flavor: WowFlavor,
+    verify: bool,
+) -> Result<WclAuthStatus, String> {
+    let creds = state.store.wcl_credentials();
+    Ok(state
+        .wcl
+        .check_auth_status(&state.http, creds, flavor, verify)
+        .await)
+}
+
+#[tauri::command]
+async fn save_wcl_credentials(
+    state: State<'_, AppState>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    flavor: WowFlavor,
+) -> Result<WclAuthStatus, String> {
+    let mut cfg = state.store.load_config();
+    cfg.wcl_client_id = client_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    cfg.wcl_client_secret = client_secret
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    state.store.save_config(&cfg)?;
+    state.wcl.clear_token().await;
+
+    let creds = state.store.wcl_credentials();
+    let should_verify = creds.is_some();
+    Ok(state
+        .wcl
+        .check_auth_status(&state.http, creds, flavor, should_verify)
+        .await)
+}
+
+#[tauri::command]
+fn discover_wtf_characters(state: State<'_, AppState>, client: WowClient) -> Vec<WtfCharacter> {
+    let cfg = state.store.load_config();
+    wcl::discover_wtf_characters(&client, &cfg.wcl_linked_characters)
+}
+
+#[tauri::command]
+async fn fetch_wcl_character_profile(
+    state: State<'_, AppState>,
+    client: WowClient,
+    character_id: Option<u64>,
+    name: Option<String>,
+    realm: Option<String>,
+    region: Option<String>,
+    zone_id: Option<u32>,
+) -> Result<WclCharacterProfile, String> {
+    let (cid, csec, _) = state.store.wcl_credentials().ok_or_else(|| {
+        "Connect your Warcraft Logs API client first (click (?) for the 30-second setup guide)."
+            .to_string()
+    })?;
+    let token = state.wcl.get_token(&state.http, &cid, &csec).await?;
+    let mut cfg = state.store.load_config();
+    let (profile, linked_rec) = wcl::fetch_character_profile(
+        &state.wcl,
+        &state.http,
+        &token,
+        client.flavor,
+        character_id,
+        name.as_deref(),
+        realm.as_deref(),
+        region.as_deref(),
+        zone_id,
+        &cfg.wcl_linked_characters,
+    )
+    .await?;
+
+    if let Some(existing) = cfg
+        .wcl_linked_characters
+        .iter_mut()
+        .find(|c| c.id == linked_rec.id)
+    {
+        *existing = linked_rec;
+    } else {
+        cfg.wcl_linked_characters.push(linked_rec);
+    }
+    let _ = state.store.save_config(&cfg);
+
+    Ok(profile)
+}
+
+#[tauri::command]
+async fn analyze_wcl_report(
+    state: State<'_, AppState>,
+    client: WowClient,
+    report_input: String,
+    player_name: Option<String>,
+) -> Result<WclReportAnalysis, String> {
+    let (cid, csec, _) = state.store.wcl_credentials().ok_or_else(|| {
+        "Connect your Warcraft Logs API client first (click (?) for the 30-second setup guide)."
+            .to_string()
+    })?;
+    let token = state.wcl.get_token(&state.http, &cid, &csec).await?;
+    let mut cfg = state.store.load_config();
+    let wtf_chars = wcl::discover_wtf_characters(&client, &cfg.wcl_linked_characters);
+
+    let (analysis, new_links) = wcl::analyze_report(
+        &state.wcl,
+        &state.http,
+        &token,
+        client.flavor,
+        &report_input,
+        player_name.as_deref(),
+        &wtf_chars,
+    )
+    .await?;
+
+    // Persist newly discovered character IDs and add report to recent history
+    for nl in new_links {
+        if let Some(existing) = cfg.wcl_linked_characters.iter_mut().find(|c| c.id == nl.id) {
+            *existing = nl;
+        } else {
+            cfg.wcl_linked_characters.push(nl);
+        }
+    }
+    cfg.wcl_recent_reports
+        .retain(|r| !r.code.eq_ignore_ascii_case(&analysis.code));
+    cfg.wcl_recent_reports.insert(
+        0,
+        WclSavedReport {
+            code: analysis.code.clone(),
+            title: analysis.title.clone(),
+            zone_name: analysis.zone_name.clone(),
+            start_time: analysis.start_time,
+            web_url: analysis.web_url.clone(),
+            player_name: Some(analysis.selected_player.name.clone()),
+        },
+    );
+    cfg.wcl_recent_reports.truncate(12);
+    let _ = state.store.save_config(&cfg);
+
+    Ok(analysis)
+}
+
+// ============================================================================
+// Leveling Guide Commands
+// ============================================================================
+
+#[tauri::command]
+fn get_leveling_guide_dataset(state: State<'_, AppState>) -> GuideDataset {
+    state.guide.get_dataset().0
+}
+
+#[tauri::command]
+async fn refresh_leveling_guide(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+) -> Result<GuideDataset, String> {
+    state
+        .guide
+        .refresh_live_guide(&state.http, &state.store, client.as_ref())
+        .await
+}
+
+#[tauri::command]
+fn get_guide_state(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    catch_up_character_id: Option<String>,
+) -> Result<GuideStatePayload, String> {
+    state.guide.sync_and_read_state(
+        &state.store,
+        client.as_ref(),
+        catch_up_character_id.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn select_guide_character(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .select_character(&state.store, client.as_ref(), &character_id)
+}
+
+#[tauri::command]
+fn add_guide_character(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    name: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .add_character(&state.store, client.as_ref(), &name)
+}
+
+#[tauri::command]
+fn rename_guide_character(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+    name: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .rename_character(&state.store, client.as_ref(), &character_id, &name)
+}
+
+#[tauri::command]
+fn delete_guide_character(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .delete_character(&state.store, client.as_ref(), &character_id)
+}
+
+#[tauri::command]
+fn update_guide_route_settings(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+    settings: GuideRouteSettings,
+) -> Result<GuideStatePayload, String> {
+    state.guide.update_route_settings(
+        &state.store,
+        client.as_ref(),
+        &character_id,
+        settings,
+    )
+}
+
+#[tauri::command]
+fn set_guide_step_status(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+    step_id: String,
+    status: Option<String>,
+) -> Result<GuideStatePayload, String> {
+    state.guide.set_step_status(
+        &state.store,
+        client.as_ref(),
+        &character_id,
+        &step_id,
+        status.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn set_guide_active_step(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+    step_id: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .set_active_step(&state.store, client.as_ref(), &character_id, &step_id)
+}
+
+#[tauri::command]
+fn set_guide_step_note(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+    step_id: String,
+    note: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .set_step_note(&state.store, client.as_ref(), &character_id, &step_id, &note)
+}
+
+#[tauri::command]
+fn undo_guide_progress(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .undo_progress(&state.store, client.as_ref(), &character_id)
+}
+
+#[tauri::command]
+fn redo_guide_progress(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .redo_progress(&state.store, client.as_ref(), &character_id)
+}
+
+#[tauri::command]
+fn export_guide_backup(state: State<'_, AppState>) -> Result<String, String> {
+    state.guide.export_backup_json(&state.store)
+}
+
+#[tauri::command]
+fn import_guide_backup(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    raw_json: String,
+) -> Result<GuideStatePayload, String> {
+    state
+        .guide
+        .import_backup_json(&state.store, client.as_ref(), &raw_json)
+}
+
 fn versions_look_same(installed: &str, remote: &str) -> bool {
     let a = installed
         .trim()
@@ -2929,6 +3254,26 @@ pub fn run() {
             launch_wow_client,
             is_wow_running,
             launch_uninstaller,
+            get_wcl_auth_status,
+            save_wcl_credentials,
+            discover_wtf_characters,
+            fetch_wcl_character_profile,
+            analyze_wcl_report,
+            get_leveling_guide_dataset,
+            refresh_leveling_guide,
+            get_guide_state,
+            select_guide_character,
+            add_guide_character,
+            rename_guide_character,
+            delete_guide_character,
+            update_guide_route_settings,
+            set_guide_step_status,
+            set_guide_active_step,
+            set_guide_step_note,
+            undo_guide_progress,
+            redo_guide_progress,
+            export_guide_backup,
+            import_guide_backup,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LiteForge")

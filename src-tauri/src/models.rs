@@ -322,6 +322,14 @@ pub struct AppConfig {
     pub market_region: String,
     #[serde(default = "default_market_ruleset")]
     pub market_ruleset: String,
+    #[serde(default)]
+    pub wcl_client_id: Option<String>,
+    #[serde(default)]
+    pub wcl_client_secret: Option<String>,
+    #[serde(default)]
+    pub wcl_linked_characters: Vec<WclLinkedCharacter>,
+    #[serde(default)]
+    pub wcl_recent_reports: Vec<WclSavedReport>,
 }
 
 impl Default for AppConfig {
@@ -345,6 +353,10 @@ impl Default for AppConfig {
             market_server_url: default_market_server_url(),
             market_region: default_market_region(),
             market_ruleset: default_market_ruleset(),
+            wcl_client_id: None,
+            wcl_client_secret: None,
+            wcl_linked_characters: Vec::new(),
+            wcl_recent_reports: Vec::new(),
         }
     }
 }
@@ -558,4 +570,536 @@ pub struct PersistedState {
 pub struct ApiKeyStatus {
     pub configured: bool,
     pub source: String,
+}
+
+// --- Warcraft Logs (WCL v2) & Parse Coaching Models ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WtfCharacter {
+    pub name: String,
+    pub realm: String,
+    pub class_file: String,
+    pub level: u32,
+    pub account: String,
+    pub wcl_character_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclLinkedCharacter {
+    pub id: u64,
+    pub name: String,
+    pub server_name: String,
+    pub server_slug: String,
+    pub region: String,
+    pub class_name: String,
+    pub flavor: WowFlavor,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclSavedReport {
+    pub code: String,
+    pub title: String,
+    pub zone_name: String,
+    pub start_time: u64,
+    pub web_url: String,
+    #[serde(default)]
+    pub player_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclAuthStatus {
+    pub configured: bool,
+    pub source: String,
+    pub client_id_preview: Option<String>,
+    pub verified: bool,
+    pub limit_per_hour: Option<u32>,
+    pub points_spent_this_hour: Option<f64>,
+    pub points_reset_in_sec: Option<u32>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclZoneOption {
+    pub id: u32,
+    pub name: String,
+    pub encounter_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclBossRankingCard {
+    pub encounter_id: u32,
+    pub encounter_name: String,
+    pub rank_percent: Option<f64>,
+    pub median_percent: Option<f64>,
+    pub best_dps: f64,
+    pub total_kills: u32,
+    pub fastest_kill_ms: Option<u64>,
+    pub spec: Option<String>,
+    pub target_90_dps: Option<f64>,
+    pub target_95_dps: Option<f64>,
+    pub target_99_dps: Option<f64>,
+    pub next_tier_label: Option<String>,
+    pub dps_to_next_tier: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclRecentReportItem {
+    pub code: String,
+    pub title: String,
+    pub start_time: u64,
+    pub end_time: u64,
+    pub zone_id: u32,
+    pub zone_name: String,
+    pub web_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclCharacterProfile {
+    pub id: u64,
+    pub name: String,
+    pub class_name: String,
+    pub level: u32,
+    pub server_name: String,
+    pub server_slug: String,
+    pub region: String,
+    pub web_url: String,
+    pub claim_url: String,
+    pub zone_id: u32,
+    pub zone_name: String,
+    pub available_zones: Vec<WclZoneOption>,
+    pub best_avg: Option<f64>,
+    pub median_avg: Option<f64>,
+    pub all_stars_rank: Option<u32>,
+    pub all_stars_percent: Option<f64>,
+    pub bosses: Vec<WclBossRankingCard>,
+    pub recent_reports: Vec<WclRecentReportItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclReportPlayer {
+    pub id: u32,
+    pub wcl_character_id: Option<u64>,
+    pub name: String,
+    pub class_name: String,
+    pub spec: Option<String>,
+    pub server: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclAbilityBreakdown {
+    pub ability_id: u32,
+    pub name: String,
+    pub total: u64,
+    pub share_pct: f64,
+    pub casts: u32,
+    pub cpm: f64,
+    pub hits: u32,
+    pub ticks: u32,
+    pub ticks_per_cast: Option<f64>,
+    pub crit_pct: f64,
+    pub misses: u32,
+    pub top_benchmark_share_pct: Option<f64>,
+    pub top_benchmark_cpm: Option<f64>,
+    pub targets_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclBuffSummary {
+    pub ability_id: u32,
+    pub name: String,
+    pub uptime_pct: f64,
+    pub uses: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclPullAnalysis {
+    pub fight_id: u32,
+    pub encounter_id: u32,
+    pub boss_name: String,
+    pub kill: bool,
+    pub boss_pct: Option<f64>,
+    pub duration_sec: f64,
+    pub dps: f64,
+    pub total_damage: u64,
+    pub raid_rank: usize,
+    pub raid_dps_count: usize,
+    pub parse_percent: Option<f64>,
+    pub spec: Option<String>,
+    pub active_pct: f64,
+    pub cpm: f64,
+    pub miss_count: u32,
+    pub friendly_cast_count: u32,
+    pub died: bool,
+    pub death_time_sec: Option<f64>,
+    pub death_ability: Option<String>,
+    pub estimated_death_dps_loss: Option<f64>,
+    pub off_target_damage_pct: f64,
+    pub top_benchmark_off_target_pct: Option<f64>,
+    pub top1_dps: Option<f64>,
+    pub top1_player: Option<String>,
+    pub target_90_dps: Option<f64>,
+    pub target_95_dps: Option<f64>,
+    pub target_99_dps: Option<f64>,
+    pub dps_to_90: Option<f64>,
+    pub missing_consumables: Vec<String>,
+    pub pull_notes: Vec<String>,
+    pub abilities: Vec<WclAbilityBreakdown>,
+    pub buffs: Vec<WclBuffSummary>,
+    pub fight_web_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclCoachingFinding {
+    pub severity: String,
+    pub category: String,
+    pub title: String,
+    pub estimated_dps_gain: Option<String>,
+    pub detail: String,
+    pub action: String,
+    pub market_search_terms: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WclReportAnalysis {
+    pub code: String,
+    pub title: String,
+    pub zone_name: String,
+    pub start_time: u64,
+    pub web_url: String,
+    pub players: Vec<WclReportPlayer>,
+    pub selected_player: WclReportPlayer,
+    pub kills_count: usize,
+    pub wipes_count: usize,
+    pub avg_kill_parse: Option<f64>,
+    pub best_kill_parse: Option<f64>,
+    pub total_misses: u32,
+    pub total_deaths: usize,
+    pub missing_enchants: Vec<String>,
+    pub findings: Vec<WclCoachingFinding>,
+    pub pulls: Vec<WclPullAnalysis>,
+}
+
+// ============================================================================
+// Leveling Guide (rizzydoors.com/guide + LiteForgeCompanion Sync)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideAudience {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub races: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_classes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_of: Option<Vec<GuideAudience>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideOrderRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<GuideAudience>,
+    pub step_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideTextVariant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<GuideAudience>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideCardDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideLocation {
+    pub name: String,
+    pub zone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinates: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub essential: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<GuideAudience>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideQuestObjective {
+    pub quest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
+    #[serde(default)]
+    pub requirements: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<GuideAudience>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideTrackerQuest {
+    pub id: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideTrackerVariant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<GuideAudience>,
+    pub quests: Vec<GuideTrackerQuest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideQuestTracking {
+    pub variants: Vec<GuideTrackerVariant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideOptionalInstructions {
+    pub title: String,
+    pub steps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuidePath {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub title: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideChapter {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideStep {
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_variants: Option<Vec<GuideTextVariant>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_details: Option<Vec<GuideCardDetail>>,
+    pub section: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub category: String,
+    #[serde(default)]
+    pub secondary_categories: Vec<String>,
+    #[serde(default)]
+    pub conditions: Vec<String>,
+    #[serde(default)]
+    pub note_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<GuideAudience>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_after: Option<Vec<GuideOrderRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_from: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_ids: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_objectives: Option<Vec<GuideQuestObjective>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_quest_objectives: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_tracking: Option<GuideQuestTracking>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incidental_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional_instructions: Option<GuideOptionalInstructions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<GuideLocation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profession_milestone: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideDataset {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<GuidePath>,
+    #[serde(default)]
+    pub chapters: Vec<GuideChapter>,
+    pub steps: Vec<GuideStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct GuideRouteSettings {
+    #[serde(default)]
+    pub race: String,
+    #[serde(default, rename = "class")]
+    pub class_name: String,
+    #[serde(default)]
+    pub start: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideActiveQuestLive {
+    pub quest_id: u32,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objectives_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideCompanionLive {
+    pub char_key: String,
+    pub name: String,
+    pub realm: String,
+    pub class_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race_key: Option<String>,
+    pub level: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xp: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xp_max: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    pub last_seen: u64,
+    #[serde(default)]
+    pub completed_quest_ids: Vec<u32>,
+    #[serde(default)]
+    pub active_quests: Vec<GuideActiveQuestLive>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideCharacterRecord {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_key: Option<String>,
+    #[serde(default)]
+    pub settings: Option<GuideRouteSettings>,
+    #[serde(default)]
+    pub progress: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub step_notes: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub history: Vec<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub redo_history: Vec<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<GuideCompanionLive>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuidePersistedState {
+    pub version: u32,
+    pub guide_id: String,
+    pub last_character_id: Option<String>,
+    pub characters: Vec<GuideCharacterRecord>,
+}
+
+impl Default for GuidePersistedState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            guide_id: "forever-session-1".to_string(),
+            last_character_id: None,
+            characters: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideStatePayload {
+    pub companion_installed: bool,
+    pub companion_guide_ready: bool,
+    pub guide_source: String,
+    pub guide_revision: String,
+    pub last_character_id: Option<String>,
+    pub characters: Vec<GuideCharacterRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_note: Option<String>,
 }

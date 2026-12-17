@@ -1,7 +1,6 @@
--- LiteForge Companion: Ultra-lightweight cross-flavor tradeskill cooldown exporter.
--- Works on Retail (Midnight / TWW), Classic (MoP / Cata / TBC Anniversary / Era), and WoW Forever.
--- Records any tradeskill cooldown >= 1 hour into SavedVariables/LiteForgeCompanion.lua
--- so LiteForge can display live countdowns across all characters without launching WoW.
+-- LiteForge Companion: Cross-flavor tradeskill cooldown exporter + synced WoW Forever Leveling Guide HUD.
+-- Works on WoW Forever, Classic (Era / TBC Anniversary / Cata / MoP), and Retail (TWW / Midnight).
+-- Exports 1h+ tradeskill cooldowns AND syncs character quest/route progress bidirectionally with LiteForge.
 
 local ADDON_NAME = ...
 local MIN_COOLDOWN_SECONDS = 3600 -- Track long cooldowns (>= 1 hour)
@@ -9,10 +8,21 @@ local MAX_COOLDOWN_SECONDS = 14 * 86400 -- 14 days max valid tradeskill cooldown
 local UINT32_WRAP_SECONDS = 4294967.296 -- 2^32 ms in seconds (GetTime() uint32 underflow wrap)
 local UINT32_WRAP_INT = 4294967
 local GCD_MAX_SECONDS = 10 -- Ignore GCD / short cast recovery timers
+local HISTORY_LIMIT = 60
 
--- Known item/spell long cooldowns tracked even when currently READY (not on cooldown).
--- Gated by minToc/maxToc so old-expansion recipes whose cooldowns were removed in later expansions
--- don't pollute characters on newer flavors.
+local atan2 = math.atan2 or function(y, x)
+  if x > 0 then return math.atan(y / x) end
+  if x < 0 and y >= 0 then return math.atan(y / x) + math.pi end
+  if x < 0 and y < 0 then return math.atan(y / x) - math.pi end
+  if x == 0 and y > 0 then return math.pi / 2 end
+  if x == 0 and y < 0 then return -math.pi / 2 end
+  return 0
+end
+
+-- ============================================================================
+-- 1. Tradeskill Cooldown Registry
+-- ============================================================================
+
 local KNOWN_COOLDOWNS = {
   -- Classic Era / WoW Forever (1.x)
   { id = 15846,  isItem = true,  name = "Salt Shaker",                      profession = "Leatherworking", minToc = 10000, maxToc = 19999 },
@@ -81,7 +91,6 @@ for _, entry in ipairs(KNOWN_COOLDOWNS) do
   end
 end
 
--- Spells explicitly cast by the player during this session (proves recipe knowledge even if IsSpellKnown is false)
 local sessionCastSpells = {}
 
 local function getClientTocVersion()
@@ -94,16 +103,22 @@ local function getClientTocVersion()
   return 0
 end
 
-local function isEntryApplicableForClient(entry, toc)
-  if toc <= 0 then
+local function isForeverClient()
+  local toc = getClientTocVersion()
+  if toc >= 16000 and toc < 20000 then
     return true
   end
-  if entry.minToc and toc < entry.minToc then
-    return false
+  local realm = (GetRealmName and GetRealmName()) or ""
+  if string.find(string.lower(realm), "forever") ~= nil then
+    return true
   end
-  if entry.maxToc and toc > entry.maxToc then
-    return false
-  end
+  return false
+end
+
+local function isEntryApplicableForClient(entry, toc)
+  if toc <= 0 then return true end
+  if entry.minToc and toc < entry.minToc then return false end
+  if entry.maxToc and toc > entry.maxToc then return false end
   return true
 end
 
@@ -166,6 +181,15 @@ local function isNotableCooldownRecipe(name)
   return false
 end
 
+local function normalizeRaceKey(raceFile, raceName)
+  local raw = string.lower(tostring(raceFile or raceName or ""))
+  if raw == "tauren" then return "tauren" end
+  if raw == "orc" then return "orc" end
+  if raw == "troll" then return "troll" end
+  if raw == "scourge" or raw == "undead" or raw == "forsaken" then return "undead" end
+  return nil
+end
+
 local function getCharKey()
   local name = UnitName and UnitName("player")
   if not name or name == "" or name == "Unknown" or (UNKNOWNOBJECT and name == UNKNOWNOBJECT) then
@@ -178,7 +202,6 @@ local function getCharKey()
   return realm .. " - " .. name, name, realm
 end
 
--- Unwraps or clamps timestamps corrupted by WoW's 32-bit unsigned millisecond GetTime() wraparound (+4,294,967s).
 local function sanitizeReadyAt(readyAt, refTime)
   if type(readyAt) ~= "number" or readyAt <= 0 then
     return 0
@@ -203,7 +226,7 @@ local function sanitizeAllSavedCooldowns(now)
     elseif type(charRec) == "table" and type(charRec.cooldowns) == "table" then
       local charRef = (type(charRec.lastSeen) == "number" and charRec.lastSeen > 0) and charRec.lastSeen or now
       local normalized = {}
-      for k, cd in pairs(charRec.cooldowns) do
+      for _, cd in pairs(charRec.cooldowns) do
         if type(cd) == "table" and type(cd.name) == "string" and cd.name ~= "" then
           local cdRef = (type(cd.recordedAt) == "number" and cd.recordedAt > 0) and cd.recordedAt or charRef
           local cleanReady = sanitizeReadyAt(cd.readyAt, cdRef)
@@ -230,10 +253,115 @@ local function sanitizeAllSavedCooldowns(now)
   end
 end
 
+local function updateCharacterTelemetry(rec)
+  local _, classFile = UnitClass("player")
+  local raceName, raceFile
+  if UnitRace then
+    raceName, raceFile = UnitRace("player")
+  end
+  local raceKey = normalizeRaceKey(raceFile, raceName)
+  local level = (UnitLevel and UnitLevel("player")) or 0
+  local xp = UnitXP and UnitXP("player") or nil
+  local xpMax = UnitXPMax and UnitXPMax("player") or nil
+  local zone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or nil
+  local subZone = (GetSubZoneText and GetSubZoneText()) or nil
+
+  rec.class = classFile or rec.class or "UNKNOWN"
+  rec.race = raceFile or raceName or rec.race
+  if raceKey then
+    rec.raceKey = raceKey
+  end
+  if level and level > 0 then
+    rec.level = level
+  end
+  if type(xp) == "number" then rec.xp = xp end
+  if type(xpMax) == "number" and xpMax > 0 then rec.xpMax = xpMax end
+  if zone and zone ~= "" then rec.zone = zone end
+  if subZone and subZone ~= "" then rec.subZone = subZone else rec.subZone = nil end
+
+  if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
+    local ok, mapId = pcall(C_Map.GetBestMapForUnit, "player")
+    if ok and mapId then
+      local okPos, pos = pcall(C_Map.GetPlayerMapPosition, mapId, "player")
+      if okPos and pos and pos.GetXY then
+        local px, py = pos:GetXY()
+        if type(px) == "number" and type(py) == "number" and (px > 0 or py > 0) then
+          rec.x = math.floor(px * 1000 + 0.5) / 10
+          rec.y = math.floor(py * 1000 + 0.5) / 10
+          rec.mapId = mapId
+        end
+      end
+    end
+  end
+end
+
+local desktopSyncMergedForSession = {}
+
+local function mergeDesktopSyncIfNewer(charKey, name, rec)
+  if desktopSyncMergedForSession[charKey] then
+    return
+  end
+  desktopSyncMergedForSession[charKey] = true
+
+  if type(LiteForgeDesktopSync) ~= "table" or type(LiteForgeDesktopSync.characters) ~= "table" then
+    return
+  end
+  local desk = LiteForgeDesktopSync.characters[charKey]
+  if not desk and name then
+    local lowerName = string.lower(name)
+    for k, candidate in pairs(LiteForgeDesktopSync.characters) do
+      if string.lower(k) == lowerName or (type(candidate) == "table" and type(candidate.name) == "string" and string.lower(candidate.name) == lowerName) then
+        desk = candidate
+        break
+      end
+    end
+  end
+  if type(desk) ~= "table" then
+    return
+  end
+
+  if type(rec.guide) ~= "table" then
+    rec.guide = { progress = {}, stepNotes = {}, history = {}, hud = {} }
+  end
+  local deskTs = tonumber(desk.updatedAt) or 0
+  local localTs = tonumber(rec.guide.updatedAt) or 0
+  local lastDeskTs = tonumber(rec.guide.lastDesktopSyncAt) or 0
+
+  if deskTs > 0 and deskTs > localTs and deskTs ~= lastDeskTs then
+    if type(desk.settings) == "table" then
+      rec.guide.settings = {
+        race = tostring(desk.settings.race or ""),
+        class = tostring(desk.settings.class or ""),
+        start = tostring(desk.settings.start or ""),
+      }
+    end
+    if type(desk.progress) == "table" then
+      local cleanProg = {}
+      for sid, st in pairs(desk.progress) do
+        if st == "done" or st == "skipped" or st == "deferred" then
+          cleanProg[sid] = st
+        end
+      end
+      rec.guide.progress = cleanProg
+    end
+    if type(desk.stepNotes) == "table" then
+      local cleanNotes = {}
+      for sid, nt in pairs(desk.stepNotes) do
+        if type(nt) == "string" and nt ~= "" then
+          cleanNotes[sid] = nt
+        end
+      end
+      rec.guide.stepNotes = cleanNotes
+    end
+    rec.guide.updatedAt = deskTs
+    rec.guide.lastDesktopSyncAt = deskTs
+  end
+end
+
 local function ensureCharacterRecord()
   local key, name, realm = getCharKey()
   if not key then
-    return nil, nil
+    return nil, nil, nil
   end
   if type(LiteForgeCompanionDB) ~= "table" then
     LiteForgeCompanionDB = {}
@@ -241,13 +369,10 @@ local function ensureCharacterRecord()
   if type(LiteForgeCompanionDB.characters) ~= "table" then
     LiteForgeCompanionDB.characters = {}
   end
-  LiteForgeCompanionDB.schemaVersion = 2
+  LiteForgeCompanionDB.schemaVersion = 3
 
   local now = time()
   sanitizeAllSavedCooldowns(now)
-
-  local _, classFile = UnitClass("player")
-  local level = UnitLevel("player") or 0
 
   local rec = LiteForgeCompanionDB.characters[key]
   if type(rec) ~= "table" then
@@ -256,47 +381,47 @@ local function ensureCharacterRecord()
   end
   rec.name = name
   rec.realm = realm
-  rec.class = classFile or "UNKNOWN"
-  rec.level = level
   rec.lastSeen = now
   if type(rec.cooldowns) ~= "table" then
     rec.cooldowns = {}
   end
-  return rec, now
+  if type(rec.quests) ~= "table" then
+    rec.quests = { completedCsv = "", active = {} }
+  end
+  if type(rec.guide) ~= "table" then
+    rec.guide = { progress = {}, stepNotes = {}, history = {}, hud = {} }
+  end
+  if type(rec.guide.progress) ~= "table" then rec.guide.progress = {} end
+  if type(rec.guide.stepNotes) ~= "table" then rec.guide.stepNotes = {} end
+  if type(rec.guide.history) ~= "table" then rec.guide.history = {} end
+  if type(rec.guide.hud) ~= "table" then rec.guide.hud = {} end
+  if rec.guide.hud.autoSync == nil then rec.guide.hud.autoSync = true end
+
+  updateCharacterTelemetry(rec)
+  mergeDesktopSyncIfNewer(key, name, rec)
+
+  return rec, now, key
 end
 
--- Computes remaining cooldown seconds from GetSpellCooldown / GetItemCooldown safely across session boundaries.
--- Handles both 32-bit unsigned millisecond underflow (+2^32/1000 s), 0xFFFFFFFF inactive sentinels, and negative startTime floats.
+-- ============================================================================
+-- 2. Tradeskill Cooldown Scanner
+-- ============================================================================
+
 local function computeSpellOrItemRemaining(start, duration, enabled, uptime)
-  if enabled == 0 or enabled == false then
-    return 0
-  end
-  if type(start) ~= "number" or type(duration) ~= "number" or type(uptime) ~= "number" then
-    return 0
-  end
-  if start == 0 or duration < MIN_COOLDOWN_SECONDS or duration > MAX_COOLDOWN_SECONDS then
-    return 0
-  end
-  -- 0xFFFFFFFF ms (4294967.295s) is WoW's inactive timer sentinel
-  if math.abs(start - 4294967.295) < 0.05 and math.abs(uptime - start) > 5 then
-    return 0
-  end
-  -- Re-align start into the current uptime epoch across uint32 (2^32 ms) wraparounds in either direction
-  -- (handles pre-boot underflow k=-1, normal/negative signed floats k=0, and >49.7-day uptimes k>=1)
+  if enabled == 0 or enabled == false then return 0 end
+  if type(start) ~= "number" or type(duration) ~= "number" or type(uptime) ~= "number" then return 0 end
+  if start == 0 or duration < MIN_COOLDOWN_SECONDS or duration > MAX_COOLDOWN_SECONDS then return 0 end
+  if math.abs(start - 4294967.295) < 0.05 and math.abs(uptime - start) > 5 then return 0 end
   local k = math.floor((uptime + 5 - start) / UINT32_WRAP_SECONDS)
   local adjustedStart = start + (k * UINT32_WRAP_SECONDS)
   local rem = (adjustedStart + duration) - uptime
-  if rem <= 0 or rem > duration + 5 or rem > MAX_COOLDOWN_SECONDS then
-    return 0
-  end
+  if rem <= 0 or rem > duration + 5 or rem > MAX_COOLDOWN_SECONDS then return 0 end
   return rem
 end
 
 local function recordCooldown(rec, now, key, name, profession, remainingSec, durationSec, allowReady, authoritativeReady)
   local rem = (type(remainingSec) == "number" and remainingSec > 0) and remainingSec or 0
-  if rem > MAX_COOLDOWN_SECONDS then
-    return
-  end
+  if rem > MAX_COOLDOWN_SECONDS then return end
 
   local label = tostring(name or key)
   local lowerLabel = string.lower(label)
@@ -304,16 +429,11 @@ local function recordCooldown(rec, now, key, name, profession, remainingSec, dur
   local existing = rec.cooldowns[normKey]
   local isAlreadyTracked = type(existing) == "table"
 
-  if rem <= 0 and not allowReady and not isAlreadyTracked then
-    return
-  end
-  if rem > 0 and rem < MIN_COOLDOWN_SECONDS and not allowReady and not isAlreadyTracked then
-    return
-  end
+  if rem <= 0 and not allowReady and not isAlreadyTracked then return end
+  if rem > 0 and rem < MIN_COOLDOWN_SECONDS and not allowReady and not isAlreadyTracked then return end
 
   local readyAt = math.floor(now + rem)
 
-  -- Merge and remove any legacy duplicate keys with the same cooldown name
   for k, v in pairs(rec.cooldowns) do
     if k ~= normKey and type(v) == "table" and type(v.name) == "string" and string.lower(v.name) == lowerLabel then
       local cleanLegacy = sanitizeReadyAt(v.readyAt, now)
@@ -328,11 +448,8 @@ local function recordCooldown(rec, now, key, name, profession, remainingSec, dur
     local cleanExisting = sanitizeReadyAt(existing.readyAt, now)
     if rem == 0 then
       if not authoritativeReady and cleanExisting > now then
-        -- Non-authoritative 0s spell check (e.g. profession window closed & recipe CD not exposed via spellbook):
-        -- keep the active valid cooldown rather than resetting it prematurely.
         readyAt = cleanExisting
       elseif cleanExisting > 0 and cleanExisting <= now then
-        -- Already Ready: preserve stable Ready timestamp instead of resetting to current clock on every scan.
         readyAt = cleanExisting
       end
     end
@@ -351,83 +468,44 @@ local function recordCooldown(rec, now, key, name, profession, remainingSec, dur
   }
 end
 
-local function pruneIfEmpty(charKey)
-  if not charKey or type(LiteForgeCompanionDB) ~= "table" or type(LiteForgeCompanionDB.characters) ~= "table" then
-    return
-  end
-  local rec = LiteForgeCompanionDB.characters[charKey]
-  if type(rec) == "table" and type(rec.cooldowns) == "table" and next(rec.cooldowns) == nil then
-    LiteForgeCompanionDB.characters[charKey] = nil
-  end
-end
-
 local function isSpellKnownByPlayer(spellId)
-  if sessionCastSpells[spellId] then
-    return true
-  end
-  if C_SpellBook and C_SpellBook.IsSpellKnown and C_SpellBook.IsSpellKnown(spellId) then
-    return true
-  end
-  if C_SpellBook and C_SpellBook.IsSpellInSpellBook and C_SpellBook.IsSpellInSpellBook(spellId) then
-    return true
-  end
-  if IsSpellKnown and IsSpellKnown(spellId) then
-    return true
-  end
-  if IsPlayerSpell and IsPlayerSpell(spellId) then
-    return true
-  end
+  if sessionCastSpells[spellId] then return true end
+  if C_SpellBook and C_SpellBook.IsSpellKnown and C_SpellBook.IsSpellKnown(spellId) then return true end
+  if C_SpellBook and C_SpellBook.IsSpellInSpellBook and C_SpellBook.IsSpellInSpellBook(spellId) then return true end
+  if IsSpellKnown and IsSpellKnown(spellId) then return true end
+  if IsPlayerSpell and IsPlayerSpell(spellId) then return true end
   return false
 end
 
 local function resolveSpellLabel(spellId, fallback)
   if C_Spell and C_Spell.GetSpellName then
     local n = C_Spell.GetSpellName(spellId)
-    if n and n ~= "" then
-      return n
-    end
+    if n and n ~= "" then return n end
   elseif GetSpellInfo then
     local n = GetSpellInfo(spellId)
-    if n and n ~= "" then
-      return n
-    end
+    if n and n ~= "" then return n end
   end
   return fallback
 end
 
--- Modern Retail / MoP Classic / Cata API (C_TradeSkillUI)
--- ONLY called when a profession window is actually open and ready.
 local function scanModernTradeSkill(rec, now)
-  if not (C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeCooldown) then
-    return false
-  end
-  if C_TradeSkillUI.IsTradeSkillReady and not C_TradeSkillUI.IsTradeSkillReady() then
-    return false
-  end
-  if C_TradeSkillUI.IsDataSourceChanging and C_TradeSkillUI.IsDataSourceChanging() then
-    return false
-  end
+  if not (C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeCooldown) then return false end
+  if C_TradeSkillUI.IsTradeSkillReady and not C_TradeSkillUI.IsTradeSkillReady() then return false end
+  if C_TradeSkillUI.IsDataSourceChanging and C_TradeSkillUI.IsDataSourceChanging() then return false end
   local recipeIDs = C_TradeSkillUI.GetAllRecipeIDs()
-  if type(recipeIDs) ~= "table" or #recipeIDs == 0 then
-    return false
-  end
+  if type(recipeIDs) ~= "table" or #recipeIDs == 0 then return false end
 
   local profName = "Trade Skill"
   if C_TradeSkillUI.GetBaseProfessionInfo then
     local info = C_TradeSkillUI.GetBaseProfessionInfo()
-    if info and info.professionName and info.professionName ~= "" then
-      profName = info.professionName
-    end
+    if info and info.professionName and info.professionName ~= "" then profName = info.professionName end
   elseif C_TradeSkillUI.GetTradeSkillLine then
     local _, lineName = C_TradeSkillUI.GetTradeSkillLine()
-    if lineName and lineName ~= "" then
-      profName = lineName
-    end
+    if lineName and lineName ~= "" then profName = lineName end
   end
 
   for _, recipeID in ipairs(recipeIDs) do
     local rInfo = C_TradeSkillUI.GetRecipeInfo and C_TradeSkillUI.GetRecipeInfo(recipeID)
-    -- Only inspect recipes the character has actually learned (prevents unlearned recipes sharing a daily reset from flooding)
     if rInfo and rInfo.learned and type(rInfo.name) == "string" and rInfo.name ~= "" then
       local rName = rInfo.name
       local normKey = "cd:" .. string.lower(rName)
@@ -437,7 +515,6 @@ local function scanModernTradeSkill(rec, now)
 
       local hasMultiCharges = type(maxCharges) == "number" and maxCharges > 1 and type(charges) == "number"
       if hasMultiCharges then
-        -- Multi-charge recipes are only locked out when 0 charges remain; otherwise charges are available right now
         if charges == 0 and cd and cd > GCD_MAX_SECONDS and cd <= MAX_COOLDOWN_SECONDS
           and (cd >= MIN_COOLDOWN_SECONDS or isDayCooldown or alreadyTracked or notable)
         then
@@ -463,20 +540,12 @@ local function scanModernTradeSkill(rec, now)
   return true
 end
 
--- Classic / TBC Anniversary / Era / WoW Forever API (GetNumTradeSkills / GetTradeSkillCooldown)
 local function scanClassicTradeSkill(rec, now)
-  if not (GetNumTradeSkills and GetTradeSkillCooldown and GetTradeSkillInfo) then
-    return false
-  end
+  if not (GetNumTradeSkills and GetTradeSkillCooldown and GetTradeSkillInfo) then return false end
   local num = GetNumTradeSkills()
-  if not num or num <= 0 then
-    return false
-  end
-
+  if not num or num <= 0 then return false end
   local profName = (GetTradeSkillLine and select(1, GetTradeSkillLine())) or "Trade Skill"
-  if not profName or profName == "" or profName == "UNKNOWN" then
-    return false
-  end
+  if not profName or profName == "" or profName == "UNKNOWN" then return false end
 
   for i = 1, num do
     local skillName, skillType = GetTradeSkillInfo(i)
@@ -493,7 +562,6 @@ local function scanClassicTradeSkill(rec, now)
         end
       elseif not cd or cd <= 0 then
         if alreadyTracked or notable then
-          -- Authoritatively Ready in the currently open profession window
           recordCooldown(rec, now, key, skillName, profName, 0, 0, true, true)
         end
       end
@@ -502,7 +570,6 @@ local function scanClassicTradeSkill(rec, now)
   return true
 end
 
--- Direct spell / item cooldown check (works even when profession window is closed)
 local function scanKnownCooldowns(rec, now)
   local uptime = GetTime and GetTime() or 0
   local toc = getClientTocVersion()
@@ -572,20 +639,1629 @@ end
 local function scanOpenTradeSkill()
   local rec, now = ensureCharacterRecord()
   if not rec then return end
-  -- Scan known items/spells first, then let the open profession window's direct server cooldown API take final precedence
   scanKnownCooldowns(rec, now)
   if not scanModernTradeSkill(rec, now) then
     scanClassicTradeSkill(rec, now)
   end
-  pruneIfEmpty(getCharKey())
 end
 
 local function scanKnownOnly()
   local rec, now = ensureCharacterRecord()
   if not rec then return end
   scanKnownCooldowns(rec, now)
-  pruneIfEmpty(getCharKey())
 end
+
+-- ============================================================================
+-- 3. Leveling Guide Engine & Live Quest Sync
+-- ============================================================================
+
+local RACE_CLASSES = {
+  tauren = { druid = true, hunter = true, shaman = true, warrior = true },
+  orc    = { hunter = true, mage = true, rogue = true, shaman = true, warlock = true, warrior = true },
+  troll  = { hunter = true, mage = true, priest = true, rogue = true, shaman = true, warlock = true, warrior = true },
+  undead = { mage = true, paladin = true, priest = true, rogue = true, warlock = true, warrior = true },
+}
+
+local CATEGORY_STYLES = {
+  ["accept"]     = { label = "ACCEPT",     r = 0.86, g = 0.68, b = 0.28, hex = "FFDCA847" },
+  ["objectives"] = { label = "OBJECTIVES", r = 0.94, g = 0.45, b = 0.32, hex = "FFF07352" },
+  ["turn-in"]    = { label = "TURN IN",    r = 0.26, g = 0.78, b = 0.48, hex = "FF42C77A" },
+  ["travel"]     = { label = "TRAVEL",     r = 0.36, g = 0.68, b = 0.96, hex = "FF5CAEF5" },
+  ["train"]      = { label = "TRAIN",      r = 0.66, g = 0.52, b = 0.96, hex = "FFA885F5" },
+  ["supplies"]   = { label = "SUPPLIES",   r = 0.28, g = 0.76, b = 0.74, hex = "FF47C2BD" },
+  ["note"]       = { label = "NOTE",       r = 0.58, g = 0.64, b = 0.74, hex = "FF94A3BC" },
+}
+
+local function hasGuideDataset()
+  return type(LiteForgeGuideData) == "table"
+    and type(LiteForgeGuideData.steps) == "table"
+    and #LiteForgeGuideData.steps > 0
+end
+
+local function listContains(list, val)
+  if type(list) ~= "table" then return false end
+  for i = 1, #list do
+    if list[i] == val then return true end
+  end
+  return false
+end
+
+local function isRouteReady(settings)
+  if type(settings) ~= "table" then return false end
+  local r, c, s = settings.race, settings.class, settings.start
+  if not r or not RACE_CLASSES[r] or not RACE_CLASSES[r][c] then return false end
+  return s == "tauren" or s == "durotar"
+end
+
+local function matchesAudience(aud, settings)
+  if type(aud) ~= "table" then return true end
+  if type(settings) ~= "table" then return false end
+  if type(aud.anyOf) == "table" then
+    for i = 1, #aud.anyOf do
+      if matchesAudience(aud.anyOf[i], settings) then return true end
+    end
+    return false
+  end
+  local leg = (settings.start == "tauren") and "mulgore" or "durotar"
+  if aud.starts and not listContains(aud.starts, settings.start) then return false end
+  if aud.legs and not listContains(aud.legs, leg) then return false end
+  if aud.races and not listContains(aud.races, settings.race) then return false end
+  if aud.classes and not listContains(aud.classes, settings.class) then return false end
+  if aud.exClasses and listContains(aud.exClasses, settings.class) then return false end
+  return true
+end
+
+local cachedRouteKey = nil
+local cachedRouteSteps = {}
+local cachedStepById = nil
+local cachedPathTitleById = nil
+
+local function ensureStepLookups()
+  if cachedStepById or not hasGuideDataset() then return end
+  cachedStepById = {}
+  for i = 1, #LiteForgeGuideData.steps do
+    local st = LiteForgeGuideData.steps[i]
+    cachedStepById[st.id] = st
+  end
+  cachedPathTitleById = {}
+  if type(LiteForgeGuideData.paths) == "table" then
+    for i = 1, #LiteForgeGuideData.paths do
+      local p = LiteForgeGuideData.paths[i]
+      cachedPathTitleById[p.id] = p.title
+    end
+  end
+end
+
+local function getApplicableSteps(settings)
+  if not hasGuideDataset() or not isRouteReady(settings) then
+    return {}
+  end
+  ensureStepLookups()
+  local key = tostring(settings.race) .. ":" .. tostring(settings.class) .. ":" .. tostring(settings.start)
+  if cachedRouteKey == key then
+    return cachedRouteSteps
+  end
+
+  local all = LiteForgeGuideData.steps
+  local selected = {}
+  for i = 1, #all do
+    local step = all[i]
+    if matchesAudience(step.aud, settings) then
+      selected[#selected + 1] = step
+    end
+  end
+
+  -- orderAfter placements
+  local placements = {}
+  local placementOrder = {}
+  for i = 1, #selected do
+    local step = selected[i]
+    if type(step.after) == "table" then
+      for j = 1, #step.after do
+        local rule = step.after[j]
+        if matchesAudience(rule.aud, settings) then
+          placements[step.id] = rule.id
+          placementOrder[#placementOrder + 1] = step.id
+          break
+        end
+      end
+    end
+  end
+
+  local placed = {}
+  local visiting = {}
+  local function placeStep(id)
+    if placed[id] or not placements[id] or visiting[id] then return end
+    visiting[id] = true
+    local anchor = placements[id]
+    placeStep(anchor)
+    local stepPos, anchorPos
+    for i = 1, #selected do
+      if selected[i].id == id then stepPos = i end
+      if selected[i].id == anchor then anchorPos = i end
+    end
+    if stepPos and anchorPos then
+      local st = table.remove(selected, stepPos)
+      for i = 1, #selected do
+        if selected[i].id == anchor then
+          table.insert(selected, i + 1, st)
+          break
+        end
+      end
+    end
+    visiting[id] = nil
+    placed[id] = true
+  end
+
+  for i = 1, #placementOrder do
+    placeStep(placementOrder[i])
+  end
+
+  -- orderBefore placements
+  local beforeList = {}
+  for i = 1, #selected do
+    if selected[i].before then
+      beforeList[#beforeList + 1] = { id = selected[i].id, anchor = selected[i].before }
+    end
+  end
+  for i = 1, #beforeList do
+    local item = beforeList[i]
+    if item.id ~= item.anchor then
+      local stepPos, anchorExists
+      for j = 1, #selected do
+        if selected[j].id == item.id then stepPos = j end
+        if selected[j].id == item.anchor then anchorExists = true end
+      end
+      if stepPos and anchorExists then
+        local st = table.remove(selected, stepPos)
+        for j = 1, #selected do
+          if selected[j].id == item.anchor then
+            table.insert(selected, j, st)
+            break
+          end
+        end
+      end
+    end
+  end
+
+  cachedRouteKey = key
+  cachedRouteSteps = selected
+  return selected
+end
+
+local function getStepStatus(progress, step)
+  if type(progress) ~= "table" or type(step) ~= "table" then return nil end
+  local direct = progress[step.id]
+  if direct == "done" or direct == "skipped" or direct == "deferred" then
+    return direct
+  end
+  if step.track and step.before then
+    local bst = progress[step.before]
+    if bst == "done" or bst == "skipped" then
+      return bst
+    end
+  end
+  if type(step.from) == "table" and #step.from > 0 then
+    local hasDeferred = false
+    local allDone = true
+    for i = 1, #step.from do
+      local st = progress[step.from[i]]
+      if not st then return nil end
+      if st == "deferred" then hasDeferred = true end
+      if st ~= "done" then allDone = false end
+    end
+    if hasDeferred then return "deferred" end
+    return allDone and "done" or "skipped"
+  end
+  return nil
+end
+
+local function resolveStepText(step, settings)
+  if type(step.vars) == "table" and isRouteReady(settings) then
+    for i = 1, #step.vars do
+      local v = step.vars[i]
+      if matchesAudience(v.aud, settings) and v.txt then
+        return v.txt
+      end
+    end
+  end
+  return step.txt or ""
+end
+
+local function getStepRequiredQuests(step, settings)
+  local ids = {}
+  local seen = {}
+  local function add(q)
+    if type(q) == "number" and q > 0 and not seen[q] then
+      seen[q] = true
+      ids[#ids + 1] = q
+    end
+  end
+  if type(step.qids) == "table" then
+    for i = 1, #step.qids do add(step.qids[i]) end
+  end
+  if type(step.objs) == "table" then
+    for i = 1, #step.objs do
+      local o = step.objs[i]
+      if o.act ~= "progress" and matchesAudience(o.aud, settings) and o.qid then
+        add(o.qid)
+      end
+    end
+  end
+  return ids
+end
+
+-- Live WoW Quest Log queries (cross-API safe)
+local liveCompletedQuests = {}
+local liveActiveQuests = {}
+
+local function isQuestCompletedOnServer(qid)
+  if C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted then
+    local ok, res = pcall(C_QuestLog.IsQuestFlaggedCompleted, qid)
+    if ok and res == true then return true end
+  end
+  if IsQuestFlaggedCompleted then
+    local ok, res = pcall(IsQuestFlaggedCompleted, qid)
+    if ok and res == true then return true end
+  end
+  return false
+end
+
+local function isQuestInPlayerLog(qid)
+  if C_QuestLog and C_QuestLog.IsOnQuest then
+    local ok, res = pcall(C_QuestLog.IsOnQuest, qid)
+    if ok and res == true then return true end
+  end
+  if C_QuestLog and C_QuestLog.GetLogIndexForQuestID then
+    local ok, idx = pcall(C_QuestLog.GetLogIndexForQuestID, qid)
+    if ok and type(idx) == "number" and idx > 0 then return true end
+  end
+  if GetQuestLogIndexByID then
+    local ok, idx = pcall(GetQuestLogIndexByID, qid)
+    if ok and type(idx) == "number" and idx > 0 then return true end
+  end
+  return false
+end
+
+local function queryActiveQuestObjectives(qid)
+  local complete = false
+  local lines = {}
+
+  if C_QuestLog and C_QuestLog.IsComplete then
+    local ok, res = pcall(C_QuestLog.IsComplete, qid)
+    if ok and res == true then complete = true end
+  elseif IsQuestComplete then
+    local ok, res = pcall(IsQuestComplete, qid)
+    if ok and res == true then complete = true end
+  end
+
+  if C_QuestLog and C_QuestLog.GetQuestObjectives then
+    local ok, objs = pcall(C_QuestLog.GetQuestObjectives, qid)
+    if ok and type(objs) == "table" and #objs > 0 then
+      local allFinished = true
+      for i = 1, #objs do
+        local o = objs[i]
+        if type(o) == "table" then
+          if not o.finished then allFinished = false end
+          if type(o.text) == "string" and o.text ~= "" then
+            lines[#lines + 1] = { text = o.text, done = o.finished == true }
+          end
+        end
+      end
+      if allFinished then complete = true end
+    end
+  end
+
+  if #lines == 0 and GetQuestLogIndexByID and GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
+    local okIdx, logIdx = pcall(GetQuestLogIndexByID, qid)
+    if okIdx and type(logIdx) == "number" and logIdx > 0 then
+      if GetQuestLogTitle then
+        local _, _, _, _, _, isComp = GetQuestLogTitle(logIdx)
+        if isComp and isComp == 1 then complete = true end
+      end
+      local numLb = GetNumQuestLeaderBoards(logIdx) or 0
+      if numLb > 0 then
+        local allDone = true
+        for j = 1, numLb do
+          local text, _, finished = GetQuestLogLeaderBoard(j, logIdx)
+          if not finished then allDone = false end
+          if type(text) == "string" and text ~= "" then
+            lines[#lines + 1] = { text = text, done = finished == true }
+          end
+        end
+        if allDone then complete = true end
+      end
+    end
+  end
+
+  local summaryParts = {}
+  for i = 1, #lines do
+    summaryParts[#summaryParts + 1] = lines[i].text
+  end
+  return {
+    complete = complete,
+    lines = lines,
+    text = table.concat(summaryParts, "; "),
+  }
+end
+
+local function inferRouteSettingsIfNeeded(rec)
+  if not hasGuideDataset() then return end
+  local cur = rec.guide.settings
+  if isRouteReady(cur) then return end
+
+  local race = (type(cur) == "table" and RACE_CLASSES[cur.race] and cur.race) or rec.raceKey
+  if not race or not RACE_CLASSES[race] then return end
+
+  local cls = (type(cur) == "table" and cur.class and RACE_CLASSES[race][cur.class] and cur.class)
+    or string.lower(tostring(rec.class or ""))
+  if not RACE_CLASSES[race][cls] then return end
+
+  local start = (type(cur) == "table" and (cur.start == "tauren" or cur.start == "durotar") and cur.start) or nil
+  if not start then
+    local mulgoreScore, durotarScore = 0, 0
+    local steps = LiteForgeGuideData.steps
+    for i = 1, #steps do
+      local st = steps[i]
+      if type(st.aud) == "table" and type(st.qids) == "table" and #st.qids > 0 then
+        local q = st.qids[1]
+        if liveCompletedQuests[q] or liveActiveQuests[q] then
+          if st.aud.legs and listContains(st.aud.legs, "mulgore") then
+            mulgoreScore = mulgoreScore + 1
+          elseif st.aud.legs and listContains(st.aud.legs, "durotar") then
+            durotarScore = durotarScore + 1
+          end
+        end
+      end
+    end
+    if mulgoreScore > durotarScore then
+      start = "tauren"
+    elseif durotarScore > mulgoreScore then
+      start = "durotar"
+    elseif race == "tauren" then
+      start = "tauren"
+    else
+      start = "durotar"
+    end
+  end
+
+  rec.guide.settings = { race = race, class = cls, start = start }
+  rec.guide.updatedAt = time()
+end
+
+local function parseReachLevelRequirement(step)
+  if type(step.txt) ~= "string" then return nil end
+  local lvl = string.match(string.lower(step.txt), "reach level (%d+)")
+  local n = lvl and tonumber(lvl)
+  if n and n > 1 and n <= 60 then return n end
+  return nil
+end
+
+local function applyLiveQuestInference(rec, catchUpFrontier)
+  if not hasGuideDataset() then return 0 end
+  inferRouteSettingsIfNeeded(rec)
+  local settings = rec.guide.settings
+  if not isRouteReady(settings) then return 0 end
+
+  local route = getApplicableSteps(settings)
+  if #route == 0 then return 0 end
+
+  local progress = rec.guide.progress
+  local changed = 0
+  local verifiedIndices = {}
+  local playerLevel = tonumber(rec.level) or 1
+
+  for idx = 1, #route do
+    local step = route[idx]
+    local cur = getStepStatus(progress, step)
+    if cur ~= "skipped" and cur ~= "deferred" then
+      local reqs = getStepRequiredQuests(step, settings)
+      local verified = false
+      local markDone = false
+
+      if #reqs > 0 then
+        if step.cat == "accept" then
+          local ok = true
+          for j = 1, #reqs do
+            local q = reqs[j]
+            if not liveCompletedQuests[q] and not liveActiveQuests[q] then ok = false; break end
+          end
+          if ok then markDone = true; verified = true end
+        elseif step.cat == "turn-in" then
+          local ok = true
+          for j = 1, #reqs do
+            if not liveCompletedQuests[reqs[j]] then ok = false; break end
+          end
+          if ok then markDone = true; verified = true end
+        elseif step.cat == "objectives" then
+          local allTurnedIn = true
+          for j = 1, #reqs do
+            if not liveCompletedQuests[reqs[j]] then allTurnedIn = false; break end
+          end
+          if allTurnedIn then
+            markDone = true; verified = true
+          else
+            local hasNonProg = false
+            local allCompleteAct = true
+            if type(step.objs) == "table" then
+              for j = 1, #step.objs do
+                local o = step.objs[j]
+                if o.act ~= "progress" and matchesAudience(o.aud, settings) then
+                  hasNonProg = true
+                  if o.act ~= "complete" then allCompleteAct = false end
+                end
+              end
+            end
+            if not hasNonProg or allCompleteAct then
+              local allComp = true
+              for j = 1, #reqs do
+                local q = reqs[j]
+                local act = liveActiveQuests[q]
+                if not liveCompletedQuests[q] and not (act and act.complete) then
+                  allComp = false; break
+                end
+              end
+              if allComp then markDone = true; verified = true end
+            end
+            if not verified then
+              for j = 1, #reqs do
+                if liveActiveQuests[reqs[j]] then verified = true; break end
+              end
+            end
+          end
+        else
+          local ok = true
+          for j = 1, #reqs do
+            if not liveCompletedQuests[reqs[j]] then ok = false; break end
+          end
+          if ok then markDone = true; verified = true end
+        end
+      else
+        local reqLvl = parseReachLevelRequirement(step)
+        if reqLvl and playerLevel >= reqLvl then
+          markDone = true
+        end
+      end
+
+      if verified and not step.path then
+        verifiedIndices[#verifiedIndices + 1] = idx
+      end
+      if markDone and cur ~= "done" then
+        progress[step.id] = "done"
+        changed = changed + 1
+      end
+    end
+  end
+
+  -- Continuous open-world quest frontier
+  local frontierIdx = nil
+  for i = 1, #verifiedIndices do
+    local vIdx = verifiedIndices[i]
+    local prevClose = (i > 1) and ((vIdx - verifiedIndices[i - 1]) <= 40)
+    local nextClose = (i < #verifiedIndices) and ((verifiedIndices[i + 1] - vIdx) <= 40)
+    if vIdx <= 25 or prevClose or nextClose then
+      frontierIdx = vIdx
+    end
+  end
+
+  if frontierIdx then
+    local frontierSec = route[frontierIdx].sec
+    for idx = 1, frontierIdx - 1 do
+      local step = route[idx]
+      if not step.path and not getStepStatus(progress, step) then
+        local reqs = getStepRequiredQuests(step, settings)
+        local dist = frontierIdx - idx
+        local earlierSec = (step.sec ~= frontierSec)
+
+        if #reqs == 0 then
+          local sweep = false
+          if step.cat == "travel" or step.cat == "objectives" then
+            sweep = dist >= 1
+          elseif step.cat == "train" or step.cat == "supplies" or step.cat == "note" then
+            sweep = catchUpFrontier or earlierSec or dist >= 4
+          else
+            sweep = catchUpFrontier or dist >= 2
+          end
+          if sweep then
+            progress[step.id] = "done"
+            changed = changed + 1
+          end
+        else
+          local anyActive = false
+          for j = 1, #reqs do
+            if liveActiveQuests[reqs[j]] then anyActive = true; break end
+          end
+          if not anyActive and (dist > 25 or (catchUpFrontier and earlierSec and dist >= 6)) then
+            progress[step.id] = "skipped"
+            changed = changed + 1
+          end
+        end
+      end
+    end
+  end
+
+  if changed > 0 then
+    rec.guide.updatedAt = time()
+  end
+  return changed
+end
+
+local refreshGuideHUD -- forward declaration
+
+local function scanQuestsAndSyncGuide(forceCatchUp)
+  local rec = ensureCharacterRecord()
+  if not rec or not hasGuideDataset() then return 0 end
+
+  local allQuests = LiteForgeGuideData.allQuests or {}
+  local completedList = {}
+  local activeSaved = {}
+  liveCompletedQuests = {}
+  liveActiveQuests = {}
+
+  for i = 1, #allQuests do
+    local qid = allQuests[i]
+    if isQuestCompletedOnServer(qid) then
+      liveCompletedQuests[qid] = true
+      completedList[#completedList + 1] = tostring(qid)
+    elseif isQuestInPlayerLog(qid) then
+      local info = queryActiveQuestObjectives(qid)
+      liveActiveQuests[qid] = info
+      activeSaved[tostring(qid)] = {
+        complete = info.complete,
+        text = (info.text ~= "" and info.text) or nil,
+      }
+    end
+  end
+
+  rec.quests = {
+    completedCsv = table.concat(completedList, ","),
+    active = activeSaved,
+  }
+
+  local changed = 0
+  local firstSync = (next(rec.guide.progress) == nil) and (#completedList > 0)
+  if forceCatchUp or firstSync or rec.guide.hud.autoSync ~= false then
+    changed = applyLiveQuestInference(rec, forceCatchUp or firstSync)
+  else
+    inferRouteSettingsIfNeeded(rec)
+  end
+
+  if refreshGuideHUD then
+    pcall(refreshGuideHUD)
+  end
+  return changed
+end
+
+local function pushGuideUndo(rec)
+  if type(rec.guide.history) ~= "table" then rec.guide.history = {} end
+  local snap = {}
+  for k, v in pairs(rec.guide.progress) do snap[k] = v end
+  table.insert(rec.guide.history, snap)
+  if #rec.guide.history > HISTORY_LIMIT then
+    table.remove(rec.guide.history, 1)
+  end
+end
+
+local function setGuideStepManual(stepId, newStatus)
+  local rec = ensureCharacterRecord()
+  if not rec or not stepId then return end
+  ensureStepLookups()
+  local step = cachedStepById and cachedStepById[stepId]
+  pushGuideUndo(rec)
+  if newStatus == nil then
+    rec.guide.progress[stepId] = nil
+    if step and type(step.from) == "table" then
+      for i = 1, #step.from do
+        rec.guide.progress[step.from[i]] = nil
+      end
+    end
+  else
+    rec.guide.progress[stepId] = newStatus
+  end
+  rec.guide.updatedAt = time()
+  if refreshGuideHUD then pcall(refreshGuideHUD) end
+end
+
+local function undoGuideStepManual()
+  local rec = ensureCharacterRecord()
+  if not rec or type(rec.guide.history) ~= "table" or #rec.guide.history == 0 then return end
+  local prev = table.remove(rec.guide.history)
+  rec.guide.progress = prev or {}
+  rec.guide.updatedAt = time()
+  if refreshGuideHUD then pcall(refreshGuideHUD) end
+end
+
+local function applyStepQuestTracker(step, settings)
+  if type(step) ~= "table" or type(step.track) ~= "table" then return 0 end
+  local targetQuests = nil
+  for i = 1, #step.track do
+    local v = step.track[i]
+    if matchesAudience(v.aud, settings) then
+      targetQuests = v.q
+      break
+    end
+  end
+  if type(targetQuests) ~= "table" then return 0 end
+
+  local trackedCount = 0
+  if C_QuestLog and C_QuestLog.GetNumQuestWatches and C_QuestLog.RemoveQuestWatch and C_QuestLog.AddQuestWatch then
+    pcall(function()
+      for i = C_QuestLog.GetNumQuestWatches(), 1, -1 do
+        local qid = C_QuestLog.GetQuestIDForQuestWatchIndex and C_QuestLog.GetQuestIDForQuestWatchIndex(i)
+        if qid then C_QuestLog.RemoveQuestWatch(qid) end
+      end
+      for i = 1, #targetQuests do
+        local qid = targetQuests[i].id
+        if C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(qid) then
+          C_QuestLog.AddQuestWatch(qid)
+          trackedCount = trackedCount + 1
+        end
+      end
+    end)
+  elseif GetNumQuestWatches and RemoveQuestWatch and AddQuestWatch and GetQuestLogIndexByID then
+    pcall(function()
+      for i = GetNumQuestWatches(), 1, -1 do
+        local logIdx = GetQuestIndexForWatch and GetQuestIndexForWatch(i)
+        if logIdx then RemoveQuestWatch(logIdx) end
+      end
+      for i = 1, #targetQuests do
+        local logIdx = GetQuestLogIndexByID(targetQuests[i].id)
+        if logIdx and logIdx > 0 then
+          AddQuestWatch(logIdx)
+          trackedCount = trackedCount + 1
+        end
+      end
+    end)
+  end
+  return trackedCount
+end
+
+local function setInGameWaypoint(loc)
+  if type(loc) ~= "table" or not loc.x or not loc.y then return end
+  local title = (loc.n or "Guide Target") .. " (" .. tostring(loc.z or "") .. ")"
+  local placed = false
+
+  -- 1. TomTom integration if installed
+  if TomTom and TomTom.AddWaypoint and C_Map and C_Map.GetBestMapForUnit then
+    pcall(function()
+      local mapId = C_Map.GetBestMapForUnit("player")
+      if mapId then
+        TomTom:AddWaypoint(mapId, loc.x / 100, loc.y / 100, { title = title, from = "LiteForge" })
+        placed = true
+      end
+    end)
+  end
+
+  -- 2. Native Blizzard Map Pin & SuperTrack if available
+  if C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates then
+    pcall(function()
+      local mapId = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+      if mapId then
+        local pt = UiMapPoint.CreateFromCoordinates(mapId, loc.x / 100, loc.y / 100)
+        C_Map.SetUserWaypoint(pt)
+        if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
+          C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+        end
+        placed = true
+      end
+    end)
+  end
+
+  print(string.format(
+    "|cFFD4A853LiteForge Guide:|r %s — %s (|cFF5CAEF5%.1f, %.1f|r)%s",
+    tostring(loc.n or "Location"),
+    tostring(loc.z or ""),
+    loc.x,
+    loc.y,
+    placed and " [Map Pin Set]" or ""
+  ))
+end
+
+-- ============================================================================
+-- 4. In-Game Leveling Guide HUD & Minimap Button
+-- ============================================================================
+
+local hudFrame = nil
+local showRouteDrawer = false
+local showDeferredDrawer = false
+local activePrimaryLoc = nil
+
+local function setSolidTex(tex, r, g, b, a)
+  if tex.SetColorTexture then
+    tex:SetColorTexture(r, g, b, a or 1)
+  else
+    tex:SetTexture(r, g, b, a or 1)
+  end
+end
+
+local function makeBorderedBox(parent, bgR, bgG, bgB, bgA, brR, brG, brB, brA)
+  local box = CreateFrame("Frame", nil, parent)
+  local bg = box:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  setSolidTex(bg, bgR, bgG, bgB, bgA)
+  box.bg = bg
+
+  local top = box:CreateTexture(nil, "BORDER")
+  top:SetPoint("TOPLEFT", 0, 0); top:SetPoint("TOPRIGHT", 0, 0); top:SetHeight(1)
+  setSolidTex(top, brR, brG, brB, brA)
+  local bot = box:CreateTexture(nil, "BORDER")
+  bot:SetPoint("BOTTOMLEFT", 0, 0); bot:SetPoint("BOTTOMRIGHT", 0, 0); bot:SetHeight(1)
+  setSolidTex(bot, brR, brG, brB, brA)
+  local left = box:CreateTexture(nil, "BORDER")
+  left:SetPoint("TOPLEFT", 0, 0); left:SetPoint("BOTTOMLEFT", 0, 0); left:SetWidth(1)
+  setSolidTex(left, brR, brG, brB, brA)
+  local right = box:CreateTexture(nil, "BORDER")
+  right:SetPoint("TOPRIGHT", 0, 0); right:SetPoint("BOTTOMRIGHT", 0, 0); right:SetWidth(1)
+  setSolidTex(right, brR, brG, brB, brA)
+  box.setBorderColor = function(r, g, b, a)
+    setSolidTex(top, r, g, b, a); setSolidTex(bot, r, g, b, a)
+    setSolidTex(left, r, g, b, a); setSolidTex(right, r, g, b, a)
+  end
+  return box
+end
+
+local function makeFlatButton(parent, label, width, height, accent)
+  local btn = CreateFrame("Button", nil, parent)
+  btn:SetSize(width, height)
+  local bg = btn:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  local baseR, baseG, baseB = 0.13, 0.15, 0.20
+  local hovR, hovG, hovB = 0.20, 0.23, 0.30
+  if accent == "gold" then
+    baseR, baseG, baseB = 0.72, 0.54, 0.18
+    hovR, hovG, hovB = 0.85, 0.65, 0.24
+  elseif accent == "green" then
+    baseR, baseG, baseB = 0.15, 0.48, 0.30
+    hovR, hovG, hovB = 0.20, 0.60, 0.38
+  elseif accent == "indigo" then
+    baseR, baseG, baseB = 0.26, 0.30, 0.58
+    hovR, hovG, hovB = 0.34, 0.40, 0.74
+  end
+  setSolidTex(bg, baseR, baseG, baseB, 0.95)
+  btn.bg = bg
+
+  local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  fs:SetPoint("CENTER", 0, 0)
+  fs:SetText(label)
+  btn.label = fs
+
+  btn:SetScript("OnEnter", function()
+    setSolidTex(bg, hovR, hovG, hovB, 1)
+  end)
+  btn:SetScript("OnLeave", function()
+    if btn.isSelected then
+      setSolidTex(bg, 0.76, 0.58, 0.22, 1)
+    else
+      setSolidTex(bg, baseR, baseG, baseB, 0.95)
+    end
+  end)
+  btn.setSelected = function(sel)
+    btn.isSelected = sel
+    if sel then
+      setSolidTex(bg, 0.76, 0.58, 0.22, 1)
+    else
+      setSolidTex(bg, baseR, baseG, baseB, 0.95)
+    end
+  end
+  return btn
+end
+
+local ARROWS = { "↑", "↖", "←", "↙", "↓", "↘", "→", "↗" }
+
+local function formatLiveDirection(loc)
+  if type(loc) ~= "table" then return "" end
+  local base = tostring(loc.n or "Location") .. " — " .. tostring(loc.z or "")
+  if loc.x and loc.y then
+    base = base .. string.format(" (%.1f, %.1f)", loc.x, loc.y)
+  end
+  if not loc.x or not loc.y then
+    return base
+  end
+
+  local curZone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
+  if curZone == "" or string.lower(curZone) ~= string.lower(tostring(loc.z or "")) then
+    return base
+  end
+
+  if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
+    local okM, mapId = pcall(C_Map.GetBestMapForUnit, "player")
+    if okM and mapId then
+      local okP, pos = pcall(C_Map.GetPlayerMapPosition, mapId, "player")
+      if okP and pos and pos.GetXY then
+        local px, py = pos:GetXY()
+        if type(px) == "number" and type(py) == "number" and (px > 0 or py > 0) then
+          local dx = loc.x - (px * 100)
+          local dy = (py * 100) - loc.y -- North is positive
+          local dist = math.sqrt(dx * dx + dy * dy)
+          local arrow = ""
+          if GetPlayerFacing then
+            local facing = GetPlayerFacing()
+            if type(facing) == "number" then
+              local worldAngle = atan2(-dx, dy)
+              local rel = (worldAngle - facing) % (2 * math.pi)
+              local sector = math.floor((rel + (math.pi / 8)) / (math.pi / 4)) % 8
+              arrow = ARROWS[sector + 1] .. " "
+            end
+          end
+          if dist < 1.2 then
+            return "|cFF42C77A● Here|r · " .. base
+          else
+            return string.format("|cFFD4A853%s%.1f|r · %s", arrow, dist, base)
+          end
+        end
+      end
+    end
+  end
+
+  return base
+end
+
+local function createGuideHUD()
+  if hudFrame then return hudFrame end
+
+  local W = 338
+  local f = makeBorderedBox(UIParent, 0.06, 0.07, 0.10, 0.94, 0.83, 0.66, 0.33, 0.45)
+  f:SetWidth(W)
+  f:SetHeight(240)
+  f:SetFrameStrata("MEDIUM")
+  f:SetClampedToScreen(true)
+  f:SetMovable(true)
+  f:EnableMouse(true)
+  f:RegisterForDrag("LeftButton")
+
+  f:SetScript("OnDragStart", function(self)
+    local rec = ensureCharacterRecord()
+    if rec and rec.guide.hud.locked then return end
+    self:StartMoving()
+  end)
+  f:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    local rec = ensureCharacterRecord()
+    if rec then
+      local pt, _, relPt, xOfs, yOfs = self:GetPoint(1)
+      rec.guide.hud.point = pt
+      rec.guide.hud.relPoint = relPt
+      rec.guide.hud.x = math.floor((xOfs or 0) + 0.5)
+      rec.guide.hud.y = math.floor((yOfs or 0) + 0.5)
+    end
+  end)
+
+  -- Header Bar
+  local hdr = CreateFrame("Frame", nil, f)
+  hdr:SetPoint("TOPLEFT", 1, -1)
+  hdr:SetPoint("TOPRIGHT", -1, -1)
+  hdr:SetHeight(28)
+  local hdrBg = hdr:CreateTexture(nil, "BACKGROUND")
+  hdrBg:SetAllPoints()
+  setSolidTex(hdrBg, 0.10, 0.11, 0.16, 0.98)
+
+  local titleFs = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  titleFs:SetPoint("LEFT", 8, 0)
+  titleFs:SetText("|cFFD4A853LF|r |cFFFFFFFFGuide|r")
+  f.titleFs = titleFs
+
+  local progFs = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  progFs:SetPoint("LEFT", titleFs, "RIGHT", 6, 0)
+  progFs:SetTextColor(0.68, 0.72, 0.82)
+  f.progFs = progFs
+
+  local closeBtn = makeFlatButton(hdr, "×", 20, 20)
+  closeBtn:SetPoint("RIGHT", -4, 0)
+  closeBtn:SetScript("OnClick", function()
+    local rec = ensureCharacterRecord()
+    if rec then rec.guide.hud.shown = false end
+    f:Hide()
+  end)
+
+  local minBtn = makeFlatButton(hdr, "–", 20, 20)
+  minBtn:SetPoint("RIGHT", closeBtn, "LEFT", -3, 0)
+  minBtn:SetScript("OnClick", function()
+    local rec = ensureCharacterRecord()
+    if rec then
+      rec.guide.hud.collapsed = not rec.guide.hud.collapsed
+      refreshGuideHUD()
+    end
+  end)
+  f.minBtn = minBtn
+
+  local syncBtn = makeFlatButton(hdr, "↻", 22, 20, "indigo")
+  syncBtn:SetPoint("RIGHT", minBtn, "LEFT", -3, 0)
+  syncBtn:SetScript("OnClick", function()
+    local n = scanQuestsAndSyncGuide(true)
+    print(string.format("|cFFD4A853LiteForge Guide:|r Synced quest history (%d step%s updated).", n, n == 1 and "" or "s"))
+  end)
+
+  local laterBtn = makeFlatButton(hdr, "Later (0)", 58, 20)
+  laterBtn:SetPoint("RIGHT", syncBtn, "LEFT", -3, 0)
+  laterBtn:SetScript("OnClick", function()
+    showDeferredDrawer = not showDeferredDrawer
+    if showDeferredDrawer then showRouteDrawer = false end
+    refreshGuideHUD()
+  end)
+  f.laterBtn = laterBtn
+
+  local routeBtn = makeFlatButton(hdr, "Route", 44, 20)
+  routeBtn:SetPoint("RIGHT", laterBtn, "LEFT", -3, 0)
+  routeBtn:SetScript("OnClick", function()
+    showRouteDrawer = not showRouteDrawer
+    if showRouteDrawer then showDeferredDrawer = false end
+    refreshGuideHUD()
+  end)
+  f.routeBtn = routeBtn
+
+  -- Thin Progress Bar
+  local barBg = f:CreateTexture(nil, "ARTWORK")
+  barBg:SetPoint("TOPLEFT", 1, -29)
+  barBg:SetPoint("TOPRIGHT", -1, -29)
+  barBg:SetHeight(3)
+  setSolidTex(barBg, 0.14, 0.16, 0.22, 1)
+
+  local barFill = f:CreateTexture(nil, "OVERLAY")
+  barFill:SetPoint("TOPLEFT", 1, -29)
+  barFill:SetHeight(3)
+  barFill:SetWidth(1)
+  setSolidTex(barFill, 0.83, 0.66, 0.33, 1)
+  f.barFill = barFill
+
+  -- Body container (hidden when collapsed)
+  local body = CreateFrame("Frame", nil, f)
+  body:SetPoint("TOPLEFT", 8, -38)
+  body:SetPoint("TOPRIGHT", -8, -38)
+  body:SetHeight(180)
+  f.body = body
+
+  -- Route Setup Drawer
+  local rDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.25, 0.28, 0.38, 0.8)
+  rDrawer:SetPoint("TOPLEFT", 0, 0)
+  rDrawer:SetPoint("TOPRIGHT", 0, 0)
+  rDrawer:SetHeight(76)
+  f.rDrawer = rDrawer
+
+  local rLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  rLbl:SetPoint("TOPLEFT", 8, -6)
+  rLbl:SetText("|cFFD4A853Route Setup|r (Levels 1–6 follow Race; 6–30 follow Route)")
+
+  f.raceButtons = {}
+  local raceOrder = { { "tauren", "Tauren" }, { "orc", "Orc" }, { "troll", "Troll" }, { "undead", "Undead" } }
+  for i = 1, #raceOrder do
+    local rk, rl = raceOrder[i][1], raceOrder[i][2]
+    local rb = makeFlatButton(rDrawer, rl, 72, 20)
+    rb:SetPoint("TOPLEFT", 8 + (i - 1) * 76, -24)
+    rb:SetScript("OnClick", function()
+      local rec = ensureCharacterRecord()
+      if not rec then return end
+      local cls = string.lower(tostring(rec.class or ""))
+      if not RACE_CLASSES[rk][cls] then
+        for validCls in pairs(RACE_CLASSES[rk]) do cls = validCls; break end
+      end
+      local st = (rec.guide.settings and (rec.guide.settings.start == "tauren" or rec.guide.settings.start == "durotar") and rec.guide.settings.start)
+        or (rk == "tauren" and "tauren" or "durotar")
+      rec.guide.settings = { race = rk, class = cls, start = st }
+      rec.guide.updatedAt = time()
+      scanQuestsAndSyncGuide(false)
+    end)
+    f.raceButtons[rk] = rb
+  end
+
+  local startLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  startLbl:SetPoint("TOPLEFT", 8, -51)
+  startLbl:SetText("6+ Route:")
+
+  f.startButtons = {}
+  local startOrder = { { "tauren", "Mulgore" }, { "durotar", "Durotar" } }
+  for i = 1, #startOrder do
+    local sk, sl = startOrder[i][1], startOrder[i][2]
+    local sb = makeFlatButton(rDrawer, sl, 74, 20)
+    sb:SetPoint("TOPLEFT", 68 + (i - 1) * 78, -49)
+    sb:SetScript("OnClick", function()
+      local rec = ensureCharacterRecord()
+      if not rec then return end
+      inferRouteSettingsIfNeeded(rec)
+      if type(rec.guide.settings) ~= "table" then
+        local rk = rec.raceKey or "orc"
+        local cl = string.lower(tostring(rec.class or "warrior"))
+        if not (RACE_CLASSES[rk] and RACE_CLASSES[rk][cl]) then rk = "orc"; cl = "warrior" end
+        rec.guide.settings = { race = rk, class = cl, start = sk }
+      else
+        rec.guide.settings.start = sk
+      end
+      rec.guide.updatedAt = time()
+      showRouteDrawer = false
+      scanQuestsAndSyncGuide(false)
+    end)
+    f.startButtons[sk] = sb
+  end
+
+  local autoBtn = makeFlatButton(rDrawer, "Auto: ON", 80, 20)
+  autoBtn:SetPoint("TOPRIGHT", -8, -49)
+  autoBtn:SetScript("OnClick", function()
+    local rec = ensureCharacterRecord()
+    if not rec then return end
+    rec.guide.hud.autoSync = not (rec.guide.hud.autoSync ~= false)
+    refreshGuideHUD()
+  end)
+  f.autoBtn = autoBtn
+
+  -- Deferred ("Do Later") Drawer
+  local dDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.25, 0.28, 0.38, 0.8)
+  dDrawer:SetPoint("TOPLEFT", 0, 0)
+  dDrawer:SetPoint("TOPRIGHT", 0, 0)
+  dDrawer:SetHeight(110)
+  f.dDrawer = dDrawer
+  f.deferredRows = {}
+  for i = 1, 5 do
+    local row = CreateFrame("Frame", nil, dDrawer)
+    row:SetHeight(20)
+    row:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 21)
+    row:SetPoint("TOPRIGHT", -6, -6 - (i - 1) * 21)
+    local rText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    rText:SetPoint("LEFT", 0, 0)
+    rText:SetWidth(200)
+    rText:SetJustifyH("LEFT")
+    rText:SetWordWrap(false)
+    row.text = rText
+
+    local skipB = makeFlatButton(row, "Skip", 34, 18)
+    skipB:SetPoint("RIGHT", 0, 0)
+    row.skipBtn = skipB
+
+    local doneB = makeFlatButton(row, "✓", 24, 18, "green")
+    doneB:SetPoint("RIGHT", skipB, "LEFT", -3, 0)
+    row.doneBtn = doneB
+
+    local resB = makeFlatButton(row, "Resume", 50, 18, "gold")
+    resB:SetPoint("RIGHT", doneB, "LEFT", -3, 0)
+    row.resBtn = resB
+
+    f.deferredRows[i] = row
+  end
+  local dEmpty = dDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  dEmpty:SetPoint("CENTER", 0, 0)
+  dEmpty:SetTextColor(0.6, 0.64, 0.72)
+  dEmpty:SetText("No steps in Do Later.")
+  f.dEmpty = dEmpty
+
+  -- Active "WHAT'S NEXT" Step Card
+  local card = makeBorderedBox(body, 0.09, 0.11, 0.15, 0.98, 0.83, 0.66, 0.33, 0.55)
+  card:SetPoint("LEFT", 0, 0)
+  card:SetPoint("RIGHT", 0, 0)
+  f.card = card
+
+  local catPill = CreateFrame("Frame", nil, card)
+  catPill:SetPoint("TOPLEFT", 8, -8)
+  catPill:SetSize(74, 16)
+  local catBg = catPill:CreateTexture(nil, "BACKGROUND")
+  catBg:SetAllPoints()
+  catPill.bg = catBg
+  local catFs = catPill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  catFs:SetPoint("CENTER", 0, 0)
+  catPill.fs = catFs
+  f.catPill = catPill
+
+  local secFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  secFs:SetPoint("LEFT", catPill, "RIGHT", 6, 0)
+  secFs:SetPoint("RIGHT", -8, 0)
+  secFs:SetJustifyH("LEFT")
+  secFs:SetWordWrap(false)
+  secFs:SetTextColor(0.64, 0.68, 0.78)
+  f.secFs = secFs
+
+  local mainFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  mainFs:SetPoint("TOPLEFT", 8, -30)
+  mainFs:SetWidth(W - 32)
+  mainFs:SetJustifyH("LEFT")
+  mainFs:SetWordWrap(true)
+  f.mainFs = mainFs
+
+  local objFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  objFs:SetWidth(W - 32)
+  objFs:SetJustifyH("LEFT")
+  objFs:SetWordWrap(true)
+  f.objFs = objFs
+
+  local locBtn = CreateFrame("Button", nil, card)
+  locBtn:SetHeight(18)
+  locBtn:SetWidth(W - 32)
+  local locFs = locBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  locFs:SetPoint("LEFT", 0, 0)
+  locFs:SetWidth(W - 68)
+  locFs:SetJustifyH("LEFT")
+  locFs:SetWordWrap(false)
+  locFs:SetTextColor(0.45, 0.74, 0.98)
+  f.locFs = locFs
+
+  local pinBadge = makeFlatButton(locBtn, "Pin", 32, 16, "indigo")
+  pinBadge:SetPoint("RIGHT", 0, 0)
+  pinBadge:SetScript("OnClick", function()
+    if activePrimaryLoc then setInGameWaypoint(activePrimaryLoc) end
+  end)
+  locBtn:SetScript("OnClick", function()
+    if activePrimaryLoc then setInGameWaypoint(activePrimaryLoc) end
+  end)
+  f.locBtn = locBtn
+
+  local trackBtn = makeFlatButton(card, "Sync Quest Tracker", W - 32, 20, "indigo")
+  f.trackBtn = trackBtn
+
+  -- Action Buttons inside Active Card
+  local actRow = CreateFrame("Frame", nil, card)
+  actRow:SetHeight(22)
+  actRow:SetPoint("BOTTOMLEFT", 8, 8)
+  actRow:SetPoint("BOTTOMRIGHT", -8, 8)
+  f.actRow = actRow
+
+  local undoB = makeFlatButton(actRow, "↶ Undo", 54, 20)
+  undoB:SetPoint("LEFT", 0, 0)
+  undoB:SetScript("OnClick", undoGuideStepManual)
+  f.undoBtn = undoB
+
+  local compB = makeFlatButton(actRow, "✓ Complete", 104, 20, "green")
+  compB:SetPoint("LEFT", undoB, "RIGHT", 5, 0)
+  f.compBtn = compB
+
+  local deferB = makeFlatButton(actRow, "Do Later", 72, 20)
+  deferB:SetPoint("LEFT", compB, "RIGHT", 5, 0)
+  f.deferBtn = deferB
+
+  local skipActB = makeFlatButton(actRow, "Skip", 58, 20)
+  skipActB:SetPoint("RIGHT", 0, 0)
+  f.skipBtn = skipActB
+
+  -- Upcoming Preview ("UP NEXT")
+  f.upNextRows = {}
+  for i = 1, 2 do
+    local uRow = makeBorderedBox(body, 0.08, 0.09, 0.13, 0.92, 0.18, 0.20, 0.28, 0.7)
+    uRow:SetHeight(24)
+    uRow:SetPoint("LEFT", 0, 0)
+    uRow:SetPoint("RIGHT", 0, 0)
+    local uCheck = makeFlatButton(uRow, "✓", 20, 18)
+    uCheck:SetPoint("RIGHT", -4, 0)
+    uRow.checkBtn = uCheck
+
+    local uFs = uRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    uFs:SetPoint("LEFT", 6, 0)
+    uFs:SetPoint("RIGHT", uCheck, "LEFT", -4, 0)
+    uFs:SetJustifyH("LEFT")
+    uFs:SetWordWrap(false)
+    uFs:SetTextColor(0.75, 0.78, 0.86)
+    uRow.fs = uFs
+    f.upNextRows[i] = uRow
+  end
+
+  -- Live Waypoint Directional Arrow Ticker (5 Hz only when visible)
+  local elapsedAcc = 0
+  f:SetScript("OnUpdate", function(_, elapsed)
+    elapsedAcc = elapsedAcc + (elapsed or 0)
+    if elapsedAcc < 0.20 then return end
+    elapsedAcc = 0
+    if activePrimaryLoc and f.locBtn:IsShown() then
+      f.locFs:SetText(formatLiveDirection(activePrimaryLoc))
+    end
+  end)
+
+  hudFrame = f
+  return f
+end
+
+refreshGuideHUD = function()
+  local rec = ensureCharacterRecord()
+  if not rec then return end
+  if not hudFrame then
+    if not rec.guide.hud.shown then return end
+    createGuideHUD()
+  end
+  local f = hudFrame
+
+  -- Restore saved position
+  if not f.posInitialized then
+    f.posInitialized = true
+    f:ClearAllPoints()
+    local h = rec.guide.hud
+    if h.point and h.relPoint and type(h.x) == "number" and type(h.y) == "number" then
+      f:SetPoint(h.point, UIParent, h.relPoint, h.x, h.y)
+    else
+      f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 22, -135)
+    end
+  end
+
+  if not rec.guide.hud.shown then
+    f:Hide()
+    return
+  end
+  f:Show()
+
+  if not hasGuideDataset() then
+    f.progFs:SetText("Sync in LiteForge app")
+    f.barFill:SetWidth(1)
+    f.rDrawer:Hide(); f.dDrawer:Hide()
+    for i = 1, 2 do f.upNextRows[i]:Hide() end
+    f.card:Show()
+    f.card:ClearAllPoints()
+    f.card:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, 0)
+    f.card:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, 0)
+    f.catPill:Hide(); f.secFs:SetText("")
+    f.mainFs:SetPoint("TOPLEFT", 8, -10)
+    f.mainFs:SetText("Open LiteForge on your desktop and click 'Install / Upgrade Companion' in the Guide tab to load the WoW Forever Leveling Guide data.")
+    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.actRow:Hide()
+    local hText = math.max(54, (f.mainFs:GetStringHeight() or 40) + 22)
+    f.card:SetHeight(hText)
+    f.body:Show()
+    f:SetHeight(38 + hText + 10)
+    return
+  end
+
+  inferRouteSettingsIfNeeded(rec)
+  local settings = rec.guide.settings
+  local ready = isRouteReady(settings)
+  local route = ready and getApplicableSteps(settings) or {}
+  local progress = rec.guide.progress
+
+  local doneCount, skipCount, deferredList, pendingList = 0, 0, {}, {}
+  local stepNumById = {}
+  for i = 1, #route do
+    local st = route[i]
+    stepNumById[st.id] = i
+    local status = getStepStatus(progress, st)
+    if status == "done" then
+      doneCount = doneCount + 1
+    elseif status == "skipped" then
+      skipCount = skipCount + 1
+    elseif status == "deferred" then
+      deferredList[#deferredList + 1] = st
+    else
+      pendingList[#pendingList + 1] = st
+    end
+  end
+
+  local total = #route
+  local finished = doneCount + skipCount
+  local pct = (total > 0) and math.floor((finished / total) * 100 + 0.5) or 0
+  f.progFs:SetText(ready and string.format("%d/%d (%d%%)", finished, total, pct) or "Choose Route")
+  local maxBarW = f:GetWidth() - 2
+  f.barFill:SetWidth(math.max(1, math.floor(maxBarW * ((total > 0) and (finished / total) or 0))))
+  f.laterBtn.label:SetText(string.format("Later (%d)", #deferredList))
+  f.autoBtn.label:SetText((rec.guide.hud.autoSync ~= false) and "Auto: ON" or "Auto: OFF")
+
+  if rec.guide.hud.collapsed then
+    f.minBtn.label:SetText("+")
+    f.body:Hide()
+    f:SetHeight(33)
+    return
+  end
+  f.minBtn.label:SetText("–")
+  f.body:Show()
+
+  local yCursor = 0
+
+  -- Route Drawer
+  if showRouteDrawer or not ready then
+    f.rDrawer:Show()
+    for rk, rb in pairs(f.raceButtons) do
+      rb.setSelected(settings and settings.race == rk)
+    end
+    for sk, sb in pairs(f.startButtons) do
+      sb.setSelected(settings and settings.start == sk)
+    end
+    yCursor = yCursor - 82
+  else
+    f.rDrawer:Hide()
+  end
+
+  -- Deferred Drawer
+  if showDeferredDrawer and ready then
+    f.dDrawer:Show()
+    f.dDrawer:ClearAllPoints()
+    f.dDrawer:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, yCursor)
+    f.dDrawer:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, yCursor)
+    local shownDef = math.min(5, #deferredList)
+    f.dEmpty:SetShown(shownDef == 0)
+    for i = 1, 5 do
+      local row = f.deferredRows[i]
+      if i <= shownDef then
+        local dst = deferredList[i]
+        row:Show()
+        row.text:SetText(string.format("#%d %s", stepNumById[dst.id] or 0, resolveStepText(dst, settings)))
+        row.resBtn:SetScript("OnClick", function() setGuideStepManual(dst.id, nil) end)
+        row.doneBtn:SetScript("OnClick", function() setGuideStepManual(dst.id, "done") end)
+        row.skipBtn:SetScript("OnClick", function() setGuideStepManual(dst.id, "skipped") end)
+      else
+        row:Hide()
+      end
+    end
+    local dh = math.max(38, shownDef * 21 + 12)
+    f.dDrawer:SetHeight(dh)
+    yCursor = yCursor - dh - 6
+  else
+    f.dDrawer:Hide()
+  end
+
+  if not ready then
+    f.card:Hide()
+    for i = 1, 2 do f.upNextRows[i]:Hide() end
+    f:SetHeight(38 + math.abs(yCursor) + 8)
+    return
+  end
+
+  local activeStep = pendingList[1]
+  f.card:Show()
+  f.card:ClearAllPoints()
+  f.card:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, yCursor)
+  f.card:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, yCursor)
+
+  if not activeStep then
+    activePrimaryLoc = nil
+    f.catPill:Hide()
+    f.secFs:SetText("")
+    f.mainFs:SetPoint("TOPLEFT", 8, -12)
+    f.mainFs:SetText(#deferredList > 0
+      and "|cFF42C77AAll main steps complete!|r Click 'Later' above to finish deferred steps."
+      or "|cFF42C77ARoute 100% Complete!|r Congratulations on finishing the guide.")
+    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.actRow:Hide()
+    local ch = (f.mainFs:GetStringHeight() or 28) + 26
+    f.card:SetHeight(ch)
+    for i = 1, 2 do f.upNextRows[i]:Hide() end
+    f:SetHeight(38 + math.abs(yCursor) + ch + 10)
+    return
+  end
+
+  local cStyle = CATEGORY_STYLES[activeStep.cat] or CATEGORY_STYLES["note"]
+  f.catPill:Show()
+  setSolidTex(f.catPill.bg, cStyle.r, cStyle.g, cStyle.b, 0.25)
+  f.catPill.fs:SetText("|c" .. cStyle.hex .. cStyle.label .. "|r")
+  f.card.setBorderColor(cStyle.r, cStyle.g, cStyle.b, 0.55)
+
+  local pathTitle = activeStep.path and cachedPathTitleById and cachedPathTitleById[activeStep.path]
+  local secLabel = string.format("#%d · %s", stepNumById[activeStep.id] or 0, pathTitle or activeStep.sec or "")
+  f.secFs:SetText(secLabel)
+
+  f.mainFs:SetPoint("TOPLEFT", 8, -30)
+  local bodyText = resolveStepText(activeStep, settings)
+  if activeStep.conds and #activeStep.conds > 0 then
+    bodyText = "|cFFD4A853[" .. table.concat(activeStep.conds, " · ") .. "]|r " .. bodyText
+  end
+  f.mainFs:SetText(bodyText)
+
+  local innerY = -30 - (f.mainFs:GetStringHeight() or 18) - 6
+
+  -- Build Objectives + Live Quest Progress lines
+  local extraLines = {}
+  local shownLiveQids = {}
+  if type(activeStep.objs) == "table" then
+    for i = 1, #activeStep.objs do
+      local o = activeStep.objs[i]
+      if matchesAudience(o.aud, settings) then
+        local prefix = string.upper(tostring(o.act or "OBJECTIVE"))
+        if prefix == "PROGRESS" then
+          extraLines[#extraLines + 1] = "|cFF94A3BCAlong the way (" .. tostring(o.q) .. "):|r"
+        elseif prefix == "PARTIAL" then
+          extraLines[#extraLines + 1] = "|cFFF59E0BPARTIAL — " .. tostring(o.q) .. ":|r"
+        else
+          extraLines[#extraLines + 1] = "|cFFD4A853" .. prefix .. " — " .. tostring(o.q) .. ":|r"
+        end
+        if o.qid and liveActiveQuests[o.qid] and #liveActiveQuests[o.qid].lines > 0 then
+          shownLiveQids[o.qid] = true
+          local lns = liveActiveQuests[o.qid].lines
+          for j = 1, #lns do
+            local col = lns[j].done and "|cFF42C77A✓ " or "|cFFE2E8F0• "
+            extraLines[#extraLines + 1] = "  " .. col .. lns[j].text .. "|r"
+          end
+        elseif type(o.reqs) == "table" then
+          for j = 1, #o.reqs do
+            extraLines[#extraLines + 1] = "  |cFFCBD5E1• " .. o.reqs[j] .. "|r"
+          end
+        end
+      end
+    end
+  end
+
+  local reqQids = getStepRequiredQuests(activeStep, settings)
+  for i = 1, #reqQids do
+    local qid = reqQids[i]
+    if not shownLiveQids[qid] then
+      local live = liveActiveQuests[qid]
+      if live then
+        if #live.lines > 0 then
+          for j = 1, #live.lines do
+            local col = live.lines[j].done and "|cFF42C77A✓ " or "|cFFE2E8F0• "
+            extraLines[#extraLines + 1] = col .. live.lines[j].text .. "|r"
+          end
+        elseif live.complete then
+          extraLines[#extraLines + 1] = "|cFF42C77A✓ Quest complete in log — ready to turn in|r"
+        end
+      elseif activeStep.cat == "turn-in" or activeStep.cat == "objectives" then
+        extraLines[#extraLines + 1] = "|cFFF59E0B! Quest not currently in your quest log|r"
+      end
+    end
+  end
+
+  if activeStep.details and #activeStep.details > 0 then
+    for i = 1, #activeStep.details do
+      extraLines[#extraLines + 1] = "|cFFCBD5E1• " .. activeStep.details[i] .. "|r"
+    end
+  end
+  if activeStep.inc and activeStep.inc ~= "" then
+    extraLines[#extraLines + 1] = "|cFF94A3BCAlong the way: " .. activeStep.inc .. "|r"
+  end
+  if activeStep.pnote and activeStep.pnote ~= "" then
+    extraLines[#extraLines + 1] = "|cFFD4A853Tip: " .. activeStep.pnote .. "|r"
+  end
+
+  if #extraLines > 0 then
+    f.objFs:ClearAllPoints()
+    f.objFs:SetPoint("TOPLEFT", f.card, "TOPLEFT", 8, innerY)
+    f.objFs:SetText(table.concat(extraLines, "\n"))
+    f.objFs:Show()
+    innerY = innerY - (f.objFs:GetStringHeight() or 14) - 6
+  else
+    f.objFs:Hide()
+  end
+
+  -- Primary Location & Live Arrow
+  activePrimaryLoc = nil
+  if type(activeStep.locs) == "table" then
+    for i = 1, #activeStep.locs do
+      local loc = activeStep.locs[i]
+      if matchesAudience(loc.aud, settings) then
+        activePrimaryLoc = loc
+        if loc.ess or loc.x then break end
+      end
+    end
+  end
+
+  if activePrimaryLoc then
+    f.locBtn:ClearAllPoints()
+    f.locBtn:SetPoint("TOPLEFT", f.card, "TOPLEFT", 8, innerY)
+    f.locFs:SetText(formatLiveDirection(activePrimaryLoc))
+    f.locBtn:Show()
+    innerY = innerY - 22
+  else
+    f.locBtn:Hide()
+  end
+
+  -- 1-Click Quest Tracker button
+  if activeStep.track then
+    f.trackBtn:ClearAllPoints()
+    f.trackBtn:SetPoint("TOPLEFT", f.card, "TOPLEFT", 8, innerY)
+    f.trackBtn:SetScript("OnClick", function()
+      local cnt = applyStepQuestTracker(activeStep, settings)
+      print(string.format("|cFFD4A853LiteForge Guide:|r Updated quest tracker (%d active quest%s watched).", cnt, cnt == 1 and "" or "s"))
+      setGuideStepManual(activeStep.id, "done")
+    end)
+    f.trackBtn:Show()
+    innerY = innerY - 24
+  else
+    f.trackBtn:Hide()
+  end
+
+  -- Action Bar
+  f.actRow:Show()
+  f.undoBtn:SetAlpha((#rec.guide.history > 0) and 1.0 or 0.45)
+  f.compBtn:SetScript("OnClick", function() setGuideStepManual(activeStep.id, "done") end)
+  f.deferBtn:SetScript("OnClick", function() setGuideStepManual(activeStep.id, "deferred") end)
+  f.skipBtn:SetScript("OnClick", function() setGuideStepManual(activeStep.id, "skipped") end)
+
+  local cardHeight = math.abs(innerY) + 34
+  f.card:SetHeight(cardHeight)
+  yCursor = yCursor - cardHeight - 5
+
+  -- Upcoming 2 Steps Preview
+  for i = 1, 2 do
+    local uRow = f.upNextRows[i]
+    local nextStep = pendingList[i + 1]
+    if nextStep then
+      uRow:ClearAllPoints()
+      uRow:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, yCursor)
+      uRow:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, yCursor)
+      local stStyle = CATEGORY_STYLES[nextStep.cat] or CATEGORY_STYLES["note"]
+      uRow.fs:SetText(string.format(
+        "|c%s%s|r |cFF94A3BC#%d|r %s",
+        stStyle.hex,
+        stStyle.label,
+        stepNumById[nextStep.id] or 0,
+        resolveStepText(nextStep, settings)
+      ))
+      uRow.checkBtn:SetScript("OnClick", function() setGuideStepManual(nextStep.id, "done") end)
+      uRow:Show()
+      yCursor = yCursor - 27
+    else
+      uRow:Hide()
+    end
+  end
+
+  f.body:SetHeight(math.abs(yCursor))
+  f:SetHeight(38 + math.abs(yCursor) + 6)
+end
+
+local function toggleGuideHUD()
+  local rec = ensureCharacterRecord()
+  if not rec then return end
+  createGuideHUD()
+  rec.guide.hud.shown = not rec.guide.hud.shown
+  if rec.guide.hud.shown then
+    scanQuestsAndSyncGuide(false)
+  end
+  refreshGuideHUD()
+end
+
+-- Minimap Button
+local minimapBtn = nil
+local function updateMinimapButtonPos()
+  if not minimapBtn or not Minimap then return end
+  local angle = (type(LiteForgeCompanionDB) == "table" and tonumber(LiteForgeCompanionDB.minimapAngle)) or 215
+  local rad = math.rad(angle)
+  local r = ((Minimap:GetWidth() or 140) / 2) + 6
+  minimapBtn:ClearAllPoints()
+  minimapBtn:SetPoint("CENTER", Minimap, "CENTER", math.cos(rad) * r, math.sin(rad) * r)
+end
+
+local function createMinimapButton()
+  if minimapBtn or not Minimap then return end
+  local b = CreateFrame("Button", "LiteForgeMinimapButton", Minimap)
+  b:SetSize(26, 26)
+  b:SetFrameStrata("MEDIUM")
+  b:SetFrameLevel(8)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b:RegisterForDrag("LeftButton")
+
+  local bg = b:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  setSolidTex(bg, 0.08, 0.09, 0.13, 0.95)
+
+  local br = makeBorderedBox(b, 0.08, 0.09, 0.13, 0.95, 0.83, 0.66, 0.33, 0.85)
+  br:SetAllPoints()
+  br:EnableMouse(false)
+
+  local txt = br:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  txt:SetPoint("CENTER", 0, 0)
+  txt:SetText("|cFFD4A853LF|r")
+
+  b:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      local cx, cy = GetCursorPosition()
+      local scale = Minimap:GetEffectiveScale() or 1
+      cx, cy = cx / scale, cy / scale
+      local deg = math.deg(atan2(cy - my, cx - mx))
+      if type(LiteForgeCompanionDB) == "table" then
+        LiteForgeCompanionDB.minimapAngle = deg
+      end
+      updateMinimapButtonPos()
+    end)
+  end)
+  b:SetScript("OnDragStop", function(self)
+    self:SetScript("OnUpdate", nil)
+  end)
+
+  b:SetScript("OnClick", function(_, button)
+    if button == "RightButton" then
+      pcall(scanOpenTradeSkill)
+      local n = scanQuestsAndSyncGuide(true)
+      print(string.format("|cFFD4A853LiteForge Companion:|r Synced cooldowns & guide (%d step%s updated).", n, n == 1 and "" or "s"))
+    else
+      toggleGuideHUD()
+    end
+  end)
+
+  b:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("|cFFD4A853LiteForge|r Companion")
+    GameTooltip:AddLine("Left-Click: Toggle Leveling Guide HUD", 0.85, 0.88, 0.95)
+    GameTooltip:AddLine("Right-Click: Sync Quests & Cooldowns", 0.85, 0.88, 0.95)
+    GameTooltip:AddLine("Drag: Move around minimap", 0.60, 0.64, 0.72)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+
+  minimapBtn = b
+  updateMinimapButtonPos()
+end
+
+-- ============================================================================
+-- 5. Event Dispatcher & Slash Commands
+-- ============================================================================
 
 local tradeSkillScanSeq = 0
 local function scheduleTradeSkillScan()
@@ -594,34 +2270,20 @@ local function scheduleTradeSkillScan()
     tradeSkillScanSeq = tradeSkillScanSeq + 1
     local seq = tradeSkillScanSeq
     C_Timer.After(0.35, function()
-      if seq == tradeSkillScanSeq then
-        pcall(scanOpenTradeSkill)
-      end
+      if seq == tradeSkillScanSeq then pcall(scanOpenTradeSkill) end
     end)
     C_Timer.After(1.2, function()
-      if seq == tradeSkillScanSeq then
-        pcall(scanOpenTradeSkill)
-      end
+      if seq == tradeSkillScanSeq then pcall(scanOpenTradeSkill) end
     end)
   end
 end
 
 local function isTradeSkillWindowOpen()
-  if ProfessionsFrame and ProfessionsFrame.IsShown and ProfessionsFrame:IsShown() then
-    return true
-  end
-  if TradeSkillFrame and TradeSkillFrame.IsShown and TradeSkillFrame:IsShown() then
-    return true
-  end
-  if CraftFrame and CraftFrame.IsShown and CraftFrame:IsShown() then
-    return true
-  end
-  if SkilletFrame and SkilletFrame.IsShown and SkilletFrame:IsShown() then
-    return true
-  end
-  if ATSWFrame and ATSWFrame.IsShown and ATSWFrame:IsShown() then
-    return true
-  end
+  if ProfessionsFrame and ProfessionsFrame.IsShown and ProfessionsFrame:IsShown() then return true end
+  if TradeSkillFrame and TradeSkillFrame.IsShown and TradeSkillFrame:IsShown() then return true end
+  if CraftFrame and CraftFrame.IsShown and CraftFrame:IsShown() then return true end
+  if SkilletFrame and SkilletFrame.IsShown and SkilletFrame:IsShown() then return true end
+  if ATSWFrame and ATSWFrame.IsShown and ATSWFrame:IsShown() then return true end
   return false
 end
 
@@ -635,9 +2297,7 @@ end
 
 local cooldownUpdatePending = false
 local function scheduleCooldownEventScan(delay)
-  if InCombatLockdown and InCombatLockdown() then
-    return
-  end
+  if InCombatLockdown and InCombatLockdown() then return end
   if C_Timer and C_Timer.After then
     if not cooldownUpdatePending then
       cooldownUpdatePending = true
@@ -653,10 +2313,56 @@ local function scheduleCooldownEventScan(delay)
   end
 end
 
+local questScanPending = false
+local function scheduleQuestGuideScan(delay)
+  if C_Timer and C_Timer.After then
+    if not questScanPending then
+      questScanPending = true
+      C_Timer.After(delay or 0.35, function()
+        questScanPending = false
+        pcall(scanQuestsAndSyncGuide, false)
+      end)
+    end
+  else
+    pcall(scanQuestsAndSyncGuide, false)
+  end
+end
+
+local function initializeGuideOnLogin()
+  local rec = ensureCharacterRecord()
+  if not rec then return end
+  createMinimapButton()
+
+  -- Smart default HUD visibility on first character login:
+  -- Auto-show on WoW Forever characters below level 60 whose race is in the Horde leveling guide.
+  if rec.guide.hud.shown == nil then
+    local lvl = tonumber(rec.level) or 0
+    if hasGuideDataset() and isForeverClient() and rec.raceKey and RACE_CLASSES[rec.raceKey] and lvl > 0 and lvl < 60 then
+      rec.guide.hud.shown = true
+    else
+      rec.guide.hud.shown = false
+    end
+  end
+
+  scanQuestsAndSyncGuide(false)
+  if rec.guide.hud.shown then
+    createGuideHUD()
+    refreshGuideHUD()
+  end
+end
+
 local frame = CreateFrame("Frame")
 for _, ev in ipairs({
   "PLAYER_LOGIN",
   "PLAYER_ENTERING_WORLD",
+  "PLAYER_LEVEL_UP",
+  "ZONE_CHANGED_NEW_AREA",
+  "ZONE_CHANGED",
+  "QUEST_ACCEPTED",
+  "QUEST_TURNED_IN",
+  "QUEST_REMOVED",
+  "QUEST_LOG_UPDATE",
+  "QUEST_WATCH_LIST_CHANGED",
   "TRADE_SKILL_SHOW",
   "TRADE_SKILL_UPDATE",
   "TRADE_SKILL_LIST_UPDATE",
@@ -674,23 +2380,33 @@ end
 frame:SetScript("OnEvent", function(_, event, arg1, _, arg3)
   if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
     pcall(scanKnownOnly)
+    pcall(initializeGuideOnLogin)
     if C_Timer and C_Timer.After then
       C_Timer.After(2.0, function()
         if not (InCombatLockdown and InCombatLockdown()) then
           pcall(scanKnownOnly)
         end
+        pcall(scanQuestsAndSyncGuide, false)
       end)
     end
-  elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-    if arg1 ~= "player" then
-      return
+  elseif event == "QUEST_TURNED_IN" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "PLAYER_LEVEL_UP" then
+    scheduleQuestGuideScan(0.15)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(1.0, function() pcall(scanQuestsAndSyncGuide, false) end)
     end
+  elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_LIST_CHANGED" then
+    scheduleQuestGuideScan(0.40)
+  elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" then
+    local rec = ensureCharacterRecord()
+    if rec and hudFrame and hudFrame:IsShown() then
+      pcall(refreshGuideHUD)
+    end
+  elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    if arg1 ~= "player" then return end
     if type(arg3) == "number" and KNOWN_SPELLS_BY_ID[arg3] then
       sessionCastSpells[arg3] = true
     end
-    if InCombatLockdown and InCombatLockdown() then
-      return
-    end
+    if InCombatLockdown and InCombatLockdown() then return end
     scheduleCooldownEventScan(0.4)
     if C_Timer and C_Timer.After then
       C_Timer.After(1.5, function()
@@ -709,8 +2425,36 @@ end)
 SLASH_LITEFORGECOMPANION1 = "/lc"
 SLASH_LITEFORGECOMPANION2 = "/lfcd"
 SLASH_LITEFORGECOMPANION3 = "/liteforge"
-SlashCmdList["LITEFORGECOMPANION"] = function()
+SLASH_LITEFORGECOMPANION4 = "/lfguide"
+SlashCmdList["LITEFORGECOMPANION"] = function(msg)
+  local cmd = string.lower(string.match(tostring(msg or ""), "^%s*(.-)%s*$") or "")
+  if cmd == "guide" or cmd == "hud" or cmd == "toggle" then
+    toggleGuideHUD()
+    return
+  elseif cmd == "sync" then
+    local n = scanQuestsAndSyncGuide(true)
+    print(string.format("|cFFD4A853LiteForge Guide:|r Synced quest history (%d step%s updated).", n, n == 1 and "" or "s"))
+    return
+  elseif cmd == "reset" or cmd == "resetpos" then
+    local rec = ensureCharacterRecord()
+    if rec then
+      rec.guide.hud.point = nil
+      rec.guide.hud.x = nil
+      rec.guide.hud.y = nil
+      rec.guide.hud.shown = true
+      rec.guide.hud.collapsed = false
+    end
+    if hudFrame then
+      hudFrame.posInitialized = false
+    end
+    createGuideHUD()
+    refreshGuideHUD()
+    print("|cFFD4A853LiteForge Guide:|r HUD position reset.")
+    return
+  end
+
   pcall(scanOpenTradeSkill)
+  pcall(scanQuestsAndSyncGuide, false)
   local key = getCharKey()
   local rec = key and LiteForgeCompanionDB and LiteForgeCompanionDB.characters and LiteForgeCompanionDB.characters[key]
   local count = 0
@@ -723,8 +2467,8 @@ SlashCmdList["LITEFORGECOMPANION"] = function()
   end
   local playerName = (UnitName and UnitName("player")) or "Unknown"
   if count > 0 then
-    print("|cFF818CF8LiteForge Companion:|r Tracked " .. tostring(count) .. " cooldown(s) for " .. playerName .. ": " .. table.concat(names, ", "))
+    print("|cFFD4A853LiteForge Companion:|r Tracked " .. tostring(count) .. " cooldown(s) for " .. playerName .. ": " .. table.concat(names, ", "))
   else
-    print("|cFF818CF8LiteForge Companion:|r Loaded for " .. playerName .. " (0 long tradeskill cooldowns found yet — open your profession window and run /lc again).")
+    print("|cFFD4A853LiteForge Companion:|r Loaded for " .. playerName .. " (0 long tradeskill cooldowns found — type |cFFD4A853/lc guide|r to toggle the Leveling Guide HUD or |cFFD4A853/lc sync|r to sync quest progress).")
   end
 end
