@@ -13,6 +13,33 @@ const COMPANION_LUA: &str =
     include_str!("../../addon/LiteForgeCompanion/LiteForgeCompanion.lua");
 const COMPANION_ZIP_URL: &str =
     "https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip";
+const MAX_COOLDOWN_SECS: u64 = 14 * 86_400; // 14 days max valid tradeskill cooldown
+const UINT32_WRAP_SECS: u64 = 4_294_967; // 2^32 ms in seconds (WoW GetTime() uint32 underflow)
+
+fn extract_toc_version(toc: &str) -> Option<String> {
+    toc.lines().find_map(|line| {
+        line.strip_prefix("## Version:")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+fn sanitize_ready_at(ready_at: u64, ref_time: u64) -> u64 {
+    if ready_at == 0 {
+        return 0;
+    }
+    if ref_time > 0 && ready_at > ref_time.saturating_add(MAX_COOLDOWN_SECS) {
+        if let Some(unwrapped) = ready_at.checked_sub(UINT32_WRAP_SECS) {
+            if unwrapped >= ref_time.saturating_sub(90 * 86_400)
+                && unwrapped <= ref_time.saturating_add(MAX_COOLDOWN_SECS)
+            {
+                return unwrapped;
+            }
+        }
+        return ref_time;
+    }
+    ready_at
+}
 
 fn stamp_toc_version(toc: &str, version: &str) -> String {
     let mut found = false;
@@ -39,12 +66,19 @@ pub async fn install_companion_addon(http: &Client, client: &WowClient) -> Resul
         .map_err(|e| format!("Failed creating LiteForgeCompanion folder: {}", e))?;
 
     let app_ver = ota_ui::active_ui_version();
+    let bundled_ver = env!("CARGO_PKG_VERSION");
 
-    // Try pulling the latest Companion addon zip from GitHub Releases (allows 20s OTA companion updates);
-    // fall back seamlessly to the compile-time embedded copy if offline.
+    // Try pulling a newer Companion addon zip from GitHub Releases (allows 20s OTA companion updates);
+    // never downgrade if the compile-time embedded Companion is equal or newer, and fall back seamlessly offline.
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let zip_url = format!("{}?t={}", COMPANION_ZIP_URL, ts);
     if let Ok(resp) = http
-        .get(COMPANION_ZIP_URL)
+        .get(&zip_url)
         .header("User-Agent", format!("LiteForge/{}", app_ver))
+        .header("Cache-Control", "no-cache")
         .send()
         .await
     {
@@ -74,7 +108,12 @@ pub async fn install_companion_addon(http: &Client, client: &WowClient) -> Resul
                             }
                         }
                     }
-                    if got_lua {
+                    let remote_is_newer = toc_text
+                        .as_deref()
+                        .and_then(extract_toc_version)
+                        .map(|rv| crate::updater::is_newer_version(bundled_ver, &rv))
+                        .unwrap_or(false);
+                    if got_lua && remote_is_newer {
                         let toc = stamp_toc_version(
                             toc_text.as_deref().unwrap_or(COMPANION_TOC),
                             &app_ver,
@@ -246,27 +285,27 @@ impl<'a> Parser<'a> {
             return None;
         }
         self.pos += 1;
-        let mut out = String::new();
+        let mut out = Vec::new();
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             self.pos += 1;
             if b == quote {
-                return Some(out);
+                return Some(String::from_utf8_lossy(&out).into_owned());
             }
             if b == b'\\' && self.pos < self.bytes.len() {
                 let esc = self.bytes[self.pos];
                 self.pos += 1;
                 match esc {
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    other => out.push(other as char),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    other => out.push(other),
                 }
             } else {
-                out.push(b as char);
+                out.push(b);
             }
         }
-        Some(out)
+        Some(String::from_utf8_lossy(&out).into_owned())
     }
 
     fn parse_number(&mut self) -> Option<f64> {
@@ -410,6 +449,11 @@ pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills
         return Vec::new();
     };
 
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
     let mut out = Vec::new();
     for (char_key, val) in chars_tbl {
         let Some(c_tbl) = val.as_table() else {
@@ -420,6 +464,12 @@ pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills
             .and_then(|v| v.as_str())
             .unwrap_or(char_key)
             .to_string();
+        if name.trim().is_empty()
+            || name.eq_ignore_ascii_case("unknown")
+            || char_key.ends_with(" - Unknown")
+        {
+            continue;
+        }
         let realm = c_tbl
             .get("realm")
             .and_then(|v| v.as_str())
@@ -455,9 +505,21 @@ pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills
                     .and_then(|v| v.as_str())
                     .unwrap_or("Trade Skill")
                     .to_string();
-                let ready_at = t.get("readyAt").and_then(|v| v.as_u64()).unwrap_or(0);
-                let duration = t.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+                let raw_ready_at = t.get("readyAt").and_then(|v| v.as_u64()).unwrap_or(0);
+                let duration = t
+                    .get("duration")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .min(MAX_COOLDOWN_SECS);
                 let recorded_at = t.get("recordedAt").and_then(|v| v.as_u64()).unwrap_or(0);
+                let ref_time = if recorded_at > 0 {
+                    recorded_at
+                } else if last_seen > 0 {
+                    last_seen
+                } else {
+                    now_unix
+                };
+                let ready_at = sanitize_ready_at(raw_ready_at, ref_time);
                 if ready_at > 0 {
                     cooldowns.push(TradeskillCooldown {
                         id: cd_key.clone(),
@@ -530,5 +592,68 @@ LiteForgeCompanionDB = {
             .cooldowns
             .iter()
             .any(|c| c.name == "Transmute: Living Steel" && c.profession == "Alchemy"));
+    }
+
+    #[test]
+    fn heals_uint32_wrapped_ready_timestamps_and_skips_unknown_chars() {
+        let last_seen = 1_797_400_000u64;
+        let true_arcanite_ready = last_seen + 108_000; // 30h remaining
+        let wrapped_arcanite_ready = true_arcanite_ready + UINT32_WRAP_SECS; // +49.71d bug
+        let bogus_far_future = last_seen + 99_999_999;
+
+        let sample = format!(
+            r#"
+LiteForgeCompanionDB = {{
+  ["schemaVersion"] = 1,
+  ["characters"] = {{
+    ["Forever - Unknown"] = {{
+      ["name"] = "Unknown",
+      ["realm"] = "Forever",
+      ["lastSeen"] = {last_seen},
+      ["cooldowns"] = {{
+        ["cd:mooncloth"] = {{ ["name"] = "Mooncloth", ["profession"] = "Tailoring", ["readyAt"] = {true_arcanite_ready} }},
+      }},
+    }},
+    ["Forever - Ärthas"] = {{
+      ["name"] = "Ärthas",
+      ["realm"] = "Forever",
+      ["class"] = "PALADIN",
+      ["level"] = 60,
+      ["lastSeen"] = {last_seen},
+      ["cooldowns"] = {{
+        ["cd:transmute: arcanite"] = {{
+          ["name"] = "Transmute: Arcanite",
+          ["profession"] = "Alchemy",
+          ["readyAt"] = {wrapped_arcanite_ready},
+        }},
+        ["cd:mooncloth"] = {{
+          ["name"] = "Mooncloth",
+          ["profession"] = "Tailoring",
+          ["readyAt"] = {bogus_far_future},
+        }},
+      }},
+    }},
+  }},
+}}
+"#
+        );
+
+        let chars = parse_companion_lua(&sample, "ACC1");
+        assert_eq!(chars.len(), 1);
+        assert_eq!(chars[0].name, "Ärthas");
+
+        let arcanite = chars[0]
+            .cooldowns
+            .iter()
+            .find(|c| c.name == "Transmute: Arcanite")
+            .expect("Arcanite present");
+        assert_eq!(arcanite.ready_at, true_arcanite_ready);
+
+        let mooncloth = chars[0]
+            .cooldowns
+            .iter()
+            .find(|c| c.name == "Mooncloth")
+            .expect("Mooncloth present");
+        assert_eq!(mooncloth.ready_at, last_seen);
     }
 }

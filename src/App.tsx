@@ -494,7 +494,7 @@ export function App() {
   const clientMenuRef = useRef<HTMLDivElement | null>(null);
   const lastNotifiedSigRef = useRef<string>("");
   const notifiedReadyCdsRef = useRef<Set<string>>(new Set());
-  const seededReadyCdsRef = useRef(false);
+  const activeCooldownsRef = useRef<Set<string>>(new Set());
   const appUpdateInFlightRef = useRef(false);
 
   async function handleDiscoveredAppUpdate(upd: AppUpdateCheckResult) {
@@ -1030,29 +1030,24 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  // Notify via native OS notification the moment a tracked cooldown transitions to Ready!
+  // Notify via native OS notification the moment an active tracked cooldown transitions to Ready!
   useEffect(() => {
     if (!tradeskills?.hasData) return;
-    if (!seededReadyCdsRef.current) {
-      for (const ch of tradeskills.characters) {
-        for (const cd of ch.cooldowns) {
-          if (cd.readyAt <= nowSec) {
-            notifiedReadyCdsRef.current.add(`${ch.key}:${cd.id}:${cd.readyAt}`);
-          }
-        }
-      }
-      seededReadyCdsRef.current = true;
-      return;
-    }
 
     const newlyReady: string[] = [];
     for (const ch of tradeskills.characters) {
       for (const cd of ch.cooldowns) {
-        if (cd.readyAt <= nowSec) {
-          const sig = `${ch.key}:${cd.id}:${cd.readyAt}`;
-          if (!notifiedReadyCdsRef.current.has(sig)) {
-            notifiedReadyCdsRef.current.add(sig);
-            newlyReady.push(`${ch.name}'s ${cd.name}`);
+        const cdKey = `${selectedClientId}:${ch.account}:${ch.key}:${cd.name.trim().toLowerCase()}`;
+        const sig = `${cdKey}:${cd.readyAt}`;
+        if (cd.readyAt > nowSec) {
+          activeCooldownsRef.current.add(cdKey);
+        } else {
+          if (activeCooldownsRef.current.has(cdKey)) {
+            activeCooldownsRef.current.delete(cdKey);
+            if (!notifiedReadyCdsRef.current.has(sig)) {
+              notifiedReadyCdsRef.current.add(sig);
+              newlyReady.push(`${ch.name}'s ${cd.name}`);
+            }
           }
         }
       }
@@ -1066,7 +1061,7 @@ export function App() {
         `${preview}${extra}`,
       );
     }
-  }, [tradeskills, nowSec]);
+  }, [tradeskills, nowSec, selectedClientId]);
 
   useEffect(() => {
     if (activeClient) {
@@ -1219,22 +1214,49 @@ export function App() {
   async function refreshTradeskills(client: WowClient) {
     try {
       const snap = await api.readTradeskillCooldowns(client);
-      // Deduplicate cooldowns per character by name (handles legacy SavedVariables with both spell:ID and classic:Prof:Name keys)
-      const dedupedChars = snap.characters.map((ch) => {
-        const byName = new Map<string, (typeof ch.cooldowns)[number]>();
-        for (const cd of ch.cooldowns) {
-          const k = cd.name.trim().toLowerCase();
-          const prev = byName.get(k);
-          if (!prev || cd.readyAt > prev.readyAt) {
-            byName.set(k, cd);
+      const maxValidSpan = 14 * 86400;
+      const uint32Wrap = 4294967;
+      const nowUnix = Math.floor(Date.now() / 1000);
+      // Sanitize wrapped/corrupt readyAt timestamps (heals existing SavedVariables even via Hot-UI OTA)
+      // and deduplicate cooldowns per character by name.
+      const dedupedChars = snap.characters
+        .filter(
+          (ch) =>
+            ch.name.trim() !== "" &&
+            ch.name.trim().toLowerCase() !== "unknown" &&
+            !ch.key.endsWith(" - Unknown"),
+        )
+        .map((ch) => {
+          const byName = new Map<string, (typeof ch.cooldowns)[number]>();
+          for (const rawCd of ch.cooldowns) {
+            const ref =
+              rawCd.recordedAt > 0
+                ? rawCd.recordedAt
+                : ch.lastSeen > 0
+                  ? ch.lastSeen
+                  : nowUnix;
+            let readyAt = rawCd.readyAt;
+            if (ref > 0 && readyAt > ref + maxValidSpan) {
+              const unwrapped = readyAt - uint32Wrap;
+              readyAt =
+                unwrapped >= ref - 90 * 86400 && unwrapped <= ref + maxValidSpan
+                  ? unwrapped
+                  : ref;
+            }
+            const cd = readyAt === rawCd.readyAt ? rawCd : { ...rawCd, readyAt };
+            const k = cd.name.trim().toLowerCase();
+            const prev = byName.get(k);
+            if (!prev || cd.readyAt > prev.readyAt) {
+              byName.set(k, cd);
+            }
           }
-        }
-        const cooldowns = Array.from(byName.values()).sort(
-          (a, b) => a.readyAt - b.readyAt || a.name.localeCompare(b.name),
-        );
-        return { ...ch, cooldowns };
-      });
-      setTradeskills({ ...snap, characters: dedupedChars });
+          const cooldowns = Array.from(byName.values()).sort(
+            (a, b) => a.readyAt - b.readyAt || a.name.localeCompare(b.name),
+          );
+          return { ...ch, cooldowns };
+        });
+      const hasData = dedupedChars.some((c) => c.cooldowns.length > 0);
+      setTradeskills({ ...snap, hasData, characters: dedupedChars });
     } catch {
       setTradeskills(null);
     }
