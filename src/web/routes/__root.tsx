@@ -437,12 +437,19 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const currentFlavorInfo = getFlavorInfo(activeFlavor);
   const subParts = stripFlavorSubParts(location.pathname);
   const topSection = (subParts[0] || "").toLowerCase();
-  const isNews = !topSection || topSection === "news";
+  const isNews = subParts.length === 0;
   const isAddons = topSection === "addons";
   const isLogs = topSection === "logs";
   const isMarket = topSection === "market";
   const isPacks = topSection === "packs";
-  const isCodex = !isNews && !isAddons && !isLogs && !isMarket && !isPacks;
+  const isCodex =
+    topSection === "codex" ||
+    topSection === "db" ||
+    topSection === "item" ||
+    topSection === "spell" ||
+    topSection === "quest" ||
+    topSection === "npc" ||
+    topSection === "object";
 
   const loginUrl = sharedClient.getWebServerLoginUrl(location.pathname || "/");
 
@@ -472,6 +479,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               <Link
                 to="/{-$flavor}"
                 params={{ flavor: currentFlavorInfo.slug }}
+                activeOptions={{ exact: true }}
                 preload="intent"
                 className="lf-site-brand"
               >
@@ -541,8 +549,9 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 <Link
                   to="/{-$flavor}"
                   params={{ flavor: currentFlavorInfo.slug }}
+                  activeOptions={{ exact: true }}
                   preload="intent"
-                  className={`lf-topnav-link ${isNews ? "active" : ""}`}
+                  className={`lf-topnav-link ${isNews ? "active" : ""}`.trim()}
                 >
                   News
                 </Link>
@@ -790,8 +799,9 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
             <Link
               to="/{-$flavor}"
               params={{ flavor: currentFlavorInfo.slug }}
+              activeOptions={{ exact: true }}
               preload="intent"
-              className={`lf-topnav-link ${isNews ? "active" : ""}`}
+              className={`lf-topnav-link ${isNews ? "active" : ""}`.trim()}
             >
               News
             </Link>
@@ -1110,6 +1120,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   key={f.id}
                   to="/{-$flavor}"
                   params={{ flavor: f.slug }}
+                  activeOptions={{ exact: true }}
                   preload="intent"
                   className="lf-footer-link"
                 >
@@ -1126,6 +1137,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               <Link
                 to="/{-$flavor}"
                 params={{ flavor: currentFlavorInfo.slug }}
+                activeOptions={{ exact: true }}
                 preload="intent"
                 className="lf-footer-link"
               >

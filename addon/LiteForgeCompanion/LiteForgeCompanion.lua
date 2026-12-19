@@ -6,7 +6,7 @@
 local Core = _G.LiteForgeCompanionCore or {}
 _G.LiteForgeCompanionCore = Core
 
-Core.VERSION = "0.42.0"
+Core.VERSION = "0.42.1"
 Core.MIN_COOLDOWN_SECONDS = 3600
 Core.MAX_COOLDOWN_SECONDS = 14 * 86400
 Core.UINT32_WRAP_SECONDS = 4294967.296
