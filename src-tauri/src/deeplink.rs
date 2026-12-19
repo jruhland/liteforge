@@ -8,7 +8,52 @@ pub struct DeepLinkInstall {
     pub file_id: Option<String>,
 }
 
-/// Parses `curseforge://` and `liteforge://` deeplink URLs:
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepLinkAuthCallback {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Parses `liteforge://auth/callback?code=...&state=...` OAuth callback deep-links.
+pub fn parse_auth_deeplink(raw: &str) -> Option<DeepLinkAuthCallback> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed).ok()?;
+    if !parsed.scheme().eq_ignore_ascii_case("liteforge") {
+        return None;
+    }
+    let host = parsed.host_str().unwrap_or("");
+    let path = parsed.path();
+    let is_auth = host.eq_ignore_ascii_case("auth")
+        || host.eq_ignore_ascii_case("callback")
+        || path.to_ascii_lowercase().contains("callback");
+    if !is_auth {
+        return None;
+    }
+
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+    for (k, v) in parsed.query_pairs() {
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match k.to_ascii_lowercase().as_str() {
+            "code" => code = Some(val.to_string()),
+            "state" => state = Some(val.to_string()),
+            "error" | "error_description" => error = Some(val.to_string()),
+            _ => {}
+        }
+    }
+    if code.is_none() && error.is_none() {
+        return None;
+    }
+    Some(DeepLinkAuthCallback { code, state, error })
+}
+
+/// Parses `curseforge://` and `liteforge://` addon install deeplink URLs:
 /// - `curseforge://install?addonId=61284`
 /// - `curseforge://install?addonId=61284&fileId=5678901`
 /// - `curseforge://install?modId=61284`
@@ -19,6 +64,9 @@ pub fn parse_deeplink(raw: &str) -> Option<DeepLinkInstall> {
     let parsed = Url::parse(trimmed).ok()?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if scheme != "curseforge" && scheme != "liteforge" {
+        return None;
+    }
+    if scheme == "liteforge" && parse_auth_deeplink(trimmed).is_some() {
         return None;
     }
 
@@ -75,7 +123,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_curseforge_install_deeplinks() {
+    fn parses_curseforge_install_and_liteforge_auth_deeplinks() {
         assert_eq!(
             parse_deeplink("curseforge://install?addonId=61284&fileId=5678901"),
             Some(DeepLinkInstall {
@@ -96,6 +144,18 @@ mod tests {
                 addon_id: "61284".to_string(),
                 file_id: None,
             })
+        );
+        assert_eq!(
+            parse_auth_deeplink("liteforge://auth/callback?code=lfc_123abc&state=st999"),
+            Some(DeepLinkAuthCallback {
+                code: Some("lfc_123abc".to_string()),
+                state: Some("st999".to_string()),
+                error: None,
+            })
+        );
+        assert_eq!(
+            parse_deeplink("liteforge://auth/callback?code=lfc_123abc"),
+            None
         );
         assert_eq!(parse_deeplink("https://example.com/foo"), None);
     }

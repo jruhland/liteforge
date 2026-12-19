@@ -278,6 +278,18 @@ export interface WebCommunityPackListResponse {
   total: number;
 }
 
+export interface SharedAuthUser {
+  id: number;
+  bnetSub: string;
+  battletag: string;
+  createdAt: number;
+}
+
+export interface SharedAuthSession {
+  token: string;
+  user: SharedAuthUser;
+}
+
 // ============================================================================
 // LiteForge Combat Logs Types (Shared Desktop & Web)
 // ============================================================================

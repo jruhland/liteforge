@@ -135,8 +135,6 @@ export interface AppConfig {
   wclLinkedCharacters?: WclLinkedCharacter[];
   wclRecentReports?: WclSavedReport[];
   authSession?: LiteForgeAuthSession | null;
-  bnetClientId?: string | null;
-  bnetClientSecret?: string | null;
 }
 
 export interface MarketListItem {
@@ -769,8 +767,8 @@ export interface LiteForgeAuthStatus {
   user: LiteForgeAuthUser | null;
   serverUrl: string;
   serverBnetConfigured: boolean;
+  loginUrl?: string;
   callbackUrl: string;
-  hasCustomBnetCreds: boolean;
 }
 
 export interface StartBnetOAuthPayload {

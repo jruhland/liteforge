@@ -17,6 +17,8 @@ import type {
   LogReportListItem,
   LogReportOverview,
   LogUploadResponse,
+  SharedAuthSession,
+  SharedAuthUser,
   WebCommunityPackListResponse,
   WebRealmMarketResponse,
   WebRealmSummary,
@@ -32,6 +34,38 @@ export function isTauriDesktop(): boolean {
 }
 
 let customServerBase = "";
+const WEB_AUTH_STORAGE_KEY = "liteforge_web_auth_v1";
+
+export function loadWebAuthSession(): SharedAuthSession | null {
+  if (isTauriDesktop() || typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(WEB_AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SharedAuthSession;
+    if (parsed?.token && parsed?.user?.battletag) return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveWebAuthSession(sess: SharedAuthSession | null) {
+  if (isTauriDesktop() || typeof localStorage === "undefined") return;
+  try {
+    if (sess) {
+      localStorage.setItem(WEB_AUTH_STORAGE_KEY, JSON.stringify(sess));
+    } else {
+      localStorage.removeItem(WEB_AUTH_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function webAuthHeaders(): Record<string, string> {
+  const sess = loadWebAuthSession();
+  return sess?.token ? { Authorization: `Bearer ${sess.token}` } : {};
+}
 
 export function setSharedServerBase(baseUrl?: string | null) {
   customServerBase = (baseUrl ?? "").trim().replace(/\/+$/, "");
@@ -69,7 +103,7 @@ async function getJson<T>(relPathAndQuery: string): Promise<T> {
 
   const url = `${resolveApiBase()}${relPathAndQuery}`;
   const resp = await fetch(url, {
-    headers: { Accept: "application/json" },
+    headers: { Accept: "application/json", ...webAuthHeaders() },
   });
   if (!resp.ok) {
     let errMsg = `HTTP ${resp.status}`;
@@ -310,7 +344,10 @@ export const sharedClient = {
 
     const isAlreadyGz = params.file.name.toLowerCase().endsWith(".gz");
     let bodyBlob: Blob = params.file;
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      ...webAuthHeaders(),
+    };
 
     if (isAlreadyGz) {
       headers["Content-Encoding"] = "gzip";
@@ -423,10 +460,80 @@ export const sharedClient = {
     }
     const resp = await fetch(
       `${resolveApiBase()}/api/v1/logs/reports/${encodeURIComponent(code)}`,
-      { method: "DELETE" },
+      { method: "DELETE", headers: { ...webAuthHeaders() } },
     );
     if (!resp.ok) {
       throw new Error(`Delete failed (HTTP ${resp.status})`);
+    }
+  },
+
+  // ==========================================================================
+  // Hosted Server Battle.net Auth Helpers (Web SPA)
+  // ==========================================================================
+
+  getWebServerLoginUrl(returnToPath = "/packs"): string {
+    const safeReturn = returnToPath.startsWith("/") ? returnToPath : "/packs";
+    return `${resolveApiBase()}/auth/login?return_to=${encodeURIComponent(safeReturn)}`;
+  },
+
+  async exchangeWebAuthCode(code: string): Promise<SharedAuthSession> {
+    const resp = await fetch(`${resolveApiBase()}/api/v1/auth/exchange`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ code: code.trim() }),
+    });
+    if (!resp.ok) {
+      let msg = `Sign-in failed (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const sess = (await resp.json()) as SharedAuthSession;
+    saveWebAuthSession(sess);
+    return sess;
+  },
+
+  async verifyWebAuthSession(): Promise<SharedAuthSession | null> {
+    const cur = loadWebAuthSession();
+    if (!cur) return null;
+    try {
+      const resp = await fetch(`${resolveApiBase()}/api/v1/auth/me`, {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${cur.token}`,
+        },
+      });
+      if (resp.status === 401) {
+        saveWebAuthSession(null);
+        return null;
+      }
+      if (resp.ok) {
+        const user = (await resp.json()) as SharedAuthUser;
+        const updated = { token: cur.token, user };
+        saveWebAuthSession(updated);
+        return updated;
+      }
+    } catch {
+      // keep cached session on transient offline error
+    }
+    return cur;
+  },
+
+  async logoutWebSession(): Promise<void> {
+    const cur = loadWebAuthSession();
+    saveWebAuthSession(null);
+    if (cur?.token) {
+      await fetch(`${resolveApiBase()}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${cur.token}` },
+      }).catch(() => {});
     }
   },
 };

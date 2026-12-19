@@ -383,12 +383,10 @@ export function App() {
   );
   const [showBnetLoginModal, setShowBnetLoginModal] = useState(false);
   const [bnetRegion, setBnetRegion] = useState<"us" | "cn">("us");
-  const [bnetCustomOpen, setBnetCustomOpen] = useState(false);
-  const [bnetClientIdDraft, setBnetClientIdDraft] = useState("");
-  const [bnetClientSecretDraft, setBnetClientSecretDraft] = useState("");
   const [bnetOAuthPending, setBnetOAuthPending] = useState<{
     pollToken: string;
     authorizeUrl: string;
+    callbackUrl: string;
   } | null>(null);
   const [bnetStarting, setBnetStarting] = useState(false);
   const [bnetError, setBnetError] = useState<string | null>(null);
@@ -895,8 +893,6 @@ export function App() {
         setMarketRulesetDraft(cfg.marketRuleset ?? "default");
         setWclClientIdDraft(cfg.wclClientId ?? "");
         setWclClientSecretDraft(cfg.wclClientSecret ?? "");
-        setBnetClientIdDraft(cfg.bnetClientId ?? "");
-        setBnetClientSecretDraft(cfg.bnetClientSecret ?? "");
         setApiKeyStatus(keyStat);
         void api
           .getLiteForgeAuthStatus(true)
@@ -1717,12 +1713,7 @@ export function App() {
     setBnetError(null);
     void api
       .getLiteForgeAuthStatus(false)
-      .then((st) => {
-        setAuthStatus(st);
-        if (!st.serverBnetConfigured && !bnetCustomOpen) {
-          setBnetCustomOpen(true);
-        }
-      })
+      .then((st) => setAuthStatus(st))
       .catch(() => {});
     setShowBnetLoginModal(true);
   }
@@ -1746,6 +1737,40 @@ export function App() {
     setPublishAddonDraft(draft);
   }
 
+  function completeDesktopBnetSignIn(st: LiteForgeAuthStatus) {
+    setAuthStatus(st);
+    setBnetOAuthPending(null);
+    setShowBnetLoginModal(false);
+    void api
+      .getConfig()
+      .then((freshCfg) => setConfig(freshCfg))
+      .catch(() => {});
+    setStatusMsg(
+      `Signed in with Battle.net as ${st.user?.battletag ?? "Account"}`,
+    );
+    const nextFn = pendingAfterLoginRef.current;
+    pendingAfterLoginRef.current = null;
+    if (nextFn) nextFn();
+  }
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void api
+      .subscribeLiteForgeAuth((st) => {
+        if (st.loggedIn) {
+          completeDesktopBnetSignIn(st);
+        } else {
+          setAuthStatus(st);
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   useEffect(() => {
     if (!bnetOAuthPending) return;
     let cancelled = false;
@@ -1754,17 +1779,7 @@ export function App() {
         const res = await api.pollBnetOAuthLogin(bnetOAuthPending.pollToken);
         if (cancelled) return;
         if (res.status === "complete" && res.auth) {
-          setAuthStatus(res.auth);
-          setBnetOAuthPending(null);
-          setShowBnetLoginModal(false);
-          const freshCfg = await api.getConfig().catch(() => null);
-          if (freshCfg) setConfig(freshCfg);
-          setStatusMsg(
-            `Signed in with Battle.net as ${res.auth.user?.battletag ?? "Account"}`,
-          );
-          const nextFn = pendingAfterLoginRef.current;
-          pendingAfterLoginRef.current = null;
-          if (nextFn) nextFn();
+          completeDesktopBnetSignIn(res.auth);
         } else if (res.status === "expired" || res.status === "error") {
           setBnetOAuthPending(null);
           setBnetError(
@@ -1790,12 +1805,11 @@ export function App() {
     try {
       const started = await api.startBnetOAuthLogin({
         region: bnetRegion,
-        clientId: bnetClientIdDraft.trim() || null,
-        clientSecret: bnetClientSecretDraft.trim() || null,
       });
       setBnetOAuthPending({
         pollToken: started.pollToken,
         authorizeUrl: started.authorizeUrl,
+        callbackUrl: started.callbackUrl,
       });
       await api.openExternal(started.authorizeUrl);
     } catch (e) {
@@ -7307,12 +7321,15 @@ export function App() {
           class="modal-backdrop"
           onClick={() => {
             setShowBnetLoginModal(false);
-            setBnetOAuthPending(null);
+            if (bnetOAuthPending) {
+              void api.cancelBnetOAuthLogin().catch(() => {});
+              setBnetOAuthPending(null);
+            }
           }}
         >
           <div
             class="modal"
-            style={{ maxWidth: "500px", width: "92vw" }}
+            style={{ maxWidth: "460px", width: "92vw" }}
             onClick={(e) => e.stopPropagation()}
           >
             <div class="modal-head">
@@ -7324,7 +7341,10 @@ export function App() {
                 class="modal-close"
                 onClick={() => {
                   setShowBnetLoginModal(false);
-                  setBnetOAuthPending(null);
+                  if (bnetOAuthPending) {
+                    void api.cancelBnetOAuthLogin().catch(() => {});
+                    setBnetOAuthPending(null);
+                  }
                 }}
               >
                 ✕
@@ -7343,10 +7363,10 @@ export function App() {
                   <span class="pill ok">Verified BattleTag</span>
                 </div>
                 <p class="meta" style={{ margin: 0, lineHeight: 1.5 }}>
-                  Your published Leveling Packs, Addon Packs, and community
+                  Your published Leveling Packs, Addon Packs, Combat Logs, and
                   Auction House market uploads are linked to{" "}
-                  <strong>{authStatus.user.battletag}</strong> so you can update
-                  or delete your uploads from any machine.
+                  <strong>{authStatus.user.battletag}</strong> across Desktop
+                  and Web.
                 </p>
                 <div class="modal-footer">
                   <button
@@ -7364,9 +7384,11 @@ export function App() {
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                 <p class="meta" style={{ margin: 0, lineHeight: 1.5 }}>
-                  Sign in with Blizzard Battle.net OAuth 2.0 to publish, update,
-                  and manage community <strong>Leveling Packs</strong> and{" "}
-                  <strong>Addon Packs</strong> under your verified BattleTag.
+                  Sign in via the LiteForge server page with Blizzard Battle.net
+                  to link your BattleTag across <strong>Leveling Packs</strong>,{" "}
+                  <strong>Addon Packs</strong>, and{" "}
+                  <strong>Combat Logs</strong>. Your browser will return to
+                  LiteForge automatically.
                 </p>
 
                 {bnetError && (
@@ -7389,107 +7411,15 @@ export function App() {
                   </select>
                 </div>
 
-                {(!authStatus?.serverBnetConfigured || bnetCustomOpen) ? (
-                  <div class="bnet-custom-box">
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: "8px",
-                      }}
-                    >
-                      <strong style={{ fontSize: "12px" }}>
-                        Battle.net OAuth API Client
-                      </strong>
-                      {authStatus?.serverBnetConfigured && (
-                        <button
-                          type="button"
-                          class="ghost"
-                          onClick={() => setBnetCustomOpen(false)}
-                        >
-                          Hide
-                        </button>
-                      )}
-                    </div>
-                    <p class="meta" style={{ margin: "4px 0 8px", lineHeight: 1.45 }}>
-                      Create a free client at{" "}
-                      <button
-                        type="button"
-                        class="inline-link-btn"
-                        onClick={() =>
-                          api.openExternal(
-                            "https://develop.battle.net/access/clients",
-                          )
-                        }
-                      >
-                        develop.battle.net/access/clients <ExternalLinkIcon />
-                      </button>{" "}
-                      with Redirect URL:
-                    </p>
-                    <div class="bnet-copy-row">
-                      <code>
-                        {authStatus?.callbackUrl ??
-                          "https://liteforge-market.fly.dev/api/v1/auth/bnet/callback"}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(
-                            authStatus?.callbackUrl ??
-                              "https://liteforge-market.fly.dev/api/v1/auth/bnet/callback",
-                          );
-                          setStatusMsg("Copied Redirect URL to clipboard");
-                        }}
-                      >
-                        <CopyIcon />
-                        <span>Copy</span>
-                      </button>
-                    </div>
-                    <div class="field" style={{ marginTop: "8px" }}>
-                      <label>Battle.net Client ID</label>
-                      <input
-                        type="text"
-                        placeholder="Paste Battle.net OAuth Client ID..."
-                        value={bnetClientIdDraft}
-                        onInput={(e) =>
-                          setBnetClientIdDraft(e.currentTarget.value)
-                        }
-                      />
-                    </div>
-                    <div class="field">
-                      <label>Battle.net Client Secret</label>
-                      <input
-                        type="password"
-                        placeholder="Paste Battle.net OAuth Client Secret..."
-                        value={bnetClientSecretDraft}
-                        onInput={(e) =>
-                          setBnetClientSecretDraft(e.currentTarget.value)
-                        }
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <button
-                      type="button"
-                      class="ghost"
-                      onClick={() => setBnetCustomOpen(true)}
-                      style={{ fontSize: "12px", padding: "4px 8px" }}
-                    >
-                      Use custom Battle.net API Client credentials...
-                    </button>
-                  </div>
-                )}
-
                 {bnetOAuthPending ? (
                   <div class="bnet-pending-box">
                     <div style={{ fontWeight: 600, fontSize: "13px" }}>
-                      Waiting for Battle.net authorization in your browser...
+                      Waiting for Battle.net sign-in in your browser...
                     </div>
                     <div class="meta">
-                      Approve the sign-in request on Battle.net and this window
-                      will connect automatically.
+                      Complete sign-in on the LiteForge login page and it will
+                      redirect straight back to LiteForge (
+                      <code>{bnetOAuthPending.callbackUrl}</code>).
                     </div>
                     <div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
                       <button
@@ -7499,12 +7429,15 @@ export function App() {
                         }
                       >
                         <ExternalLinkIcon />
-                        <span>Re-open Browser</span>
+                        <span>Re-open Login Page</span>
                       </button>
                       <button
                         type="button"
                         class="ghost"
-                        onClick={() => setBnetOAuthPending(null)}
+                        onClick={() => {
+                          void api.cancelBnetOAuthLogin().catch(() => {});
+                          setBnetOAuthPending(null);
+                        }}
                       >
                         Cancel
                       </button>
@@ -7528,7 +7461,7 @@ export function App() {
                       <UserIcon />
                       <span>
                         {bnetStarting
-                          ? "Opening Battle.net..."
+                          ? "Opening Login Page..."
                           : "Sign in with Battle.net"}
                       </span>
                     </button>

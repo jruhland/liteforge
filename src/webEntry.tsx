@@ -8,9 +8,12 @@ import {
   GlobeIcon,
   PackageIcon,
   TrendingUpIcon,
+  UserIcon,
 } from "./icons";
+import { loadWebAuthSession, sharedClient } from "./shared/client";
 import { CodexView, type SelectedCodexEntity } from "./shared/CodexView";
 import { LogsView, type LogsRouteState } from "./shared/LogsView";
+import type { SharedAuthSession } from "./shared/types";
 import { WebMarketView } from "./shared/WebMarketView";
 import { WebPacksView } from "./shared/WebPacksView";
 import "./styles.css";
@@ -117,6 +120,9 @@ function parseLocationRoute(): ParsedRoute {
 
 function WebApp() {
   const [route, setRoute] = useState<ParsedRoute>(() => parseLocationRoute());
+  const [webSession, setWebSession] = useState<SharedAuthSession | null>(() =>
+    loadWebAuthSession(),
+  );
   const [marketJumpQuery, setMarketJumpQuery] = useState<string>("");
   const [toast, setToast] = useState<{ msg: string; isErr?: boolean } | null>(
     null,
@@ -126,6 +132,29 @@ function WebApp() {
     const onPop = () => setRoute(parseLocationRoute());
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    const authCode = url.searchParams.get("auth_code");
+    if (authCode) {
+      url.searchParams.delete("auth_code");
+      window.history.replaceState({}, "", url.pathname + url.search);
+      void sharedClient
+        .exchangeWebAuthCode(authCode)
+        .then((sess) => {
+          setWebSession(sess);
+          showToast(`Signed in with Battle.net as ${sess.user.battletag}`);
+        })
+        .catch((err) => {
+          showToast(String(err), true);
+        });
+    } else if (webSession) {
+      void sharedClient
+        .verifyWebAuthSession()
+        .then((fresh) => setWebSession(fresh));
+    }
   }, []);
 
   function showToast(msg: string, isErr?: boolean) {
@@ -227,6 +256,45 @@ function WebApp() {
         </nav>
 
         <div class="sidebar-footer">
+          {webSession ? (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                marginBottom: "6px",
+              }}
+            >
+              <button
+                type="button"
+                class="nav-item"
+                title={`Signed in as ${webSession.user.battletag} — click to sign out`}
+                onClick={async () => {
+                  await sharedClient.logoutWebSession();
+                  setWebSession(null);
+                  showToast("Signed out of Battle.net account");
+                }}
+              >
+                <UserIcon />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {webSession.user.battletag}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <a
+              class="nav-item"
+              href={sharedClient.getWebServerLoginUrl(
+                typeof window !== "undefined"
+                  ? window.location.pathname
+                  : "/packs",
+              )}
+              style={{ textDecoration: "none", marginBottom: "6px" }}
+            >
+              <UserIcon />
+              <span>Battle.net Sign In</span>
+            </a>
+          )}
           <a
             class="nav-item"
             href="https://github.com/jruhland/liteforge/releases/latest"
@@ -282,6 +350,7 @@ function WebApp() {
         ) : route.section === "logs" ? (
           <LogsView
             defaultFlavor={route.flavor || "forever"}
+            loggedInUserId={webSession?.user.id ?? null}
             routeState={route.logsRoute}
             onRouteChange={(nextLogs) => {
               let path = "/logs";

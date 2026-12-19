@@ -1,7 +1,7 @@
 use axum::{
     extract::{Path as AxumPath, Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{Html, IntoResponse},
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Redirect},
     Json,
 };
 use base64::Engine;
@@ -17,6 +17,7 @@ use crate::{now_secs, sanitize_part, AppState};
 
 const SESSION_TTL_SECS: u64 = 90 * 86_400; // 90 days
 const OAUTH_PENDING_TTL_SECS: u64 = 600;   // 10 minutes
+const EXCHANGE_CODE_TTL_SECS: u64 = 120;   // 2 minutes single-use app callback code
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,15 +32,44 @@ pub struct AuthUser {
 #[serde(rename_all = "camelCase")]
 pub struct AuthConfigResponse {
     pub bnet_configured: bool,
+    pub login_url: String,
     pub callback_url: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerLoginPageQuery {
+    #[serde(default, alias = "app_callback")]
+    pub app_callback: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default, alias = "return_to")]
+    pub return_to: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct StartBnetOAuthRequest {
     pub region: Option<String>,
-    pub client_id: Option<String>,
-    pub client_secret: Option<String>,
+    #[serde(default, alias = "app_callback")]
+    pub app_callback: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExchangeAuthCodeRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExchangeAuthCodeResponse {
+    pub token: String,
+    pub user: AuthUser,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,12 +216,20 @@ pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Err
             poll_hash            TEXT NOT NULL UNIQUE,
             redirect_uri         TEXT NOT NULL,
             bnet_region          TEXT NOT NULL DEFAULT 'us',
-            custom_client_id     TEXT,
-            custom_client_secret TEXT,
+            app_callback         TEXT,
+            app_state            TEXT,
+            return_to            TEXT,
             issued_token         TEXT,
             error_msg            TEXT,
             created_at           INTEGER NOT NULL,
             expires_at           INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oauth_exchange_codes (
+            code_hash    TEXT PRIMARY KEY,
+            session_tok  TEXT NOT NULL,
+            created_at   INTEGER NOT NULL,
+            expires_at   INTEGER NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS community_packs (
@@ -218,7 +256,12 @@ pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Err
         CREATE INDEX IF NOT EXISTS idx_community_packs_lookup
             ON community_packs (kind, flavor, downloads DESC, updated_at DESC);
         ",
-    )
+    )?;
+    // Safe migrations for existing SQLite DBs on Fly.io volume
+    let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_callback TEXT", []);
+    let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_state TEXT", []);
+    let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN return_to TEXT", []);
+    Ok(())
 }
 
 pub fn random_hex(num_bytes: usize) -> String {
@@ -322,6 +365,115 @@ fn bnet_oauth_base(region: &str) -> &'static str {
     }
 }
 
+/// Strict allowlist for Desktop App callback URLs so our server never acts as an open redirector:
+/// - `liteforge://auth/callback` (custom desktop URI scheme)
+/// - `http://127.0.0.1:<port>/...` (RFC 8252 native desktop loopback callback)
+/// - `http://localhost:<port>/...`
+pub fn validate_app_callback_url(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 256 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let low = s.to_ascii_lowercase();
+    if low == "liteforge://auth/callback"
+        || low.starts_with("liteforge://auth/callback?")
+        || low == "liteforge://callback"
+    {
+        return Some(s.to_string());
+    }
+    for prefix in ["http://127.0.0.1:", "http://localhost:"] {
+        if let Some(rest) = low.strip_prefix(prefix) {
+            let slash_idx = rest.find('/').unwrap_or(rest.len());
+            let port_str = &rest[..slash_idx];
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return Some(s.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn validate_web_return_to(raw: Option<&str>) -> String {
+    let Some(s) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return "/packs".to_string();
+    };
+    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() <= 200 {
+        s.to_string()
+    } else {
+        "/packs".to_string()
+    }
+}
+
+fn append_query_params(base_url: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = base_url.to_string();
+    let mut sep = if out.contains('?') { '&' } else { '?' };
+    for (k, v) in pairs {
+        if v.is_empty() {
+            continue;
+        }
+        out.push(sep);
+        out.push_str(k);
+        out.push('=');
+        out.push_str(&url_encode(v));
+        sep = '&';
+    }
+    out
+}
+
+pub fn issue_one_time_exchange_code(
+    conn: &Connection,
+    session_token: &str,
+    now: u64,
+) -> Result<String, String> {
+    let _ = conn.execute(
+        "DELETE FROM oauth_exchange_codes WHERE expires_at < ?1",
+        params![now as i64],
+    );
+    let code = format!("lfc_{}", random_hex(24));
+    let code_hash = sha256_hex(&code);
+    let expires_at = (now + EXCHANGE_CODE_TTL_SECS) as i64;
+    conn.execute(
+        "INSERT INTO oauth_exchange_codes (code_hash, session_tok, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![code_hash, session_token, now as i64, expires_at],
+    )
+    .map_err(|e| format!("Failed issuing exchange code: {}", e))?;
+    Ok(code)
+}
+
+pub fn consume_one_time_exchange_code(
+    conn: &Connection,
+    raw_code: &str,
+    now: u64,
+) -> Option<(String, AuthUser)> {
+    let clean = raw_code.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let code_hash = sha256_hex(clean);
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT session_tok, expires_at FROM oauth_exchange_codes WHERE code_hash = ?1",
+            params![code_hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+    // Always delete immediately so every code is strictly single-use
+    let _ = conn.execute(
+        "DELETE FROM oauth_exchange_codes WHERE code_hash = ?1",
+        params![code_hash],
+    );
+    let (tok, exp) = row?;
+    if exp < now as i64 {
+        return None;
+    }
+    let user = authenticate_token(conn, &tok, now)?;
+    Some((tok, user))
+}
+
 pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get("authorization")?.to_str().ok()?.trim();
     let token = raw
@@ -416,17 +568,267 @@ pub fn upsert_bnet_user_and_session(
 }
 
 // ============================================================================
-// Battle.net OAuth HTTP Handlers
+// Battle.net OAuth HTTP Handlers (Global Server Client ID & Secret)
 // ============================================================================
 
 pub async fn get_auth_config(headers: HeaderMap) -> impl IntoResponse {
     let base = resolve_public_base_url(&headers);
     Json(AuthConfigResponse {
         bnet_configured: server_bnet_credentials().is_some(),
+        login_url: format!("{}/auth/login", base),
         callback_url: format!("{}/api/v1/auth/bnet/callback", base),
     })
 }
 
+/// Hosted Server Login Page (`GET /auth/login`):
+/// Both the LiteForge Desktop App (passing `?app_callback=...&state=...`) and the LiteForge Web App
+/// (passing `?return_to=/packs`) send users here to sign in using the server's single global
+/// Battle.net Client ID & Secret.
+pub async fn serve_bnet_login_page(
+    headers: HeaderMap,
+    Query(q): Query<ServerLoginPageQuery>,
+) -> impl IntoResponse {
+    let base = resolve_public_base_url(&headers);
+    let server_callback = format!("{}/api/v1/auth/bnet/callback", base);
+    let configured = server_bnet_credentials().is_some();
+    let app_cb = q
+        .app_callback
+        .as_deref()
+        .and_then(validate_app_callback_url)
+        .unwrap_or_default();
+    let app_state = q
+        .state
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(96)
+        .collect::<String>();
+    let return_to = validate_web_return_to(q.return_to.as_deref());
+    let default_region = if q
+        .region
+        .as_deref()
+        .is_some_and(|r| r.eq_ignore_ascii_case("cn"))
+    {
+        "cn"
+    } else {
+        "us"
+    };
+
+    let esc = |s: &str| -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+
+    let target_desc = if !app_cb.is_empty() {
+        "After approving on Blizzard Battle.net, your browser will return directly to the LiteForge desktop app."
+    } else {
+        "Sign in with your verified BattleTag to publish and manage Leveling Packs, Addon Packs, and Combat Logs."
+    };
+
+    let body_section = if configured {
+        format!(
+            r#"<form method="GET" action="/api/v1/auth/bnet/authorize">
+        <input type="hidden" name="app_callback" value="{app_cb}" />
+        <input type="hidden" name="state" value="{app_state}" />
+        <input type="hidden" name="return_to" value="{return_to}" />
+        <label class="lbl" for="region">Battle.net Region</label>
+        <select id="region" name="region" class="sel">
+          <option value="us" {us_sel}>Global (Americas / Europe / Korea / Taiwan)</option>
+          <option value="cn" {cn_sel}>China (oauth.battlenet.com.cn)</option>
+        </select>
+        <button type="submit" class="btn-bnet">Continue with Blizzard Battle.net</button>
+      </form>"#,
+            app_cb = esc(&app_cb),
+            app_state = esc(&app_state),
+            return_to = esc(&return_to),
+            us_sel = if default_region == "us" { "selected" } else { "" },
+            cn_sel = if default_region == "cn" { "selected" } else { "" },
+        )
+    } else {
+        format!(
+            r#"<div class="notice">
+        <strong>Battle.net OAuth Server Setup Pending</strong>
+        <p>The server administrator has not configured global Battle.net OAuth secrets on this instance yet.</p>
+        <p style="margin-top:8px;font-size:12px;">Set <code>LITEFORGE_BNET_CLIENT_ID</code> and <code>LITEFORGE_BNET_CLIENT_SECRET</code> on the server with Redirect URI:<br/><code>{cb}</code></p>
+      </div>"#,
+            cb = esc(&server_callback),
+        )
+    };
+
+    Html(format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sign in to LiteForge — Battle.net</title>
+  <style>
+    body {{
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #1b1726 0%, #09090b 65%); color: #f4f4f5;
+    }}
+    .card {{
+      width: min(430px, 90vw); padding: 32px 28px; border-radius: 16px;
+      background: #111218; border: 1px solid rgba(255,255,255,0.1);
+      box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+    }}
+    .brand {{
+      display: flex; align-items: center; gap: 10px; margin-bottom: 18px;
+      font-weight: 700; font-size: 18px; color: #f5d78e;
+    }}
+    .chip {{
+      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      background: rgba(245, 215, 142, 0.14); border: 1px solid rgba(245, 215, 142, 0.35);
+      color: #f5d78e;
+    }}
+    h1 {{ margin: 0 0 8px; font-size: 22px; }}
+    p {{ margin: 0 0 18px; color: #a1a1aa; font-size: 13.5px; line-height: 1.55; }}
+    .lbl {{ display: block; font-size: 12px; color: #d4d4d8; margin-bottom: 6px; font-weight: 600; }}
+    .sel {{
+      width: 100%; padding: 10px 12px; border-radius: 9px; margin-bottom: 16px;
+      background: #181a24; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.14);
+      font-size: 13.5px;
+    }}
+    .btn-bnet {{
+      width: 100%; padding: 12px 16px; border-radius: 10px; border: none;
+      background: linear-gradient(180deg, #009dff 0%, #0074e0 100%);
+      color: #fff; font-weight: 700; font-size: 14.5px; cursor: pointer;
+      box-shadow: 0 6px 20px rgba(0, 116, 224, 0.35);
+    }}
+    .btn-bnet:hover {{ filter: brightness(1.08); }}
+    .notice {{
+      padding: 14px; border-radius: 10px; background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; font-size: 13px;
+    }}
+    .notice p {{ color: #fef3c7; margin: 6px 0 0; }}
+    code {{
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      word-break: break-all; color: #e4e4e7;
+    }}
+    .foot {{ margin-top: 16px; font-size: 11.5px; color: #71717a; text-align: center; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <span>LiteForge</span>
+      <span class="chip">{mode_label}</span>
+    </div>
+    <h1>Sign in with Battle.net</h1>
+    <p>{desc}</p>
+    {body_section}
+    <div class="foot">LiteForge requests only your public BattleTag (<code>openid</code> scope).</div>
+  </div>
+</body>
+</html>"#,
+        mode_label = if !app_cb.is_empty() { "Desktop App Link" } else { "Web Sign-In" },
+        desc = esc(target_desc),
+        body_section = body_section,
+    ))
+}
+
+/// Server-initiated OAuth 2.0 redirect (`GET /api/v1/auth/bnet/authorize`):
+/// Uses ONLY the server's global `LITEFORGE_BNET_CLIENT_ID` & `LITEFORGE_BNET_CLIENT_SECRET`.
+pub async fn authorize_bnet_redirect(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<ServerLoginPageQuery>,
+) -> impl IntoResponse {
+    let base = resolve_public_base_url(&headers);
+    let server_callback = format!("{}/api/v1/auth/bnet/callback", base);
+
+    let Some((client_id, _)) = server_bnet_credentials() else {
+        return render_oauth_result_html(
+            false,
+            "Server Battle.net OAuth Not Configured",
+            "LITEFORGE_BNET_CLIENT_ID and LITEFORGE_BNET_CLIENT_SECRET must be set on the LiteForge server.",
+            None,
+        )
+        .into_response();
+    };
+
+    let app_cb = q
+        .app_callback
+        .as_deref()
+        .and_then(validate_app_callback_url);
+    let app_state = q
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(96)
+                .collect::<String>()
+        });
+    let return_to = Some(validate_web_return_to(q.return_to.as_deref()));
+
+    let region = q
+        .region
+        .as_deref()
+        .map(|r| sanitize_part(r, 8))
+        .unwrap_or_else(|| "us".to_string());
+    let oauth_base = bnet_oauth_base(&region);
+
+    let oauth_state = random_hex(24);
+    let poll_token = random_hex(32);
+    let poll_hash = sha256_hex(&poll_token);
+    let now = now_secs();
+    let expires_at = now + OAUTH_PENDING_TTL_SECS;
+
+    {
+        let db = state.db.lock().unwrap();
+        let _ = db.execute(
+            "DELETE FROM oauth_pending WHERE expires_at < ?1",
+            params![now as i64],
+        );
+        if let Err(e) = db.execute(
+            "INSERT INTO oauth_pending (
+                state, poll_hash, redirect_uri, bnet_region,
+                app_callback, app_state, return_to, created_at, expires_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                oauth_state,
+                poll_hash,
+                server_callback,
+                region,
+                app_cb,
+                app_state,
+                return_to,
+                now as i64,
+                expires_at as i64
+            ],
+        ) {
+            return render_oauth_result_html(
+                false,
+                "Failed Starting Battle.net Sign-In",
+                &format!("Database error: {}", e),
+                None,
+            )
+            .into_response();
+        }
+    }
+
+    let authorize_url = format!(
+        "{}/authorize?client_id={}&scope=openid&state={}&redirect_uri={}&response_type=code",
+        oauth_base,
+        url_encode(&client_id),
+        url_encode(&oauth_state),
+        url_encode(&server_callback)
+    );
+
+    Redirect::to(&authorize_url).into_response()
+}
+
+/// JSON start endpoint (`POST /api/v1/auth/bnet/start`) kept for backwards compatibility
+/// with older desktop builds while returning the hosted `/auth/login` server URL and never
+/// accepting client-side Client IDs or Secrets.
 pub async fn start_bnet_oauth(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -436,30 +838,27 @@ pub async fn start_bnet_oauth(
     let base = resolve_public_base_url(&headers);
     let callback_url = format!("{}/api/v1/auth/bnet/callback", base);
 
-    let custom_creds = match (
-        req.client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        req.client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-    ) {
-        (Some(id), Some(sec)) => Some((id.to_string(), sec.to_string())),
-        _ => None,
+    let Some((effective_client_id, _)) = server_bnet_credentials() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "Battle.net sign-in is temporarily unavailable on the LiteForge server (global LITEFORGE_BNET_CLIENT_ID / LITEFORGE_BNET_CLIENT_SECRET not configured yet).",
+                "callbackUrl": callback_url,
+            })),
+        )
+            .into_response();
     };
 
-    let server_creds = server_bnet_credentials();
-    let (effective_client_id, store_custom_id, store_custom_secret) =
-        if let Some((cid, csec)) = custom_creds {
-            (cid.clone(), Some(cid), Some(csec))
-        } else if let Some((cid, _)) = server_creds {
-            (cid, None, None)
-        } else {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "Battle.net OAuth credentials are not configured on the server yet. Enter a Battle.net Client ID & Secret from develop.battle.net (with Redirect URI set to the callback URL below), or set LITEFORGE_BNET_CLIENT_ID and LITEFORGE_BNET_CLIENT_SECRET on the server.",
-                    "callbackUrl": callback_url,
-                })),
-            )
-                .into_response();
-        };
+    let app_cb = req
+        .app_callback
+        .as_deref()
+        .and_then(validate_app_callback_url);
+    let app_state = req
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(96).collect::<String>());
 
     let region = req
         .region
@@ -483,15 +882,15 @@ pub async fn start_bnet_oauth(
         if let Err(e) = db.execute(
             "INSERT INTO oauth_pending (
                 state, poll_hash, redirect_uri, bnet_region,
-                custom_client_id, custom_client_secret, created_at, expires_at
+                app_callback, app_state, created_at, expires_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 oauth_state,
                 poll_hash,
                 callback_url,
                 region,
-                store_custom_id,
-                store_custom_secret,
+                app_cb,
+                app_state,
                 now as i64,
                 expires_at as i64
             ],
@@ -524,7 +923,12 @@ pub async fn start_bnet_oauth(
         .into_response()
 }
 
-fn render_oauth_result_html(ok: bool, title: &str, detail: &str) -> Html<String> {
+fn render_oauth_result_html(
+    ok: bool,
+    title: &str,
+    detail: &str,
+    deep_link_url: Option<&str>,
+) -> Html<String> {
     let accent = if ok { "#34d399" } else { "#f87171" };
     let badge = if ok { "Battle.net Connected" } else { "Sign-In Failed" };
     let esc = |s: &str| -> String {
@@ -532,6 +936,18 @@ fn render_oauth_result_html(ok: bool, title: &str, detail: &str) -> Html<String>
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;")
+    };
+    let deep_link_block = if let Some(dl) = deep_link_url {
+        let escaped_dl = esc(dl);
+        format!(
+            r#"<div style="margin-top:18px;">
+      <a href="{dl}" style="display:inline-block;padding:10px 18px;border-radius:9px;background:#0074e0;color:#fff;text-decoration:none;font-weight:700;font-size:13.5px;">Return to LiteForge App</a>
+    </div>
+    <script>window.location.replace("{dl}");</script>"#,
+            dl = escaped_dl
+        )
+    } else {
+        String::new()
     };
     Html(format!(
         r#"<!doctype html>
@@ -565,6 +981,7 @@ fn render_oauth_result_html(ok: bool, title: &str, detail: &str) -> Html<String>
     <div class="pill">{badge}</div>
     <h1>{title}</h1>
     <p>{detail}</p>
+    {deep_link_block}
   </div>
 </body>
 </html>"#,
@@ -572,6 +989,7 @@ fn render_oauth_result_html(ok: bool, title: &str, detail: &str) -> Html<String>
         badge = badge,
         title = esc(title),
         detail = esc(detail),
+        deep_link_block = deep_link_block,
     ))
 }
 
@@ -598,29 +1016,51 @@ pub async fn bnet_oauth_callback(
         return render_oauth_result_html(
             false,
             "Invalid OAuth Callback",
-            "Missing OAuth state parameter. Start the sign-in flow from inside the LiteForge desktop app.",
-        );
+            "Missing OAuth state parameter. Start the sign-in flow from LiteForge.",
+            None,
+        )
+        .into_response();
     };
 
     let now = now_secs();
-    let pending_row: Option<(String, String, Option<String>, Option<String>)> = {
+    let pending_row: Option<(String, String, Option<String>, Option<String>, Option<String>)> = {
         let db = state.db.lock().unwrap();
         db.query_row(
-            "SELECT redirect_uri, bnet_region, custom_client_id, custom_client_secret
+            "SELECT redirect_uri, bnet_region, app_callback, app_state, return_to
              FROM oauth_pending
              WHERE state = ?1 AND expires_at >= ?2 AND issued_token IS NULL",
             params![state_key, now as i64],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .ok()
     };
 
-    let Some((redirect_uri, bnet_region, custom_cid, custom_csec)) = pending_row else {
+    let Some((redirect_uri, bnet_region, app_callback, app_state, return_to)) = pending_row else {
         return render_oauth_result_html(
             false,
             "Sign-In Session Expired",
-            "This Battle.net sign-in link has expired or was already completed. Return to LiteForge and click Sign in with Battle.net again.",
-        );
+            "This Battle.net sign-in link has expired or was already completed. Click Sign in with Battle.net again.",
+            None,
+        )
+        .into_response();
+    };
+
+    let finish_error = |msg: String, title: &str| -> axum::response::Response {
+        {
+            let db = state.db.lock().unwrap();
+            let _ = db.execute(
+                "UPDATE oauth_pending SET error_msg = ?1 WHERE state = ?2",
+                params![msg, state_key],
+            );
+        }
+        if let Some(cb) = app_callback.as_deref().and_then(validate_app_callback_url) {
+            let st = app_state.as_deref().unwrap_or("");
+            if cb.starts_with("http://127.0.0.1:") || cb.starts_with("http://localhost:") {
+                let err_redirect = append_query_params(&cb, &[("error", &msg), ("state", st)]);
+                return Redirect::to(&err_redirect).into_response();
+            }
+        }
+        render_oauth_result_html(false, title, &msg, None).into_response()
     };
 
     if let Some(err) = q.error.as_deref() {
@@ -631,33 +1071,20 @@ pub async fn bnet_oauth_callback(
             .chars()
             .take(200)
             .collect::<String>();
-        let db = state.db.lock().unwrap();
-        let _ = db.execute(
-            "UPDATE oauth_pending
-             SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL
-             WHERE state = ?2",
-            params![msg, state_key],
-        );
-        return render_oauth_result_html(false, "Battle.net Authorization Declined", &msg);
+        return finish_error(msg, "Battle.net Authorization Declined");
     }
 
     let Some(code) = q.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return render_oauth_result_html(
-            false,
+        return finish_error(
+            "Battle.net did not return an authorization code.".to_string(),
             "Missing Authorization Code",
-            "Battle.net did not return an authorization code.",
         );
     };
 
-    let creds = match (custom_cid, custom_csec) {
-        (Some(id), Some(sec)) if !id.is_empty() && !sec.is_empty() => Some((id, sec)),
-        _ => server_bnet_credentials(),
-    };
-    let Some((client_id, client_secret)) = creds else {
-        return render_oauth_result_html(
-            false,
+    let Some((client_id, client_secret)) = server_bnet_credentials() else {
+        return finish_error(
+            "Battle.net client credentials are missing on the server.".to_string(),
             "Server OAuth Not Configured",
-            "Battle.net client credentials are missing on the server.",
         );
     };
 
@@ -683,38 +1110,29 @@ pub async fn bnet_oauth_callback(
         Ok(resp) if resp.status().is_success() => match resp.json::<BnetTokenResponse>().await {
             Ok(tok) => tok.access_token,
             Err(e) => {
-                let msg = format!("Invalid token response from Battle.net: {}", e);
-                let db = state.db.lock().unwrap();
-                let _ = db.execute(
-                    "UPDATE oauth_pending SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL WHERE state = ?2",
-                    params![msg, state_key],
+                return finish_error(
+                    format!("Invalid token response from Battle.net: {}", e),
+                    "Battle.net Token Error",
                 );
-                return render_oauth_result_html(false, "Battle.net Token Error", &msg);
             }
         },
         Ok(resp) => {
             let status = resp.status();
             let body_txt = resp.text().await.unwrap_or_default();
-            let msg = format!(
-                "Battle.net token exchange failed ({}): {}",
-                status,
-                body_txt.chars().take(160).collect::<String>()
+            return finish_error(
+                format!(
+                    "Battle.net token exchange failed ({}): {}",
+                    status,
+                    body_txt.chars().take(160).collect::<String>()
+                ),
+                "Battle.net Token Exchange Failed",
             );
-            let db = state.db.lock().unwrap();
-            let _ = db.execute(
-                "UPDATE oauth_pending SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL WHERE state = ?2",
-                params![msg, state_key],
-            );
-            return render_oauth_result_html(false, "Battle.net Token Exchange Failed", &msg);
         }
         Err(e) => {
-            let msg = format!("Failed reaching Battle.net OAuth service: {}", e);
-            let db = state.db.lock().unwrap();
-            let _ = db.execute(
-                "UPDATE oauth_pending SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL WHERE state = ?2",
-                params![msg, state_key],
+            return finish_error(
+                format!("Failed reaching Battle.net OAuth service: {}", e),
+                "Battle.net Connection Error",
             );
-            return render_oauth_result_html(false, "Battle.net Connection Error", &msg);
         }
     };
 
@@ -729,32 +1147,23 @@ pub async fn bnet_oauth_callback(
         Ok(resp) if resp.status().is_success() => match resp.json::<BnetUserInfo>().await {
             Ok(i) => i,
             Err(e) => {
-                let msg = format!("Failed reading Battle.net profile: {}", e);
-                let db = state.db.lock().unwrap();
-                let _ = db.execute(
-                    "UPDATE oauth_pending SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL WHERE state = ?2",
-                    params![msg, state_key],
+                return finish_error(
+                    format!("Failed reading Battle.net profile: {}", e),
+                    "Battle.net Profile Error",
                 );
-                return render_oauth_result_html(false, "Battle.net Profile Error", &msg);
             }
         },
         Ok(resp) => {
-            let msg = format!("Battle.net userinfo returned HTTP {}", resp.status());
-            let db = state.db.lock().unwrap();
-            let _ = db.execute(
-                "UPDATE oauth_pending SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL WHERE state = ?2",
-                params![msg, state_key],
+            return finish_error(
+                format!("Battle.net userinfo returned HTTP {}", resp.status()),
+                "Battle.net Profile Failed",
             );
-            return render_oauth_result_html(false, "Battle.net Profile Failed", &msg);
         }
         Err(e) => {
-            let msg = format!("Failed reaching Battle.net userinfo: {}", e);
-            let db = state.db.lock().unwrap();
-            let _ = db.execute(
-                "UPDATE oauth_pending SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL WHERE state = ?2",
-                params![msg, state_key],
+            return finish_error(
+                format!("Failed reaching Battle.net userinfo: {}", e),
+                "Battle.net Connection Error",
             );
-            return render_oauth_result_html(false, "Battle.net Connection Error", &msg);
         }
     };
 
@@ -768,28 +1177,81 @@ pub async fn bnet_oauth_callback(
         .unwrap_or_default();
     let battletag = info.battletag.unwrap_or_default();
 
-    let db = state.db.lock().unwrap();
-    match upsert_bnet_user_and_session(&db, &bnet_sub, &battletag, now_secs()) {
-        Ok((user, raw_token)) => {
-            let _ = db.execute(
-                "UPDATE oauth_pending
-                 SET issued_token = ?1, custom_client_id = NULL, custom_client_secret = NULL
-                 WHERE state = ?2",
-                params![raw_token, state_key],
-            );
+    let now_done = now_secs();
+    let session_result = {
+        let db = state.db.lock().unwrap();
+        upsert_bnet_user_and_session(&db, &bnet_sub, &battletag, now_done).and_then(
+            |(user, raw_token)| {
+                let _ = db.execute(
+                    "UPDATE oauth_pending SET issued_token = ?1 WHERE state = ?2",
+                    params![raw_token, state_key],
+                );
+                let ex_code = issue_one_time_exchange_code(&db, &raw_token, now_done)?;
+                Ok((user, ex_code))
+            },
+        )
+    };
+
+    match session_result {
+        Ok((user, exchange_code)) => {
+            // 1. Desktop App Callback URL (`http://127.0.0.1:<port>/auth/callback` or `liteforge://auth/callback`)
+            if let Some(cb) = app_callback.as_deref().and_then(validate_app_callback_url) {
+                let st = app_state.as_deref().unwrap_or("");
+                let target =
+                    append_query_params(&cb, &[("code", &exchange_code), ("state", st)]);
+                if cb.to_ascii_lowercase().starts_with("liteforge://") {
+                    return render_oauth_result_html(
+                        true,
+                        &format!("Signed in as {}", user.battletag),
+                        "Opening LiteForge to complete your Battle.net sign-in...",
+                        Some(&target),
+                    )
+                    .into_response();
+                }
+                return (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, target)],
+                )
+                    .into_response();
+            }
+
+            // 2. Web App redirect on our server (when return_to was captured via `/auth/login`)
+            if let Some(ret) = return_to.as_deref() {
+                let safe_ret = validate_web_return_to(Some(ret));
+                let web_target = append_query_params(&safe_ret, &[("auth_code", &exchange_code)]);
+                return Redirect::to(&web_target).into_response();
+            }
+
+            // 3. Fallback static confirmation page (legacy poll clients)
             render_oauth_result_html(
                 true,
                 &format!("Signed in as {}", user.battletag),
                 "Your LiteForge desktop app is now linked to your Battle.net account. You can close this browser tab.",
+                None,
             )
+            .into_response()
         }
-        Err(e) => {
-            let _ = db.execute(
-                "UPDATE oauth_pending SET error_msg = ?1, custom_client_id = NULL, custom_client_secret = NULL WHERE state = ?2",
-                params![e, state_key],
-            );
-            render_oauth_result_html(false, "Account Link Failed", &e)
-        }
+        Err(e) => finish_error(e, "Account Link Failed"),
+    }
+}
+
+pub async fn exchange_auth_code(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ExchangeAuthCodeRequest>,
+) -> impl IntoResponse {
+    let now = now_secs();
+    let db = state.db.lock().unwrap();
+    match consume_one_time_exchange_code(&db, &req.code, now) {
+        Some((token, user)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(ExchangeAuthCodeResponse { token, user }).unwrap()),
+        )
+            .into_response(),
+        None => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid or expired Battle.net sign-in code." })),
+        )
+            .into_response(),
     }
 }
 
@@ -1618,5 +2080,27 @@ mod tests {
         );
         assert_eq!(u2_mine.total, 1);
         assert_eq!(u2_mine.packs[0].author_name, "Sylvanas#9999");
+
+        // Verify strict app callback allowlist & single-use exchange code
+        assert_eq!(
+            validate_app_callback_url("http://127.0.0.1:49210/auth/callback"),
+            Some("http://127.0.0.1:49210/auth/callback".to_string())
+        );
+        assert_eq!(
+            validate_app_callback_url("liteforge://auth/callback"),
+            Some("liteforge://auth/callback".to_string())
+        );
+        assert_eq!(validate_app_callback_url("https://evil.example.com/cb"), None);
+        assert_eq!(validate_app_callback_url("javascript:alert(1)"), None);
+
+        let ex_code = issue_one_time_exchange_code(&conn, &tok1, 1_700_000_700).unwrap();
+        let (ex_tok, ex_user) = consume_one_time_exchange_code(&conn, &ex_code, 1_700_000_710)
+            .expect("consumes valid one-time exchange code");
+        assert_eq!(ex_tok, tok1);
+        assert_eq!(ex_user.battletag, u1.battletag);
+        assert!(
+            consume_one_time_exchange_code(&conn, &ex_code, 1_700_000_711).is_none(),
+            "exchange code cannot be replayed"
+        );
     }
 }

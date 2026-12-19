@@ -50,6 +50,7 @@ pub struct AppState {
     cf_proxied_key: Arc<ProxiedCfKey>,
     wcl: wcl::WclService,
     guide: guide::GuideService,
+    oauth: community::DesktopOAuthService,
 }
 
 impl AppState {
@@ -67,6 +68,7 @@ impl AppState {
             wowi_cache: Mutex::new(None),
             wcl: wcl::WclService::new(),
             guide,
+            oauth: community::DesktopOAuthService::new(),
         })
     }
 
@@ -168,6 +170,29 @@ async fn check_github_app_update(
 #[tauri::command]
 fn parse_deeplink_url(url: String) -> Option<deeplink::DeepLinkInstall> {
     deeplink::parse_deeplink(&url)
+}
+
+#[tauri::command]
+async fn handle_auth_deeplink_url(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Option<LiteForgeAuthStatus>, String> {
+    let Some(cb) = deeplink::parse_auth_deeplink(&url) else {
+        return Ok(None);
+    };
+    let status = community::complete_deeplink_oauth_callback(
+        &state.oauth,
+        &state.http,
+        &state.store,
+        cb.code.as_deref(),
+        cb.state.as_deref(),
+        cb.error.as_deref(),
+    )
+    .await?;
+    show_main_window(&app);
+    let _ = app.emit("liteforge-auth-updated", &status);
+    Ok(Some(status))
 }
 
 #[tauri::command]
@@ -3094,12 +3119,16 @@ async fn get_liteforge_auth_status(
 
 #[tauri::command]
 async fn start_bnet_oauth_login(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     region: Option<String>,
-    client_id: Option<String>,
-    client_secret: Option<String>,
 ) -> Result<StartBnetOAuthPayload, String> {
-    community::start_bnet_oauth(&state.http, &state.store, region, client_id, client_secret).await
+    let app_handle = app.clone();
+    community::start_bnet_oauth(&state.oauth, &state.http, &state.store, region, move |status| {
+        show_main_window(&app_handle);
+        let _ = app_handle.emit("liteforge-auth-updated", &status);
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3107,7 +3136,12 @@ async fn poll_bnet_oauth_login(
     state: State<'_, AppState>,
     poll_token: String,
 ) -> Result<BnetPollPayload, String> {
-    community::poll_bnet_oauth(&state.http, &state.store, &poll_token).await
+    community::poll_bnet_oauth(&state.oauth, &state.http, &state.store, &poll_token).await
+}
+
+#[tauri::command]
+fn cancel_bnet_oauth_login(state: State<'_, AppState>) {
+    community::cancel_bnet_oauth(&state.oauth);
 }
 
 #[tauri::command]
@@ -3424,7 +3458,24 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         show_main_window(app);
         for arg in argv {
-            if let Some(dl) = deeplink::parse_deeplink(&arg) {
+            if let Some(auth_cb) = deeplink::parse_auth_deeplink(&arg) {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = handle.state::<AppState>();
+                    if let Ok(status) = community::complete_deeplink_oauth_callback(
+                        &st.oauth,
+                        &st.http,
+                        &st.store,
+                        auth_cb.code.as_deref(),
+                        auth_cb.state.as_deref(),
+                        auth_cb.error.as_deref(),
+                    )
+                    .await
+                    {
+                        let _ = handle.emit("liteforge-auth-updated", &status);
+                    }
+                });
+            } else if let Some(dl) = deeplink::parse_deeplink(&arg) {
                 let _ = app.emit("deep-link-install", dl);
             }
         }
@@ -3536,6 +3587,7 @@ pub fn run() {
             clear_ota_ui,
             check_github_app_update,
             parse_deeplink_url,
+            handle_auth_deeplink_url,
             scan_installed_addons,
             search_addons,
             get_addon_details,
@@ -3593,6 +3645,7 @@ pub fn run() {
             get_liteforge_auth_status,
             start_bnet_oauth_login,
             poll_bnet_oauth_login,
+            cancel_bnet_oauth_login,
             logout_liteforge_account,
             search_community_packs,
             fetch_community_pack,

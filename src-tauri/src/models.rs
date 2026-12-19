@@ -332,10 +332,6 @@ pub struct AppConfig {
     pub wcl_recent_reports: Vec<WclSavedReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_session: Option<LiteForgeAuthSession>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bnet_client_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bnet_client_secret: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -364,8 +360,6 @@ impl Default for AppConfig {
             wcl_linked_characters: Vec::new(),
             wcl_recent_reports: Vec::new(),
             auth_session: None,
-            bnet_client_id: None,
-            bnet_client_secret: None,
         }
     }
 }
@@ -1231,8 +1225,9 @@ pub struct LiteForgeAuthStatus {
     pub user: Option<LiteForgeAuthUser>,
     pub server_url: String,
     pub server_bnet_configured: bool,
+    #[serde(default)]
+    pub login_url: String,
     pub callback_url: String,
-    pub has_custom_bnet_creds: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -8,7 +8,73 @@ use crate::models::{
 use crate::store::Store;
 use reqwest::Client;
 use serde::Deserialize;
-use std::time::{SystemTime, UNIX_EPOCH};
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use url::Url;
+
+static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+const DESKTOP_OAUTH_TTL_SECS: u64 = 600;
+
+struct ActiveDesktopOAuth {
+    state_nonce: String,
+    status: String,
+    error: Option<String>,
+    expires_at: u64,
+    cancel_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+#[derive(Clone, Default)]
+pub struct DesktopOAuthService {
+    inner: Arc<Mutex<Option<ActiveDesktopOAuth>>>,
+}
+
+impl DesktopOAuthService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn generate_nonce_hex() -> String {
+    let mut hasher = Sha256::new();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(NONCE_COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            let mut buf = [0u8; 24];
+            if f.read_exact(&mut buf).is_ok() {
+                hasher.update(buf);
+            }
+        }
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(48);
+    for b in &digest[..24] {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn url_encode_param(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 12);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -70,35 +136,38 @@ async fn extract_server_error(resp: reqwest::Response, fallback_prefix: &str) ->
 #[serde(rename_all = "camelCase")]
 struct RemoteAuthConfig {
     bnet_configured: bool,
+    #[serde(default)]
+    login_url: String,
     callback_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteExchangeResponse {
+    token: String,
+    user: LiteForgeAuthUser,
 }
 
 pub async fn get_auth_status(http: &Client, store: &Store, verify: bool) -> LiteForgeAuthStatus {
     let server_url = effective_server_url(store);
     let mut cfg = store.load_config();
-    let has_custom_bnet_creds = cfg
-        .bnet_client_id
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty())
-        && cfg
-            .bnet_client_secret
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty());
 
     let mut server_bnet_configured = false;
+    let mut login_url = format!("{}/auth/login", server_url);
     let mut callback_url = format!("{}/api/v1/auth/bnet/callback", server_url);
 
     if let Ok(resp) = http
         .get(format!("{}/api/v1/auth/config", server_url))
-        .timeout(std::time::Duration::from_secs(6))
+        .timeout(Duration::from_secs(6))
         .send()
         .await
     {
         if resp.status().is_success() {
             if let Ok(rc) = resp.json::<RemoteAuthConfig>().await {
                 server_bnet_configured = rc.bnet_configured;
+                if !rc.login_url.is_empty() {
+                    login_url = rc.login_url;
+                }
                 callback_url = rc.callback_url;
             }
         }
@@ -109,7 +178,7 @@ pub async fn get_auth_status(http: &Client, store: &Store, verify: bool) -> Lite
             if let Ok(resp) = http
                 .get(format!("{}/api/v1/auth/me", server_url))
                 .header("Authorization", format!("Bearer {}", sess.token))
-                .timeout(std::time::Duration::from_secs(6))
+                .timeout(Duration::from_secs(6))
                 .send()
                 .await
             {
@@ -136,119 +205,384 @@ pub async fn get_auth_status(http: &Client, store: &Store, verify: bool) -> Lite
         user,
         server_url,
         server_bnet_configured,
+        login_url,
         callback_url,
-        has_custom_bnet_creds,
     }
 }
 
-pub async fn start_bnet_oauth(
+pub async fn exchange_code_and_save_session(
+    http: &Client,
+    store: &Store,
+    code: &str,
+) -> Result<LiteForgeAuthStatus, String> {
+    let clean_code = code.trim();
+    if clean_code.is_empty() {
+        return Err("Missing authorization exchange code.".to_string());
+    }
+    let server_url = effective_server_url(store);
+    let resp = http
+        .post(format!("{}/api/v1/auth/exchange", server_url))
+        .json(&serde_json::json!({ "code": clean_code }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("Failed exchanging Battle.net sign-in code: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(extract_server_error(resp, "Battle.net sign-in exchange failed").await);
+    }
+
+    let exchanged: RemoteExchangeResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid exchange response: {}", e))?;
+
+    let mut cfg = store.load_config();
+    cfg.auth_session = Some(LiteForgeAuthSession {
+        token: exchanged.token,
+        user: exchanged.user,
+        logged_in_at: now_unix(),
+    });
+    store.save_config(&cfg)?;
+    Ok(get_auth_status(http, store, false).await)
+}
+
+fn render_desktop_callback_html(ok: bool, title: &str, detail: &str) -> String {
+    let accent = if ok { "#34d399" } else { "#f87171" };
+    let badge = if ok { "LiteForge Connected" } else { "Sign-In Error" };
+    let esc = |s: &str| -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let close_script = if ok {
+        "<script>setTimeout(function(){ try { window.close(); } catch (_) {} }, 900);</script>"
+    } else {
+        ""
+    };
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"/><title>LiteForge — {t}</title>\
+         <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#f4f4f5}}\
+         .card{{max-width:430px;padding:30px 26px;border-radius:14px;background:#111218;border:1px solid rgba(255,255,255,.1);text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.6)}}\
+         .pill{{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;color:{a};border:1px solid {a}55;background:{a}18;margin-bottom:14px}}\
+         h1{{margin:0 0 10px;font-size:21px}}p{{margin:0;color:#a1a1aa;font-size:14px;line-height:1.55}}</style></head>\
+         <body><div class=\"card\"><div class=\"pill\">{b}</div><h1>{t}</h1><p>{d}</p></div>{cs}</body></html>",
+        a = accent,
+        b = badge,
+        t = esc(title),
+        d = esc(detail),
+        cs = close_script
+    )
+}
+
+async fn write_http_html_response(stream: &mut tokio::net::TcpStream, html: &str) {
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        html.len(),
+        html
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+/// Starts Battle.net login on our hosted server page (`/auth/login`), passing the Desktop App's
+/// own ephemeral loopback callback URL (`http://127.0.0.1:<port>/auth/callback`).
+pub async fn start_bnet_oauth<F>(
+    oauth_svc: &DesktopOAuthService,
     http: &Client,
     store: &Store,
     region: Option<String>,
-    client_id: Option<String>,
-    client_secret: Option<String>,
-) -> Result<StartBnetOAuthPayload, String> {
-    let mut cfg = store.load_config();
-    if let (Some(cid), Some(csec)) = (
-        client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-    ) {
-        cfg.bnet_client_id = Some(cid.to_string());
-        cfg.bnet_client_secret = Some(csec.to_string());
-        let _ = store.save_config(&cfg);
-    }
+    on_complete: F,
+) -> Result<StartBnetOAuthPayload, String>
+where
+    F: Fn(LiteForgeAuthStatus) + Send + Sync + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Failed binding local OAuth callback listener: {}", e))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed reading local callback port: {}", e))?
+        .port();
 
-    let eff_cid = client_id
-        .or_else(|| cfg.bnet_client_id.clone())
-        .filter(|s| !s.trim().is_empty());
-    let eff_csec = client_secret
-        .or_else(|| cfg.bnet_client_secret.clone())
-        .filter(|s| !s.trim().is_empty());
+    let app_callback_url = format!("http://127.0.0.1:{}/auth/callback", port);
+    let state_nonce = generate_nonce_hex();
+    let cfg = store.load_config();
+    let eff_region = region
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.market_region.clone());
 
     let server_url = effective_server_url(store);
-    let resp = http
-        .post(format!("{}/api/v1/auth/bnet/start", server_url))
-        .json(&serde_json::json!({
-            "region": region.unwrap_or_else(|| cfg.market_region.clone()),
-            "clientId": eff_cid,
-            "clientSecret": eff_csec,
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach LiteForge server ({}): {}", server_url, e))?;
+    let login_url = format!(
+        "{}/auth/login?app_callback={}&state={}&region={}",
+        server_url,
+        url_encode_param(&app_callback_url),
+        url_encode_param(&state_nonce),
+        url_encode_param(&eff_region)
+    );
 
-    if !resp.status().is_success() {
-        return Err(extract_server_error(resp, "Failed starting Battle.net sign-in").await);
+    let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    let now = now_unix();
+    let expires_at = now + DESKTOP_OAUTH_TTL_SECS;
+
+    {
+        let mut guard = oauth_svc.inner.lock().unwrap();
+        if let Some(mut prev) = guard.take() {
+            if let Some(tx) = prev.cancel_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+        *guard = Some(ActiveDesktopOAuth {
+            state_nonce: state_nonce.clone(),
+            status: "pending".to_string(),
+            error: None,
+            expires_at,
+            cancel_tx: Some(cancel_tx),
+        });
     }
 
-    resp.json::<StartBnetOAuthPayload>()
-        .await
-        .map_err(|e| format!("Invalid OAuth start response from server: {}", e))
+    let svc_clone = oauth_svc.clone();
+    let http_clone = http.clone();
+    let store_clone = store.clone();
+    let expected_state = state_nonce.clone();
+
+    tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(DESKTOP_OAUTH_TTL_SECS);
+        loop {
+            let accept_res = tokio::select! {
+                _ = &mut cancel_rx => break,
+                res = tokio::time::timeout_at(deadline, listener.accept()) => res,
+            };
+
+            let Ok(Ok((mut stream, _))) = accept_res else {
+                let mut guard = svc_clone.inner.lock().unwrap();
+                if let Some(cur) = guard.as_mut().filter(|c| c.state_nonce == expected_state) {
+                    if cur.status == "pending" {
+                        cur.status = "expired".to_string();
+                        cur.error = Some("Battle.net sign-in timed out.".to_string());
+                    }
+                }
+                break;
+            };
+
+            let mut buf = [0u8; 8192];
+            let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_secs(4), stream.read(&mut buf)).await
+            else {
+                continue;
+            };
+            if n == 0 {
+                continue;
+            }
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req_text.lines().next().unwrap_or("");
+            let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("/");
+
+            if path_and_query.starts_with("/favicon.ico") {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            }
+            if !path_and_query.starts_with("/auth/callback") {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            }
+
+            let Ok(parsed_url) = Url::parse(&format!("http://127.0.0.1{}", path_and_query)) else {
+                continue;
+            };
+            let mut got_code: Option<String> = None;
+            let mut got_state: Option<String> = None;
+            let mut got_error: Option<String> = None;
+            for (k, v) in parsed_url.query_pairs() {
+                match k.as_ref() {
+                    "code" if !v.trim().is_empty() => got_code = Some(v.trim().to_string()),
+                    "state" if !v.trim().is_empty() => got_state = Some(v.trim().to_string()),
+                    "error" if !v.trim().is_empty() => got_error = Some(v.trim().to_string()),
+                    _ => {}
+                }
+            }
+
+            if got_state.as_deref() != Some(expected_state.as_str()) {
+                let html = render_desktop_callback_html(
+                    false,
+                    "State Mismatch",
+                    "This Battle.net sign-in callback did not match the active LiteForge session. Please start sign-in again from LiteForge.",
+                );
+                write_http_html_response(&mut stream, &html).await;
+                continue;
+            }
+
+            if let Some(err_msg) = got_error {
+                let html = render_desktop_callback_html(
+                    false,
+                    "Battle.net Sign-In Cancelled",
+                    &err_msg,
+                );
+                write_http_html_response(&mut stream, &html).await;
+                let mut guard = svc_clone.inner.lock().unwrap();
+                if let Some(cur) = guard.as_mut().filter(|c| c.state_nonce == expected_state) {
+                    cur.status = "error".to_string();
+                    cur.error = Some(err_msg);
+                }
+                break;
+            }
+
+            if let Some(code) = got_code {
+                match exchange_code_and_save_session(&http_clone, &store_clone, &code).await {
+                    Ok(auth_status) => {
+                        let tag = auth_status
+                            .user
+                            .as_ref()
+                            .map(|u| u.battletag.as_str())
+                            .unwrap_or("Battle.net Account");
+                        let html = render_desktop_callback_html(
+                            true,
+                            &format!("Signed in as {}", tag),
+                            "LiteForge is now linked to your Battle.net account. You can close this browser tab.",
+                        );
+                        write_http_html_response(&mut stream, &html).await;
+                        {
+                            let mut guard = svc_clone.inner.lock().unwrap();
+                            if let Some(cur) =
+                                guard.as_mut().filter(|c| c.state_nonce == expected_state)
+                            {
+                                cur.status = "complete".to_string();
+                                cur.error = None;
+                            }
+                        }
+                        on_complete(auth_status);
+                        break;
+                    }
+                    Err(e) => {
+                        let html = render_desktop_callback_html(false, "Sign-In Failed", &e);
+                        write_http_html_response(&mut stream, &html).await;
+                        let mut guard = svc_clone.inner.lock().unwrap();
+                        if let Some(cur) =
+                            guard.as_mut().filter(|c| c.state_nonce == expected_state)
+                        {
+                            cur.status = "error".to_string();
+                            cur.error = Some(e);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(StartBnetOAuthPayload {
+        authorize_url: login_url,
+        poll_token: state_nonce,
+        callback_url: app_callback_url,
+        expires_in: DESKTOP_OAUTH_TTL_SECS,
+    })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RemotePollResp {
-    status: String,
-    token: Option<String>,
-    user: Option<LiteForgeAuthUser>,
-    error: Option<String>,
+pub async fn complete_deeplink_oauth_callback(
+    oauth_svc: &DesktopOAuthService,
+    http: &Client,
+    store: &Store,
+    code: Option<&str>,
+    state_param: Option<&str>,
+    error_param: Option<&str>,
+) -> Result<LiteForgeAuthStatus, String> {
+    if let Some(err) = error_param.filter(|s| !s.trim().is_empty()) {
+        let mut guard = oauth_svc.inner.lock().unwrap();
+        if let Some(cur) = guard.as_mut() {
+            cur.status = "error".to_string();
+            cur.error = Some(err.to_string());
+        }
+        return Err(err.to_string());
+    }
+    if let Some(st) = state_param.filter(|s| !s.trim().is_empty()) {
+        let guard = oauth_svc.inner.lock().unwrap();
+        if let Some(cur) = guard.as_ref() {
+            if cur.state_nonce != st {
+                return Err("Battle.net sign-in state did not match active session.".to_string());
+            }
+        }
+    }
+    let Some(c) = code.filter(|s| !s.trim().is_empty()) else {
+        return Err("Missing Battle.net callback code.".to_string());
+    };
+    let status = exchange_code_and_save_session(http, store, c).await?;
+    {
+        let mut guard = oauth_svc.inner.lock().unwrap();
+        if let Some(mut cur) = guard.take() {
+            if let Some(tx) = cur.cancel_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+    Ok(status)
 }
 
 pub async fn poll_bnet_oauth(
+    oauth_svc: &DesktopOAuthService,
     http: &Client,
     store: &Store,
     poll_token: &str,
 ) -> Result<BnetPollPayload, String> {
-    let server_url = effective_server_url(store);
-    let resp = http
-        .get(format!("{}/api/v1/auth/bnet/poll", server_url))
-        .query(&[("pollToken", poll_token.trim())])
-        .send()
-        .await
-        .map_err(|e| format!("Failed checking Battle.net sign-in status: {}", e))?;
+    let now = now_unix();
+    let snap = {
+        let mut guard = oauth_svc.inner.lock().unwrap();
+        match guard.as_mut() {
+            Some(cur) if cur.state_nonce == poll_token.trim() => {
+                if cur.status == "pending" && cur.expires_at < now {
+                    cur.status = "expired".to_string();
+                    cur.error = Some("Battle.net sign-in session expired.".to_string());
+                }
+                Some((cur.status.clone(), cur.error.clone()))
+            }
+            _ => None,
+        }
+    };
 
-    if resp.status() == reqwest::StatusCode::NOT_FOUND
-        || resp.status() == reqwest::StatusCode::GONE
-    {
-        return Ok(BnetPollPayload {
-            status: "expired".into(),
-            auth: None,
-            error: Some("Battle.net sign-in session expired.".into()),
-        });
-    }
-    if !resp.status().is_success() {
-        return Err(extract_server_error(resp, "Sign-in poll failed").await);
-    }
-
-    let remote: RemotePollResp = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid poll response: {}", e))?;
-
-    if remote.status == "complete" {
-        if let (Some(token), Some(user)) = (remote.token, remote.user) {
-            let mut cfg = store.load_config();
-            cfg.auth_session = Some(LiteForgeAuthSession {
-                token,
-                user,
-                logged_in_at: now_unix(),
-            });
-            store.save_config(&cfg)?;
-            let auth = get_auth_status(http, store, false).await;
+    let Some((status, error)) = snap else {
+        // If session was already completed by deep-link, check if store is now logged in!
+        let auth = get_auth_status(http, store, false).await;
+        if auth.logged_in {
             return Ok(BnetPollPayload {
                 status: "complete".into(),
                 auth: Some(auth),
                 error: None,
             });
         }
+        return Ok(BnetPollPayload {
+            status: "expired".into(),
+            auth: None,
+            error: Some("Battle.net sign-in session expired.".into()),
+        });
+    };
+
+    if status == "complete" {
+        let auth = get_auth_status(http, store, false).await;
+        return Ok(BnetPollPayload {
+            status: "complete".into(),
+            auth: Some(auth),
+            error: None,
+        });
     }
 
     Ok(BnetPollPayload {
-        status: remote.status,
+        status,
         auth: None,
-        error: remote.error,
+        error,
     })
+}
+
+pub fn cancel_bnet_oauth(oauth_svc: &DesktopOAuthService) {
+    let mut guard = oauth_svc.inner.lock().unwrap();
+    if let Some(mut cur) = guard.take() {
+        if let Some(tx) = cur.cancel_tx.take() {
+            let _ = tx.send(());
+        }
+    }
 }
 
 pub async fn logout_account(http: &Client, store: &Store) -> Result<LiteForgeAuthStatus, String> {
@@ -653,5 +987,76 @@ mod tests {
         let after_del = svc.delete_local_pack(&store, None, &saved.id).unwrap();
         assert_eq!(after_del.active_pack_id, BUILTIN_LEVELING_PACK_ID);
         assert!(svc.get_dataset().0.steps.len() > 2000);
+    }
+
+    #[tokio::test]
+    async fn desktop_callback_url_exchanges_server_code_and_persists_bnet_session() {
+        // Spin up a mock LiteForge server answering `/api/v1/auth/exchange` and `/api/v1/auth/config`
+        let mock_server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = mock_server.accept().await {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    continue;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.starts_with("POST /api/v1/auth/exchange") {
+                    r#"{"token":"lf_tok_abc123","user":{"id":42,"bnetSub":"sub42","battletag":"Thrall#1337","createdAt":1700000000}}"#
+                } else {
+                    r#"{"bnetConfigured":true,"loginUrl":"http://127.0.0.1/auth/login","callbackUrl":"http://127.0.0.1/api/v1/auth/bnet/callback"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().to_path_buf());
+        let mut cfg = store.load_config();
+        cfg.market_server_url = Some(format!("http://127.0.0.1:{}", mock_port));
+        store.save_config(&cfg).unwrap();
+
+        let http = Client::new();
+        let oauth_svc = DesktopOAuthService::new();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let done_tx_mutex = Arc::new(Mutex::new(Some(done_tx)));
+
+        let started = start_bnet_oauth(&oauth_svc, &http, &store, Some("us".into()), move |st| {
+            if let Some(tx) = done_tx_mutex.lock().unwrap().take() {
+                let _ = tx.send(st);
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(started.authorize_url.contains("/auth/login?app_callback="));
+        assert!(started.callback_url.starts_with("http://127.0.0.1:"));
+
+        // Simulate server redirecting user's browser back to the Desktop App's own callback URL
+        let browser_cb = format!(
+            "{}?code=lfc_single_use_999&state={}",
+            started.callback_url, started.poll_token
+        );
+        let cb_resp = http.get(&browser_cb).send().await.unwrap();
+        assert!(cb_resp.status().is_success());
+        let html = cb_resp.text().await.unwrap();
+        assert!(html.contains("Thrall#1337"));
+
+        let completed_status = tokio::time::timeout(Duration::from_secs(3), done_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(completed_status.logged_in);
+        assert_eq!(completed_status.user.unwrap().battletag, "Thrall#1337");
+
+        let polled = poll_bnet_oauth(&oauth_svc, &http, &store, &started.poll_token)
+            .await
+            .unwrap();
+        assert_eq!(polled.status, "complete");
     }
 }

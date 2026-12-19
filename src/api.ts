@@ -392,20 +392,22 @@ export const api = {
     invoke<GuideStatePayload>("import_guide_backup", { client, rawJson }),
   getLiteForgeAuthStatus: (verify = false) =>
     invoke<LiteForgeAuthStatus>("get_liteforge_auth_status", { verify }),
-  startBnetOAuthLogin: (opts?: {
-    region?: string | null;
-    clientId?: string | null;
-    clientSecret?: string | null;
-  }) =>
+  startBnetOAuthLogin: (opts?: { region?: string | null }) =>
     invoke<StartBnetOAuthPayload>("start_bnet_oauth_login", {
       region: opts?.region ?? null,
-      clientId: opts?.clientId ?? null,
-      clientSecret: opts?.clientSecret ?? null,
     }),
   pollBnetOAuthLogin: (pollToken: string) =>
     invoke<BnetPollPayload>("poll_bnet_oauth_login", { pollToken }),
+  cancelBnetOAuthLogin: () => invoke<void>("cancel_bnet_oauth_login"),
   logoutLiteForgeAccount: () =>
     invoke<LiteForgeAuthStatus>("logout_liteforge_account"),
+  subscribeLiteForgeAuth: async (
+    onAuth: (status: LiteForgeAuthStatus) => void,
+  ): Promise<() => void> => {
+    return listen<LiteForgeAuthStatus>("liteforge-auth-updated", (ev) => {
+      if (ev.payload) onAuth(ev.payload);
+    }).catch(() => () => {});
+  },
   searchCommunityPacks: (opts: {
     kind?: "addon" | "leveling" | string | null;
     flavor?: string | null;
@@ -648,6 +650,11 @@ export const api = {
       if (!urls) return;
       for (const u of urls) {
         try {
+          const authHandled = await invoke<LiteForgeAuthStatus | null>(
+            "handle_auth_deeplink_url",
+            { url: u },
+          ).catch(() => null);
+          if (authHandled) continue;
           const parsed = await invoke<DeepLinkInstall | null>(
             "parse_deeplink_url",
             { url: u },

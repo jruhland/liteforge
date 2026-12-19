@@ -1,12 +1,13 @@
 use crate::models::{ApiKeyStatus, AppConfig, PersistedState, TrackedAddon};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+#[derive(Clone)]
 pub struct Store {
     config_path: PathBuf,
     state_path: PathBuf,
-    state_write_lock: Mutex<()>,
+    state_write_lock: Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -22,7 +23,7 @@ impl Store {
         Ok(Self {
             config_path: base.join("config.json"),
             state_path: base.join("state.json"),
-            state_write_lock: Mutex::new(()),
+            state_write_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -32,7 +33,7 @@ impl Store {
         Self {
             config_path: dir.join("config.json"),
             state_path: dir.join("state.json"),
-            state_write_lock: Mutex::new(()),
+            state_write_lock: Arc::new(Mutex::new(())),
         }
     }
 
