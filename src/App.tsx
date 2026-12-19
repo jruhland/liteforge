@@ -21,6 +21,7 @@ import {
   Sparkline,
 } from "./marketHelpers";
 import type { SelectedCodexEntity } from "./shared/CodexView";
+import type { ArmoryViewMode, PlannerDraftSeed } from "./shared/ArmoryView";
 import { WowItemTrigger } from "./shared/WowTooltip";
 import {
   BarChartIcon,
@@ -61,10 +62,13 @@ const preloadParsesView = () =>
   import("./ParsesView").then((m) => ({ default: m.ParsesView }));
 const preloadCodexView = () =>
   import("./shared/CodexView").then((m) => ({ default: m.CodexView }));
+const preloadArmoryView = () =>
+  import("./shared/ArmoryView").then((m) => ({ default: m.ArmoryView }));
 
 const LazyGuideView = lazy(preloadGuideView);
 const LazyParsesView = lazy(preloadParsesView);
 const LazyCodexView = lazy(preloadCodexView);
+const LazyArmoryView = lazy(preloadArmoryView);
 import { setSharedServerBase, sharedClient } from "./shared/client";
 import type { CodexSyncSummary } from "./shared/types";
 import type {
@@ -259,11 +263,20 @@ export function App() {
     | "tradeskills"
     | "market"
     | "codex"
+    | "armory"
     | "parses"
     | "guide"
     | "backups"
     | "settings"
   >("installed");
+  const [desktopArmoryState, setDesktopArmoryState] = useState<{
+    mode: ArmoryViewMode;
+    flavor?: string;
+    realm?: string;
+    name?: string;
+    code?: string;
+    seed?: PlannerDraftSeed | null;
+  }>({ mode: "hub" });
 
   const [installed, setInstalled] = useState<InstalledAddonView[]>([]);
   const [installingCompanion, setInstallingCompanion] = useState(false);
@@ -3387,6 +3400,18 @@ export function App() {
             <GlobeIcon />
             <span>Codex</span>
           </button>
+          <button
+            className={`nav-item ${pageView === "armory" ? "active" : ""}`}
+            onMouseEnter={() => void preloadArmoryView()}
+            onFocus={() => void preloadArmoryView()}
+            onClick={() => {
+              setDesktopArmoryState({ mode: "hub" });
+              setPageView("armory");
+            }}
+          >
+            <UserIcon />
+            <span>Armory</span>
+          </button>
         </nav>
 
         <div className="sidebar-footer">
@@ -4317,6 +4342,72 @@ export function App() {
               onExternalHelpHandled={() => setOpenParsesHelpOnEnter(false)}
             />
           </Suspense>
+        ) : pageView === "armory" ? (
+          <div className="stage-content" style={{ paddingTop: 18 }}>
+            <Suspense
+              fallback={
+                <div className="stage-body" style={{ opacity: 0.7 }}>
+                  Loading Armory…
+                </div>
+              }
+            >
+              <LazyArmoryView
+                flavor={
+                  desktopArmoryState.flavor ||
+                  activeClient?.flavor ||
+                  "forever"
+                }
+                mode={desktopArmoryState.mode}
+                characterRealm={desktopArmoryState.realm}
+                characterName={desktopArmoryState.name}
+                buildCode={desktopArmoryState.code}
+                initialPlannerSeed={desktopArmoryState.seed ?? null}
+                authUser={
+                  authStatus?.loggedIn && authStatus.user
+                    ? {
+                        id: authStatus.user.id,
+                        bnetSub: authStatus.user.bnetSub,
+                        battletag: authStatus.user.battletag,
+                        createdAt: authStatus.user.createdAt,
+                      }
+                    : null
+                }
+                onRequestSignIn={() => requestBattleNetLogin()}
+                onFlavorChange={(fl) =>
+                  setDesktopArmoryState((prev) => ({ ...prev, flavor: fl }))
+                }
+                onNavigateHub={(fl) =>
+                  setDesktopArmoryState({ mode: "hub", flavor: fl })
+                }
+                onNavigateCharacter={(fl, realmSlug, name) =>
+                  setDesktopArmoryState({
+                    mode: "character",
+                    flavor: fl,
+                    realm: realmSlug,
+                    name,
+                  })
+                }
+                onNavigateBuild={(fl, code) =>
+                  setDesktopArmoryState({
+                    mode: "build",
+                    flavor: fl,
+                    code,
+                  })
+                }
+                onNavigatePlanner={(fl, seed) =>
+                  setDesktopArmoryState({
+                    mode: "planner",
+                    flavor: fl,
+                    seed: seed ?? null,
+                  })
+                }
+                onNavigateCodexItem={(_fl, itemId) => {
+                  setDesktopCodexEntity({ kind: "item", id: itemId });
+                  setPageView("codex");
+                }}
+              />
+            </Suspense>
+          </div>
         ) : pageView === "codex" ? (
           <Suspense fallback={<div className="stage-body" style={{ opacity: 0.7 }}>Loading Codex…</div>}>
             <LazyCodexView
@@ -8021,11 +8112,34 @@ export function App() {
                   <span className="pill ok">Verified BattleTag</span>
                 </div>
                 <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
-                  Your published Leveling Packs, Addon Packs, Combat Logs, and
-                  Auction House market uploads are linked to{" "}
-                  <strong>{authStatus.user.battletag}</strong> across Desktop
-                  and Web.
+                  Your synced Character Armory profiles, Leveling Packs, Addon
+                  Packs, Combat Logs, and Auction House market uploads are
+                  linked to <strong>{authStatus.user.battletag}</strong> across
+                  Desktop and Web.
                 </p>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBnetLoginModal(false);
+                      setDesktopArmoryState({ mode: "hub" });
+                      setPageView("armory");
+                    }}
+                  >
+                    <UserIcon />
+                    <span>My Character Armory</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBnetLoginModal(false);
+                      setDesktopArmoryState({ mode: "planner", seed: null });
+                      setPageView("armory");
+                    }}
+                  >
+                    <span>Gear &amp; Talent Planner</span>
+                  </button>
+                </div>
                 <div className="modal-footer">
                   <button
                     className="danger"

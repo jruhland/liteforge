@@ -47,6 +47,8 @@ pub struct CodexSearchQuery {
     #[serde(default)]
     pub zone: String,
     #[serde(default)]
+    pub slot: Option<u8>,
+    #[serde(default)]
     pub limit: Option<usize>,
 }
 
@@ -69,6 +71,10 @@ pub struct CodexSearchHit {
     pub faction: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub equip_loc: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tooltip_lines: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_line: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2399,12 +2405,47 @@ fn extract_matched_tooltip_line(tooltip_json: &str, q_lower: &str) -> Option<Str
         .find(|l| l.to_lowercase().contains(q_lower))
 }
 
+fn slot_sql_filter(slot: Option<u8>) -> &'static str {
+    match slot {
+        Some(1) => " AND (UPPER(equip_loc) = 'INVTYPE_HEAD' OR (equip_loc = '' AND (tooltip_lower LIKE 'head %' OR tooltip_lower LIKE '%\n head %')))",
+        Some(2) => " AND (UPPER(equip_loc) = 'INVTYPE_NECK' OR (equip_loc = '' AND (tooltip_lower LIKE 'neck%' OR tooltip_lower LIKE '%\n neck%')))",
+        Some(3) => " AND (UPPER(equip_loc) = 'INVTYPE_SHOULDER' OR (equip_loc = '' AND (tooltip_lower LIKE 'shoulder %' OR tooltip_lower LIKE '%\n shoulder %')))",
+        Some(4) => " AND (UPPER(equip_loc) = 'INVTYPE_BODY' OR (equip_loc = '' AND (tooltip_lower LIKE 'shirt%' OR tooltip_lower LIKE '%\n shirt%')))",
+        Some(5) => " AND (UPPER(equip_loc) IN ('INVTYPE_CHEST', 'INVTYPE_ROBE') OR (equip_loc = '' AND (tooltip_lower LIKE 'chest %' OR tooltip_lower LIKE '%\n chest %')))",
+        Some(6) => " AND (UPPER(equip_loc) = 'INVTYPE_WAIST' OR (equip_loc = '' AND (tooltip_lower LIKE 'waist %' OR tooltip_lower LIKE '%\n waist %')))",
+        Some(7) => " AND (UPPER(equip_loc) = 'INVTYPE_LEGS' OR (equip_loc = '' AND (tooltip_lower LIKE 'legs %' OR tooltip_lower LIKE '%\n legs %')))",
+        Some(8) => " AND (UPPER(equip_loc) = 'INVTYPE_FEET' OR (equip_loc = '' AND (tooltip_lower LIKE 'feet %' OR tooltip_lower LIKE '%\n feet %')))",
+        Some(9) => " AND (UPPER(equip_loc) = 'INVTYPE_WRIST' OR (equip_loc = '' AND (tooltip_lower LIKE 'wrist %' OR tooltip_lower LIKE '%\n wrist %')))",
+        Some(10) => " AND (UPPER(equip_loc) = 'INVTYPE_HAND' OR (equip_loc = '' AND (tooltip_lower LIKE 'hands %' OR tooltip_lower LIKE '%\n hands %')))",
+        Some(11 | 12) => " AND (UPPER(equip_loc) = 'INVTYPE_FINGER' OR (equip_loc = '' AND (tooltip_lower LIKE 'finger%' OR tooltip_lower LIKE '%\n finger%')))",
+        Some(13 | 14) => " AND (UPPER(equip_loc) = 'INVTYPE_TRINKET' OR (equip_loc = '' AND (tooltip_lower LIKE 'trinket%' OR tooltip_lower LIKE '%\n trinket%')))",
+        Some(15) => " AND (UPPER(equip_loc) = 'INVTYPE_CLOAK' OR (equip_loc = '' AND (tooltip_lower LIKE 'back%' OR tooltip_lower LIKE '%\n back%')))",
+        Some(16) => " AND (UPPER(equip_loc) IN ('INVTYPE_WEAPON', 'INVTYPE_2HWEAPON', 'INVTYPE_WEAPONMAINHAND') OR (equip_loc = '' AND (tooltip_lower LIKE '%one-hand%' OR tooltip_lower LIKE '%two-hand%' OR tooltip_lower LIKE '%main hand%')))",
+        Some(17) => " AND (UPPER(equip_loc) IN ('INVTYPE_WEAPON', 'INVTYPE_WEAPONOFFHAND', 'INVTYPE_SHIELD', 'INVTYPE_HOLDABLE') OR (equip_loc = '' AND (tooltip_lower LIKE '%off hand%' OR tooltip_lower LIKE '%off-hand%' OR tooltip_lower LIKE '%one-hand%' OR LOWER(subtype_label) = 'shield')))",
+        Some(18) => " AND (UPPER(equip_loc) IN ('INVTYPE_RANGED', 'INVTYPE_RANGEDRIGHT', 'INVTYPE_THROWN', 'INVTYPE_RELIC') OR (equip_loc = '' AND (tooltip_lower LIKE '%ranged%' OR tooltip_lower LIKE '%thrown%' OR tooltip_lower LIKE '%relic%' OR LOWER(subtype_label) IN ('wand', 'bow', 'gun', 'crossbow', 'thrown', 'libram', 'idol', 'totem'))))",
+        Some(19) => " AND (UPPER(equip_loc) = 'INVTYPE_TABARD' OR (equip_loc = '' AND (tooltip_lower LIKE 'tabard%' OR tooltip_lower LIKE '%\n tabard%')))",
+        _ => "",
+    }
+}
+
 pub fn query_codex_search(
     conn: &Connection,
     flavor: &str,
     raw_query: &str,
     kind: &str,
     zone_filter: &str,
+    limit: usize,
+) -> Vec<CodexSearchHit> {
+    query_codex_search_with_slot(conn, flavor, raw_query, kind, zone_filter, None, limit)
+}
+
+pub fn query_codex_search_with_slot(
+    conn: &Connection,
+    flavor: &str,
+    raw_query: &str,
+    kind: &str,
+    zone_filter: &str,
+    slot_filter: Option<u8>,
     limit: usize,
 ) -> Vec<CodexSearchHit> {
     let lim = limit.clamp(1, 100);
@@ -2415,7 +2456,7 @@ pub fn query_codex_search(
         .parse::<i64>()
         .ok()
         .filter(|v| *v > 0);
-    let want_all_kinds = kind.is_empty() || kind == "all";
+    let want_all_kinds = (kind.is_empty() || kind == "all") && slot_filter.is_none();
     let all_flavors = flavor.is_empty() || flavor == "all";
     let per_kind_lim = if want_all_kinds {
         (lim / 2).max(16)
@@ -2425,35 +2466,43 @@ pub fn query_codex_search(
     let like_pat = format!("%{}%", q_lower.replace('%', "").replace('_', ""));
     let prefix_pat = format!("{}%", q_lower.replace('%', "").replace('_', ""));
     let clean_zone = zone_filter.trim();
+    let include_item_tooltips = !want_all_kinds;
+    let slot_clause = slot_sql_filter(slot_filter);
 
     let mut hits: Vec<(i32, CodexSearchHit)> = Vec::new();
 
-    // 1. Items (name + tooltip stat/effect full-text search!)
-    if (want_all_kinds || kind == "item") && clean_zone.is_empty() {
+    // 1. Items (name + tooltip stat/effect full-text search + optional Armory equipment slot filter!)
+    if (want_all_kinds || kind == "item" || slot_filter.is_some()) && clean_zone.is_empty() {
         let sql = if q_lower.is_empty() {
-            "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, tooltip_json, crowdsourced
-             FROM codex_items
-             WHERE (?1 = 1 OR flavor = ?2)
-             ORDER BY quality DESC, item_level DESC, sample_count DESC, updated_at DESC
-             LIMIT ?3"
+            format!(
+                "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                 FROM codex_items
+                 WHERE (?1 = 1 OR flavor = ?2){}
+                 ORDER BY quality DESC, item_level DESC, sample_count DESC, updated_at DESC
+                 LIMIT ?3",
+                slot_clause
+            )
         } else {
-            "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, tooltip_json, crowdsourced
-             FROM codex_items
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (item_id = ?4 OR name_lower LIKE ?5 OR tooltip_lower LIKE ?5 OR LOWER(subtype_label) LIKE ?5)
-             ORDER BY
-                CASE
-                    WHEN item_id = ?4 THEN 0
-                    WHEN name_lower = ?6 THEN 1
-                    WHEN name_lower LIKE ?7 THEN 2
-                    WHEN name_lower LIKE ?5 THEN 3
-                    ELSE 4
-                END,
-                quality DESC,
-                item_level DESC
-             LIMIT ?3"
+            format!(
+                "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                 FROM codex_items
+                 WHERE (?1 = 1 OR flavor = ?2){}
+                   AND (item_id = ?4 OR name_lower LIKE ?5 OR tooltip_lower LIKE ?5 OR LOWER(subtype_label) LIKE ?5)
+                 ORDER BY
+                    CASE
+                        WHEN item_id = ?4 THEN 0
+                        WHEN name_lower = ?6 THEN 1
+                        WHEN name_lower LIKE ?7 THEN 2
+                        WHEN name_lower LIKE ?5 THEN 3
+                        ELSE 4
+                    END,
+                    quality DESC,
+                    item_level DESC
+                 LIMIT ?3",
+                slot_clause
+            )
         };
-        if let Ok(mut stmt) = conn.prepare(sql) {
+        if let Ok(mut stmt) = conn.prepare(&sql) {
             let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
                 let fl: String = r.get(0)?;
                 let id: i64 = r.get(1)?;
@@ -2464,8 +2513,9 @@ pub fn query_codex_search(
                 let t_lbl: String = r.get(6)?;
                 let st_lbl: String = r.get(7)?;
                 let icon: String = r.get(8)?;
-                let tt_json: String = r.get(9)?;
-                let crowd: i64 = r.get(10)?;
+                let equip_loc: String = r.get(9)?;
+                let tt_json: String = r.get(10)?;
+                let crowd: i64 = r.get(11)?;
                 let subtitle = if !st_lbl.is_empty() && st_lbl != t_lbl {
                     format!("{} · {}", t_lbl, st_lbl)
                 } else if !t_lbl.is_empty() {
@@ -2478,6 +2528,11 @@ pub fn query_codex_search(
                     extract_matched_tooltip_line(&tt_json, &q_lower)
                 } else {
                     None
+                };
+                let tooltip_lines = if include_item_tooltips {
+                    serde_json::from_str::<Vec<String>>(&tt_json).unwrap_or_default()
+                } else {
+                    Vec::new()
                 };
                 Ok(CodexSearchHit {
                     is_custom_forever: fl == "forever" && id >= 50_000,
@@ -2492,6 +2547,8 @@ pub fn query_codex_search(
                     quality,
                     faction: String::new(),
                     icon: normalize_wow_icon_slug(&icon),
+                    equip_loc,
+                    tooltip_lines,
                     matched_line,
                     market_copper: None,
                     crowdsourced: crowd != 0,
@@ -2590,6 +2647,8 @@ pub fn query_codex_search(
                     quality: 3,
                     faction: String::new(),
                     icon: normalize_wow_icon_slug(&icon),
+                    equip_loc: String::new(),
+                    tooltip_lines: Vec::new(),
                     matched_line,
                     market_copper: None,
                     crowdsourced: true,
@@ -2688,6 +2747,8 @@ pub fn query_codex_search(
                     quality: 1,
                     faction,
                     icon: String::new(),
+                    equip_loc: String::new(),
+                    tooltip_lines: Vec::new(),
                     matched_line,
                     market_copper: None,
                     crowdsourced: crowd != 0,
@@ -2798,6 +2859,8 @@ pub fn query_codex_search(
                     },
                     faction: npc_faction_label(&fac_raw),
                     icon: String::new(),
+                    equip_loc: String::new(),
+                    tooltip_lines: Vec::new(),
                     matched_line: None,
                     market_copper: None,
                     crowdsourced: crowd != 0,
@@ -2888,6 +2951,8 @@ pub fn query_codex_search(
                     quality: 2,
                     faction: String::new(),
                     icon: String::new(),
+                    equip_loc: String::new(),
+                    tooltip_lines: Vec::new(),
                     matched_line: None,
                     market_copper: None,
                     crowdsourced: true,
@@ -4060,7 +4125,7 @@ pub async fn search_codex(
     let limit = q.limit.unwrap_or(48).clamp(1, 100);
     let mut results = {
         let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        query_codex_search(&db, &flavor, &q.q, &kind, &q.zone, limit)
+        query_codex_search_with_slot(&db, &flavor, &q.q, &kind, &q.zone, q.slot, limit)
     };
     let item_ids: Vec<i64> = results
         .iter()

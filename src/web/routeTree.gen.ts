@@ -16,13 +16,17 @@ import { Route as Char123FlavorChar125AddonsRouteImport } from './routes/{-$flav
 import { Route as Char123FlavorChar125MarketRouteImport } from './routes/{-$flavor}/market'
 import { Route as Char123FlavorChar125PacksRouteImport } from './routes/{-$flavor}/packs'
 import { Route as Char123FlavorChar125KindIdRouteImport } from './routes/{-$flavor}/$kind.$id'
+import { Route as Char123FlavorChar125ArmoryIndexRouteImport } from './routes/{-$flavor}/armory/index'
+import { Route as Char123FlavorChar125ArmoryPlannerRouteImport } from './routes/{-$flavor}/armory/planner'
 import { Route as Char123FlavorChar125CodexIndexRouteImport } from './routes/{-$flavor}/codex/index'
 import { Route as Char123FlavorChar125DbIndexRouteImport } from './routes/{-$flavor}/db/index'
 import { Route as Char123FlavorChar125LogsIndexRouteImport } from './routes/{-$flavor}/logs/index'
 import { Route as Char123FlavorChar125LogsRankingsRouteImport } from './routes/{-$flavor}/logs/rankings'
 import { Route as Char123FlavorChar125NewsSlugRouteImport } from './routes/{-$flavor}/news.$slug'
+import { Route as Char123FlavorChar125ArmoryBuildCodeRouteImport } from './routes/{-$flavor}/armory/build.$code'
 import { Route as Char123FlavorChar125CodexKindIdRouteImport } from './routes/{-$flavor}/codex/$kind.$id'
 import { Route as Char123FlavorChar125DbKindIdRouteImport } from './routes/{-$flavor}/db/$kind.$id'
+import { Route as Char123FlavorChar125ArmoryCharacterRealmNameRouteImport } from './routes/{-$flavor}/armory/character.$realm.$name'
 import { Route as Char123FlavorChar125LogsCharacterRealmNameRouteImport } from './routes/{-$flavor}/logs/character.$realm.$name'
 import { Route as Char123FlavorChar125LogsReportCodeIndexRouteImport } from './routes/{-$flavor}/logs/report.$code.index'
 import { Route as Char123FlavorChar125LogsReportCodeFightIdRouteImport } from './routes/{-$flavor}/logs/report.$code.$fightId'
@@ -68,6 +72,18 @@ const Char123FlavorChar125KindIdRoute =
     path: '/$kind/$id',
     getParentRoute: () => Char123FlavorChar125RouteRoute,
   } as any)
+const Char123FlavorChar125ArmoryIndexRoute =
+  Char123FlavorChar125ArmoryIndexRouteImport.update({
+    id: '/armory/',
+    path: '/armory/',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125ArmoryPlannerRoute =
+  Char123FlavorChar125ArmoryPlannerRouteImport.update({
+    id: '/armory/planner',
+    path: '/armory/planner',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
 const Char123FlavorChar125CodexIndexRoute =
   Char123FlavorChar125CodexIndexRouteImport.update({
     id: '/codex/',
@@ -98,6 +114,12 @@ const Char123FlavorChar125NewsSlugRoute =
     path: '/news/$slug',
     getParentRoute: () => Char123FlavorChar125RouteRoute,
   } as any)
+const Char123FlavorChar125ArmoryBuildCodeRoute =
+  Char123FlavorChar125ArmoryBuildCodeRouteImport.update({
+    id: '/armory/build/$code',
+    path: '/armory/build/$code',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
 const Char123FlavorChar125CodexKindIdRoute =
   Char123FlavorChar125CodexKindIdRouteImport.update({
     id: '/codex/$kind/$id',
@@ -108,6 +130,12 @@ const Char123FlavorChar125DbKindIdRoute =
   Char123FlavorChar125DbKindIdRouteImport.update({
     id: '/db/$kind/$id',
     path: '/db/$kind/$id',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125ArmoryCharacterRealmNameRoute =
+  Char123FlavorChar125ArmoryCharacterRealmNameRouteImport.update({
+    id: '/armory/character/$realm/$name',
+    path: '/armory/character/$realm/$name',
     getParentRoute: () => Char123FlavorChar125RouteRoute,
   } as any)
 const Char123FlavorChar125LogsCharacterRealmNameRoute =
@@ -137,13 +165,17 @@ export interface FileRoutesByFullPath {
   '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
   '/{-$flavor}/': typeof Char123FlavorChar125IndexRoute
   '/{-$flavor}/$kind/$id': typeof Char123FlavorChar125KindIdRoute
+  '/{-$flavor}/armory/planner': typeof Char123FlavorChar125ArmoryPlannerRoute
   '/{-$flavor}/logs/rankings': typeof Char123FlavorChar125LogsRankingsRoute
   '/{-$flavor}/news/$slug': typeof Char123FlavorChar125NewsSlugRoute
+  '/{-$flavor}/armory/': typeof Char123FlavorChar125ArmoryIndexRoute
   '/{-$flavor}/codex/': typeof Char123FlavorChar125CodexIndexRoute
   '/{-$flavor}/db/': typeof Char123FlavorChar125DbIndexRoute
   '/{-$flavor}/logs/': typeof Char123FlavorChar125LogsIndexRoute
+  '/{-$flavor}/armory/build/$code': typeof Char123FlavorChar125ArmoryBuildCodeRoute
   '/{-$flavor}/codex/$kind/$id': typeof Char123FlavorChar125CodexKindIdRoute
   '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
+  '/{-$flavor}/armory/character/$realm/$name': typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
   '/{-$flavor}/logs/report/$code/$fightId': typeof Char123FlavorChar125LogsReportCodeFightIdRoute
   '/{-$flavor}/logs/report/$code/': typeof Char123FlavorChar125LogsReportCodeIndexRoute
@@ -155,13 +187,17 @@ export interface FileRoutesByTo {
   '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
   '/{-$flavor}': typeof Char123FlavorChar125IndexRoute
   '/{-$flavor}/$kind/$id': typeof Char123FlavorChar125KindIdRoute
+  '/{-$flavor}/armory/planner': typeof Char123FlavorChar125ArmoryPlannerRoute
   '/{-$flavor}/logs/rankings': typeof Char123FlavorChar125LogsRankingsRoute
   '/{-$flavor}/news/$slug': typeof Char123FlavorChar125NewsSlugRoute
+  '/{-$flavor}/armory': typeof Char123FlavorChar125ArmoryIndexRoute
   '/{-$flavor}/codex': typeof Char123FlavorChar125CodexIndexRoute
   '/{-$flavor}/db': typeof Char123FlavorChar125DbIndexRoute
   '/{-$flavor}/logs': typeof Char123FlavorChar125LogsIndexRoute
+  '/{-$flavor}/armory/build/$code': typeof Char123FlavorChar125ArmoryBuildCodeRoute
   '/{-$flavor}/codex/$kind/$id': typeof Char123FlavorChar125CodexKindIdRoute
   '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
+  '/{-$flavor}/armory/character/$realm/$name': typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
   '/{-$flavor}/logs/report/$code/$fightId': typeof Char123FlavorChar125LogsReportCodeFightIdRoute
   '/{-$flavor}/logs/report/$code': typeof Char123FlavorChar125LogsReportCodeIndexRoute
@@ -175,13 +211,17 @@ export interface FileRoutesById {
   '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
   '/{-$flavor}/': typeof Char123FlavorChar125IndexRoute
   '/{-$flavor}/$kind/$id': typeof Char123FlavorChar125KindIdRoute
+  '/{-$flavor}/armory/planner': typeof Char123FlavorChar125ArmoryPlannerRoute
   '/{-$flavor}/logs/rankings': typeof Char123FlavorChar125LogsRankingsRoute
   '/{-$flavor}/news/$slug': typeof Char123FlavorChar125NewsSlugRoute
+  '/{-$flavor}/armory/': typeof Char123FlavorChar125ArmoryIndexRoute
   '/{-$flavor}/codex/': typeof Char123FlavorChar125CodexIndexRoute
   '/{-$flavor}/db/': typeof Char123FlavorChar125DbIndexRoute
   '/{-$flavor}/logs/': typeof Char123FlavorChar125LogsIndexRoute
+  '/{-$flavor}/armory/build/$code': typeof Char123FlavorChar125ArmoryBuildCodeRoute
   '/{-$flavor}/codex/$kind/$id': typeof Char123FlavorChar125CodexKindIdRoute
   '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
+  '/{-$flavor}/armory/character/$realm/$name': typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
   '/{-$flavor}/logs/report/$code/$fightId': typeof Char123FlavorChar125LogsReportCodeFightIdRoute
   '/{-$flavor}/logs/report/$code/': typeof Char123FlavorChar125LogsReportCodeIndexRoute
@@ -196,13 +236,17 @@ export interface FileRouteTypes {
     | '/{-$flavor}/packs'
     | '/{-$flavor}/'
     | '/{-$flavor}/$kind/$id'
+    | '/{-$flavor}/armory/planner'
     | '/{-$flavor}/logs/rankings'
     | '/{-$flavor}/news/$slug'
+    | '/{-$flavor}/armory/'
     | '/{-$flavor}/codex/'
     | '/{-$flavor}/db/'
     | '/{-$flavor}/logs/'
+    | '/{-$flavor}/armory/build/$code'
     | '/{-$flavor}/codex/$kind/$id'
     | '/{-$flavor}/db/$kind/$id'
+    | '/{-$flavor}/armory/character/$realm/$name'
     | '/{-$flavor}/logs/character/$realm/$name'
     | '/{-$flavor}/logs/report/$code/$fightId'
     | '/{-$flavor}/logs/report/$code/'
@@ -214,13 +258,17 @@ export interface FileRouteTypes {
     | '/{-$flavor}/packs'
     | '/{-$flavor}'
     | '/{-$flavor}/$kind/$id'
+    | '/{-$flavor}/armory/planner'
     | '/{-$flavor}/logs/rankings'
     | '/{-$flavor}/news/$slug'
+    | '/{-$flavor}/armory'
     | '/{-$flavor}/codex'
     | '/{-$flavor}/db'
     | '/{-$flavor}/logs'
+    | '/{-$flavor}/armory/build/$code'
     | '/{-$flavor}/codex/$kind/$id'
     | '/{-$flavor}/db/$kind/$id'
+    | '/{-$flavor}/armory/character/$realm/$name'
     | '/{-$flavor}/logs/character/$realm/$name'
     | '/{-$flavor}/logs/report/$code/$fightId'
     | '/{-$flavor}/logs/report/$code'
@@ -233,13 +281,17 @@ export interface FileRouteTypes {
     | '/{-$flavor}/packs'
     | '/{-$flavor}/'
     | '/{-$flavor}/$kind/$id'
+    | '/{-$flavor}/armory/planner'
     | '/{-$flavor}/logs/rankings'
     | '/{-$flavor}/news/$slug'
+    | '/{-$flavor}/armory/'
     | '/{-$flavor}/codex/'
     | '/{-$flavor}/db/'
     | '/{-$flavor}/logs/'
+    | '/{-$flavor}/armory/build/$code'
     | '/{-$flavor}/codex/$kind/$id'
     | '/{-$flavor}/db/$kind/$id'
+    | '/{-$flavor}/armory/character/$realm/$name'
     | '/{-$flavor}/logs/character/$realm/$name'
     | '/{-$flavor}/logs/report/$code/$fightId'
     | '/{-$flavor}/logs/report/$code/'
@@ -301,6 +353,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof Char123FlavorChar125KindIdRouteImport
       parentRoute: typeof Char123FlavorChar125RouteRoute
     }
+    '/{-$flavor}/armory/': {
+      id: '/{-$flavor}/armory/'
+      path: '/armory'
+      fullPath: '/{-$flavor}/armory/'
+      preLoaderRoute: typeof Char123FlavorChar125ArmoryIndexRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
+    '/{-$flavor}/armory/planner': {
+      id: '/{-$flavor}/armory/planner'
+      path: '/armory/planner'
+      fullPath: '/{-$flavor}/armory/planner'
+      preLoaderRoute: typeof Char123FlavorChar125ArmoryPlannerRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
     '/{-$flavor}/codex/': {
       id: '/{-$flavor}/codex/'
       path: '/codex'
@@ -336,6 +402,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof Char123FlavorChar125NewsSlugRouteImport
       parentRoute: typeof Char123FlavorChar125RouteRoute
     }
+    '/{-$flavor}/armory/build/$code': {
+      id: '/{-$flavor}/armory/build/$code'
+      path: '/armory/build/$code'
+      fullPath: '/{-$flavor}/armory/build/$code'
+      preLoaderRoute: typeof Char123FlavorChar125ArmoryBuildCodeRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
     '/{-$flavor}/codex/$kind/$id': {
       id: '/{-$flavor}/codex/$kind/$id'
       path: '/codex/$kind/$id'
@@ -348,6 +421,13 @@ declare module '@tanstack/react-router' {
       path: '/db/$kind/$id'
       fullPath: '/{-$flavor}/db/$kind/$id'
       preLoaderRoute: typeof Char123FlavorChar125DbKindIdRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
+    '/{-$flavor}/armory/character/$realm/$name': {
+      id: '/{-$flavor}/armory/character/$realm/$name'
+      path: '/armory/character/$realm/$name'
+      fullPath: '/{-$flavor}/armory/character/$realm/$name'
+      preLoaderRoute: typeof Char123FlavorChar125ArmoryCharacterRealmNameRouteImport
       parentRoute: typeof Char123FlavorChar125RouteRoute
     }
     '/{-$flavor}/logs/character/$realm/$name': {
@@ -380,13 +460,17 @@ interface Char123FlavorChar125RouteRouteChildren {
   Char123FlavorChar125PacksRoute: typeof Char123FlavorChar125PacksRoute
   Char123FlavorChar125IndexRoute: typeof Char123FlavorChar125IndexRoute
   Char123FlavorChar125KindIdRoute: typeof Char123FlavorChar125KindIdRoute
+  Char123FlavorChar125ArmoryPlannerRoute: typeof Char123FlavorChar125ArmoryPlannerRoute
   Char123FlavorChar125LogsRankingsRoute: typeof Char123FlavorChar125LogsRankingsRoute
   Char123FlavorChar125NewsSlugRoute: typeof Char123FlavorChar125NewsSlugRoute
+  Char123FlavorChar125ArmoryIndexRoute: typeof Char123FlavorChar125ArmoryIndexRoute
   Char123FlavorChar125CodexIndexRoute: typeof Char123FlavorChar125CodexIndexRoute
   Char123FlavorChar125DbIndexRoute: typeof Char123FlavorChar125DbIndexRoute
   Char123FlavorChar125LogsIndexRoute: typeof Char123FlavorChar125LogsIndexRoute
+  Char123FlavorChar125ArmoryBuildCodeRoute: typeof Char123FlavorChar125ArmoryBuildCodeRoute
   Char123FlavorChar125CodexKindIdRoute: typeof Char123FlavorChar125CodexKindIdRoute
   Char123FlavorChar125DbKindIdRoute: typeof Char123FlavorChar125DbKindIdRoute
+  Char123FlavorChar125ArmoryCharacterRealmNameRoute: typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   Char123FlavorChar125LogsCharacterRealmNameRoute: typeof Char123FlavorChar125LogsCharacterRealmNameRoute
   Char123FlavorChar125LogsReportCodeFightIdRoute: typeof Char123FlavorChar125LogsReportCodeFightIdRoute
   Char123FlavorChar125LogsReportCodeIndexRoute: typeof Char123FlavorChar125LogsReportCodeIndexRoute
@@ -399,14 +483,21 @@ const Char123FlavorChar125RouteRouteChildren: Char123FlavorChar125RouteRouteChil
     Char123FlavorChar125PacksRoute: Char123FlavorChar125PacksRoute,
     Char123FlavorChar125IndexRoute: Char123FlavorChar125IndexRoute,
     Char123FlavorChar125KindIdRoute: Char123FlavorChar125KindIdRoute,
+    Char123FlavorChar125ArmoryPlannerRoute:
+      Char123FlavorChar125ArmoryPlannerRoute,
     Char123FlavorChar125LogsRankingsRoute:
       Char123FlavorChar125LogsRankingsRoute,
     Char123FlavorChar125NewsSlugRoute: Char123FlavorChar125NewsSlugRoute,
+    Char123FlavorChar125ArmoryIndexRoute: Char123FlavorChar125ArmoryIndexRoute,
     Char123FlavorChar125CodexIndexRoute: Char123FlavorChar125CodexIndexRoute,
     Char123FlavorChar125DbIndexRoute: Char123FlavorChar125DbIndexRoute,
     Char123FlavorChar125LogsIndexRoute: Char123FlavorChar125LogsIndexRoute,
+    Char123FlavorChar125ArmoryBuildCodeRoute:
+      Char123FlavorChar125ArmoryBuildCodeRoute,
     Char123FlavorChar125CodexKindIdRoute: Char123FlavorChar125CodexKindIdRoute,
     Char123FlavorChar125DbKindIdRoute: Char123FlavorChar125DbKindIdRoute,
+    Char123FlavorChar125ArmoryCharacterRealmNameRoute:
+      Char123FlavorChar125ArmoryCharacterRealmNameRoute,
     Char123FlavorChar125LogsCharacterRealmNameRoute:
       Char123FlavorChar125LogsCharacterRealmNameRoute,
     Char123FlavorChar125LogsReportCodeFightIdRoute:

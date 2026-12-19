@@ -348,6 +348,15 @@ pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Err
         [],
     );
     let _ = conn.execute("ALTER TABLE community_packs ADD COLUMN guild_id INTEGER", []);
+    let _ = conn.execute("ALTER TABLE users ADD COLUMN bnet_access_token TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE users ADD COLUMN bnet_token_expires_at INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE users ADD COLUMN bnet_token_scope TEXT NOT NULL DEFAULT ''",
+        [],
+    );
     Ok(())
 }
 
@@ -372,7 +381,7 @@ pub fn sha256_hex(input: &str) -> String {
     out
 }
 
-fn url_encode(input: &str) -> String {
+pub(crate) fn url_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 16);
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -979,7 +988,7 @@ pub async fn authorize_bnet_redirect(
     }
 
     let authorize_url = format!(
-        "{}/authorize?client_id={}&scope=openid&state={}&redirect_uri={}&response_type=code",
+        "{}/authorize?client_id={}&scope=openid%20wow.profile&state={}&redirect_uri={}&response_type=code",
         oauth_base,
         url_encode(&client_id),
         url_encode(&oauth_state),
@@ -1063,7 +1072,7 @@ pub async fn start_bnet_oauth(
     }
 
     let authorize_url = format!(
-        "{}/authorize?client_id={}&scope=openid&state={}&redirect_uri={}&response_type=code",
+        "{}/authorize?client_id={}&scope=openid%20wow.profile&state={}&redirect_uri={}&response_type=code",
         oauth_base,
         url_encode(&effective_client_id),
         url_encode(&oauth_state),
@@ -1167,6 +1176,10 @@ fn render_oauth_result_html(
 #[derive(Deserialize)]
 struct BnetTokenResponse {
     access_token: String,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1278,9 +1291,13 @@ pub async fn bnet_oauth_callback(
         .send()
         .await;
 
-    let access_token = match token_res {
+    let (access_token, token_ttl, token_scope) = match token_res {
         Ok(resp) if resp.status().is_success() => match resp.json::<BnetTokenResponse>().await {
-            Ok(tok) => tok.access_token,
+            Ok(tok) => (
+                tok.access_token,
+                tok.expires_in.unwrap_or(86_400),
+                tok.scope.unwrap_or_else(|| "openid wow.profile".to_string()),
+            ),
             Err(e) => {
                 return finish_error(
                     format!("Invalid token response from Battle.net: {}", e),
@@ -1355,6 +1372,15 @@ pub async fn bnet_oauth_callback(
         upsert_bnet_user_and_session(&db, &bnet_sub, &battletag, now_done).and_then(
             |(user, primary_token)| {
                 let _ = db.execute(
+                    "UPDATE users SET bnet_access_token = ?1, bnet_token_expires_at = ?2, bnet_token_scope = ?3 WHERE id = ?4",
+                    params![
+                        access_token,
+                        (now_done + token_ttl) as i64,
+                        token_scope,
+                        user.id
+                    ],
+                );
+                let _ = db.execute(
                     "UPDATE oauth_pending SET issued_token = ?1 WHERE state = ?2",
                     params![primary_token, state_key],
                 );
@@ -1368,6 +1394,7 @@ pub async fn bnet_oauth_callback(
 
     match session_result {
         Ok((user, exchange_code, web_cookie_tok)) => {
+            crate::armory::spawn_user_bnet_character_sync(state.clone(), user.id);
             let set_cookie = build_session_set_cookie(&headers, &web_cookie_tok);
 
             // 1. Desktop App Callback URL (`http://127.0.0.1:<port>/auth/callback` or `liteforge://auth/callback`)

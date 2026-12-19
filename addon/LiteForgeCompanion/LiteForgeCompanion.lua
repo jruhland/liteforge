@@ -6,7 +6,7 @@
 local Core = _G.LiteForgeCompanionCore or {}
 _G.LiteForgeCompanionCore = Core
 
-Core.VERSION = "0.42.2"
+Core.VERSION = "0.43.0"
 Core.MIN_COOLDOWN_SECONDS = 3600
 Core.MAX_COOLDOWN_SECONDS = 14 * 86400
 Core.UINT32_WRAP_SECONDS = 4294967.296
@@ -220,6 +220,480 @@ local function updateCharacterTelemetry(rec)
       end
     end
   end
+end
+
+local function normalizeArmoryIcon(rawIcon)
+  if rawIcon == nil then return "" end
+  local s = tostring(rawIcon)
+  if s == "" or s == "0" then return "" end
+  if string.match(s, "^%d+$") then return s end
+  s = string.gsub(s, "\\", "/")
+  s = string.gsub(s, "^[Ii][Nn][Tt][Ee][Rr][Ff][Aa][Cc][Ee]/[Ii][Cc][Oo][Nn][Ss]/", "")
+  s = string.gsub(s, "%.[Bb][Ll][Pp]$", "")
+  s = string.gsub(s, "%.[Tt][Gg][Aa]$", "")
+  return string.lower(s)
+end
+
+local function stripArmoryColors(s)
+  if type(s) ~= "string" or s == "" then return "" end
+  local clean = string.gsub(s, "|c%x%x%x%x%x%x%x%x", "")
+  clean = string.gsub(clean, "|r", "")
+  clean = string.gsub(clean, "^%s*(.-)%s*$", "%1")
+  return clean
+end
+
+local armoryScanTip = nil
+local lastArmorySnapshotAt = 0
+
+local function getArmoryScanTooltip()
+  if armoryScanTip then return armoryScanTip end
+  if not CreateFrame or not WorldFrame then return nil end
+  local ok, tip = pcall(function()
+    local t = CreateFrame("GameTooltip", "LiteForgeArmoryScanTip", nil, "GameTooltipTemplate")
+    if t and t.SetOwner then
+      t:SetOwner(WorldFrame, "ANCHOR_NONE")
+    end
+    return t
+  end)
+  if ok and tip then
+    armoryScanTip = tip
+    return tip
+  end
+  return nil
+end
+
+local KNOWN_PROFESSIONS = {
+  ["alchemy"] = true,
+  ["blacksmithing"] = true,
+  ["enchanting"] = true,
+  ["engineering"] = true,
+  ["herbalism"] = true,
+  ["inscription"] = true,
+  ["jewelcrafting"] = true,
+  ["leatherworking"] = true,
+  ["mining"] = true,
+  ["skinning"] = true,
+  ["tailoring"] = true,
+  ["cooking"] = true,
+  ["first aid"] = true,
+  ["fishing"] = true,
+}
+
+function Core.captureArmorySnapshot(force)
+  if (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) then
+    return false
+  end
+  local now = (GetTime and GetTime()) or (time and time()) or 0
+  if not force and lastArmorySnapshotAt > 0 and (now - lastArmorySnapshotAt) < 2.5 then
+    return false
+  end
+  local key, name, realm = Core.getCharKey()
+  if not key then return false end
+  local db = Core.ensureDB()
+  local rec = db.characters[key]
+  if type(rec) ~= "table" then
+    rec = Core.ensureCharacterRecord()
+    if type(rec) ~= "table" then return false end
+  end
+  lastArmorySnapshotAt = now
+
+  local className, classFile = nil, nil
+  if UnitClass then
+    className, classFile = UnitClass("player")
+  end
+  local raceName, raceFile = nil, nil
+  if UnitRace then
+    raceName, raceFile = UnitRace("player")
+  end
+  local faction = nil
+  if UnitFactionGroup then
+    faction = UnitFactionGroup("player")
+  end
+  local guildName = nil
+  if GetGuildInfo then
+    guildName = GetGuildInfo("player")
+  end
+  local titleText = nil
+  if GetCurrentTitle and GetTitleName then
+    local okT, curTitle = pcall(GetCurrentTitle)
+    if okT and type(curTitle) == "number" and curTitle > 0 then
+      local okN, tName = pcall(GetTitleName, curTitle)
+      if okN and type(tName) == "string" then
+        tName = string.gsub(tName, "%%s", "")
+        tName = string.gsub(tName, "^[%s,]+", "")
+        tName = string.gsub(tName, "[%s,]+$", "")
+        if tName ~= "" then titleText = tName end
+      end
+    end
+  end
+  if not titleText and UnitPVPRank and GetPVPRankInfo then
+    local okR, rank = pcall(UnitPVPRank, "player")
+    if okR and type(rank) == "number" and rank > 0 then
+      local okI, rName = pcall(GetPVPRankInfo, rank)
+      if okI and type(rName) == "string" and rName ~= "" then
+        titleText = rName
+      end
+    end
+  end
+
+  -- 1. Equipment Slots (1..19)
+  local equipment = {}
+  local tip = getArmoryScanTooltip()
+  local getInfo = GetItemInfo or (C_Item and C_Item.GetItemInfo)
+  local getInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+
+  for slot = 1, 19 do
+    local link = GetInventoryItemLink and GetInventoryItemLink("player", slot) or nil
+    local itemId = nil
+    local enchantId = 0
+    if type(link) == "string" and link ~= "" then
+      local idStr, enchStr = string.match(link, "item:(%d+):(%d*)")
+      itemId = idStr and tonumber(idStr) or nil
+      enchantId = (enchStr and enchStr ~= "" and tonumber(enchStr)) or 0
+    end
+    if (not itemId or itemId <= 0) and GetInventoryItemID then
+      local okId, rawId = pcall(GetInventoryItemID, "player", slot)
+      if okId and type(rawId) == "number" and rawId > 0 then
+        itemId = rawId
+      end
+    end
+
+    if itemId and itemId > 0 then
+      local iName, iQual, iLvl, rLvl, iType, iSubType, equipLoc, iconTex = nil, 1, 0, 0, "", "", "", ""
+      if getInfo then
+        local okI, n, _, q, il, rl, it, ist, _, el, ic = pcall(getInfo, link or itemId)
+        if okI and type(n) == "string" and n ~= "" then
+          iName = n
+          iQual = tonumber(q) or 1
+          iLvl = tonumber(il) or 0
+          rLvl = tonumber(rl) or 0
+          iType = tostring(it or "")
+          iSubType = tostring(ist or "")
+          equipLoc = tostring(el or "")
+          iconTex = normalizeArmoryIcon(ic)
+        end
+      end
+      if getInstant and (iconTex == "" or equipLoc == "") then
+        local okInst, _, instType, instSub, instLoc, instFdid = pcall(getInstant, itemId)
+        if okInst then
+          if iType == "" and instType then iType = tostring(instType) end
+          if iSubType == "" and instSub then iSubType = tostring(instSub) end
+          if equipLoc == "" and instLoc then equipLoc = tostring(instLoc) end
+          if iconTex == "" and instFdid then iconTex = normalizeArmoryIcon(instFdid) end
+        end
+      end
+      if iconTex == "" and GetInventoryItemTexture then
+        local okTx, tx = pcall(GetInventoryItemTexture, "player", slot)
+        if okTx and tx then iconTex = normalizeArmoryIcon(tx) end
+      end
+
+      local lines = {}
+      local enchantText = ""
+      if tip and tip.SetInventoryItem and tip.NumLines then
+        pcall(function()
+          tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+          tip:ClearLines()
+          tip:SetInventoryItem("player", slot)
+          local num = math.min(28, tonumber(tip:NumLines()) or 0)
+          if (not iName or iName == "") and num >= 1 then
+            local titleFs = _G["LiteForgeArmoryScanTipTextLeft1"]
+            local rawTitle = titleFs and titleFs.GetText and stripArmoryColors(titleFs:GetText()) or ""
+            if rawTitle ~= "" and rawTitle ~= "Retrieving item information" then
+              iName = rawTitle
+            end
+          end
+          for li = 2, num do
+            local leftFs = _G["LiteForgeArmoryScanTipTextLeft" .. tostring(li)]
+            local rightFs = _G["LiteForgeArmoryScanTipTextRight" .. tostring(li)]
+            local lt = leftFs and leftFs.GetText and leftFs:GetText()
+            local rt = rightFs and rightFs.IsShown and rightFs:IsShown() and rightFs.GetText and rightFs:GetText()
+            local cleanL = stripArmoryColors(lt)
+            local cleanR = stripArmoryColors(rt)
+            if cleanL ~= "" and cleanL ~= "Retrieving item information" then
+              local explicitEnch = string.match(cleanL, "^Enchanted:%s*(.+)$")
+              if explicitEnch and explicitEnch ~= "" then
+                enchantText = explicitEnch
+              elseif enchantId > 0 and enchantText == "" and leftFs and leftFs.GetTextColor then
+                local r, g, b = leftFs:GetTextColor()
+                if type(r) == "number" and type(g) == "number" and type(b) == "number" then
+                  if r < 0.25 and g > 0.80 and b < 0.25 then
+                    local low = string.lower(cleanL)
+                    if not string.match(low, "^equip:")
+                      and not string.match(low, "^use:")
+                      and not string.match(low, "^chance on hit:")
+                      and not string.match(low, "^socket bonus:")
+                      and not string.match(low, "^%(%d+%)%s*set:")
+                      and not string.match(low, "^set:")
+                      and not string.match(low, "^<")
+                    then
+                      enchantText = cleanL
+                    end
+                  end
+                end
+              end
+              if cleanR ~= "" then
+                lines[#lines + 1] = cleanL .. "   " .. cleanR
+              else
+                lines[#lines + 1] = cleanL
+              end
+            end
+          end
+        end)
+      end
+
+      equipment[#equipment + 1] = {
+        slot = slot,
+        id = itemId,
+        name = iName or ("Item #" .. tostring(itemId)),
+        q = iQual,
+        ilvl = iLvl,
+        rlvl = rLvl,
+        icon = iconTex,
+        equipLoc = equipLoc,
+        type = iType,
+        subType = iSubType,
+        enchantId = enchantId,
+        enchantText = enchantText,
+        lines = lines,
+      }
+    end
+  end
+
+  -- 2. Talents (Classic/Forever 3-tree grid + Retail Specialization fallback)
+  local talents = { specName = "", summary = "", trees = {} }
+  local numTabs = (GetNumTalentTabs and GetNumTalentTabs()) or 0
+  if type(numTabs) == "number" and numTabs > 0 and GetTalentTabInfo then
+    local bestPts = -1
+    local bestSpec = ""
+    local ptsSummary = {}
+    for t = 1, numTabs do
+      local a1, a2, a3, a4, a5 = GetTalentTabInfo(t)
+      local tabName, tabIcon, tabPts
+      if type(a1) == "number" then
+        tabName = tostring(a2 or ("Tree " .. tostring(t)))
+        tabIcon = normalizeArmoryIcon(a4)
+        tabPts = tonumber(a5) or 0
+      else
+        tabName = tostring(a1 or ("Tree " .. tostring(t)))
+        tabIcon = normalizeArmoryIcon(a2)
+        tabPts = tonumber(a3) or 0
+      end
+      local ranks = {}
+      local countedPts = 0
+      local nTal = (GetNumTalents and GetNumTalents(t)) or 0
+      if GetTalentInfo and type(nTal) == "number" and nTal > 0 then
+        for ti = 1, nTal do
+          local _, _, tier, col, currRank = GetTalentInfo(t, ti)
+          local rk = tonumber(currRank) or 0
+          if rk > 0 and type(tier) == "number" and type(col) == "number" then
+            local nodeKey = tostring(math.max(0, tier - 1)) .. ":" .. tostring(math.max(0, col - 1))
+            ranks[nodeKey] = rk
+            countedPts = countedPts + rk
+          end
+        end
+      end
+      if countedPts > tabPts then tabPts = countedPts end
+      ptsSummary[#ptsSummary + 1] = tostring(tabPts)
+      if tabPts > bestPts and tabPts > 0 then
+        bestPts = tabPts
+        bestSpec = tabName
+      end
+      talents.trees[#talents.trees + 1] = {
+        name = tabName,
+        points = tabPts,
+        icon = tabIcon,
+        ranks = ranks,
+      }
+    end
+    talents.specName = bestSpec
+    talents.summary = table.concat(ptsSummary, " / ")
+  elseif GetSpecialization and GetSpecializationInfo then
+    local okSp, specIdx = pcall(GetSpecialization)
+    if okSp and type(specIdx) == "number" and specIdx > 0 then
+      local okInfo, _, spName, _, spIcon = pcall(GetSpecializationInfo, specIdx)
+      if okInfo and type(spName) == "string" then
+        talents.specName = spName
+        talents.summary = spName
+        talents.trees[1] = {
+          name = spName,
+          points = 1,
+          icon = normalizeArmoryIcon(spIcon),
+          ranks = {},
+        }
+      end
+    end
+  end
+
+  -- 3. Character Stats
+  local function readUnitStat(idx)
+    if not UnitStat then return 0 end
+    local okS, baseS, effS = pcall(UnitStat, "player", idx)
+    if not okS then return 0 end
+    return math.floor(tonumber(effS) or tonumber(baseS) or 0)
+  end
+
+  local armorVal = 0
+  if UnitArmor then
+    local okA, baseA, effA = pcall(UnitArmor, "player")
+    if okA then armorVal = math.floor(tonumber(effA) or tonumber(baseA) or 0) end
+  end
+
+  local apVal = 0
+  if UnitAttackPower then
+    local okAp, baseAp, posAp, negAp = pcall(UnitAttackPower, "player")
+    if okAp then
+      apVal = math.floor((tonumber(baseAp) or 0) + (tonumber(posAp) or 0) + (tonumber(negAp) or 0))
+    end
+  end
+
+  local maxSp = 0
+  if GetSpellBonusDamage then
+    for school = 2, 7 do
+      local okSd, sd = pcall(GetSpellBonusDamage, school)
+      if okSd and type(sd) == "number" and sd > maxSp then
+        maxSp = math.floor(sd)
+      end
+    end
+  end
+
+  local healSp = 0
+  if GetSpellBonusHealing then
+    local okSh, sh = pcall(GetSpellBonusHealing)
+    if okSh and type(sh) == "number" then healSp = math.floor(sh) end
+  end
+
+  local meleeCrit = 0
+  if GetCritChance then
+    local okMc, mc = pcall(GetCritChance)
+    if okMc and type(mc) == "number" then meleeCrit = math.floor(mc * 100 + 0.5) / 100 end
+  end
+
+  local spellCrit = 0
+  if GetSpellCritChance then
+    for school = 2, 7 do
+      local okSc, sc = pcall(GetSpellCritChance, school)
+      if okSc and type(sc) == "number" and sc > spellCrit then
+        spellCrit = math.floor(sc * 100 + 0.5) / 100
+      end
+    end
+  end
+
+  local dodgePct, parryPct, blockPct = 0, 0, 0
+  if GetDodgeChance then
+    local okD, d = pcall(GetDodgeChance)
+    if okD and type(d) == "number" then dodgePct = math.floor(d * 100 + 0.5) / 100 end
+  end
+  if GetParryChance then
+    local okP, p = pcall(GetParryChance)
+    if okP and type(p) == "number" then parryPct = math.floor(p * 100 + 0.5) / 100 end
+  end
+  if GetBlockChance then
+    local okB, b = pcall(GetBlockChance)
+    if okB and type(b) == "number" then blockPct = math.floor(b * 100 + 0.5) / 100 end
+  end
+
+  local defVal = 0
+  if UnitDefense then
+    local okDef, baseDef, modDef = pcall(UnitDefense, "player")
+    if okDef then
+      defVal = math.floor((tonumber(baseDef) or 0) + (tonumber(modDef) or 0))
+    end
+  end
+
+  local pTypeLabel = "Mana"
+  if UnitPowerType then
+    local okPt, pt, ptToken = pcall(UnitPowerType, "player")
+    if okPt then
+      local pTypeNum = tonumber(pt) or 0
+      if pTypeNum == 1 or ptToken == "RAGE" then pTypeLabel = "Rage"
+      elseif pTypeNum == 2 or ptToken == "FOCUS" then pTypeLabel = "Focus"
+      elseif pTypeNum == 3 or ptToken == "ENERGY" then pTypeLabel = "Energy"
+      elseif pTypeNum == 6 or ptToken == "RUNIC_POWER" then pTypeLabel = "Runic Power"
+      else pTypeLabel = "Mana" end
+    end
+  end
+
+  local maxHp = (UnitHealthMax and UnitHealthMax("player")) or 0
+  local maxPow = (UnitPowerMax and UnitPowerMax("player")) or (UnitManaMax and UnitManaMax("player")) or 0
+
+  local stats = {
+    health = tonumber(maxHp) or 0,
+    power = tonumber(maxPow) or 0,
+    powerType = pTypeLabel,
+    armor = armorVal,
+    strength = readUnitStat(1),
+    agility = readUnitStat(2),
+    stamina = readUnitStat(3),
+    intellect = readUnitStat(4),
+    spirit = readUnitStat(5),
+    attackPower = apVal,
+    spellPower = maxSp,
+    healingPower = healSp,
+    critPct = meleeCrit,
+    spellCritPct = spellCrit,
+    dodgePct = dodgePct,
+    parryPct = parryPct,
+    blockPct = blockPct,
+    defense = defVal,
+  }
+
+  -- 4. Professions
+  local professions = {}
+  if GetNumSkillLines and GetSkillLineInfo then
+    local okN, numSkills = pcall(GetNumSkillLines)
+    if okN and type(numSkills) == "number" and numSkills > 0 then
+      for si = 1, numSkills do
+        local okSk, skName, isHeader, _, skRank, _, skMod, skMax = pcall(GetSkillLineInfo, si)
+        if okSk and not isHeader and type(skName) == "string" then
+          local lowSk = string.lower(skName)
+          if KNOWN_PROFESSIONS[lowSk] then
+            professions[#professions + 1] = {
+              name = skName,
+              rank = math.floor((tonumber(skRank) or 0) + (tonumber(skMod) or 0)),
+              maxRank = math.floor(tonumber(skMax) or 0),
+            }
+          elseif lowSk == "defense" and stats.defense == 0 then
+            stats.defense = math.floor((tonumber(skRank) or 0) + (tonumber(skMod) or 0))
+          end
+        end
+      end
+    end
+  elseif GetProfessions and GetProfessionInfo then
+    local okPr, p1, p2, arch, fish, cook = pcall(GetProfessions)
+    if okPr then
+      local idxs = { p1, p2, cook, fish, arch }
+      for _, idx in ipairs(idxs) do
+        if type(idx) == "number" then
+          local okPi, pName, _, pRank, pMax = pcall(GetProfessionInfo, idx)
+          if okPi and type(pName) == "string" and pName ~= "" then
+            professions[#professions + 1] = {
+              name = pName,
+              rank = math.floor(tonumber(pRank) or 0),
+              maxRank = math.floor(tonumber(pMax) or 0),
+            }
+          end
+        end
+      end
+    end
+  end
+
+  rec.armory = {
+    updatedAt = (time and time()) or 0,
+    name = name,
+    realm = realm,
+    level = (UnitLevel and UnitLevel("player")) or rec.level or 1,
+    className = className or classFile or rec.class or "",
+    classFile = classFile or rec.class or "",
+    raceName = raceName or raceFile or rec.race or "",
+    faction = faction or "",
+    guild = guildName or "",
+    title = titleText or "",
+    equipment = equipment,
+    talents = talents,
+    stats = stats,
+    professions = professions,
+  }
+  return true
 end
 
 function Core.ensureDB()
@@ -642,11 +1116,48 @@ function Core.createMinimapButton()
 end
 
 local coreFrame = CreateFrame("Frame")
+local armoryDelayRemaining = nil
+
+local function scheduleArmoryCapture(delaySec)
+  armoryDelayRemaining = delaySec or 3.5
+  coreFrame:SetScript("OnUpdate", function(_, elapsed)
+    if not armoryDelayRemaining then
+      coreFrame:SetScript("OnUpdate", nil)
+      return
+    end
+    armoryDelayRemaining = armoryDelayRemaining - (tonumber(elapsed) or 0.05)
+    if armoryDelayRemaining <= 0 then
+      armoryDelayRemaining = nil
+      coreFrame:SetScript("OnUpdate", nil)
+      pcall(Core.captureArmorySnapshot, true)
+    end
+  end)
+end
+
 pcall(function() coreFrame:RegisterEvent("PLAYER_LOGIN") end)
 pcall(function() coreFrame:RegisterEvent("PLAYER_ENTERING_WORLD") end)
-coreFrame:SetScript("OnEvent", function()
-  Core.ensureCharacterRecord()
-  Core.createMinimapButton()
+pcall(function() coreFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED") end)
+pcall(function() coreFrame:RegisterEvent("PLAYER_LEVEL_UP") end)
+pcall(function() coreFrame:RegisterEvent("CHARACTER_POINTS_CHANGED") end)
+pcall(function() coreFrame:RegisterEvent("PLAYER_TALENT_UPDATE") end)
+pcall(function() coreFrame:RegisterEvent("PLAYER_REGEN_ENABLED") end)
+pcall(function() coreFrame:RegisterEvent("PLAYER_LOGOUT") end)
+coreFrame:SetScript("OnEvent", function(_, event)
+  if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
+    Core.ensureCharacterRecord()
+    Core.createMinimapButton()
+    scheduleArmoryCapture(4.0)
+  elseif event == "PLAYER_LOGOUT" then
+    pcall(Core.captureArmorySnapshot, true)
+  elseif event == "PLAYER_EQUIPMENT_CHANGED"
+    or event == "PLAYER_LEVEL_UP"
+    or event == "CHARACTER_POINTS_CHANGED"
+    or event == "PLAYER_TALENT_UPDATE"
+  then
+    scheduleArmoryCapture(1.5)
+  elseif event == "PLAYER_REGEN_ENABLED" and armoryDelayRemaining then
+    scheduleArmoryCapture(1.0)
+  end
 end)
 
 SLASH_LITEFORGECOMPANION1 = "/lc"
@@ -698,6 +1209,14 @@ SlashCmdList["LITEFORGECOMPANION"] = function(msg)
       gMod.resetPos()
     end
     return
+  elseif cmd == "armory" then
+    local ok = Core.captureArmorySnapshot(true)
+    if ok then
+      print("|cFFD4A853LiteForge Companion:|r Captured character Armory snapshot (gear, talents, stats & professions).")
+    else
+      print("|cFFD4A853LiteForge Companion:|r Unable to capture Armory snapshot during combat.")
+    end
+    return
   elseif cmd == "codex" or cmd == "scan" then
     local cxMod = Core.modules.codex
     if cxMod and cxMod.scanAndReport and Core.isModuleActive("codex") then
@@ -710,6 +1229,7 @@ SlashCmdList["LITEFORGECOMPANION"] = function(msg)
 
   local cdMod = Core.modules.cooldowns
   local gMod = Core.modules.guide
+  pcall(Core.captureArmorySnapshot, false)
   if cdMod and cdMod.scan and Core.isModuleActive("cooldowns") then pcall(cdMod.scan) end
   if gMod and gMod.sync and Core.isModuleActive("guide") then pcall(gMod.sync, false) end
 

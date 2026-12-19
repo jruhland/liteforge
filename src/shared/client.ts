@@ -1,4 +1,10 @@
 import type {
+  ArmoryBnetSyncResponse,
+  ArmoryBuildDetail,
+  ArmoryBuildSummary,
+  ArmoryCharacterDetail,
+  ArmoryCharacterSummary,
+  ArmoryMyCharactersResponse,
   CodexComment,
   CodexEntityKind,
   CodexItemDetail,
@@ -24,6 +30,7 @@ import type {
   LogUploadResponse,
   NewsFeedResponse,
   NewsPostDetail,
+  SaveArmoryBuildInput,
   SharedAuthSession,
   SharedAuthUser,
   ShareVisibility,
@@ -141,7 +148,11 @@ async function getJson<T>(relPathAndQuery: string): Promise<T> {
     }
   }
 
-  if (isTauriDesktop() && relPathAndQuery.startsWith("/api/v1/db/")) {
+  if (
+    isTauriDesktop() &&
+    (relPathAndQuery.startsWith("/api/v1/db/") ||
+      relPathAndQuery.startsWith("/api/v1/armory/"))
+  ) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       return await invoke<T>("codex_fetch_json", {
@@ -223,6 +234,7 @@ export const sharedClient = {
     kind?: CodexEntityKind;
     flavor?: string;
     zone?: string;
+    slot?: number;
     limit?: number;
   }): Promise<CodexSearchResponse> {
     const qs = new URLSearchParams();
@@ -230,6 +242,9 @@ export const sharedClient = {
     if (params.kind) qs.set("kind", params.kind);
     qs.set("flavor", params.flavor || "forever");
     if (params.zone?.trim()) qs.set("zone", params.zone.trim());
+    if (params.slot && params.slot >= 1 && params.slot <= 19) {
+      qs.set("slot", String(params.slot));
+    }
     if (params.limit) qs.set("limit", String(params.limit));
     return getJson<CodexSearchResponse>(`/api/v1/db/search?${qs.toString()}`);
   },
@@ -979,6 +994,165 @@ export const sharedClient = {
     if (!resp.ok) {
       throw new Error(`Delete failed (HTTP ${resp.status})`);
     }
+  },
+
+  // ==========================================================================
+  // Character Armory & Standalone Gear / Talent Planner API
+  // ==========================================================================
+
+  getMyArmoryCharacters(): Promise<ArmoryMyCharactersResponse> {
+    return getJson<ArmoryMyCharactersResponse>("/api/v1/armory/my-characters");
+  },
+
+  async syncBnetCharacters(): Promise<ArmoryBnetSyncResponse> {
+    const rel = "/api/v1/armory/sync-bnet";
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<ArmoryBnetSyncResponse>("server_api_request", {
+        method: "POST",
+        relPathAndQuery: rel,
+        body: {},
+      });
+    }
+    const resp = await fetch(`${resolveApiBase()}${rel}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: "{}",
+    });
+    if (!resp.ok) {
+      let errMsg = `Character sync failed (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return (await resp.json()) as ArmoryBnetSyncResponse;
+  },
+
+  listArmoryCharacters(params?: {
+    flavor?: string;
+    q?: string;
+    className?: string;
+    limit?: number;
+  }): Promise<{ characters: ArmoryCharacterSummary[] }> {
+    const qs = new URLSearchParams();
+    if (params?.flavor) qs.set("flavor", params.flavor);
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.className?.trim()) qs.set("class", params.className.trim());
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return getJson<{ characters: ArmoryCharacterSummary[] }>(
+      `/api/v1/armory/characters${suffix}`,
+    );
+  },
+
+  getArmoryCharacter(
+    realm: string,
+    name: string,
+    flavor?: string,
+  ): Promise<ArmoryCharacterDetail> {
+    const qs = flavor ? `?flavor=${encodeURIComponent(flavor)}` : "";
+    return getJson<ArmoryCharacterDetail>(
+      `/api/v1/armory/character/${encodeURIComponent(realm)}/${encodeURIComponent(name)}${qs}`,
+    );
+  },
+
+  listArmoryBuilds(params?: {
+    flavor?: string;
+    className?: string;
+    scope?: "all" | "mine";
+    q?: string;
+    limit?: number;
+  }): Promise<{ builds: ArmoryBuildSummary[] }> {
+    const qs = new URLSearchParams();
+    if (params?.flavor) qs.set("flavor", params.flavor);
+    if (params?.className?.trim()) qs.set("class", params.className.trim());
+    if (params?.scope) qs.set("scope", params.scope);
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return getJson<{ builds: ArmoryBuildSummary[] }>(
+      `/api/v1/armory/builds${suffix}`,
+    );
+  },
+
+  getArmoryBuild(code: string): Promise<ArmoryBuildDetail> {
+    return getJson<ArmoryBuildDetail>(
+      `/api/v1/armory/builds/${encodeURIComponent(code)}`,
+    );
+  },
+
+  async saveArmoryBuild(input: SaveArmoryBuildInput): Promise<ArmoryBuildDetail> {
+    const rel = "/api/v1/armory/builds";
+    if (isTauriDesktop()) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        return await invoke<ArmoryBuildDetail>("server_api_request", {
+          method: "POST",
+          relPathAndQuery: rel,
+          body: input,
+        });
+      } catch {
+        // Fall through to anonymous HTTPS POST when Desktop user is not signed in
+      }
+    }
+    const resp = await fetch(`${resolveApiBase()}${rel}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify(input),
+    });
+    if (!resp.ok) {
+      let errMsg = `Failed saving build (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return (await resp.json()) as ArmoryBuildDetail;
+  },
+
+  async deleteArmoryBuild(code: string): Promise<{ ok: boolean }> {
+    const rel = `/api/v1/armory/builds/${encodeURIComponent(code)}`;
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<{ ok: boolean }>("server_api_request", {
+        method: "DELETE",
+        relPathAndQuery: rel,
+        body: null,
+      });
+    }
+    const resp = await fetch(`${resolveApiBase()}${rel}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...webAuthHeaders() },
+    });
+    if (!resp.ok) {
+      let errMsg = `Delete failed (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return (await resp.json().catch(() => ({ ok: true }))) as { ok: boolean };
   },
 
   // ==========================================================================

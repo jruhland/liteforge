@@ -8161,3 +8161,1219 @@ body.lf-web-body .lf-blue-prose table {
   color: #a1a3ab;
   font-variant-numeric: tabular-nums;
 }
+
+/* ============================================================================
+   Character Armory, 19-Slot Paperdoll & 3-Tree Talent Calculator
+   ============================================================================ */
+
+.lf-armory-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  min-width: 0;
+}
+
+.lf-armory-Subnav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-copied-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #4ade80;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.lf-armory-hero,
+.lf-armory-char-banner,
+.lf-armory-planner-config,
+.lf-armory-block {
+  background: linear-gradient(180deg, rgba(24, 24, 30, 0.94), rgba(16, 16, 20, 0.96));
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 18px 20px;
+  min-width: 0;
+}
+
+.lf-armory-hero,
+.lf-armory-char-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-kicker {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--gold-bright);
+  margin-bottom: 4px;
+}
+
+.lf-armory-hero-copy h1,
+.lf-armory-planner-head h2 {
+  margin: 0 0 6px;
+  font-size: 21px;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.lf-armory-hero-copy p,
+.lf-armory-planner-head p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  max-width: 680px;
+}
+
+.lf-armory-hero-actions,
+.lf-armory-char-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.lf-armory-alert.ok {
+  background: var(--ok-soft);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #86efac;
+}
+
+.lf-armory-alert.info {
+  background: var(--gold-soft);
+  border: 1px solid var(--border-gold);
+  color: var(--text);
+}
+
+.lf-armory-alert.error {
+  background: var(--danger-soft);
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  color: #fca5a5;
+  margin-top: 10px;
+}
+
+.lf-armory-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.lf-armory-block-head h2 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.lf-armory-block-head span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.lf-armory-dir-search {
+  width: 260px;
+  max-width: 100%;
+}
+
+.lf-armory-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.lf-armory-char-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+  min-width: 0;
+}
+
+.lf-armory-char-card:hover {
+  background: var(--surface-hover);
+  transform: translateY(-1px);
+}
+
+.lf-armory-card-main {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lf-armory-card-avatar,
+.lf-armory-banner-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1.5px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.lf-armory-banner-avatar {
+  width: 54px;
+  height: 54px;
+}
+
+.lf-armory-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lf-armory-card-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.lf-armory-card-top strong {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-armory-card-meta > span {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-armory-card-sub {
+  color: var(--muted) !important;
+  font-size: 11.5px !important;
+}
+
+.lf-armory-ilvl-chip,
+.lf-armory-ilvl-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(212, 168, 83, 0.16);
+  border: 1px solid rgba(212, 168, 83, 0.38);
+  color: #f5d78e;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.lf-armory-char-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.lf-armory-char-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-char-title-row h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.lf-armory-char-honorific {
+  font-size: 13px;
+  color: #f5d78e;
+  font-weight: 600;
+}
+
+.lf-armory-char-guild {
+  font-size: 13px;
+  color: #93c5fd;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.lf-armory-char-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.lf-armory-build-notes {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--text);
+  opacity: 0.9;
+  max-width: 700px;
+}
+
+/* 19-Slot WoW Paperdoll Layout */
+.lf-armory-paperdoll-grid {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(290px, 360px) minmax(250px, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.lf-armory-slot-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lf-armory-weapons-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.lf-armory-slot-trigger {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.lf-armory-slot-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(20, 21, 27, 0.92);
+  border: 1px solid var(--border);
+  min-height: 56px;
+  min-width: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.lf-armory-slot-card.editable,
+.lf-armory-slot-card.equipped {
+  cursor: pointer;
+}
+
+.lf-armory-slot-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.lf-armory-slot-empty-icon {
+  opacity: 0.36;
+  filter: grayscale(0.8);
+}
+
+.lf-armory-slot-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lf-armory-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lf-armory-slot-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.lf-armory-slot-ilvl {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-armory-slot-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-armory-slot-enchant {
+  font-size: 11px;
+  color: #4ade80;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-armory-slot-hint,
+.lf-armory-slot-placeholder {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Center Portrait, Stats & Professions */
+.lf-armory-center-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lf-armory-portrait-stage {
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lf-armory-render-img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.lf-armory-crest-avatar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 4px;
+}
+
+.lf-armory-avatar-lg {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+}
+
+.lf-armory-crest-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.lf-armory-vitals-bars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.lf-armory-vital-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-armory-vital-bar.hp {
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  color: #bbf7d0;
+}
+
+.lf-armory-vital-bar.power {
+  color: #dbeafe;
+  border: 1px solid rgba(59, 130, 246, 0.4);
+}
+
+.lf-armory-stats-box,
+.lf-armory-profs-box {
+  border-radius: 10px;
+  background: rgba(18, 19, 24, 0.94);
+  border: 1px solid var(--border);
+  padding: 12px 14px;
+}
+
+.lf-armory-stats-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.lf-armory-calc-pill {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.lf-armory-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 14px;
+}
+
+.lf-armory-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-armory-stat-row span {
+  color: var(--text-secondary);
+}
+
+.lf-armory-stat-row strong {
+  color: var(--text);
+}
+
+.lf-armory-profs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lf-armory-prof-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.lf-armory-prof-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.lf-armory-prof-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--gold-deep), var(--gold-bright));
+}
+
+/* Planner Form Controls */
+.lf-armory-planner-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.lf-armory-planner-publish {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-share-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 9px;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.38);
+  font-size: 12.5px;
+  word-break: break-all;
+}
+
+.lf-armory-share-banner a {
+  color: #86efac;
+  font-weight: 600;
+}
+
+.lf-armory-share-banner-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lf-armory-planner-fields {
+  display: grid;
+  grid-template-columns: 2fr 1.2fr 1.2fr 96px;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.lf-armory-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lf-armory-field.full {
+  margin-top: 10px;
+}
+
+.lf-armory-field > span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.lf-armory-class-pills {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-class-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.lf-armory-class-pill:hover,
+.lf-armory-class-pill.active {
+  border-color: var(--border-gold);
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+/* 3-Tree Class Talent Calculator */
+.lf-armory-talents-section {
+  background: linear-gradient(180deg, rgba(22, 22, 28, 0.95), rgba(14, 14, 18, 0.97));
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 18px 20px;
+  min-width: 0;
+}
+
+.lf-armory-talents-topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.lf-armory-section-title {
+  margin: 0;
+  font-size: 17px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-talent-summary-pill {
+  font-size: 12px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  border: 1px solid var(--border-gold);
+  color: var(--gold-bright);
+}
+
+.lf-armory-section-sub {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.lf-armory-talent-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-talent-inspector {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 9px;
+  background: rgba(15, 16, 22, 0.95);
+  border: 1px solid rgba(212, 168, 83, 0.35);
+}
+
+.lf-armory-talent-inspector-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.lf-armory-talent-inspector-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-talent-inspector-title strong {
+  color: #fde68a;
+  font-size: 13.5px;
+}
+
+.lf-armory-talent-inspector-title span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.lf-armory-talent-inspector-body p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.lf-armory-trees-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.lf-armory-tree-card {
+  background: rgba(15, 16, 21, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.lf-armory-tree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lf-armory-tree-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.lf-armory-tree-title div {
+  display: flex;
+  flex-direction: column;
+}
+
+.lf-armory-tree-title strong {
+  font-size: 13.5px;
+}
+
+.lf-armory-tree-title span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lf-armory-tree-pts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lf-armory-tree-pts strong {
+  font-size: 15px;
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-armory-tree-reset {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  border-radius: 5px;
+  width: 22px;
+  height: 22px;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.lf-armory-tree-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lf-armory-tree-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  justify-items: center;
+}
+
+.lf-armory-talent-cell {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lf-armory-talent-btn {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1.5px solid var(--border-strong);
+  background: #0d0e13;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.lf-armory-talent-cell.locked .lf-armory-talent-btn {
+  opacity: 0.42;
+  filter: grayscale(0.85);
+}
+
+.lf-armory-talent-cell.available .lf-armory-talent-btn {
+  border-color: rgba(74, 222, 128, 0.65);
+}
+
+.lf-armory-talent-cell.active .lf-armory-talent-btn {
+  border-color: #4ade80;
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.22);
+}
+
+.lf-armory-talent-cell.maxed .lf-armory-talent-btn {
+  border-color: #facc15;
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.26);
+}
+
+.lf-armory-talent-rank {
+  position: absolute;
+  right: -3px;
+  bottom: -4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #09090b;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #e4e4e7;
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-armory-talent-cell.active .lf-armory-talent-rank {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.6);
+}
+
+.lf-armory-talent-cell.maxed .lf-armory-talent-rank {
+  color: #facc15;
+  border-color: rgba(250, 204, 21, 0.65);
+}
+
+.lf-armory-talent-minus {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  background: #18181b;
+  color: #fca5a5;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.lf-armory-talent-prereq-dot {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #f5d78e;
+}
+
+/* Slot Item Picker Modal */
+.lf-armory-picker-modal {
+  width: min(640px, calc(100vw - 24px));
+  max-height: min(84vh, 740px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+}
+
+.lf-armory-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lf-armory-picker-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lf-armory-picker-title h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.lf-armory-picker-title span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.lf-armory-picker-current,
+.lf-armory-enchant-pre {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lf-armory-picker-current-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lf-armory-picker-badge {
+  display: block;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.lf-armory-enchant-editor,
+.lf-armory-picker-searchbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lf-armory-enchant-editor .lf-input,
+.lf-armory-picker-searchbar .lf-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.lf-armory-quick-enchants {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-picker-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lf-armory-picker-results {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 180px;
+  padding-right: 2px;
+}
+
+.lf-armory-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.lf-armory-picker-row:hover {
+  background: var(--surface-hover);
+}
+
+.lf-armory-picker-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.lf-armory-picker-item-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.lf-armory-picker-item-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lf-armory-picker-item-meta strong {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-armory-picker-item-meta span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.lf-armory-picker-matched {
+  font-size: 11px;
+  color: #4ade80;
+  font-style: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-armory-empty-box {
+  padding: 20px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed var(--border-strong);
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.lf-inline-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--gold-bright);
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Battle.net User Dropdown Character Armory List */
+.lf-dropdown-armory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.lf-dropdown-sync-btn {
+  background: none;
+  border: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--gold-bright);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lf-dropdown-sync-btn:hover {
+  background: var(--gold-soft);
+}
+
+.lf-dropdown-char-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.lf-dropdown-char-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  text-decoration: none;
+  color: var(--text);
+  transition: background 0.12s ease;
+}
+
+.lf-dropdown-char-item:hover {
+  background: var(--surface-hover);
+}
+
+.lf-dropdown-char-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lf-dropdown-char-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lf-dropdown-char-text strong {
+  font-size: 12.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-dropdown-char-text span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1020px) {
+  .lf-armory-paperdoll-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .lf-armory-center-panel {
+    grid-column: 1 / -1;
+    order: -1;
+  }
+
+  .lf-armory-trees-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .lf-armory-planner-fields {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .lf-armory-hero,
+  .lf-armory-char-banner,
+  .lf-armory-planner-config,
+  .lf-armory-block,
+  .lf-armory-talents-section {
+    padding: 14px;
+  }
+
+  .lf-armory-paperdoll-grid,
+  .lf-armory-weapons-row,
+  .lf-armory-planner-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .lf-armory-dir-search {
+    width: 100%;
+  }
+
+  .lf-armory-picker-searchbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

@@ -38,8 +38,13 @@ import {
   slugToFlavor,
 } from "../../shared/flavors";
 import { GuildsModal } from "../../shared/GuildsModal";
-import type { CodexSearchHit, SharedAuthSession } from "../../shared/types";
-import { qualityHex } from "../../shared/ui";
+import type { PlannerDraftSeed } from "../../shared/ArmoryView";
+import type {
+  ArmoryCharacterSummary,
+  CodexSearchHit,
+  SharedAuthSession,
+} from "../../shared/types";
+import { qualityHex, wowClassColor } from "../../shared/ui";
 import { WowIcon } from "../../shared/WowTooltip";
 import appCss from "../../styles.css?url";
 import { getServerSessionUser, WebShellContext } from "../shellContext";
@@ -112,6 +117,12 @@ function rewritePathForFlavor(pathname: string, nextSlug: string): string {
     section === "object"
   ) {
     return `/${nextSlug}/codex`;
+  }
+  if (section === "armory") {
+    if ((subParts[1] || "").toLowerCase() === "planner") {
+      return `/${nextSlug}/armory/planner`;
+    }
+    return `/${nextSlug}/armory`;
   }
   if (section === "market") {
     return `/${nextSlug}/market`;
@@ -239,6 +250,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const [webSession, setWebSession] = useState<SharedAuthSession | null>(() =>
     ssrUser ? { token: "cookie", user: ssrUser } : loadWebAuthSession(),
   );
+  const [myArmoryChars, setMyArmoryChars] = useState<ArmoryCharacterSummary[]>(
+    [],
+  );
+  const [syncingDropdownChars, setSyncingDropdownChars] = useState(false);
+  const [plannerSeed, setPlannerSeed] = useState<PlannerDraftSeed | null>(null);
   const [toast, setToast] = useState<{ msg: string; isErr?: boolean } | null>(
     null,
   );
@@ -438,6 +454,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const subParts = stripFlavorSubParts(location.pathname);
   const topSection = (subParts[0] || "").toLowerCase();
   const isNews = subParts.length === 0;
+  const isArmory = topSection === "armory";
   const isAddons = topSection === "addons";
   const isLogs = topSection === "logs";
   const isMarket = topSection === "market";
@@ -453,6 +470,49 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
   const loginUrl = sharedClient.getWebServerLoginUrl(location.pathname || "/");
 
+  useEffect(() => {
+    if (!webSession?.user?.id) {
+      setMyArmoryChars([]);
+      return;
+    }
+    let cancelled = false;
+    void sharedClient
+      .getMyArmoryCharacters()
+      .then((res) => {
+        if (!cancelled) setMyArmoryChars(res.characters || []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [webSession?.user?.id, openUserMenu]);
+
+  async function handleDropdownSyncCharacters() {
+    if (!webSession) return;
+    setSyncingDropdownChars(true);
+    try {
+      const res = await sharedClient.syncBnetCharacters();
+      if (res.requiresReauth) {
+        if (typeof window !== "undefined") {
+          window.location.href = loginUrl;
+        }
+        return;
+      }
+      if (res.characters) {
+        setMyArmoryChars(res.characters);
+      }
+      showToast(
+        res.syncedCount > 0
+          ? `Synced ${res.syncedCount} Battle.net character${res.syncedCount === 1 ? "" : "s"}`
+          : "Character sync up to date",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setSyncingDropdownChars(false);
+    }
+  }
+
   const ctxValue = useMemo(
     () => ({
       activeFlavor,
@@ -463,10 +523,14 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
       },
       webSession,
       setWebSession,
+      myArmoryChars,
+      setMyArmoryChars,
+      plannerSeed,
+      setPlannerSeed,
       openGuildsModal: () => setGuildsOpen(true),
       showToast,
     }),
-    [activeFlavor, webSession],
+    [activeFlavor, webSession, myArmoryChars, plannerSeed],
   );
 
   return (
@@ -549,6 +613,14 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   className={`lf-topnav-link ${isCodex ? "active" : ""}`}
                 >
                   Codex
+                </Link>
+                <Link
+                  to="/{-$flavor}/armory"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  preload="intent"
+                  className={`lf-topnav-link ${isArmory ? "active" : ""}`}
+                >
+                  Armory
                 </Link>
                 <Link
                   to="/{-$flavor}/market"
@@ -710,10 +782,99 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   </button>
 
                   {openUserMenu && (
-                    <div className="lf-top-dropdown right lf-desktop-dropdown">
+                    <div className="lf-top-dropdown right lf-desktop-dropdown" style={{ minWidth: 276 }}>
                       <div className="lf-top-dropdown-label">
                         {formatPublicHandle(webSession.user.battletag)}
                       </div>
+
+                      <div className="lf-dropdown-armory-head">
+                        <span>My Characters ({myArmoryChars.length})</span>
+                        <button
+                          type="button"
+                          className="lf-dropdown-sync-btn"
+                          disabled={syncingDropdownChars}
+                          onClick={() => void handleDropdownSyncCharacters()}
+                        >
+                          {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
+                        </button>
+                      </div>
+
+                      {myArmoryChars.length > 0 ? (
+                        <div className="lf-dropdown-char-list">
+                          {myArmoryChars.slice(0, 8).map((ch) => {
+                            const col = wowClassColor(ch.className);
+                            return (
+                              <Link
+                                key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
+                                to="/{-$flavor}/armory/character/$realm/$name"
+                                params={{
+                                  flavor: flavorToSlug(ch.flavor),
+                                  realm: ch.realmSlug,
+                                  name: ch.name,
+                                }}
+                                preload="intent"
+                                className="lf-dropdown-char-item"
+                                onClick={() => setOpenUserMenu(false)}
+                              >
+                                <div className="lf-dropdown-char-left">
+                                  <WowIcon
+                                    icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
+                                    size={22}
+                                    alt={ch.className}
+                                  />
+                                  <div className="lf-dropdown-char-text">
+                                    <strong style={{ color: col }}>
+                                      {ch.name}
+                                    </strong>
+                                    <span>
+                                      Lv {ch.level} {ch.className} · {ch.realm}
+                                    </span>
+                                  </div>
+                                </div>
+                                {ch.avgItemLevel > 0 ? (
+                                  <span className="lf-armory-ilvl-chip">
+                                    {ch.avgItemLevel}
+                                  </span>
+                                ) : null}
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            padding: "4px 10px 8px",
+                            fontSize: 11.5,
+                            color: "var(--muted)",
+                          }}
+                        >
+                          Click <strong>Sync BNet</strong> or run{" "}
+                          <strong>LiteForgeCompanion</strong> to list your
+                          characters here.
+                        </div>
+                      )}
+
+                      <Link
+                        to="/{-$flavor}/armory"
+                        params={{ flavor: currentFlavorInfo.slug }}
+                        preload="intent"
+                        className="lf-top-dropdown-item"
+                        onClick={() => setOpenUserMenu(false)}
+                      >
+                        <span>Character Armory</span>
+                      </Link>
+                      <Link
+                        to="/{-$flavor}/armory/planner"
+                        params={{ flavor: currentFlavorInfo.slug }}
+                        preload="intent"
+                        className="lf-top-dropdown-item"
+                        onClick={() => {
+                          setPlannerSeed(null);
+                          setOpenUserMenu(false);
+                        }}
+                      >
+                        <span>Gear &amp; Talent Planner</span>
+                      </Link>
                       <button
                         type="button"
                         className="lf-top-dropdown-item"
@@ -799,6 +960,14 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               className={`lf-topnav-link ${isCodex ? "active" : ""}`}
             >
               Codex
+            </Link>
+            <Link
+              to="/{-$flavor}/armory"
+              params={{ flavor: currentFlavorInfo.slug }}
+              preload="intent"
+              className={`lf-topnav-link ${isArmory ? "active" : ""}`}
+            >
+              Armory
             </Link>
             <Link
               to="/{-$flavor}/market"
@@ -902,6 +1071,80 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 </button>
               </div>
               <div className="lf-mobile-sheet-list">
+                <div className="lf-dropdown-armory-head">
+                  <span>My Characters ({myArmoryChars.length})</span>
+                  <button
+                    type="button"
+                    className="lf-dropdown-sync-btn"
+                    disabled={syncingDropdownChars}
+                    onClick={() => void handleDropdownSyncCharacters()}
+                  >
+                    {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
+                  </button>
+                </div>
+
+                {myArmoryChars.length > 0 ? (
+                  <div className="lf-dropdown-char-list">
+                    {myArmoryChars.slice(0, 8).map((ch) => {
+                      const col = wowClassColor(ch.className);
+                      return (
+                        <Link
+                          key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
+                          to="/{-$flavor}/armory/character/$realm/$name"
+                          params={{
+                            flavor: flavorToSlug(ch.flavor),
+                            realm: ch.realmSlug,
+                            name: ch.name,
+                          }}
+                          preload="intent"
+                          className="lf-dropdown-char-item"
+                          onClick={() => setOpenUserMenu(false)}
+                        >
+                          <div className="lf-dropdown-char-left">
+                            <WowIcon
+                              icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
+                              size={22}
+                              alt={ch.className}
+                            />
+                            <div className="lf-dropdown-char-text">
+                              <strong style={{ color: col }}>{ch.name}</strong>
+                              <span>
+                                Lv {ch.level} {ch.className} · {ch.realm}
+                              </span>
+                            </div>
+                          </div>
+                          {ch.avgItemLevel > 0 ? (
+                            <span className="lf-armory-ilvl-chip">
+                              {ch.avgItemLevel}
+                            </span>
+                          ) : null}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                <Link
+                  to="/{-$flavor}/armory"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  preload="intent"
+                  className="lf-top-dropdown-item"
+                  onClick={() => setOpenUserMenu(false)}
+                >
+                  <span>Character Armory</span>
+                </Link>
+                <Link
+                  to="/{-$flavor}/armory/planner"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  preload="intent"
+                  className="lf-top-dropdown-item"
+                  onClick={() => {
+                    setPlannerSeed(null);
+                    setOpenUserMenu(false);
+                  }}
+                >
+                  <span>Gear &amp; Talent Planner</span>
+                </Link>
                 <button
                   type="button"
                   className="lf-top-dropdown-item"
@@ -1059,6 +1302,13 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                     Codex
                   </Link>
                   <Link
+                    to="/{-$flavor}/armory"
+                    params={{ flavor: currentFlavorInfo.slug }}
+                    onClick={() => setMobileSearchOpen(false)}
+                  >
+                    Armory
+                  </Link>
+                  <Link
                     to="/{-$flavor}/market"
                     params={{ flavor: currentFlavorInfo.slug }}
                     onClick={() => setMobileSearchOpen(false)}
@@ -1137,6 +1387,14 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 className="lf-footer-link"
               >
                 Codex Encyclopedia
+              </Link>
+              <Link
+                to="/{-$flavor}/armory"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-footer-link"
+              >
+                Character Armory &amp; Planner
               </Link>
               <Link
                 to="/{-$flavor}/market"

@@ -75,6 +75,8 @@ struct FileSyncCursor {
     spell_hashes: HashMap<String, String>,
     #[serde(default)]
     zone_map_hashes: HashMap<String, String>,
+    #[serde(default)]
+    armory_char_hashes: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -293,6 +295,136 @@ struct OutgoingIngestZoneMap {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct OutgoingArmoryEquippedItem {
+    slot: i64,
+    item_id: i64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    quality: i64,
+    #[serde(default)]
+    item_level: i64,
+    #[serde(default)]
+    req_level: i64,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    equip_loc: String,
+    #[serde(default)]
+    type_label: String,
+    #[serde(default)]
+    subtype_label: String,
+    #[serde(default)]
+    enchant_id: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    enchant_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tooltip_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryTalentTree {
+    name: String,
+    #[serde(default)]
+    points: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    icon: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ranks: BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryTalents {
+    #[serde(default)]
+    spec_name: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    trees: Vec<OutgoingArmoryTalentTree>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryStats {
+    #[serde(default)]
+    health: i64,
+    #[serde(default)]
+    power: i64,
+    #[serde(default)]
+    power_type: String,
+    #[serde(default)]
+    armor: i64,
+    #[serde(default)]
+    strength: i64,
+    #[serde(default)]
+    agility: i64,
+    #[serde(default)]
+    stamina: i64,
+    #[serde(default)]
+    intellect: i64,
+    #[serde(default)]
+    spirit: i64,
+    #[serde(default)]
+    attack_power: i64,
+    #[serde(default)]
+    spell_power: i64,
+    #[serde(default)]
+    healing_power: i64,
+    #[serde(default)]
+    crit_pct: f64,
+    #[serde(default)]
+    spell_crit_pct: f64,
+    #[serde(default)]
+    dodge_pct: f64,
+    #[serde(default)]
+    parry_pct: f64,
+    #[serde(default)]
+    block_pct: f64,
+    #[serde(default)]
+    defense: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryProfession {
+    name: String,
+    #[serde(default)]
+    rank: i64,
+    #[serde(default)]
+    max_rank: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryCharacter {
+    name: String,
+    realm: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    race: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    class_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    faction: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guild_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    equipment: Vec<OutgoingArmoryEquippedItem>,
+    #[serde(default)]
+    talents: OutgoingArmoryTalents,
+    #[serde(default)]
+    stats: OutgoingArmoryStats,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    professions: Vec<OutgoingArmoryProfession>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SpooledFlavorBatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     realm: Option<String>,
@@ -342,6 +474,9 @@ impl SpooledFlavorBatch {
 struct CodexLocalSpool {
     #[serde(default)]
     flavors: HashMap<String, SpooledFlavorBatch>,
+    /// Keyed by `flavor` -> (`realm:name_lower` -> `OutgoingArmoryCharacter`)
+    #[serde(default)]
+    armory_by_flavor: HashMap<String, HashMap<String, OutgoingArmoryCharacter>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -768,6 +903,238 @@ fn val_spawns_vec(v: Option<&LuaVal>) -> Vec<OutgoingSpawnPin> {
     out
 }
 
+fn canonical_wow_class_name(raw: &str) -> Option<String> {
+    let cleaned = raw.trim();
+    if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("UNKNOWN") {
+        return None;
+    }
+    let key = cleaned
+        .to_ascii_uppercase()
+        .replace(' ', "")
+        .replace('_', "");
+    let mapped = match key.as_str() {
+        "WARRIOR" => "Warrior",
+        "PALADIN" => "Paladin",
+        "HUNTER" => "Hunter",
+        "ROGUE" => "Rogue",
+        "PRIEST" => "Priest",
+        "DEATHKNIGHT" => "Death Knight",
+        "SHAMAN" => "Shaman",
+        "MAGE" => "Mage",
+        "WARLOCK" => "Warlock",
+        "MONK" => "Monk",
+        "DRUID" => "Druid",
+        "DEMONHUNTER" => "Demon Hunter",
+        "EVOKER" => "Evoker",
+        _ => return Some(cleaned.to_string()),
+    };
+    Some(mapped.to_string())
+}
+
+fn infer_faction_from_race(race: Option<&str>) -> Option<String> {
+    let r = race?.trim().to_ascii_lowercase().replace(' ', "");
+    match r.as_str() {
+        "human" | "dwarf" | "nightelf" | "gnome" | "draenei" | "worgen" | "skyborne" => {
+            Some("Alliance".to_string())
+        }
+        "orc" | "undead" | "scourge" | "forsaken" | "tauren" | "troll" | "bloodelf" | "goblin" => {
+            Some("Horde".to_string())
+        }
+        _ => None,
+    }
+}
+
+fn parse_lua_armory_character(
+    char_key: &str,
+    rec_tbl: &HashMap<String, LuaVal>,
+    fallback_realm: Option<&str>,
+) -> Option<OutgoingArmoryCharacter> {
+    let arm_tbl = rec_tbl.get("armory").and_then(|v| v.as_table());
+
+    let (fallback_k_realm, fallback_k_name) = char_key
+        .split_once(" - ")
+        .map(|(r, n)| (Some(r.trim()), Some(n.trim())))
+        .unwrap_or((None, None));
+
+    let name = arm_tbl
+        .and_then(|a| val_str(a.get("name")))
+        .or_else(|| val_str(rec_tbl.get("name")))
+        .or_else(|| fallback_k_name.map(|s| s.to_string()))?;
+    if name.is_empty() || name.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+
+    let realm = arm_tbl
+        .and_then(|a| val_str(a.get("realm")))
+        .or_else(|| val_str(rec_tbl.get("realm")))
+        .or_else(|| fallback_k_realm.map(|s| s.to_string()))
+        .or_else(|| fallback_realm.map(|s| s.to_string()))
+        .unwrap_or_else(|| "Forever".to_string());
+    if realm.is_empty() || realm.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+
+    let level = arm_tbl
+        .and_then(|a| val_i64(a.get("level")))
+        .or_else(|| val_i64(rec_tbl.get("level")))
+        .filter(|&l| l > 0);
+
+    let class_name = arm_tbl
+        .and_then(|a| val_str(a.get("className")).or_else(|| val_str(a.get("classFile"))))
+        .or_else(|| val_str(rec_tbl.get("class")))
+        .and_then(|c| canonical_wow_class_name(&c));
+
+    let race = arm_tbl
+        .and_then(|a| val_str(a.get("raceName")))
+        .or_else(|| val_str(rec_tbl.get("race")));
+
+    let faction = arm_tbl
+        .and_then(|a| val_str(a.get("faction")))
+        .or_else(|| infer_faction_from_race(race.as_deref()));
+
+    let guild_name = arm_tbl.and_then(|a| val_str(a.get("guild")));
+    let title = arm_tbl.and_then(|a| val_str(a.get("title")));
+
+    let mut equipment = Vec::new();
+    let mut talents = OutgoingArmoryTalents::default();
+    let mut stats = OutgoingArmoryStats::default();
+    let mut professions = Vec::new();
+
+    if let Some(arm) = arm_tbl {
+        if let Some(eq_tbl) = arm.get("equipment").and_then(|v| v.as_table()) {
+            let mut eq_rows: Vec<(usize, OutgoingArmoryEquippedItem)> = Vec::new();
+            for (ek, ev) in eq_tbl {
+                let Some(eobj) = ev.as_table() else { continue };
+                let slot = val_i64(eobj.get("slot")).unwrap_or(0);
+                let item_id = val_i64(eobj.get("id"))
+                    .or_else(|| val_i64(eobj.get("itemId")))
+                    .unwrap_or(0);
+                if !(1..=19).contains(&slot) || item_id <= 0 {
+                    continue;
+                }
+                let idx = ek.parse::<usize>().unwrap_or(slot as usize);
+                eq_rows.push((
+                    idx,
+                    OutgoingArmoryEquippedItem {
+                        slot,
+                        item_id,
+                        name: val_str(eobj.get("name")).unwrap_or_default(),
+                        quality: val_i64(eobj.get("q"))
+                            .or_else(|| val_i64(eobj.get("quality")))
+                            .unwrap_or(1)
+                            .clamp(0, 7),
+                        item_level: val_i64(eobj.get("ilvl")).unwrap_or(0).max(0),
+                        req_level: val_i64(eobj.get("rlvl")).unwrap_or(0).max(0),
+                        icon: val_str(eobj.get("icon")).unwrap_or_default(),
+                        equip_loc: val_str(eobj.get("equipLoc")).unwrap_or_default(),
+                        type_label: val_str(eobj.get("type")).unwrap_or_default(),
+                        subtype_label: val_str(eobj.get("subType")).unwrap_or_default(),
+                        enchant_id: val_i64(eobj.get("enchantId")).unwrap_or(0).max(0),
+                        enchant_text: val_str(eobj.get("enchantText")).unwrap_or_default(),
+                        tooltip_lines: val_str_vec(eobj.get("lines")),
+                    },
+                ));
+            }
+            eq_rows.sort_by_key(|p| (p.1.slot, p.0));
+            equipment = eq_rows.into_iter().map(|p| p.1).collect();
+        }
+
+        if let Some(tal_tbl) = arm.get("talents").and_then(|v| v.as_table()) {
+            talents.spec_name = val_str(tal_tbl.get("specName")).unwrap_or_default();
+            talents.summary = val_str(tal_tbl.get("summary")).unwrap_or_default();
+            if let Some(trees_tbl) = tal_tbl.get("trees").and_then(|v| v.as_table()) {
+                let mut tree_rows: Vec<(usize, OutgoingArmoryTalentTree)> = Vec::new();
+                for (tk, tv) in trees_tbl {
+                    let Some(tobj) = tv.as_table() else { continue };
+                    let Some(tname) = val_str(tobj.get("name")) else {
+                        continue;
+                    };
+                    let idx = tk.parse::<usize>().unwrap_or(0);
+                    let mut ranks = BTreeMap::new();
+                    if let Some(r_tbl) = tobj.get("ranks").and_then(|v| v.as_table()) {
+                        for (rk, rv) in r_tbl {
+                            if let Some(pts) = val_i64(Some(rv)).filter(|&p| p > 0) {
+                                ranks.insert(rk.clone(), pts);
+                            }
+                        }
+                    }
+                    tree_rows.push((
+                        idx,
+                        OutgoingArmoryTalentTree {
+                            name: tname,
+                            points: val_i64(tobj.get("points")).unwrap_or(0).max(0),
+                            icon: val_str(tobj.get("icon")).unwrap_or_default(),
+                            ranks,
+                        },
+                    ));
+                }
+                tree_rows.sort_by_key(|p| p.0);
+                talents.trees = tree_rows.into_iter().map(|p| p.1).collect();
+            }
+        }
+
+        if let Some(st_tbl) = arm.get("stats").and_then(|v| v.as_table()) {
+            let f64_field = |k: &str| st_tbl.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            stats = OutgoingArmoryStats {
+                health: val_i64(st_tbl.get("health")).unwrap_or(0).max(0),
+                power: val_i64(st_tbl.get("power")).unwrap_or(0).max(0),
+                power_type: val_str(st_tbl.get("powerType")).unwrap_or_default(),
+                armor: val_i64(st_tbl.get("armor")).unwrap_or(0).max(0),
+                strength: val_i64(st_tbl.get("strength")).unwrap_or(0).max(0),
+                agility: val_i64(st_tbl.get("agility")).unwrap_or(0).max(0),
+                stamina: val_i64(st_tbl.get("stamina")).unwrap_or(0).max(0),
+                intellect: val_i64(st_tbl.get("intellect")).unwrap_or(0).max(0),
+                spirit: val_i64(st_tbl.get("spirit")).unwrap_or(0).max(0),
+                attack_power: val_i64(st_tbl.get("attackPower")).unwrap_or(0).max(0),
+                spell_power: val_i64(st_tbl.get("spellPower")).unwrap_or(0).max(0),
+                healing_power: val_i64(st_tbl.get("healingPower")).unwrap_or(0).max(0),
+                crit_pct: f64_field("critPct"),
+                spell_crit_pct: f64_field("spellCritPct"),
+                dodge_pct: f64_field("dodgePct"),
+                parry_pct: f64_field("parryPct"),
+                block_pct: f64_field("blockPct"),
+                defense: val_i64(st_tbl.get("defense")).unwrap_or(0).max(0),
+            };
+        }
+
+        if let Some(prof_tbl) = arm.get("professions").and_then(|v| v.as_table()) {
+            let mut prof_rows: Vec<(usize, OutgoingArmoryProfession)> = Vec::new();
+            for (pk, pv) in prof_tbl {
+                let Some(pobj) = pv.as_table() else { continue };
+                let Some(pname) = val_str(pobj.get("name")) else {
+                    continue;
+                };
+                let idx = pk.parse::<usize>().unwrap_or(0);
+                prof_rows.push((
+                    idx,
+                    OutgoingArmoryProfession {
+                        name: pname,
+                        rank: val_i64(pobj.get("rank")).unwrap_or(0).max(0),
+                        max_rank: val_i64(pobj.get("maxRank")).unwrap_or(0).max(0),
+                    },
+                ));
+            }
+            prof_rows.sort_by_key(|p| p.0);
+            professions = prof_rows.into_iter().map(|p| p.1).collect();
+        }
+    }
+
+    Some(OutgoingArmoryCharacter {
+        name,
+        realm,
+        level,
+        race,
+        class_name,
+        faction,
+        guild_name,
+        title,
+        equipment,
+        talents,
+        stats,
+        professions,
+    })
+}
+
 pub async fn sync_client_codex(
     http: &Client,
     store: &Store,
@@ -813,6 +1180,7 @@ pub async fn sync_client_codex(
     let mut out_objects: Vec<OutgoingIngestObject> = Vec::new();
     let mut out_spells: Vec<OutgoingIngestSpell> = Vec::new();
     let mut out_zone_maps: Vec<OutgoingIngestZoneMap> = Vec::new();
+    let mut out_armory_chars: Vec<OutgoingArmoryCharacter> = Vec::new();
 
     let mut combined_hasher = Sha256::new();
     let mut hashed_any_file = false;
@@ -850,15 +1218,19 @@ pub async fn sync_client_codex(
         let Some(root) = parse_lua_global_table(&raw, "LiteForgeCompanionDB") else {
             continue;
         };
-        let Some(codex) = root.get("codex").and_then(|v| v.as_table()) else {
+        let codex_opt = root.get("codex").and_then(|v| v.as_table());
+        let chars_opt = root.get("characters").and_then(|v| v.as_table());
+        if codex_opt.is_none() && chars_opt.is_none() {
             continue;
-        };
-
-        if let Some(fl) = val_str(codex.get("flavor")) {
-            batch_flavor = normalize_codex_flavor(client.flavor, Some(&fl));
         }
-        if batch_realm.is_none() {
-            batch_realm = val_str(codex.get("realm"));
+
+        if let Some(codex) = codex_opt {
+            if let Some(fl) = val_str(codex.get("flavor")) {
+                batch_flavor = normalize_codex_flavor(client.flavor, Some(&fl));
+            }
+            if batch_realm.is_none() {
+                batch_realm = val_str(codex.get("realm"));
+            }
         }
 
         let cursor = proposed_ledger.files.entry(file_key).or_default();
@@ -871,6 +1243,32 @@ pub async fn sync_client_codex(
         cursor.cached_local_spells = 0;
         changed_file_watermarks.push(file_sha);
         ledger_dirty = true;
+
+        if let Some(chars_obj) = chars_opt {
+            for (ck, cv) in chars_obj {
+                let Some(c_tbl) = cv.as_table() else { continue };
+                let Some(arm_char) =
+                    parse_lua_armory_character(ck, c_tbl, batch_realm.as_deref())
+                else {
+                    continue;
+                };
+                let char_hash = json_sha256(&arm_char);
+                if cursor
+                    .armory_char_hashes
+                    .get(ck)
+                    .map(|prev| prev == &char_hash)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                cursor.armory_char_hashes.insert(ck.clone(), char_hash);
+                out_armory_chars.push(arm_char);
+            }
+        }
+
+        let Some(codex) = codex_opt else {
+            continue;
+        };
 
         if let Some(items_obj) = codex.get("items").and_then(|v| v.as_table()) {
             local_items += items_obj.len();
@@ -1298,14 +1696,15 @@ pub async fn sync_client_codex(
     // Stage 1: Persist any newly harvested Companion SavedVariables observations into LiteForge's
     // durable local disk spool (`codex_local_spool.json`) before attempting any Cloud upload.
     let mut spool = load_local_spool(store);
-    let harvested_any = !out_items.is_empty()
+    let harvested_codex = !out_items.is_empty()
         || !out_quests.is_empty()
         || !out_npcs.is_empty()
         || !out_objects.is_empty()
         || !out_spells.is_empty()
         || !out_zone_maps.is_empty();
+    let harvested_armory = !out_armory_chars.is_empty();
 
-    if harvested_any {
+    if harvested_codex {
         let entry = spool.flavors.entry(batch_flavor.clone()).or_default();
         for wm in changed_file_watermarks {
             if !entry.source_watermarks.contains(&wm) {
@@ -1325,6 +1724,23 @@ pub async fn sync_client_codex(
             out_spells,
             out_zone_maps,
         );
+    }
+    if harvested_armory {
+        let arm_map = spool
+            .armory_by_flavor
+            .entry(batch_flavor.clone())
+            .or_default();
+        for ch in out_armory_chars {
+            let key = format!(
+                "{}:{}",
+                ch.realm.trim().to_ascii_lowercase(),
+                ch.name.trim().to_ascii_lowercase()
+            );
+            arm_map.insert(key, ch);
+        }
+    }
+
+    if harvested_codex || harvested_armory {
         save_local_spool(store, &spool)?;
         save_ledger(store, &proposed_ledger);
     } else if ledger_dirty {
@@ -1387,6 +1803,48 @@ pub async fn sync_client_codex(
             last_uploaded_at: proposed_ledger.last_uploaded_at.get(&batch_flavor).copied(),
         });
     };
+
+    // Flush any queued Companion Armory character snapshots under the signed-in Battle.net account
+    if !spool.armory_by_flavor.is_empty() {
+        let armory_url = format!(
+            "{}/api/v1/armory/sync-companion",
+            effective_server_url(store)
+        );
+        let arm_flavors: Vec<String> = spool.armory_by_flavor.keys().cloned().collect();
+        let mut arm_spool_changed = false;
+        for afl in arm_flavors {
+            let chars: Vec<OutgoingArmoryCharacter> = spool
+                .armory_by_flavor
+                .get(&afl)
+                .map(|m| m.values().cloned().collect())
+                .unwrap_or_default();
+            if chars.is_empty() {
+                spool.armory_by_flavor.remove(&afl);
+                arm_spool_changed = true;
+                continue;
+            }
+            let body = serde_json::json!({
+                "flavor": afl,
+                "characters": chars,
+            });
+            if let Ok(resp) = http
+                .post(&armory_url)
+                .bearer_auth(sess.token.trim())
+                .json(&body)
+                .timeout(std::time::Duration::from_secs(12))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    spool.armory_by_flavor.remove(&afl);
+                    arm_spool_changed = true;
+                }
+            }
+        }
+        if arm_spool_changed {
+            let _ = save_local_spool(store, &spool);
+        }
+    }
 
     // Collect all non-empty spooled flavor batches (prioritizing the active client flavor first)
     let mut flavors_to_flush: Vec<String> = Vec::new();
@@ -2290,5 +2748,188 @@ mod tests {
             0,
             "Unchanged NPC must not be re-uploaded alongside new items"
         );
+    }
+
+    #[tokio::test]
+    async fn syncs_companion_character_armory_gear_talents_and_stats_on_bnet_login() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wow_dir = tmp.path().join("WoWForever");
+        let addons_dir = wow_dir.join("Interface").join("AddOns");
+        let sv_dir = wow_dir
+            .join("WTF")
+            .join("Account")
+            .join("HERO")
+            .join("SavedVariables");
+        fs::create_dir_all(&addons_dir).unwrap();
+        fs::create_dir_all(&sv_dir).unwrap();
+
+        let sv_path = sv_dir.join("LiteForgeCompanion.lua");
+        fs::write(
+            &sv_path,
+            r#"LiteForgeCompanionDB = {
+  ["characters"] = {
+    ["Forever - Thrall"] = {
+      ["name"] = "Thrall",
+      ["realm"] = "Forever",
+      ["class"] = "SHAMAN",
+      ["race"] = "Orc",
+      ["level"] = 60,
+      ["armory"] = {
+        ["name"] = "Thrall",
+        ["realm"] = "Forever",
+        ["level"] = 60,
+        ["className"] = "Shaman",
+        ["raceName"] = "Orc",
+        ["faction"] = "Horde",
+        ["guild"] = "Warchiefs",
+        ["equipment"] = {
+          [1] = {
+            ["slot"] = 16,
+            ["id"] = 19019,
+            ["name"] = "Thunderfury, Blessed Blade of the Windseeker",
+            ["q"] = 5,
+            ["ilvl"] = 80,
+            ["rlvl"] = 60,
+            ["icon"] = "inv_sword_39",
+            ["equipLoc"] = "INVTYPE_WEAPON",
+            ["enchantId"] = 1900,
+            ["enchantText"] = "Crusader",
+            ["lines"] = { [1] = "One-Hand   Sword", [2] = "+5 Agility" },
+          },
+        },
+        ["talents"] = {
+          ["specName"] = "Elemental",
+          ["summary"] = "31 / 0 / 20",
+          ["trees"] = {
+            [1] = {
+              ["name"] = "Elemental",
+              ["points"] = 31,
+              ["icon"] = "spell_nature_lightning",
+              ["ranks"] = { ["0:1"] = 5 },
+            },
+          },
+        },
+        ["stats"] = {
+          ["health"] = 4820,
+          ["power"] = 5610,
+          ["powerType"] = "Mana",
+          ["armor"] = 3450,
+          ["intellect"] = 290,
+          ["spellPower"] = 412,
+        },
+        ["professions"] = {
+          [1] = { ["name"] = "Alchemy", ["rank"] = 300, ["maxRank"] = 300 },
+        },
+      },
+    },
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let armory_calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec_arm = armory_calls.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let mut expected_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr_str = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr_str.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        expected_len = v.trim().parse::<usize>().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(he), Some(cl)) = (header_end, expected_len) {
+                        if raw.len() >= he + cl {
+                            break;
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    let hdr_str = String::from_utf8_lossy(&raw[..he]);
+                    let req_line = hdr_str.lines().next().unwrap_or("").to_string();
+                    let body = &raw[he..];
+                    if let Ok(val) = serde_json::from_slice::<Value>(body) {
+                        rec_arm.lock().unwrap().push((req_line, val));
+                    }
+                }
+                let resp_body = r#"{"ok":true,"upserted":1}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let store = Store::with_dir(tmp.path().join("store"));
+        let mut cfg = store.load_config();
+        cfg.market_server_url = Some(format!("http://127.0.0.1:{}", port));
+        cfg.auth_session = None;
+        store.save_config(&cfg).unwrap();
+
+        let client = WowClient {
+            id: "test-forever-armory".to_string(),
+            name: "WoW Forever".to_string(),
+            flavor: WowFlavor::Forever,
+            flavor_dir: "_forever_".to_string(),
+            path: wow_dir.to_string_lossy().to_string(),
+            addons_path: addons_dir.to_string_lossy().to_string(),
+            manual: true,
+        };
+        let http = Client::new();
+
+        // Logged out: spools armory character to local disk without network calls
+        let s1 = sync_client_codex(&http, &store, &client).await.unwrap();
+        assert!(s1.requires_auth);
+        assert_eq!(armory_calls.lock().unwrap().len(), 0);
+
+        // Logged in: uploads spooled armory snapshot to POST /api/v1/armory/sync-companion
+        cfg.auth_session = Some(LiteForgeAuthSession {
+            token: "tok_armory_sync".to_string(),
+            user: LiteForgeAuthUser {
+                id: 9,
+                bnet_sub: "bnet_9".to_string(),
+                battletag: "Thrall#1337".to_string(),
+                created_at: 1_797_600_000,
+            },
+            logged_in_at: 1_797_600_000,
+        });
+        store.save_config(&cfg).unwrap();
+
+        let s2 = sync_client_codex(&http, &store, &client).await.unwrap();
+        assert!(!s2.requires_auth);
+        let calls = armory_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains("POST /api/v1/armory/sync-companion"));
+        assert_eq!(calls[0].1["flavor"], "forever");
+        assert_eq!(calls[0].1["characters"][0]["name"], "Thrall");
+        assert_eq!(calls[0].1["characters"][0]["className"], "Shaman");
+        assert_eq!(calls[0].1["characters"][0]["equipment"][0]["itemId"], 19019);
+        assert_eq!(calls[0].1["characters"][0]["equipment"][0]["enchantText"], "Crusader");
+        assert_eq!(calls[0].1["characters"][0]["talents"]["summary"], "31 / 0 / 20");
+        assert_eq!(calls[0].1["characters"][0]["stats"]["spellPower"], 412);
     }
 }

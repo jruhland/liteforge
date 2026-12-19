@@ -21,6 +21,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
 mod addon_catalog;
+mod armory;
 mod codex_db;
 mod logs_server;
 mod media;
@@ -403,6 +404,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     );
     migrate_legacy_forever_rulesets(&mut conn);
     packs_auth::init_auth_and_packs_tables(&conn)?;
+    armory::init_armory_tables(&conn)?;
     logs_server::init_logs_tables(&conn)?;
     news::init_news_tables(&conn)?;
     Ok(conn)
@@ -1471,6 +1473,8 @@ async fn main() {
         .route("/db/{*path}", get(proxy_tanstack_ssr))
         .route("/codex", get(proxy_tanstack_ssr))
         .route("/codex/{*path}", get(proxy_tanstack_ssr))
+        .route("/armory", get(proxy_tanstack_ssr))
+        .route("/armory/{*path}", get(proxy_tanstack_ssr))
         .route("/logs", get(proxy_tanstack_ssr))
         .route("/logs/{*path}", get(proxy_tanstack_ssr))
         .route("/market", get(proxy_tanstack_ssr))
@@ -1588,6 +1592,35 @@ async fn main() {
             post(packs_auth::rotate_guild_invite),
         )
         .route("/api/v1/guilds/{guild_id}", delete(packs_auth::leave_guild))
+        .route(
+            "/api/v1/armory/my-characters",
+            get(armory::get_my_armory_characters),
+        )
+        .route(
+            "/api/v1/armory/sync-bnet",
+            post(armory::trigger_bnet_character_sync),
+        )
+        .route(
+            "/api/v1/armory/sync-companion",
+            post(armory::sync_companion_characters)
+                .layer(DefaultBodyLimit::max(security::BATCH_INGEST_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/armory/characters",
+            get(armory::list_public_armory_characters),
+        )
+        .route(
+            "/api/v1/armory/character/{realm}/{name}",
+            get(armory::get_public_armory_character),
+        )
+        .route(
+            "/api/v1/armory/builds",
+            get(armory::list_armory_builds).post(armory::save_armory_build),
+        )
+        .route(
+            "/api/v1/armory/builds/{code}",
+            get(armory::get_public_armory_build).delete(armory::delete_armory_build),
+        )
         .fallback(spa_or_api_fallback)
         .layer(DefaultBodyLimit::max(security::DEFAULT_JSON_BODY_LIMIT))
         .layer(RequestBodyLimitLayer::new(

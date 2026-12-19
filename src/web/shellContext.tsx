@@ -1,8 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { createContext, useContext } from "react";
+import type { PlannerDraftSeed } from "../shared/ArmoryView";
 import { resolveApiBase } from "../shared/client";
-import type { SharedAuthSession, SharedAuthUser } from "../shared/types";
+import type {
+  ArmoryCharacterSummary,
+  SharedAuthSession,
+  SharedAuthUser,
+} from "../shared/types";
 
 export const getServerSessionUser = createServerFn({ method: "GET" }).handler(
   async (): Promise<SharedAuthUser | null> => {
@@ -31,6 +36,10 @@ export interface WebShellContextValue {
   setActiveFlavor: (flavor: string) => void;
   webSession: SharedAuthSession | null;
   setWebSession: (sess: SharedAuthSession | null) => void;
+  myArmoryChars: ArmoryCharacterSummary[];
+  setMyArmoryChars: (chars: ArmoryCharacterSummary[]) => void;
+  plannerSeed: PlannerDraftSeed | null;
+  setPlannerSeed: (seed: PlannerDraftSeed | null) => void;
   openGuildsModal: () => void;
   showToast: (msg: string, isErr?: boolean) => void;
 }
@@ -40,6 +49,10 @@ export const WebShellContext = createContext<WebShellContextValue>({
   setActiveFlavor: () => {},
   webSession: null,
   setWebSession: () => {},
+  myArmoryChars: [],
+  setMyArmoryChars: () => {},
+  plannerSeed: null,
+  setPlannerSeed: () => {},
   openGuildsModal: () => {},
   showToast: () => {},
 });

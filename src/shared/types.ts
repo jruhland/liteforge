@@ -44,6 +44,8 @@ export interface CodexSearchHit {
   quality: number;
   faction: string;
   icon?: string;
+  equipLoc?: string;
+  tooltipLines?: string[];
   matchedLine?: string;
   marketCopper?: number;
   isCustomForever: boolean;
@@ -855,4 +857,168 @@ export interface DesktopLocalCombatLogPreview {
   sourcePath: string;
   overview: LogReportOverview;
   fights: LogFightDetailPayload[];
+}
+
+// ============================================================================
+// Character Armory & Standalone Gear / Talent Planner Types
+// ============================================================================
+
+export interface ArmoryEquippedItem {
+  slot: number; // 1..19 canonical WoW InventorySlotId
+  itemId: number;
+  name: string;
+  quality: number;
+  itemLevel: number;
+  reqLevel: number;
+  icon: string;
+  equipLoc: string;
+  typeLabel: string;
+  subtypeLabel: string;
+  enchantId: number;
+  enchantText?: string;
+  gems?: string[];
+  tooltipLines?: string[];
+}
+
+export interface ArmoryTalentTreeAllocation {
+  name: string;
+  points: number;
+  icon?: string;
+  /** Maps `"tier:col"` (0-based, e.g. `"0:1"`) -> allocated rank `1..5` */
+  ranks?: Record<string, number>;
+}
+
+export interface ArmoryTalentsPayload {
+  specName: string;
+  summary: string;
+  trees: ArmoryTalentTreeAllocation[];
+}
+
+export interface ArmoryStatsPayload {
+  health: number;
+  power: number;
+  powerType: string;
+  armor: number;
+  strength: number;
+  agility: number;
+  stamina: number;
+  intellect: number;
+  spirit: number;
+  attackPower: number;
+  spellPower: number;
+  healingPower: number;
+  critPct: number;
+  spellCritPct: number;
+  hitPct: number;
+  hastePct: number;
+  mp5: number;
+  defense: number;
+  dodgePct: number;
+  parryPct: number;
+  blockPct: number;
+}
+
+export interface ArmoryProfession {
+  name: string;
+  rank: number;
+  maxRank: number;
+}
+
+export interface ArmoryCharacterSummary {
+  id: number;
+  flavor: string;
+  region: string;
+  realm: string;
+  realmSlug: string;
+  name: string;
+  level: number;
+  race: string;
+  className: string;
+  faction: string;
+  guildName: string;
+  title: string;
+  specName: string;
+  talentSummary: string;
+  avgItemLevel: number;
+  avatarUrl?: string;
+  ownerName: string;
+  source: "bnet" | "companion" | string;
+  syncedAt: number;
+}
+
+export interface ArmoryCharacterDetail extends ArmoryCharacterSummary {
+  renderUrl?: string;
+  isOwner: boolean;
+  equipment: ArmoryEquippedItem[];
+  talents: ArmoryTalentsPayload;
+  stats: ArmoryStatsPayload;
+  professions: ArmoryProfession[];
+}
+
+export interface ArmoryMyCharactersResponse {
+  characters: ArmoryCharacterSummary[];
+  hasBnetProfileScope: boolean;
+}
+
+export interface ArmoryBnetSyncResponse {
+  ok: boolean;
+  syncedCount: number;
+  requiresReauth?: boolean;
+  message?: string;
+  characters?: ArmoryCharacterSummary[];
+}
+
+export interface ArmoryBuildSummary {
+  code: string;
+  flavor: string;
+  title: string;
+  notes: string;
+  className: string;
+  race: string;
+  faction: string;
+  level: number;
+  specName: string;
+  talentSummary: string;
+  avgItemLevel: number;
+  equippedCount: number;
+  authorName: string;
+  views: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ArmoryBuildDetail {
+  code: string;
+  flavor: string;
+  title: string;
+  notes: string;
+  className: string;
+  race: string;
+  faction: string;
+  level: number;
+  specName: string;
+  talentSummary: string;
+  avgItemLevel: number;
+  authorName: string;
+  isOwner: boolean;
+  views: number;
+  createdAt: number;
+  updatedAt: number;
+  equipment: ArmoryEquippedItem[];
+  talents: ArmoryTalentsPayload;
+  stats: ArmoryStatsPayload;
+}
+
+export interface SaveArmoryBuildInput {
+  code?: string | null;
+  flavor: string;
+  title: string;
+  notes: string;
+  className: string;
+  race: string;
+  faction: string;
+  level: number;
+  equipment: ArmoryEquippedItem[];
+  talents: ArmoryTalentsPayload;
+  stats: ArmoryStatsPayload;
 }
