@@ -628,6 +628,7 @@ export function App() {
   const notifiedReadyCdsRef = useRef<Set<string>>(new Set());
   const activeCooldownsRef = useRef<Set<string>>(new Set());
   const appUpdateInFlightRef = useRef(false);
+  const autoUpdatedCompanionRef = useRef<Set<string>>(new Set());
 
   async function handleDiscoveredAppUpdate(upd: AppUpdateCheckResult) {
     if (upd.kind === "ota_ui" || upd.kind === "binary_ota") {
@@ -3115,6 +3116,77 @@ export function App() {
     [installed],
   );
 
+  // Automatically update LiteForge Companion in the background for every client
+  // where it is already installed whenever LiteForge Desktop is on a newer version.
+  useEffect(() => {
+    const target = appVersion.trim().replace(/^v/i, "");
+    if (!target || clients.length === 0) return;
+
+    const parseVer = (s: string) =>
+      s
+        .trim()
+        .replace(/^v/i, "")
+        .split(".")
+        .slice(0, 3)
+        .map((n) => parseInt(n, 10) || 0);
+    const isOlder = (curRaw: string) => {
+      const cur = curRaw.trim().replace(/^v/i, "");
+      if (!cur) return false;
+      const [a0, a1, a2] = parseVer(cur);
+      const [b0, b1, b2] = parseVer(target);
+      return b0 > a0 || (b0 === a0 && (b1 > a1 || (b1 === a1 && b2 > a2)));
+    };
+
+    let cancelled = false;
+    void (async () => {
+      for (const client of clients) {
+        if (cancelled) break;
+        const guardKey = `${client.id}:${target}`;
+        if (autoUpdatedCompanionRef.current.has(guardKey)) continue;
+        autoUpdatedCompanionRef.current.add(guardKey);
+
+        try {
+          const list = await api.scanInstalled(client, false);
+          if (cancelled) break;
+          const comp = list.find((a) =>
+            a.folders.some((f) => f.toLowerCase() === "liteforgecompanion"),
+          );
+          if (!comp) continue;
+          const hasAllModules = [
+            "liteforgecompanion",
+            "liteforgecompanion_codex",
+            "liteforgecompanion_guide",
+            "liteforgecompanion_cooldowns",
+          ].every((req) =>
+            comp.folders.some((f) => f.toLowerCase() === req),
+          );
+          const outdated = isOlder(comp.installedVersion ?? "");
+          if (!outdated && hasAllModules) continue;
+
+          await api.installCompanionAddon(client);
+          if (cancelled) break;
+          if (activeClient && client.id === activeClient.id) {
+            setStatusMsg(
+              `Auto-updated LiteForge Companion to v${target} in ${client.name}.`,
+            );
+            await Promise.all([
+              refreshTradeskills(client),
+              refreshInstalled(client, false),
+            ]);
+          }
+        } catch {
+          // Allow retry on next app version change or restart without blocking startup
+          autoUpdatedCompanionRef.current.delete(guardKey);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clients, appVersion]);
+
   const companionOutdated = useMemo(() => {
     if (!tradeskills?.companionInstalled || !appVersion) return false;
     const cur = (companionAddon?.installedVersion ?? "")
@@ -3228,14 +3300,14 @@ export function App() {
         group: "Navigate",
         run: () => setPageView("companion"),
       });
-      items.push({
-        id: "act:companion",
-        label: tradeskills?.companionInstalled
-          ? `Update LiteForge Companion Addon (${activeClient.name})`
-          : `Install LiteForge Companion Addon (${activeClient.name})`,
-        group: "Action",
-        run: () => void handleInstallCompanion(),
-      });
+      if (!tradeskills?.companionInstalled) {
+        items.push({
+          id: "act:companion",
+          label: `Install LiteForge Companion Addon (${activeClient.name})`,
+          group: "Action",
+          run: () => void handleInstallCompanion(),
+        });
+      }
       if (tradeskills?.hasData) {
         items.push({
           id: "nav:tradeskills",
@@ -3594,8 +3666,6 @@ export function App() {
             {activeClient &&
               (!tradeskills?.companionInstalled ? (
                 <span className="nav-badge accent">Install</span>
-              ) : companionOutdated ? (
-                <span className="nav-badge accent">Update</span>
               ) : (
                 <span className="nav-badge">
                   {companionAddon?.installedVersion
@@ -4067,18 +4137,20 @@ export function App() {
                       <strong>Tradeskill Cooldowns</strong>.
                     </div>
                     <div className="settings-actions">
-                      <button
-                        className="primary"
-                        disabled={!activeClient || installingCompanion}
-                        onClick={() => void handleInstallCompanion()}
-                      >
-                        <CompassIcon />
-                        <span>
-                          {tradeskills?.companionInstalled
-                            ? `Reinstall / Update Companion (${activeClient?.name ?? ""})`
-                            : `Install Companion into ${activeClient?.name ?? "WoW"}`}
-                        </span>
-                      </button>
+                      {!tradeskills?.companionInstalled && (
+                        <button
+                          className="primary"
+                          disabled={!activeClient || installingCompanion}
+                          onClick={() => void handleInstallCompanion()}
+                        >
+                          <CompassIcon />
+                          <span>
+                            {installingCompanion
+                              ? "Installing..."
+                              : `Install Companion into ${activeClient?.name ?? "WoW"}`}
+                          </span>
+                        </button>
+                      )}
                       <button
                         disabled={!activeClient}
                         onClick={() => setPageView("companion")}
@@ -4086,7 +4158,9 @@ export function App() {
                         <span>Open Companion Hub</span>
                       </button>
                       {tradeskills?.companionInstalled && (
-                        <span className="pill ok">Installed</span>
+                        <span className="pill ok">
+                          Installed · Auto-updates with LiteForge
+                        </span>
                       )}
                     </div>
                   </div>
@@ -4186,19 +4260,13 @@ export function App() {
                     <div className="title-line">
                       <h1 className="stage-title">LiteForge Companion</h1>
                       {coreReady ? (
-                        companionOutdated ? (
-                          <span className="pill gold">
-                            Update Available
-                            {appVersion ? ` (v${appVersion})` : ""}
-                          </span>
-                        ) : (
-                          <span className="pill ok">
-                            Installed
-                            {companionAddon?.installedVersion
-                              ? ` v${companionAddon.installedVersion.replace(/^v/i, "")}`
-                              : ""}
-                          </span>
-                        )
+                        <span className="pill ok">
+                          Installed
+                          {companionAddon?.installedVersion
+                            ? ` v${companionAddon.installedVersion.replace(/^v/i, "")}`
+                            : ""}
+                          {" · Auto-updated"}
+                        </span>
                       ) : (
                         <span className="pill">Not Installed</span>
                       )}
@@ -4211,7 +4279,7 @@ export function App() {
                     </div>
                   </div>
                   <div className="header-actions">
-                    {coreReady && (
+                    {coreReady ? (
                       <button
                         disabled={syncingCompanionHub || installingCompanion}
                         onClick={() => void handleSyncCompanionHub()}
@@ -4222,23 +4290,20 @@ export function App() {
                           {syncingCompanionHub ? "Syncing..." : "Sync Now"}
                         </span>
                       </button>
+                    ) : (
+                      <button
+                        className="primary"
+                        disabled={installingCompanion}
+                        onClick={() => void handleInstallCompanion()}
+                      >
+                        <CompassIcon />
+                        <span>
+                          {installingCompanion
+                            ? "Installing..."
+                            : "Install Companion Suite"}
+                        </span>
+                      </button>
                     )}
-                    <button
-                      className="primary"
-                      disabled={installingCompanion}
-                      onClick={() => void handleInstallCompanion()}
-                    >
-                      <CompassIcon />
-                      <span>
-                        {installingCompanion
-                          ? "Installing..."
-                          : !coreReady
-                            ? `Install Companion Suite`
-                            : companionOutdated
-                              ? `Update Companion${appVersion ? ` to v${appVersion}` : ""}`
-                              : "Reinstall / Repair Suite"}
-                      </span>
-                    </button>
                   </div>
                 </div>
 
@@ -4486,15 +4551,6 @@ export function App() {
                 </div>
               </div>
               <div className="header-actions">
-                {companionOutdated && (
-                  <button
-                    className="primary"
-                    onClick={() => void handleInstallCompanion()}
-                  >
-                    <FlameIcon />
-                    <span>Update Companion</span>
-                  </button>
-                )}
                 <button onClick={() => void refreshTradeskills(activeClient)}>
                   <RefreshIcon />
                   <span>Refresh</span>

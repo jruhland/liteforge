@@ -20,25 +20,42 @@ local MAX_CODEX_QUESTS = 12000
 local MAX_CODEX_OBJECTS = 6000
 local MAX_CODEX_SPELLS = 8000
 local MAX_BACKSCAN_QUEUE = 25000
+local TRIM_EVICT_BATCH = 250
+local NPC_GUID_COOLDOWN_SEC = 30
+local BACKSCAN_TICK_SEC = 1.5
+local BACKSCAN_ITEM_BUDGET = 6
+local BACKSCAN_QUEST_BUDGET = 4
 
 local seenLootGuids = {}
+local seenNpcGuidAt = {}
 local lastUnitScanAt = 0
+local lastHoveredItemLink = nil
 local lastHoveredWorldObjectName = nil
 local lastHoveredWorldObjectAt = 0
 local passiveSweepPending = false
 local lastPassiveSweepAt = 0
 local codexScanTip = nil
 
+-- Cached client metadata (avoid calling APIs on every single write)
+local cachedFlavor = nil
+local cachedToc = nil
+local cachedRealm = nil
+
+-- O(1) tracked entry counts per Codex table (lazily seeded once per table)
+local codexMapCounts = setmetatable({}, { __mode = "k" })
+
 -- O(1) head-indexed background back-scan queues (paused automatically in combat)
 local pendingItemQueue = {}
 local itemQueueHead = 1
 local queuedItemSet = {}
 local itemAttemptCount = {}
+local pendingItemRetries = {}
 
 local pendingQuestQueue = {}
 local questQueueHead = 1
 local queuedQuestSet = {}
 local questAttemptCount = {}
+local pendingQuestRetries = {}
 
 local backscanTicker = nil
 local ahDatabaseHarvested = false
@@ -58,6 +75,15 @@ local function detectClientFlavorTag()
   return "classic_era"
 end
 
+local function refreshCachedClientMeta()
+  cachedFlavor = detectClientFlavorTag()
+  cachedToc = getClientTocVersion()
+  local realm = GetRealmName and GetRealmName()
+  if type(realm) == "string" and realm ~= "" then
+    cachedRealm = realm
+  end
+end
+
 local function ensureCodexStore()
   if type(LiteForgeCompanionDB) ~= "table" then
     LiteForgeCompanionDB = { schemaVersion = 3, characters = {} }
@@ -66,9 +92,16 @@ local function ensureCodexStore()
     LiteForgeCompanionDB.codex = {}
   end
   local cx = LiteForgeCompanionDB.codex
-  cx.flavor = detectClientFlavorTag()
-  cx.toc = getClientTocVersion()
-  cx.realm = (GetRealmName and GetRealmName()) or cx.realm or ""
+  if not cachedFlavor or not cachedToc then
+    refreshCachedClientMeta()
+  end
+  cx.flavor = cachedFlavor
+  cx.toc = cachedToc
+  if cachedRealm and cachedRealm ~= "" then
+    cx.realm = cachedRealm
+  elseif cx.realm == nil then
+    cx.realm = ""
+  end
   if type(cx.items) ~= "table" then cx.items = {} end
   if type(cx.quests) ~= "table" then cx.quests = {} end
   if type(cx.npcs) ~= "table" then cx.npcs = {} end
@@ -82,23 +115,43 @@ local function countTableKeys(tbl)
   if type(tbl) ~= "table" then return 0 end
   local n = 0
   for _ in pairs(tbl) do n = n + 1 end
+  codexMapCounts[tbl] = n
   return n
 end
 
-local function trimCodexMap(tbl, maxEntries)
-  local count = 0
-  local oldestKey, oldestTs = nil, nil
-  for k, v in pairs(tbl) do
+-- O(1) amortized eviction: only scans the table when count exceeds maxEntries + TRIM_EVICT_BATCH,
+-- then removes a batch of the oldest entries in a single pass.
+local function trimCodexMap(tbl, maxEntries, wasNew)
+  if type(tbl) ~= "table" then return end
+  local count = codexMapCounts[tbl]
+  if count == nil then
+    count = countTableKeys(tbl)
+  elseif wasNew then
     count = count + 1
+    codexMapCounts[tbl] = count
+  end
+  if count <= (maxEntries + TRIM_EVICT_BATCH) then
+    return
+  end
+
+  local entries = {}
+  local total = 0
+  for k, v in pairs(tbl) do
+    total = total + 1
     local ts = (type(v) == "table" and tonumber(v.ts)) or 0
-    if not oldestTs or ts < oldestTs then
-      oldestTs = ts
-      oldestKey = k
-    end
+    entries[total] = { k = k, ts = ts }
   end
-  if count > maxEntries and oldestKey ~= nil then
-    tbl[oldestKey] = nil
+  if total <= maxEntries then
+    codexMapCounts[tbl] = total
+    return
   end
+
+  table.sort(entries, function(a, b) return a.ts < b.ts end)
+  local toDrop = total - maxEntries
+  for i = 1, toDrop do
+    tbl[entries[i].k] = nil
+  end
+  codexMapCounts[tbl] = maxEntries
 end
 
 local function stripColorCodes(s)
@@ -260,6 +313,7 @@ local function recordCodexItem(linkOrId)
   end
   local finalLines = lines or (existing and existing.lines) or nil
 
+  local wasNew = (existing == nil)
   cx.items[key] = {
     id = itemId,
     name = name,
@@ -277,7 +331,7 @@ local function recordCodexItem(linkOrId)
     ts = (time and time()) or 0,
   }
   cx.updatedAt = (time and time()) or 0
-  trimCodexMap(cx.items, MAX_CODEX_ITEMS)
+  trimCodexMap(cx.items, MAX_CODEX_ITEMS, wasNew)
   return itemId, (type(finalLines) == "table" and #finalLines > 0)
 end
 
@@ -502,10 +556,11 @@ local function recordCompletedQuestById(qid)
     end
   end
 
+  local wasNew = (cx.quests[key] == nil)
   qEntry.ts = (time and time()) or 0
   cx.quests[key] = qEntry
   cx.updatedAt = qEntry.ts
-  trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+  trimCodexMap(cx.quests, MAX_CODEX_QUESTS, wasNew)
   return true
 end
 
@@ -547,8 +602,37 @@ local function processBackscanTick()
   if not LFC.isModuleActive("codex") then return end
   if isPlayerInCombat() then return end
 
-  -- 1. Process up to 24 queued items per 0.5s tick (~2,880 items/min, < 0.3ms/tick)
-  local itemBudget = 24
+  local now = (GetTime and GetTime()) or 0
+
+  -- Promote due retries back into the queues (no per-item C_Timer.After closure spam)
+  local hasPendingItemRetries = false
+  for itemId, dueAt in pairs(pendingItemRetries) do
+    if now >= dueAt then
+      pendingItemRetries[itemId] = nil
+      local cx = ensureCodexStore()
+      if not isItemFullyCataloged(cx.items[tostring(itemId)]) and (itemAttemptCount[itemId] or 0) < 3 then
+        enqueueItemForBackscan(itemId)
+      end
+    else
+      hasPendingItemRetries = true
+    end
+  end
+
+  local hasPendingQuestRetries = false
+  for qid, dueAt in pairs(pendingQuestRetries) do
+    if now >= dueAt then
+      pendingQuestRetries[qid] = nil
+      local cx = ensureCodexStore()
+      if not isQuestCataloged(cx.quests[tostring(qid)]) and (questAttemptCount[qid] or 0) < 3 then
+        enqueueQuestForBackscan(qid)
+      end
+    else
+      hasPendingQuestRetries = true
+    end
+  end
+
+  -- 1. Process up to BACKSCAN_ITEM_BUDGET queued items per BACKSCAN_TICK_SEC tick
+  local itemBudget = BACKSCAN_ITEM_BUDGET
   while itemBudget > 0 and itemQueueHead <= #pendingItemQueue do
     local itemId = pendingItemQueue[itemQueueHead]
     itemQueueHead = itemQueueHead + 1
@@ -561,21 +645,14 @@ local function processBackscanTick()
       itemAttemptCount[itemId] = tries
       if tries <= 2 then
         requestItemLoadFromServer(itemId)
-        -- Re-enqueue once after server roundtrip if ITEM_DATA_LOAD_RESULT doesn't catch it first
-        if C_Timer and C_Timer.After then
-          C_Timer.After(2.0, function()
-            local cx = ensureCodexStore()
-            if not isItemFullyCataloged(cx.items[tostring(itemId)]) and (itemAttemptCount[itemId] or 0) < 3 then
-              enqueueItemForBackscan(itemId)
-            end
-          end)
-        end
+        pendingItemRetries[itemId] = now + 2.5
+        hasPendingItemRetries = true
       end
     end
   end
 
-  -- 2. Process up to 16 queued completed quests per 0.5s tick (~1,920 quests/min)
-  local questBudget = 16
+  -- 2. Process up to BACKSCAN_QUEST_BUDGET queued completed quests per BACKSCAN_TICK_SEC tick
+  local questBudget = BACKSCAN_QUEST_BUDGET
   while questBudget > 0 and questQueueHead <= #pendingQuestQueue do
     local qid = pendingQuestQueue[questQueueHead]
     questQueueHead = questQueueHead + 1
@@ -588,19 +665,13 @@ local function processBackscanTick()
       questAttemptCount[qid] = tries
       if tries <= 2 then
         requestQuestLoadFromServer(qid)
-        if C_Timer and C_Timer.After then
-          C_Timer.After(2.5, function()
-            local cx = ensureCodexStore()
-            if not isQuestCataloged(cx.quests[tostring(qid)]) and (questAttemptCount[qid] or 0) < 3 then
-              enqueueQuestForBackscan(qid)
-            end
-          end)
-        end
+        pendingQuestRetries[qid] = now + 3.0
+        hasPendingQuestRetries = true
       end
     end
   end
 
-  -- Compact & stop ticker automatically when both queues finish draining
+  -- Compact & stop ticker automatically when queues and retries finish draining
   if itemQueueHead > #pendingItemQueue then
     pendingItemQueue = {}
     itemQueueHead = 1
@@ -609,7 +680,7 @@ local function processBackscanTick()
     pendingQuestQueue = {}
     questQueueHead = 1
   end
-  if #pendingItemQueue == 0 and #pendingQuestQueue == 0 and backscanTicker then
+  if #pendingItemQueue == 0 and #pendingQuestQueue == 0 and not hasPendingItemRetries and not hasPendingQuestRetries and backscanTicker then
     backscanTicker:Cancel()
     backscanTicker = nil
   end
@@ -617,8 +688,14 @@ end
 
 ensureBackscanTicker = function()
   if backscanTicker or not (C_Timer and C_Timer.NewTicker) then return end
-  if itemQueueHead > #pendingItemQueue and questQueueHead > #pendingQuestQueue then return end
-  backscanTicker = C_Timer.NewTicker(0.5, function()
+  if itemQueueHead > #pendingItemQueue
+    and questQueueHead > #pendingQuestQueue
+    and next(pendingItemRetries) == nil
+    and next(pendingQuestRetries) == nil
+  then
+    return
+  end
+  backscanTicker = C_Timer.NewTicker(BACKSCAN_TICK_SEC, function()
     pcall(processBackscanTick)
   end)
 end
@@ -818,11 +895,21 @@ local function recordCodexNpcUnit(unit)
   local guid = UnitGUID(unit)
   local npcId = parseNpcIdFromGuid(guid)
   if not npcId then return nil end
+
+  -- Skip redundant NPC metadata/map/trim work for recently scanned GUIDs
+  local now = (GetTime and GetTime()) or 0
+  if guid and seenNpcGuidAt[guid] and (now - seenNpcGuidAt[guid]) < NPC_GUID_COOLDOWN_SEC then
+    local cxQuick = ensureCodexStore()
+    return npcId, guid, cxQuick.npcs[tostring(npcId)]
+  end
+
   local name = UnitName(unit)
   if type(name) ~= "string" or name == "" or name == "Unknown" then return nil end
+  if guid then seenNpcGuidAt[guid] = now end
 
   local cx = ensureCodexStore()
   local key = tostring(npcId)
+  local wasNew = (cx.npcs[key] == nil)
   local entry = cx.npcs[key] or { id = npcId, kills = 0, drops = {}, vendor = {} }
   entry.name = name
 
@@ -883,7 +970,7 @@ local function recordCodexNpcUnit(unit)
   entry.ts = (time and time()) or 0
   cx.npcs[key] = entry
   cx.updatedAt = entry.ts
-  trimCodexMap(cx.npcs, MAX_CODEX_NPCS)
+  trimCodexMap(cx.npcs, MAX_CODEX_NPCS, wasNew)
   return npcId, guid, entry
 end
 
@@ -955,8 +1042,9 @@ local function scanCodexLoot()
               oEntry.drops[ik] = (tonumber(oEntry.drops[ik]) or 0) + 1
             end
             oEntry.ts = (time and time()) or 0
+            local oWasNew = (cx.objects[oKey] == nil)
             cx.objects[oKey] = oEntry
-            trimCodexMap(cx.objects, MAX_CODEX_OBJECTS)
+            trimCodexMap(cx.objects, MAX_CODEX_OBJECTS, oWasNew)
           end
         end
       end
@@ -1086,10 +1174,11 @@ local function scanCodexOpenQuest(isCompleteStage)
     end
   end
 
+  local qWasNew = (cx.quests[key] == nil)
   qEntry.ts = (time and time()) or 0
   cx.quests[key] = qEntry
   cx.updatedAt = qEntry.ts
-  trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+  trimCodexMap(cx.quests, MAX_CODEX_QUESTS, qWasNew)
 end
 
 local function recordCodexSpellById(spellId, className, rankHint)
@@ -1144,6 +1233,7 @@ local function recordCodexSpellById(spellId, className, rankHint)
     end)
   end
 
+  local sWasNew = (existing == nil)
   cx.spells[key] = {
     id = spellId,
     name = name,
@@ -1158,7 +1248,7 @@ local function recordCodexSpellById(spellId, className, rankHint)
     ts = (time and time()) or 0,
   }
   cx.updatedAt = (time and time()) or 0
-  trimCodexMap(cx.spells, MAX_CODEX_SPELLS)
+  trimCodexMap(cx.spells, MAX_CODEX_SPELLS, sWasNew)
 end
 
 local function scanCodexPassivePlayerState()
@@ -1240,9 +1330,10 @@ local function scanCodexPassivePlayerState()
               end
             end
           end
+          local qWasNew = (cx.quests[qk] == nil)
           qEntry.ts = (time and time()) or 0
           cx.quests[qk] = qEntry
-          trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+          trimCodexMap(cx.quests, MAX_CODEX_QUESTS, qWasNew)
         end
       end
     end
@@ -1256,6 +1347,7 @@ local function scanCodexPassivePlayerState()
           currentHeaderZone = info.title
         elseif type(info.questID) == "number" and info.questID > 0 then
           local qk = tostring(info.questID)
+          local qWasNew = (cx.quests[qk] == nil)
           local qEntry = cx.quests[qk] or { id = info.questID }
           qEntry.name = info.title
           if type(info.level) == "number" and info.level > 0 then qEntry.qlvl = info.level end
@@ -1264,7 +1356,7 @@ local function scanCodexPassivePlayerState()
           end
           qEntry.ts = (time and time()) or 0
           cx.quests[qk] = qEntry
-          trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+          trimCodexMap(cx.quests, MAX_CODEX_QUESTS, qWasNew)
         end
       end
     end
@@ -1363,7 +1455,10 @@ if GameTooltip and GameTooltip.HookScript then
       GameTooltip:HookScript("OnTooltipSetItem", function(tip)
         if not LFC.isModuleActive("codex") or isPlayerInCombat() then return end
         local _, link = tip:GetItem()
-        if link then pcall(recordCodexItem, link) end
+        if link and link ~= lastHoveredItemLink then
+          lastHoveredItemLink = link
+          pcall(recordCodexItem, link)
+        end
       end)
     end)
   end
@@ -1417,6 +1512,7 @@ end
 codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
   if not LFC.isModuleActive("codex") then return end
   if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
+    refreshCachedClientMeta()
     scheduleCodexPassiveSweep(3.5)
   elseif event == "ZONE_CHANGED_NEW_AREA" then
     pcall(scanCurrentZoneMapArt)
@@ -1451,10 +1547,9 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
       local cx = ensureCodexStore()
       if not isItemFullyCataloged(cx.items[tostring(itemId)]) then
         local _, full = recordCodexItem(itemId)
-        if not full and C_Timer and C_Timer.After then
-          C_Timer.After(0.1, function()
-            if not isPlayerInCombat() then pcall(recordCodexItem, itemId) end
-          end)
+        if not full and (itemAttemptCount[itemId] or 0) < 3 then
+          pendingItemRetries[itemId] = ((GetTime and GetTime()) or 0) + 1.5
+          ensureBackscanTicker()
         end
       end
     end
@@ -1464,17 +1559,16 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
       local cx = ensureCodexStore()
       if not isQuestCataloged(cx.quests[tostring(qid)]) then
         local okQ = recordCompletedQuestById(qid)
-        if not okQ and C_Timer and C_Timer.After then
-          C_Timer.After(0.1, function()
-            if not isPlayerInCombat() then pcall(recordCompletedQuestById, qid) end
-          end)
+        if not okQ and (questAttemptCount[qid] or 0) < 3 then
+          pendingQuestRetries[qid] = ((GetTime and GetTime()) or 0) + 1.5
+          ensureBackscanTicker()
         end
       end
     end
   elseif event == "PLAYER_TARGET_CHANGED" or event == "UPDATE_MOUSEOVER_UNIT" then
     if not isPlayerInCombat() then
       local now = (GetTime and GetTime()) or 0
-      if event == "PLAYER_TARGET_CHANGED" or (now - lastUnitScanAt) >= 0.75 then
+      if event == "PLAYER_TARGET_CHANGED" or (now - lastUnitScanAt) >= 1.2 then
         lastUnitScanAt = now
         pcall(recordCodexNpcUnit, event == "PLAYER_TARGET_CHANGED" and "target" or "mouseover")
       end

@@ -484,19 +484,15 @@ export function CodexView(props: CodexViewProps) {
             {isTauriDesktop() &&
               Boolean(props.activeDesktopClient) &&
               props.companionInstalled !== undefined &&
-              (!props.companionInstalled || props.companionOutdated ? (
+              (!props.companionInstalled ? (
                 <button
                   type="button"
                   className="lf-mini-btn"
                   onClick={() => props.onInstallCompanion?.()}
-                  title="Install or update the modular LiteForge Companion WoW addon (includes Codex Collector, Leveling Guide HUD & Cooldowns)"
+                  title="Install the modular LiteForge Companion WoW addon (includes Codex Collector, Leveling Guide HUD & Cooldowns)"
                 >
                   <RefreshIcon />
-                  <span>
-                    {props.companionInstalled
-                      ? "Update Companion Addon"
-                      : "Install Companion Addon"}
-                  </span>
+                  <span>Install Companion Addon</span>
                 </button>
               ) : props.onOpenCompanionHub ? (
                 <button

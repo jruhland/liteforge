@@ -1982,13 +1982,13 @@ export function GuideView({
           </div>
         ) : (
           <div className="lfg-container">
-            {/* Companion Upgrade Callout if missing in-game guide data */}
-            {guideState && !guideState.companionGuideReady && (
+            {/* Companion Install Callout for fresh installs only (installed clients auto-update) */}
+            {guideState && !guideState.companionInstalled && (
               <div className="lfg-companion-banner">
                 <div>
                   <strong>Enable the In-Game Leveling Guide HUD & Auto-Sync</strong>
                   <p>
-                    Install or upgrade <strong>LiteForge Companion</strong> into{" "}
+                    Install <strong>LiteForge Companion</strong> into{" "}
                     <strong>{activeClient.name}</strong> to display a movable
                     in-game step HUD (<code>/lfguide</code>), track live quest
                     objectives, set 1-click waypoints, and auto-detect where
@@ -2001,11 +2001,7 @@ export function GuideView({
                   onClick={() => void handleInstallOrUpgradeCompanion()}
                 >
                   <FlameIcon />
-                  <span>
-                    {guideState.companionInstalled
-                      ? "Upgrade Companion Addon"
-                      : "Install Companion Addon"}
-                  </span>
+                  <span>Install Companion Addon</span>
                 </button>
               </div>
             )}
