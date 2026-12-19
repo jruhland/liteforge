@@ -1,32 +1,42 @@
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware,
-    response::{Html, IntoResponse},
-    routing::{delete, get, post},
+    response::{Html, IntoResponse, Response},
+    routing::{any, delete, get, post},
     Json, Router,
 };
 use flate2::{write::GzEncoder, Compression};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
 mod addon_catalog;
 mod codex_db;
 mod logs_server;
+mod news;
 mod packs_auth;
 mod security;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
 // Auctionator day 0 epoch = 2020-01-01 00:00:00 UTC (Unix timestamp 1577836800)
 const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
+
+pub(crate) struct CachedWebAsset {
+    pub(crate) mime: &'static str,
+    pub(crate) raw: Bytes,
+    pub(crate) gzip: Option<Bytes>,
+    pub(crate) etag: String,
+}
 
 pub(crate) struct AppState {
     pub(crate) db: Mutex<Connection>,
@@ -35,6 +45,8 @@ pub(crate) struct AppState {
     pub(crate) codex_batches_dir: PathBuf,
     pub(crate) logs_dir: PathBuf,
     pub(crate) web_dist_dir: PathBuf,
+    pub(crate) ssr_origin: String,
+    pub(crate) asset_cache: RwLock<HashMap<String, Arc<CachedWebAsset>>>,
     pub(crate) http: reqwest::Client,
 }
 
@@ -371,6 +383,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     migrate_legacy_forever_rulesets(&mut conn);
     packs_auth::init_auth_and_packs_tables(&conn)?;
     logs_server::init_logs_tables(&conn)?;
+    news::init_news_tables(&conn)?;
     Ok(conn)
 }
 
@@ -544,8 +557,8 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let candles: i64 = db
         .query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0))
         .unwrap_or(0);
-    let uploads: i64 = db
-        .query_row("SELECT COUNT(*) FROM uploads_log", [], |r| r.get(0))
+    let news_posts: i64 = db
+        .query_row("SELECT COUNT(*) FROM news_posts", [], |r| r.get(0))
         .unwrap_or(0);
     let realms: i64 = db
         .query_row(
@@ -591,8 +604,8 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         .unwrap_or(0);
     Json(serde_json::json!({
         "ok": true,
+        "newsPosts": news_posts,
         "candles": candles,
-        "uploads": uploads,
         "realms": realms,
         "packs": packs,
         "users": users,
@@ -987,88 +1000,134 @@ async fn list_realms(
     Json(out)
 }
 
-#[derive(Debug, Deserialize)]
-struct UploadsQuery {
-    limit: Option<u32>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UploadLogEntry {
-    id: i64,
-    uploader: String,
-    flavor: String,
-    region: String,
-    ruleset: String,
-    realm: String,
-    item_count: i64,
-    backup_file: String,
-    uploaded_at: i64,
-}
-
-async fn list_uploads(
-    State(state): State<Arc<AppState>>,
-    Query(q): Query<UploadsQuery>,
-) -> impl IntoResponse {
-    let limit = q.limit.unwrap_or(100).clamp(1, 500) as i64;
-    let db = state.db.lock().unwrap();
-    let mut out = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT id, uploader, flavor, region, ruleset, realm, item_count, backup_file, uploaded_at
-         FROM uploads_log
-         ORDER BY id DESC
-         LIMIT ?1",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![limit], |r| {
-            Ok(UploadLogEntry {
-                id: r.get(0)?,
-                uploader: r.get(1)?,
-                flavor: r.get(2)?,
-                region: r.get(3)?,
-                ruleset: r.get(4)?,
-                realm: r.get(5)?,
-                item_count: r.get(6)?,
-                backup_file: r.get(7)?,
-                uploaded_at: r.get(8)?,
-            })
-        }) {
-            out.extend(rows.flatten());
-        }
-    }
-    Json(out)
-}
-
-async fn serve_spa_index(State(state): State<Arc<AppState>>) -> axum::response::Response {
-    for candidate in ["index.web.html", "index.html"] {
-        let p = state.web_dist_dir.join(candidate);
-        if let Ok(html) = fs::read_to_string(&p) {
-            return (
-                StatusCode::OK,
-                [(header::CACHE_CONTROL, "no-cache")],
-                Html(html),
-            )
-                .into_response();
-        }
-    }
-    let nonce = packs_auth::random_hex(16);
-    let csp = security::build_nonce_html_csp(&nonce, true);
-    let html = DASHBOARD_HTML.replace("<script>", &format!("<script nonce=\"{}\">", nonce));
+fn render_fallback_html() -> Response {
     (
         StatusCode::OK,
-        [
-            (header::CACHE_CONTROL, "no-cache".to_string()),
-            (header::CONTENT_SECURITY_POLICY, csp),
-        ],
-        Html(html),
+        [(header::CACHE_CONTROL, "no-cache".to_string())],
+        Html(FALLBACK_HTML),
     )
         .into_response()
 }
 
+async fn proxy_tanstack_ssr(
+    State(state): State<Arc<AppState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !state.web_dist_dir.join("server/server.js").is_file() {
+        return render_fallback_html();
+    }
+
+    let pq = uri
+        .path_and_query()
+        .map(|v| v.as_str())
+        .unwrap_or_else(|| uri.path());
+    let target_url = format!("{}{}", state.ssr_origin, pq);
+    let nonce = packs_auth::random_hex(16);
+    let is_https = security::is_https_or_production(&headers);
+
+    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
+        .unwrap_or(reqwest::Method::GET);
+
+    let mut ssr_resp_opt = None;
+    for attempt in 0..40 {
+        let mut req = state
+            .http
+            .request(req_method.clone(), &target_url)
+            .header("x-liteforge-csp-nonce", &nonce);
+
+        for fwd in [
+            header::COOKIE,
+            header::ACCEPT,
+            header::CONTENT_TYPE,
+            header::USER_AGENT,
+            header::HOST,
+        ] {
+            if let Some(val) = headers.get(&fwd) {
+                if let Ok(s) = val.to_str() {
+                    req = req.header(fwd.as_str(), s);
+                }
+            }
+        }
+        req = req.header(
+            "x-forwarded-proto",
+            if is_https { "https" } else { "http" },
+        );
+
+        if !body.is_empty() && method != Method::GET && method != Method::HEAD {
+            req = req.body(body.clone());
+        }
+
+        match req.send().await {
+            Ok(r) => {
+                ssr_resp_opt = Some(r);
+                break;
+            }
+            Err(e) if e.is_connect() && attempt < 39 => {
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            }
+            Err(_) => break,
+        }
+    }
+
+    let Some(ssr_resp) = ssr_resp_opt else {
+        return render_fallback_html();
+    };
+
+    let status = StatusCode::from_u16(ssr_resp.status().as_u16()).unwrap_or(StatusCode::OK);
+    let mut out_headers = HeaderMap::new();
+    let mut is_html = false;
+
+    for (name, value) in ssr_resp.headers() {
+        let n = name.as_str();
+        if matches!(
+            n,
+            "transfer-encoding" | "content-length" | "content-encoding" | "connection"
+        ) {
+            continue;
+        }
+        if n.eq_ignore_ascii_case("content-type") {
+            if let Ok(ct) = value.to_str() {
+                if ct.starts_with("text/html") {
+                    is_html = true;
+                }
+            }
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            axum::http::HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            out_headers.append(hn, hv);
+        }
+    }
+
+    if is_html {
+        let csp = security::build_spa_csp_with_nonce(is_https, &nonce);
+        if let Ok(hv) = HeaderValue::from_str(&csp) {
+            out_headers.insert(header::CONTENT_SECURITY_POLICY, hv);
+        }
+        out_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        );
+    }
+
+    let stream_body = Body::from_stream(ssr_resp.bytes_stream());
+    let mut resp = Response::new(stream_body);
+    *resp.status_mut() = status;
+    *resp.headers_mut() = out_headers;
+    resp
+}
+
 async fn spa_or_api_fallback(
     State(state): State<Arc<AppState>>,
+    method: Method,
     headers: HeaderMap,
     uri: Uri,
-) -> axum::response::Response {
+    body: Bytes,
+) -> Response {
     let path = uri.path();
     if path.starts_with("/api/") {
         return (
@@ -1091,155 +1150,186 @@ async fn spa_or_api_fallback(
             .await
             .into_response();
     }
-    serve_spa_index(State(state)).await
+    proxy_tanstack_ssr(State(state), method, uri, headers, body).await
 }
 
 async fn serve_web_asset(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(rel): AxumPath<String>,
-) -> impl IntoResponse {
-    if rel.contains("..") || rel.contains('\\') {
+) -> Response {
+    let clean_rel = rel.trim_start_matches('/');
+    if clean_rel.is_empty() || clean_rel.contains("..") || clean_rel.contains('\\') {
         return (
             StatusCode::BAD_REQUEST,
             Html("<!doctype html><html><body>Invalid path</body></html>"),
         )
             .into_response();
     }
-    let asset_path = state.web_dist_dir.join("assets").join(rel.trim_start_matches('/'));
-    let Ok(bytes) = fs::read(&asset_path) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Html("<!doctype html><html><body>Asset not found</body></html>"),
-        )
-            .into_response();
+
+    let cached = {
+        let guard = state.asset_cache.read().unwrap();
+        guard.get(clean_rel).cloned()
     };
-    let mime = if rel.ends_with(".js") || rel.ends_with(".mjs") {
-        "application/javascript; charset=utf-8"
-    } else if rel.ends_with(".css") {
-        "text/css; charset=utf-8"
-    } else if rel.ends_with(".svg") {
-        "image/svg+xml"
-    } else if rel.ends_with(".png") {
-        "image/png"
-    } else if rel.ends_with(".jpg") || rel.ends_with(".jpeg") {
-        "image/jpeg"
-    } else if rel.ends_with(".webp") {
-        "image/webp"
-    } else if rel.ends_with(".ico") {
-        "image/x-icon"
-    } else if rel.ends_with(".woff2") {
-        "font/woff2"
-    } else if rel.ends_with(".json") || rel.ends_with(".map") {
-        "application/json; charset=utf-8"
+
+    let asset = if let Some(hit) = cached {
+        hit
     } else {
-        "application/octet-stream"
+        let primary = state.web_dist_dir.join("client").join("assets").join(clean_rel);
+        let fallback = state.web_dist_dir.join("assets").join(clean_rel);
+        let bytes = match fs::read(&primary).or_else(|_| fs::read(&fallback)) {
+            Ok(b) => b,
+            Err(_) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Html("<!doctype html><html><body>Asset not found</body></html>"),
+                )
+                    .into_response();
+            }
+        };
+
+        let mime = if clean_rel.ends_with(".js") || clean_rel.ends_with(".mjs") {
+            "application/javascript; charset=utf-8"
+        } else if clean_rel.ends_with(".css") {
+            "text/css; charset=utf-8"
+        } else if clean_rel.ends_with(".svg") {
+            "image/svg+xml"
+        } else if clean_rel.ends_with(".png") {
+            "image/png"
+        } else if clean_rel.ends_with(".jpg") || clean_rel.ends_with(".jpeg") {
+            "image/jpeg"
+        } else if clean_rel.ends_with(".webp") {
+            "image/webp"
+        } else if clean_rel.ends_with(".ico") {
+            "image/x-icon"
+        } else if clean_rel.ends_with(".woff2") {
+            "font/woff2"
+        } else if clean_rel.ends_with(".json") || clean_rel.ends_with(".map") {
+            "application/json; charset=utf-8"
+        } else {
+            "application/octet-stream"
+        };
+
+        let compressible = mime.starts_with("application/javascript")
+            || mime.starts_with("text/css")
+            || mime == "image/svg+xml"
+            || mime.starts_with("application/json");
+        let gzip = if compressible && bytes.len() > 128 {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+            if enc.write_all(&bytes).is_ok() {
+                enc.finish().ok().map(Bytes::from)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let digest = hasher.finalize();
+        let etag = format!(
+            "\"{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}\"",
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
+        );
+
+        let built = Arc::new(CachedWebAsset {
+            mime,
+            raw: Bytes::from(bytes),
+            gzip,
+            etag,
+        });
+        let mut w = state.asset_cache.write().unwrap();
+        if w.len() < 512 {
+            w.insert(clean_rel.to_string(), built.clone());
+        }
+        built
     };
+
+    if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if inm.trim() == asset.etag {
+            return (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (header::ETAG, asset.etag.clone()),
+                    (
+                        header::CACHE_CONTROL,
+                        "public, max-age=31536000, immutable".to_string(),
+                    ),
+                ],
+            )
+                .into_response();
+        }
+    }
+
+    let accepts_gzip = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("gzip"))
+        .unwrap_or(false);
+
+    if accepts_gzip {
+        if let Some(gz) = &asset.gzip {
+            return (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, asset.mime.to_string()),
+                    (
+                        header::CACHE_CONTROL,
+                        "public, max-age=31536000, immutable".to_string(),
+                    ),
+                    (header::CONTENT_ENCODING, "gzip".to_string()),
+                    (header::VARY, "Accept-Encoding".to_string()),
+                    (header::ETAG, asset.etag.clone()),
+                ],
+                gz.clone(),
+            )
+                .into_response();
+        }
+    }
+
     (
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (header::CONTENT_TYPE, asset.mime.to_string()),
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".to_string(),
+            ),
+            (header::VARY, "Accept-Encoding".to_string()),
+            (header::ETAG, asset.etag.clone()),
         ],
-        Bytes::from(bytes),
+        asset.raw.clone(),
     )
         .into_response()
 }
 
-const DASHBOARD_HTML: &str = r##"<!doctype html>
+const FALLBACK_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>LiteForge Market Uploads</title>
+  <title>LiteForge — World of Warcraft News, Codex, Market &amp; Logs</title>
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #09090b;
-      --surface: #111115;
-      --surface2: #18181f;
-      --border: rgba(255,255,255,0.08);
-      --text: #f4f4f5;
-      --muted: #a1a1aa;
-      --ok: #34d399;
-    }
-    * { box-sizing: border-box; }
     body {
-      margin: 0;
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      background: #09090b; color: #f4f4f5;
     }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 20px; }
     .card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; overflow: hidden;
+      max-width: 480px; padding: 32px 28px; border-radius: 14px;
+      background: #111115; border: 1px solid rgba(255,255,255,0.08); text-align: center;
     }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.45px; color: var(--muted); background: #0d0d11; }
-    tr:last-child td { border-bottom: none; }
-    tr:hover td { background: rgba(255,255,255,0.02); }
-    .pill {
-      display: inline-block; padding: 2px 8px; border-radius: 999px;
-      font-size: 11px; font-weight: 600; background: var(--surface2);
-      border: 1px solid var(--border); color: var(--text);
-    }
-    .pill.ok { color: var(--ok); border-color: rgba(52,211,153,0.3); background: rgba(52,211,153,0.08); }
-    .pill.accent { color: #a5b4fc; border-color: rgba(99,102,241,0.35); background: rgba(99,102,241,0.12); }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
-    .empty { padding: 28px; text-align: center; color: var(--muted); font-size: 13px; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0; color: #a1a1aa; font-size: 14px; line-height: 1.5; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="card">
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>User</th>
-              <th>Realm</th>
-              <th>Flavor</th>
-              <th>Region / Ruleset</th>
-              <th>Items</th>
-              <th>Backup</th>
-            </tr>
-          </thead>
-          <tbody id="uploads-body">
-            <tr><td colspan="7" class="empty">Loading...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+  <div class="card">
+    <h1>LiteForge</h1>
+    <p>World of Warcraft News, Blue Tracker, Codex Database, Market &amp; Combat Logs.</p>
   </div>
-  <script>
-    function esc(s) {
-      return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    }
-    async function load() {
-      const uploads = await fetch('/api/v1/uploads?limit=200').then(r => r.json());
-      const ub = document.getElementById('uploads-body');
-      if (!uploads.length) {
-        ub.innerHTML = '<tr><td colspan="7" class="empty">No uploads yet.</td></tr>';
-        return;
-      }
-      ub.innerHTML = uploads.map(u => `
-        <tr>
-          <td>${esc(u.uploadedAt ? new Date(u.uploadedAt * 1000).toLocaleString() : '—')}</td>
-          <td><span class="pill accent">${esc(u.uploader)}</span></td>
-          <td><strong>${esc(u.realm)}</strong></td>
-          <td><span class="pill">${esc(u.flavor)}</span></td>
-          <td class="mono">${esc(u.region)} / ${esc(u.ruleset)}</td>
-          <td><span class="pill ok">${Number(u.itemCount).toLocaleString()}</span></td>
-          <td class="mono">${esc(u.backupFile)}</td>
-        </tr>
-      `).join('');
-    }
-    load();
-    setInterval(load, 30000);
-  </script>
 </body>
 </html>
 "##;
@@ -1263,12 +1353,19 @@ async fn main() {
     let web_dist_dir = PathBuf::from(
         std::env::var("LITEFORGE_WEB_DIST").unwrap_or_else(|_| "../dist-web".to_string()),
     );
+    let ssr_port: u16 = std::env::var("LITEFORGE_SSR_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3001);
+    let ssr_origin = std::env::var("LITEFORGE_SSR_ORIGIN")
+        .unwrap_or_else(|_| format!("http://127.0.0.1:{}", ssr_port));
+
     let mut conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
     let codex_conn = codex_db::init_codex_db(&codex_db_path, Some(&mut conn))
         .expect("failed to initialize persistent SQLite Codex storage");
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("LiteForgeServer/0.34")
+        .user_agent("LiteForgeServer/0.37")
         .build()
         .expect("failed to build HTTP client");
     let state = Arc::new(AppState {
@@ -1277,49 +1374,57 @@ async fn main() {
         backups_dir,
         codex_batches_dir,
         logs_dir,
-        web_dist_dir,
+        web_dist_dir: web_dist_dir.clone(),
+        ssr_origin,
+        asset_cache: RwLock::new(HashMap::new()),
         http,
     });
 
+    news::spawn_background_news_poller(state.clone());
+
     let cors = security::build_cors_layer();
     let security_state = security::SecurityState::default();
+    let compression = CompressionLayer::new().br(true).gzip(true);
 
     let app = Router::new()
-        .route("/", get(serve_spa_index))
-        .route("/status", get(serve_spa_index))
-        .route("/uploads", get(serve_spa_index))
-        .route("/addons", get(serve_spa_index))
-        .route("/addons/{*path}", get(serve_spa_index))
-        .route("/app", get(serve_spa_index))
+        .route("/", get(proxy_tanstack_ssr))
+        .route("/news", get(proxy_tanstack_ssr))
+        .route("/news/{*path}", get(proxy_tanstack_ssr))
+        .route("/guilds", get(proxy_tanstack_ssr))
+        .route("/addons", get(proxy_tanstack_ssr))
+        .route("/addons/{*path}", get(proxy_tanstack_ssr))
+        .route("/app", get(proxy_tanstack_ssr))
         .route("/assets/{*path}", get(serve_web_asset))
-        .route("/forever", get(serve_spa_index))
-        .route("/forever/{*path}", get(serve_spa_index))
-        .route("/classic", get(serve_spa_index))
-        .route("/classic/{*path}", get(serve_spa_index))
-        .route("/classic-era", get(serve_spa_index))
-        .route("/classic-era/{*path}", get(serve_spa_index))
-        .route("/tbc", get(serve_spa_index))
-        .route("/tbc/{*path}", get(serve_spa_index))
-        .route("/mop", get(serve_spa_index))
-        .route("/mop/{*path}", get(serve_spa_index))
-        .route("/retail", get(serve_spa_index))
-        .route("/retail/{*path}", get(serve_spa_index))
-        .route("/db", get(serve_spa_index))
-        .route("/db/{*path}", get(serve_spa_index))
-        .route("/logs", get(serve_spa_index))
-        .route("/logs/{*path}", get(serve_spa_index))
-        .route("/market", get(serve_spa_index))
-        .route("/market/{*path}", get(serve_spa_index))
-        .route("/packs", get(serve_spa_index))
-        .route("/packs/{*path}", get(serve_spa_index))
+        .route("/_serverFn", any(proxy_tanstack_ssr))
+        .route("/_serverFn/{*path}", any(proxy_tanstack_ssr))
+        .route("/forever", get(proxy_tanstack_ssr))
+        .route("/forever/{*path}", get(proxy_tanstack_ssr))
+        .route("/classic", get(proxy_tanstack_ssr))
+        .route("/classic/{*path}", get(proxy_tanstack_ssr))
+        .route("/classic-era", get(proxy_tanstack_ssr))
+        .route("/classic-era/{*path}", get(proxy_tanstack_ssr))
+        .route("/tbc", get(proxy_tanstack_ssr))
+        .route("/tbc/{*path}", get(proxy_tanstack_ssr))
+        .route("/mop", get(proxy_tanstack_ssr))
+        .route("/mop/{*path}", get(proxy_tanstack_ssr))
+        .route("/retail", get(proxy_tanstack_ssr))
+        .route("/retail/{*path}", get(proxy_tanstack_ssr))
+        .route("/db", get(proxy_tanstack_ssr))
+        .route("/db/{*path}", get(proxy_tanstack_ssr))
+        .route("/logs", get(proxy_tanstack_ssr))
+        .route("/logs/{*path}", get(proxy_tanstack_ssr))
+        .route("/market", get(proxy_tanstack_ssr))
+        .route("/market/{*path}", get(proxy_tanstack_ssr))
+        .route("/packs", get(proxy_tanstack_ssr))
+        .route("/packs/{*path}", get(proxy_tanstack_ssr))
         .route("/health", get(health))
-        .route("/api/v1/platform/summary", get(health))
+        .route("/api/v1/news", get(news::list_news_posts))
+        .route("/api/v1/news/{id_or_slug}", get(news::get_news_post_detail))
         .route("/api/v1/addons/catalog", get(addon_catalog::search_addon_catalog))
         .route(
             "/api/v1/upload",
             post(upload_scan).layer(DefaultBodyLimit::max(security::BATCH_INGEST_BODY_LIMIT)),
         )
-        .route("/api/v1/uploads", get(list_uploads))
         .route("/api/v1/market", get(get_realm_market))
         .route("/api/v1/candles", get(get_batch_candles))
         .route("/api/v1/item/{item_id}/candles", get(get_single_item_candles))
@@ -1361,6 +1466,10 @@ async fn main() {
             get(logs_server::get_log_report_overview).delete(logs_server::delete_log_report),
         )
         .route(
+            "/api/v1/logs/reports/{code}/visibility",
+            post(logs_server::update_log_report_visibility),
+        )
+        .route(
             "/api/v1/logs/reports/{code}/fights/{fight_id}",
             get(logs_server::get_log_fight_detail),
         )
@@ -1393,11 +1502,22 @@ async fn main() {
             "/api/v1/packs/{pack_id}",
             get(packs_auth::get_community_pack).delete(packs_auth::delete_community_pack),
         )
+        .route(
+            "/api/v1/guilds",
+            get(packs_auth::list_guilds).post(packs_auth::create_guild),
+        )
+        .route("/api/v1/guilds/join", post(packs_auth::join_guild))
+        .route(
+            "/api/v1/guilds/{guild_id}/rotate-invite",
+            post(packs_auth::rotate_guild_invite),
+        )
+        .route("/api/v1/guilds/{guild_id}", delete(packs_auth::leave_guild))
         .fallback(spa_or_api_fallback)
         .layer(DefaultBodyLimit::max(security::DEFAULT_JSON_BODY_LIMIT))
         .layer(RequestBodyLimitLayer::new(
             security::RAW_LOG_UPLOAD_BODY_LIMIT,
         ))
+        .layer(compression)
         .layer(middleware::from_fn_with_state(
             security_state,
             security::security_middleware,
@@ -1415,14 +1535,110 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind TCP listener");
+    let local_api_port = listener.local_addr().map(|a| a.port()).unwrap_or(8080);
+    let ssr_supervisor = spawn_supervised_ssr_worker(web_dist_dir, ssr_port, local_api_port);
+
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("server error");
+    ssr_supervisor.abort();
+    let _ = ssr_supervisor.await;
+}
+
+fn locate_ssr_runner_script() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("LITEFORGE_SSR_SCRIPT") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for candidate in [
+        "/app/ssr-server.mjs",
+        "../scripts/ssr-server.mjs",
+        "./scripts/ssr-server.mjs",
+    ] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn spawn_supervised_ssr_worker(
+    web_dist_dir: PathBuf,
+    ssr_port: u16,
+    local_api_port: u16,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let server_entry = web_dist_dir.join("server/server.js");
+        if !server_entry.is_file() {
+            eprintln!(
+                "[LiteForge SSR] {} not found; running in API + fallback HTML mode",
+                server_entry.display()
+            );
+            return;
+        }
+        let Some(runner_script) = locate_ssr_runner_script() else {
+            eprintln!("[LiteForge SSR] ssr-server.mjs not found; running in API + fallback HTML mode");
+            return;
+        };
+
+        let abs_dist = fs::canonicalize(&web_dist_dir).unwrap_or(web_dist_dir);
+        let internal_api = format!("http://127.0.0.1:{}", local_api_port);
+
+        loop {
+            let mut cmd = tokio::process::Command::new("node");
+            cmd.arg(&runner_script)
+                .env("NODE_ENV", "production")
+                .env("LITEFORGE_SSR_HOST", "127.0.0.1")
+                .env("LITEFORGE_SSR_PORT", ssr_port.to_string())
+                .env("LITEFORGE_WEB_DIST", &abs_dist)
+                .env("LITEFORGE_INTERNAL_API", &internal_api)
+                .kill_on_drop(true);
+
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let status = child.wait().await;
+                    eprintln!(
+                        "[LiteForge SSR] Node SSR worker exited ({:?}); restarting in 250ms...",
+                        status
+                    );
+                }
+                Err(e) => {
+                    eprintln!("[LiteForge SSR] Failed spawning Node SSR worker: {}", e);
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    })
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
     println!("Shutting down LiteForge Market Server cleanly...");
 }
 
@@ -1617,6 +1833,8 @@ mod tests {
             codex_batches_dir: codex_batches_dir.clone(),
             logs_dir: logs_dir.clone(),
             web_dist_dir: tmp_dir.join("web"),
+            ssr_origin: "http://127.0.0.1:3001".to_string(),
+            asset_cache: RwLock::new(HashMap::new()),
             http: reqwest::Client::new(),
         });
 
@@ -1643,6 +1861,7 @@ mod tests {
         let parsed_log_resp = logs_server::upload_parsed_log(
             State(state.clone()),
             empty_headers.clone(),
+            Query(logs_server::ParsedLogUploadQuery::default()),
             Bytes::from_static(br#"{"title":"Raid","flavor":"forever","realm":"PvP-Horde","fights":[]}"#),
         )
         .await
@@ -1656,6 +1875,8 @@ mod tests {
                 flavor: "forever".to_string(),
                 realm: "PvP-Horde".to_string(),
                 title: Some("Raid".to_string()),
+                visibility: None,
+                guild_id: None,
             }),
             Bytes::from_static(b"12/19 20:00:00.000  ENCOUNTER_START,1084,\"Onyxia\",9,40\n"),
         )

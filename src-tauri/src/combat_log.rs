@@ -520,6 +520,8 @@ pub async fn parse_and_upload_combat_log(
     client: &WowClient,
     log_path: &str,
     title: Option<&str>,
+    visibility: Option<&str>,
+    guild_id: Option<i64>,
     archive_after_upload: bool,
 ) -> Result<Value, String> {
     let auth_session = store
@@ -578,6 +580,12 @@ pub async fn parse_and_upload_combat_log(
     let mut query_parts = vec![format!("flavor={}", url_encode_component(&flavor))];
     if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
         query_parts.push(format!("title={}", url_encode_component(t)));
+    }
+    if let Some(vis) = visibility.map(str::trim).filter(|s| !s.is_empty()) {
+        query_parts.push(format!("visibility={}", url_encode_component(vis)));
+    }
+    if let Some(gid) = guild_id {
+        query_parts.push(format!("guildId={}", gid));
     }
     let url = format!(
         "{}/api/v1/logs/upload-raw?{}",
@@ -685,6 +693,47 @@ pub async fn fetch_logs_json(
     resp.json::<Value>()
         .await
         .map_err(|e| format!("Invalid LiteForge Logs JSON: {}", e))
+}
+
+pub async fn authed_server_request(
+    http: &Client,
+    store: &Store,
+    method: &str,
+    rel_path_and_query: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let url = format!("{}{}", effective_server_url(store), rel_path_and_query);
+    let cfg = store.load_config();
+    let mut req = match method.trim().to_ascii_uppercase().as_str() {
+        "POST" => http.post(&url),
+        "DELETE" => http.delete(&url),
+        "PUT" => http.put(&url),
+        _ => http.get(&url),
+    };
+    if let Some(sess) = cfg.auth_session {
+        if !sess.token.trim().is_empty() {
+            req = req.bearer_auth(sess.token.trim());
+        }
+    }
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed reaching LiteForge server: {}", e))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        if let Ok(v) = resp.json::<Value>().await {
+            if let Some(err) = v.get("error").and_then(|x| x.as_str()) {
+                return Err(err.to_string());
+            }
+        }
+        return Err(format!("LiteForge server returned HTTP {}", status.as_u16()));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("Invalid LiteForge server JSON: {}", e))
 }
 
 pub async fn delete_logs_report(

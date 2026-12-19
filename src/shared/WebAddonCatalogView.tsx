@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useState } from "react";
 import {
   DownloadIcon,
   ExternalLinkIcon,
@@ -45,6 +45,7 @@ function providerLabel(p: string): string {
 export interface WebAddonCatalogViewProps {
   initialFlavor?: string;
   initialQuery?: string;
+  initialAddons?: WebCatalogAddon[];
   onOpenAppPage?: () => void;
   showToast?: (msg: string, isErr?: boolean) => void;
 }
@@ -54,8 +55,10 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
   const [category, setCategory] = useState<string>("all");
   const [sort, setSort] = useState<string>("popular");
   const [query, setQuery] = useState<string>(props.initialQuery || "");
-  const [addons, setAddons] = useState<WebCatalogAddon[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [addons, setAddons] = useState<WebCatalogAddon[]>(
+    () => props.initialAddons ?? [],
+  );
+  const [loading, setLoading] = useState<boolean>(!props.initialAddons);
 
   useEffect(() => {
     if (props.initialQuery !== undefined && props.initialQuery !== "") {
@@ -64,6 +67,16 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
   }, [props.initialQuery]);
 
   useEffect(() => {
+    if (
+      props.initialAddons &&
+      category === "all" &&
+      sort === "popular" &&
+      query === (props.initialQuery || "")
+    ) {
+      setAddons(props.initialAddons);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     const t = setTimeout(() => {
@@ -91,18 +104,18 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
   }, [flavor, category, sort, query]);
 
   return (
-    <div class="lf-codex-wrap">
-      <div class="stage-header has-tabs">
-        <div class="stage-title-row">
+    <div className="lf-codex-wrap">
+      <div className="stage-header has-tabs">
+        <div className="stage-title-row">
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <GridIcon />
               <span>WoW Addon Catalog</span>
-              <span class="lf-codex-chip forever">
+              <span className="lf-codex-chip forever">
                 {getFlavorInfo(flavor).label}
               </span>
             </h2>
-            <p class="stage-sub">
+            <p className="stage-sub">
               Search CurseForge, GitHub Releases &amp; TukUI/ElvUI addons across
               WoW Forever, Classic &amp; Retail—install in 1 click with
               LiteForge Desktop.
@@ -110,7 +123,7 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <select
-              class="lf-select"
+              className="lf-select"
               value={sort}
               onChange={(e) => setSort(e.currentTarget.value)}
             >
@@ -120,19 +133,19 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
           </div>
         </div>
 
-        <div class="lf-codex-toolbar">
-          <div class="search-box" style={{ flex: 1, minWidth: "240px" }}>
+        <div className="lf-codex-toolbar">
+          <div className="search-box" style={{ flex: 1, minWidth: "240px" }}>
             <SearchIcon />
             <input
               type="text"
               placeholder="Search addons (e.g. Questie, Auctionator, Details, Plater, Bagnon, BigWigs)..."
               value={query}
-              onInput={(e) => setQuery(e.currentTarget.value)}
+              onChange={(e) => setQuery(e.currentTarget.value)}
             />
             {query && (
               <button
                 type="button"
-                class="clear-btn"
+                className="clear-btn"
                 onClick={() => setQuery("")}
               >
                 ×
@@ -153,7 +166,7 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
             <button
               key={c.id}
               type="button"
-              class={`lf-zone-pill ${category === c.id ? "active" : ""}`}
+              className={`lf-zone-pill ${category === c.id ? "active" : ""}`}
               onClick={() => setCategory(c.id)}
             >
               <span>{c.label}</span>
@@ -162,21 +175,21 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
         </div>
       </div>
 
-      <div class="stage-body lf-codex-body">
+      <div className="stage-body lf-codex-body">
         {loading ? (
-          <div class="empty-state">
+          <div className="empty-state">
             <RefreshIcon />
             <p>Searching multi-source addon catalog...</p>
           </div>
         ) : addons.length === 0 ? (
-          <div class="empty-state">
+          <div className="empty-state">
             <PackageIcon />
             <p>No addons matched your search for this WoW flavor.</p>
           </div>
         ) : (
-          <div class="lf-pack-cards-grid">
+          <div className="lf-pack-cards-grid">
             {addons.map((a) => (
-              <div key={a.id} class="lf-section-card lf-web-pack-card">
+              <div key={a.id} className="lf-section-card lf-web-pack-card">
                 <div
                   style={{
                     display: "flex",
@@ -225,11 +238,11 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                       }}
                     >
                       <strong style={{ fontSize: "14px" }}>{a.name}</strong>
-                      <span class="lf-codex-chip">
+                      <span className="lf-codex-chip">
                         {providerLabel(a.provider)}
                       </span>
                     </div>
-                    <div class="meta" style={{ marginTop: "2px" }}>
+                    <div className="meta" style={{ marginTop: "2px" }}>
                       by <strong>{a.author}</strong> •{" "}
                       {fmtDownloads(a.downloadCount)}
                       {a.downloadCount > 0 ? " installs" : ""}
@@ -250,11 +263,11 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
 
                 {a.categories.length > 0 && (
                   <div
-                    class="lf-badge-wrap"
+                    className="lf-badge-wrap"
                     style={{ marginBottom: "10px" }}
                   >
                     {a.categories.map((cat) => (
-                      <span key={cat} class="meta" style={{ fontSize: "11px" }}>
+                      <span key={cat} className="meta" style={{ fontSize: "11px" }}>
                         #{cat}
                       </span>
                     ))}
@@ -272,7 +285,7 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                   {a.installDeeplink ? (
                     <a
                       href={a.installDeeplink}
-                      class="lf-mini-btn"
+                      className="lf-mini-btn"
                       style={{
                         textDecoration: "none",
                         background: "rgba(245, 158, 11, 0.16)",
@@ -288,7 +301,7 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                     props.onOpenAppPage && (
                       <button
                         type="button"
-                        class="lf-mini-btn"
+                        className="lf-mini-btn"
                         onClick={() => props.onOpenAppPage?.()}
                       >
                         <DownloadIcon />
@@ -302,7 +315,7 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                       href={a.websiteUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="lf-mini-btn"
+                      className="lf-mini-btn"
                       style={{ textDecoration: "none" }}
                     >
                       <ExternalLinkIcon />

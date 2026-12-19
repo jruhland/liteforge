@@ -3453,6 +3453,8 @@ async fn upload_local_combat_log(
     client: WowClient,
     log_path: String,
     title: Option<String>,
+    visibility: Option<String>,
+    guild_id: Option<i64>,
     archive_after_upload: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     combat_log::parse_and_upload_combat_log(
@@ -3461,6 +3463,8 @@ async fn upload_local_combat_log(
         &client,
         &log_path,
         title.as_deref(),
+        visibility.as_deref(),
+        guild_id,
         archive_after_upload.unwrap_or(true),
     )
     .await
@@ -3519,6 +3523,23 @@ async fn logs_fetch_json(
     rel_path_and_query: String,
 ) -> Result<serde_json::Value, String> {
     combat_log::fetch_logs_json(&state.http, &state.store, &rel_path_and_query).await
+}
+
+#[tauri::command]
+async fn server_api_request(
+    state: State<'_, AppState>,
+    method: String,
+    rel_path_and_query: String,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    combat_log::authed_server_request(
+        &state.http,
+        &state.store,
+        &method,
+        &rel_path_and_query,
+        body,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3837,6 +3858,7 @@ pub fn run() {
             archive_local_combat_log,
             delete_local_combat_log_file,
             logs_fetch_json,
+            server_api_request,
             logs_delete_report,
         ])
         .build(tauri::generate_context!())

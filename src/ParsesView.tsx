@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import {
   BarChartIcon,
@@ -403,17 +403,17 @@ export function ParsesView({
   const needsSetup = !authStatus?.configured || Boolean(authStatus?.error);
 
   const providerSwitcher = (
-    <div class="lf-kind-pills">
+    <div className="lf-kind-pills">
       <button
         type="button"
-        class={providerTab === "native" ? "active" : ""}
+        className={providerTab === "native" ? "active" : ""}
         onClick={() => setProviderTab("native")}
       >
         LiteForge Logs
       </button>
       <button
         type="button"
-        class={providerTab === "wcl" ? "active" : ""}
+        className={providerTab === "wcl" ? "active" : ""}
         onClick={() => setProviderTab("wcl")}
       >
         External WCL Import
@@ -441,13 +441,13 @@ export function ParsesView({
 
   return (
     <>
-      <div class="stage-header">
-        <div class="stage-title-group">
-          <div class="title-line">
-            <h1 class="stage-title">External Warcraft Logs Import</h1>
+      <div className="stage-header">
+        <div className="stage-title-group">
+          <div className="title-line">
+            <h1 className="stage-title">External Warcraft Logs Import</h1>
             {authStatus?.configured && !authStatus.error ? (
               <span
-                class="pill ok"
+                className="pill ok"
                 title={
                   authStatus.limitPerHour
                     ? `Using ${authStatus.source === "env" ? "WCL_CLIENT_ID env var" : "saved credentials"} (${Math.round(authStatus.pointsSpentThisHour ?? 0)} / ${authStatus.limitPerHour} pts used this hour)`
@@ -460,27 +460,27 @@ export function ParsesView({
                   : ""}
               </span>
             ) : (
-              <span class="pill gold">Setup Required</span>
+              <span className="pill gold">Setup Required</span>
             )}
           </div>
-          <div class="stage-subtitle">
+          <div className="stage-subtitle">
             Import external Warcraft Logs v2 reports &amp; character profiles for{" "}
             <strong>{activeClient.name}</strong>
           </div>
         </div>
 
-        <div class="header-actions">
+        <div className="header-actions">
           {providerSwitcher}
           {!needsSetup && (
-            <div class="wcl-mode-tabs">
+            <div className="wcl-mode-tabs">
               <button
-                class={mode === "report" ? "active" : ""}
+                className={mode === "report" ? "active" : ""}
                 onClick={() => setMode("report")}
               >
                 Report Coach
               </button>
               <button
-                class={mode === "character" ? "active" : ""}
+                className={mode === "character" ? "active" : ""}
                 onClick={() => setMode("character")}
               >
                 Character Scorecard
@@ -500,16 +500,16 @@ export function ParsesView({
         </div>
       </div>
 
-      <div class="stage-content">
+      <div className="stage-content">
         {needsSetup ? (
-          <div class="wcl-ftux-card">
-            <div class="wcl-ftux-head">
-              <div class="wcl-ftux-icon">
+          <div className="wcl-ftux-card">
+            <div className="wcl-ftux-head">
+              <div className="wcl-ftux-icon">
                 <BarChartIcon />
               </div>
               <div>
                 <h3>Connect Warcraft Logs in 30 Seconds</h3>
-                <p class="meta">
+                <p className="meta">
                   LiteForge queries Warcraft Logs’ official v2 GraphQL API
                   directly from your machine—giving you a private 3,600 pt/hr
                   quota, boss-by-boss 90%+ DPS targets, and live Top-10
@@ -519,26 +519,26 @@ export function ParsesView({
             </div>
 
             {authStatus?.error && (
-              <div class="wcl-alert danger">{authStatus.error}</div>
+              <div className="wcl-alert danger">{authStatus.error}</div>
             )}
 
-            <div class="wcl-steps-grid">
-              <div class="wcl-step-box">
-                <div class="wcl-step-num">Step 1</div>
+            <div className="wcl-steps-grid">
+              <div className="wcl-step-box">
+                <div className="wcl-step-num">Step 1</div>
                 <h4>Create a Free WCL API Client</h4>
-                <p class="meta">
+                <p className="meta">
                   Open Warcraft Logs’ API Clients page, click{" "}
                   <strong>Create Client</strong>, name it{" "}
                   <code>LiteForge</code>, and paste this required Redirect URL:
                 </p>
-                <div class="wcl-copy-box">
+                <div className="wcl-copy-box">
                   <code>{CALLBACK_URL}</code>
                   <button onClick={() => void handleCopyCallback()}>
                     {copiedCallback ? <CheckIcon /> : <CopyIcon />}
                     <span>{copiedCallback ? "Copied" : "Copy"}</span>
                   </button>
                 </div>
-                <div class="wcl-important-note">
+                <div className="wcl-important-note">
                   Leave <strong>Public Client</strong> <u>unchecked</u> so WCL
                   gives you both a Client ID and Client Secret.
                 </div>
@@ -554,32 +554,32 @@ export function ParsesView({
                 </button>
               </div>
 
-              <div class="wcl-step-box">
-                <div class="wcl-step-num">Step 2</div>
+              <div className="wcl-step-box">
+                <div className="wcl-step-num">Step 2</div>
                 <h4>Paste Client ID &amp; Secret</h4>
-                <div class="field">
+                <div className="field">
                   <label>Client ID</label>
                   <input
                     type="text"
                     placeholder="e.g. a1b2c3d4-e5f6-..."
                     value={clientIdInput}
-                    onInput={(e) => setClientIdInput(e.currentTarget.value)}
+                    onChange={(e) => setClientIdInput(e.currentTarget.value)}
                   />
                 </div>
-                <div class="field">
+                <div className="field">
                   <label>Client Secret</label>
                   <input
                     type="password"
                     placeholder="Paste Client Secret"
                     value={clientSecretInput}
-                    onInput={(e) => setClientSecretInput(e.currentTarget.value)}
+                    onChange={(e) => setClientSecretInput(e.currentTarget.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") void handleSaveCredentials();
                     }}
                   />
                 </div>
                 <button
-                  class="primary"
+                  className="primary"
                   disabled={verifyingAuth}
                   onClick={() => void handleSaveCredentials()}
                 >
@@ -589,10 +589,10 @@ export function ParsesView({
                 </button>
               </div>
 
-              <div class="wcl-step-box">
-                <div class="wcl-step-num">Step 3</div>
+              <div className="wcl-step-box">
+                <div className="wcl-step-num">Step 3</div>
                 <h4>Log Raids &amp; Get Coached</h4>
-                <ul class="wcl-checklist">
+                <ul className="wcl-checklist">
                   <li>
                     In WoW, enable{" "}
                     <strong>
@@ -625,22 +625,22 @@ export function ParsesView({
         ) : mode === "report" ? (
           <>
             {/* Report URL Analyzer Bar */}
-            <div class="wcl-toolbar-card">
-              <div class="wcl-search-row">
-                <div class="wcl-url-input-wrap">
+            <div className="wcl-toolbar-card">
+              <div className="wcl-search-row">
+                <div className="wcl-url-input-wrap">
                   <SearchIcon />
                   <input
                     type="text"
                     placeholder={`Paste any WCL report URL or code (e.g. ${webBase}/reports/mRpPBynhgdXG84fk)`}
                     value={reportInput}
-                    onInput={(e) => setReportInput(e.currentTarget.value)}
+                    onChange={(e) => setReportInput(e.currentTarget.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") void handleAnalyzeReport();
                     }}
                   />
                 </div>
                 <button
-                  class="primary"
+                  className="primary"
                   disabled={loadingReport}
                   onClick={() => void handleAnalyzeReport()}
                 >
@@ -652,10 +652,10 @@ export function ParsesView({
               </div>
 
               {(wtfChars.length > 0 || savedReports.length > 0) && (
-                <div class="wcl-chips-section">
+                <div className="wcl-chips-section">
                   {wtfChars.length > 0 && (
-                    <div class="wcl-chip-row">
-                      <span class="meta">Your Characters:</span>
+                    <div className="wcl-chip-row">
+                      <span className="meta">Your Characters:</span>
                       {wtfChars.slice(0, 8).map((ch) => {
                         const active =
                           preferredPlayer.toLowerCase() ===
@@ -663,7 +663,7 @@ export function ParsesView({
                         return (
                           <button
                             key={`${ch.realm}:${ch.name}`}
-                            class={`wcl-char-pill ${active ? "active" : ""}`}
+                            className={`wcl-char-pill ${active ? "active" : ""}`}
                             onClick={() => {
                               setPreferredPlayer(ch.name);
                               if (
@@ -697,13 +697,13 @@ export function ParsesView({
                             }
                           >
                             <span
-                              class="wcl-class-dot"
+                              className="wcl-class-dot"
                               style={{ background: classColor(ch.classFile) }}
                             />
                             <span style={{ color: classColor(ch.classFile) }}>
                               {ch.name}
                             </span>
-                            <span class="meta">{ch.realm}</span>
+                            <span className="meta">{ch.realm}</span>
                           </button>
                         );
                       })}
@@ -711,12 +711,12 @@ export function ParsesView({
                   )}
 
                   {savedReports.length > 0 && (
-                    <div class="wcl-chip-row">
-                      <span class="meta">Recent Reports:</span>
+                    <div className="wcl-chip-row">
+                      <span className="meta">Recent Reports:</span>
                       {savedReports.slice(0, 6).map((sr) => (
                         <button
                           key={sr.code}
-                          class={`wcl-report-chip ${reportData?.code === sr.code ? "active" : ""}`}
+                          className={`wcl-report-chip ${reportData?.code === sr.code ? "active" : ""}`}
                           onClick={() =>
                             void handleAnalyzeReport(
                               sr.webUrl || sr.code,
@@ -725,7 +725,7 @@ export function ParsesView({
                           }
                         >
                           <strong>{sr.zoneName}</strong>
-                          <span class="meta">
+                          <span className="meta">
                             {sr.title !== sr.zoneName ? `${sr.title} • ` : ""}
                             {formatShortDate(sr.startTime)}
                           </span>
@@ -737,10 +737,10 @@ export function ParsesView({
               )}
             </div>
 
-            {reportError && <div class="wcl-alert danger">{reportError}</div>}
+            {reportError && <div className="wcl-alert danger">{reportError}</div>}
 
             {!reportData && !loadingReport && !reportError && (
-              <div class="empty-card">
+              <div className="empty-card">
                 <BarChartIcon />
                 <h4>Paste a Raid Report to Diagnose Every Boss Pull</h4>
                 <p>
@@ -750,7 +750,7 @@ export function ParsesView({
                   <strong>90% / 95% / 99% DPS cutoffs</strong>, and gives you a
                   prioritized action plan.
                 </p>
-                <div class="title-line" style={{ justifyContent: "center" }}>
+                <div className="title-line" style={{ justifyContent: "center" }}>
                   <button
                     onClick={() => {
                       setHelpTab("logging");
@@ -762,7 +762,7 @@ export function ParsesView({
                   </button>
                   {wtfChars.some((c) => c.wclCharacterId != null) && (
                     <button
-                      class="primary"
+                      className="primary"
                       onClick={() => setMode("character")}
                     >
                       <span>View Character Scorecard</span>
@@ -775,25 +775,25 @@ export function ParsesView({
             {reportData && (
               <>
                 {/* Report Summary Banner & Raid Player Switcher */}
-                <div class="wcl-report-banner">
-                  <div class="wcl-banner-top">
+                <div className="wcl-report-banner">
+                  <div className="wcl-banner-top">
                     <div>
-                      <div class="title-line">
+                      <div className="title-line">
                         <h3 style={{ margin: 0 }}>{reportData.zoneName}</h3>
-                        <span class="pill">{reportData.title}</span>
-                        <span class="meta">
+                        <span className="pill">{reportData.title}</span>
+                        <span className="meta">
                           {formatShortDate(reportData.startTime)} • Code{" "}
                           <code>{reportData.code}</code>
                         </span>
                       </div>
-                      <div class="wcl-player-switcher">
-                        <span class="meta">Analyzing Player:</span>
+                      <div className="wcl-player-switcher">
+                        <span className="meta">Analyzing Player:</span>
                         {reportData.players.map((pl) => {
                           const isSel = pl.id === reportData.selectedPlayer.id;
                           return (
                             <button
                               key={pl.id}
-                              class={`wcl-char-pill ${isSel ? "active" : ""}`}
+                              className={`wcl-char-pill ${isSel ? "active" : ""}`}
                               disabled={loadingReport}
                               onClick={() =>
                                 void handleAnalyzeReport(
@@ -810,14 +810,14 @@ export function ParsesView({
                               >
                                 {pl.name}
                               </span>
-                              {pl.spec && <span class="meta">{pl.spec}</span>}
+                              {pl.spec && <span className="meta">{pl.spec}</span>}
                             </button>
                           );
                         })}
                       </div>
                     </div>
 
-                    <div class="title-line">
+                    <div className="title-line">
                       {reportData.selectedPlayer.wclCharacterId && (
                         <button
                           onClick={() => {
@@ -847,9 +847,9 @@ export function ParsesView({
                     </div>
                   </div>
 
-                  <div class="wcl-kpi-grid">
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Best Kill Parse</span>
+                  <div className="wcl-kpi-grid">
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Best Kill Parse</span>
                       <strong
                         style={{
                           color: wclParseColor(reportData.bestKillParse),
@@ -861,8 +861,8 @@ export function ParsesView({
                           : "—"}
                       </strong>
                     </div>
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Avg Kill Parse</span>
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Avg Kill Parse</span>
                       <strong
                         style={{
                           color: wclParseColor(reportData.avgKillParse),
@@ -874,8 +874,8 @@ export function ParsesView({
                           : "—"}
                       </strong>
                     </div>
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Boss Pulls (No Trash)</span>
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Boss Pulls (No Trash)</span>
                       <strong>
                         {reportData.killsCount} Kill
                         {reportData.killsCount === 1 ? "" : "s"} •{" "}
@@ -883,8 +883,8 @@ export function ParsesView({
                         {reportData.wipesCount === 1 ? "" : "s"}
                       </strong>
                     </div>
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Full Misses</span>
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Full Misses</span>
                       <strong
                         style={{
                           color:
@@ -896,8 +896,8 @@ export function ParsesView({
                         {reportData.totalMisses}
                       </strong>
                     </div>
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Player Deaths</span>
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Player Deaths</span>
                       <strong
                         style={{
                           color:
@@ -913,7 +913,7 @@ export function ParsesView({
                 </div>
 
                 {/* Prioritized Action Plan to 90%+ */}
-                <div class="wcl-section-header">
+                <div className="wcl-section-header">
                   <h3>
                     Action Plan to 90%+ for{" "}
                     <span
@@ -924,48 +924,48 @@ export function ParsesView({
                       {reportData.selectedPlayer.name}
                     </span>
                   </h3>
-                  <span class="meta">
+                  <span className="meta">
                     Benchmarked against live #1–#10{" "}
                     {reportData.selectedPlayer.spec ?? ""}{" "}
                     {reportData.selectedPlayer.className} logs
                   </span>
                 </div>
 
-                <div class="wcl-findings-list">
+                <div className="wcl-findings-list">
                   {reportData.findings.map((fd, idx) => (
                     <div
                       key={idx}
-                      class={`wcl-finding-card sev-${fd.severity}`}
+                      className={`wcl-finding-card sev-${fd.severity}`}
                     >
-                      <div class="wcl-finding-head">
-                        <div class="title-line">
-                          <span class={`wcl-sev-pill ${fd.severity}`}>
+                      <div className="wcl-finding-head">
+                        <div className="title-line">
+                          <span className={`wcl-sev-pill ${fd.severity}`}>
                             {fd.severity === "high"
                               ? "High Impact"
                               : fd.severity === "medium"
                                 ? "Medium Impact"
                                 : "Strength"}
                           </span>
-                          <span class="pill">{fd.category}</span>
+                          <span className="pill">{fd.category}</span>
                           <strong>{fd.title}</strong>
                         </div>
                         {fd.estimatedDpsGain && (
-                          <span class="profit-pill pos">
+                          <span className="profit-pill pos">
                             {fd.estimatedDpsGain}
                           </span>
                         )}
                       </div>
-                      <p class="wcl-finding-detail">{fd.detail}</p>
-                      <div class="wcl-finding-action">
+                      <p className="wcl-finding-detail">{fd.detail}</p>
+                      <div className="wcl-finding-action">
                         <strong>Fix:</strong> {fd.action}
                       </div>
                       {fd.marketSearchTerms.length > 0 && (
-                        <div class="wcl-market-links">
-                          <span class="meta">Check AH Prices in Market:</span>
+                        <div className="wcl-market-links">
+                          <span className="meta">Check AH Prices in Market:</span>
                           {fd.marketSearchTerms.map((term) => (
                             <button
                               key={term}
-                              class="wcl-market-btn"
+                              className="wcl-market-btn"
                               onClick={() => onJumpToMarket(term)}
                             >
                               <TrendingUpIcon />
@@ -979,23 +979,23 @@ export function ParsesView({
                 </div>
 
                 {/* Boss-by-Boss Pull Scorecard */}
-                <div class="wcl-section-header" style={{ marginTop: "18px" }}>
+                <div className="wcl-section-header" style={{ marginTop: "18px" }}>
                   <h3>Boss-by-Boss Pull Breakdown</h3>
-                  <div class="wcl-mode-tabs">
+                  <div className="wcl-mode-tabs">
                     <button
-                      class={pullFilter === "all" ? "active" : ""}
+                      className={pullFilter === "all" ? "active" : ""}
                       onClick={() => setPullFilter("all")}
                     >
                       All ({reportData.pulls.length})
                     </button>
                     <button
-                      class={pullFilter === "kills" ? "active" : ""}
+                      className={pullFilter === "kills" ? "active" : ""}
                       onClick={() => setPullFilter("kills")}
                     >
                       Kills ({reportData.killsCount})
                     </button>
                     <button
-                      class={pullFilter === "wipes" ? "active" : ""}
+                      className={pullFilter === "wipes" ? "active" : ""}
                       onClick={() => setPullFilter("wipes")}
                     >
                       Wipes ({reportData.wipesCount})
@@ -1003,7 +1003,7 @@ export function ParsesView({
                   </div>
                 </div>
 
-                <div class="wcl-pulls-list">
+                <div className="wcl-pulls-list">
                   {filteredPulls.map((pull) => (
                     <PullRowCard
                       key={pull.fightId}
@@ -1024,13 +1024,13 @@ export function ParsesView({
         ) : (
           /* CHARACTER SCORECARD MODE */
           <>
-            <div class="wcl-toolbar-card">
-              <div class="wcl-char-form-row">
+            <div className="wcl-toolbar-card">
+              <div className="wcl-char-form-row">
                 <input
                   type="text"
                   placeholder="Character Name or WCL Character URL / ID"
                   value={charNameInput}
-                  onInput={(e) => {
+                  onChange={(e) => {
                     setCharNameInput(e.currentTarget.value);
                     setSelectedCharId(null);
                   }}
@@ -1044,7 +1044,7 @@ export function ParsesView({
                   placeholder="Realm (e.g. PvP)"
                   style={{ maxWidth: "160px" }}
                   value={charRealmInput}
-                  onInput={(e) => {
+                  onChange={(e) => {
                     setCharRealmInput(e.currentTarget.value);
                     setSelectedCharId(null);
                   }}
@@ -1080,7 +1080,7 @@ export function ParsesView({
                   </select>
                 )}
                 <button
-                  class="primary"
+                  className="primary"
                   disabled={loadingProfile}
                   onClick={() => void handleLoadCharacter()}
                 >
@@ -1090,12 +1090,12 @@ export function ParsesView({
               </div>
 
               {wtfChars.length > 0 && (
-                <div class="wcl-chip-row" style={{ marginTop: "8px" }}>
-                  <span class="meta">Detected Characters:</span>
+                <div className="wcl-chip-row" style={{ marginTop: "8px" }}>
+                  <span className="meta">Detected Characters:</span>
                   {wtfChars.slice(0, 8).map((ch) => (
                     <button
                       key={`${ch.realm}:${ch.name}`}
-                      class={`wcl-char-pill ${
+                      className={`wcl-char-pill ${
                         profile?.name.toLowerCase() === ch.name.toLowerCase()
                           ? "active"
                           : ""
@@ -1113,13 +1113,13 @@ export function ParsesView({
                       }}
                     >
                       <span
-                        class="wcl-class-dot"
+                        className="wcl-class-dot"
                         style={{ background: classColor(ch.classFile) }}
                       />
                       <span style={{ color: classColor(ch.classFile) }}>
                         {ch.name}
                       </span>
-                      <span class="meta">
+                      <span className="meta">
                         {ch.realm}
                         {ch.wclCharacterId ? " ✓" : ""}
                       </span>
@@ -1130,7 +1130,7 @@ export function ParsesView({
             </div>
 
             {profileError && (
-              <div class="wcl-alert danger">
+              <div className="wcl-alert danger">
                 <div>{profileError}</div>
                 <div style={{ marginTop: "8px" }}>
                   <button
@@ -1146,10 +1146,10 @@ export function ParsesView({
 
             {profile && (
               <>
-                <div class="wcl-report-banner">
-                  <div class="wcl-banner-top">
+                <div className="wcl-report-banner">
+                  <div className="wcl-banner-top">
                     <div>
-                      <div class="title-line">
+                      <div className="title-line">
                         <h2
                           style={{
                             margin: 0,
@@ -1158,18 +1158,18 @@ export function ParsesView({
                         >
                           {profile.name}
                         </h2>
-                        <span class="pill">
+                        <span className="pill">
                           {profile.serverName} ({profile.region})
                         </span>
-                        <span class="pill gold">{profile.zoneName}</span>
+                        <span className="pill gold">{profile.zoneName}</span>
                       </div>
-                      <div class="meta" style={{ marginTop: "4px" }}>
+                      <div className="meta" style={{ marginTop: "4px" }}>
                         Level {profile.level} {profile.className} • WCL ID #
                         {profile.id}
                       </div>
                     </div>
 
-                    <div class="title-line">
+                    <div className="title-line">
                       <button
                         onClick={() => void api.openExternal(profile.claimUrl)}
                         title="Link this character to your Warcraft Logs account via Battle.net sync"
@@ -1186,9 +1186,9 @@ export function ParsesView({
                     </div>
                   </div>
 
-                  <div class="wcl-kpi-grid">
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Best Perf. Avg</span>
+                  <div className="wcl-kpi-grid">
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Best Perf. Avg</span>
                       <strong
                         style={{
                           color: wclParseColor(profile.bestAvg),
@@ -1200,8 +1200,8 @@ export function ParsesView({
                           : "—"}
                       </strong>
                     </div>
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Median Perf. Avg</span>
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Median Perf. Avg</span>
                       <strong
                         style={{
                           color: wclParseColor(profile.medianAvg),
@@ -1213,8 +1213,8 @@ export function ParsesView({
                           : "—"}
                       </strong>
                     </div>
-                    <div class="wcl-kpi-box">
-                      <span class="meta">All-Stars</span>
+                    <div className="wcl-kpi-box">
+                      <span className="meta">All-Stars</span>
                       <strong
                         style={{
                           color: wclParseColor(profile.allStarsPercent),
@@ -1225,8 +1225,8 @@ export function ParsesView({
                           : "—"}
                       </strong>
                     </div>
-                    <div class="wcl-kpi-box">
-                      <span class="meta">Bosses Ranked</span>
+                    <div className="wcl-kpi-box">
+                      <span className="meta">Bosses Ranked</span>
                       <strong>
                         {profile.bosses.filter((b) => b.totalKills > 0).length}{" "}
                         / {profile.bosses.length}
@@ -1236,27 +1236,27 @@ export function ParsesView({
                 </div>
 
                 {/* Boss Scorecard Grid */}
-                <div class="wcl-section-header">
+                <div className="wcl-section-header">
                   <h3>{profile.zoneName} — Boss Scorecard &amp; 90%+ Targets</h3>
-                  <span class="meta">
+                  <span className="meta">
                     Exact DPS gap to your next percentile tier
                   </span>
                 </div>
 
-                <div class="wcl-boss-grid">
+                <div className="wcl-boss-grid">
                   {profile.bosses.map((b) => (
-                    <div key={b.encounterId} class="wcl-boss-card">
-                      <div class="wcl-boss-head">
+                    <div key={b.encounterId} className="wcl-boss-card">
+                      <div className="wcl-boss-head">
                         <div>
                           <strong>{b.encounterName}</strong>
-                          <div class="meta">
+                          <div className="meta">
                             {b.totalKills > 0
                               ? `${b.totalKills} kill${b.totalKills === 1 ? "" : "s"}${b.fastestKillMs ? ` • Best ${formatDuration(b.fastestKillMs / 1000)}` : ""}${b.spec ? ` • ${b.spec}` : ""}`
                               : "No ranked kills yet"}
                           </div>
                         </div>
                         <span
-                          class="wcl-parse-badge"
+                          className="wcl-parse-badge"
                           style={{
                             color: wclParseColor(b.rankPercent),
                             borderColor: `${wclParseColor(b.rankPercent)}55`,
@@ -1268,15 +1268,15 @@ export function ParsesView({
                         </span>
                       </div>
 
-                      <div class="wcl-boss-stats">
+                      <div className="wcl-boss-stats">
                         <div>
-                          <span class="meta">Best DPS</span>
+                          <span className="meta">Best DPS</span>
                           <strong>
                             {b.bestDps > 0 ? b.bestDps.toFixed(1) : "—"}
                           </strong>
                         </div>
                         <div>
-                          <span class="meta">Median</span>
+                          <span className="meta">Median</span>
                           <strong
                             style={{ color: wclParseColor(b.medianPercent) }}
                           >
@@ -1286,7 +1286,7 @@ export function ParsesView({
                           </strong>
                         </div>
                         <div>
-                          <span class="meta">90% Cutoff</span>
+                          <span className="meta">90% Cutoff</span>
                           <strong>
                             {b.target90Dps != null
                               ? `${b.target90Dps.toFixed(0)} DPS`
@@ -1296,14 +1296,14 @@ export function ParsesView({
                       </div>
 
                       {b.dpsToNextTier != null && b.nextTierLabel ? (
-                        <div class="wcl-gap-bar">
+                        <div className="wcl-gap-bar">
                           <span>
                             <strong>+{b.dpsToNextTier.toFixed(1)} DPS</strong>{" "}
                             needed for <strong>{b.nextTierLabel}</strong>
                           </span>
                         </div>
                       ) : b.rankPercent != null && b.rankPercent >= 99 ? (
-                        <div class="wcl-gap-bar achieved">
+                        <div className="wcl-gap-bar achieved">
                           <span>99%+ Top Bracket Achieved</span>
                         </div>
                       ) : null}
@@ -1315,28 +1315,28 @@ export function ParsesView({
                 {profile.recentReports.length > 0 && (
                   <>
                     <div
-                      class="wcl-section-header"
+                      className="wcl-section-header"
                       style={{ marginTop: "18px" }}
                     >
                       <h3>Recent Raid Logs Featuring {profile.name}</h3>
-                      <span class="meta">
+                      <span className="meta">
                         Click any report to run full pull-by-pull coaching
                       </span>
                     </div>
-                    <div class="wcl-recent-list">
+                    <div className="wcl-recent-list">
                       {profile.recentReports.map((rr) => (
-                        <div key={rr.code} class="wcl-recent-row">
+                        <div key={rr.code} className="wcl-recent-row">
                           <div>
-                            <div class="title-line">
+                            <div className="title-line">
                               <strong>{rr.zoneName}</strong>
-                              <span class="pill">{rr.title}</span>
-                              <span class="meta">
+                              <span className="pill">{rr.title}</span>
+                              <span className="meta">
                                 {formatShortDate(rr.startTime)} •{" "}
                                 <code>{rr.code}</code>
                               </span>
                             </div>
                           </div>
-                          <div class="title-line">
+                          <div className="title-line">
                             <button
                               onClick={() => void api.openExternal(rr.webUrl)}
                             >
@@ -1344,7 +1344,7 @@ export function ParsesView({
                               <span>WCL</span>
                             </button>
                             <button
-                              class="primary"
+                              className="primary"
                               onClick={() => {
                                 setPreferredPlayer(profile.name);
                                 setMode("report");
@@ -1372,14 +1372,14 @@ export function ParsesView({
       {/* (?) Setup & Coaching Help Modal */}
       {showHelpModal && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowHelpModal(false);
           }}
         >
-          <div class="detail-modal wcl-help-modal">
+          <div className="detail-modal wcl-help-modal">
             <button
-              class="modal-close-btn"
+              className="modal-close-btn"
               onClick={() => setShowHelpModal(false)}
               title="Close (Esc)"
             >
@@ -1390,44 +1390,44 @@ export function ParsesView({
               <h3 style={{ margin: "0 0 4px" }}>
                 Warcraft Logs Setup &amp; Raid Coaching Guide
               </h3>
-              <div class="meta">
+              <div className="meta">
                 Everything you need to connect your API key, log raids cleanly,
                 claim your character, and hit 90%+ parses.
               </div>
             </div>
 
-            <div class="wcl-mode-tabs">
+            <div className="wcl-mode-tabs">
               <button
-                class={helpTab === "api" ? "active" : ""}
+                className={helpTab === "api" ? "active" : ""}
                 onClick={() => setHelpTab("api")}
               >
                 1. API Client Setup
               </button>
               <button
-                class={helpTab === "logging" ? "active" : ""}
+                className={helpTab === "logging" ? "active" : ""}
                 onClick={() => setHelpTab("logging")}
               >
                 2. In-Game Logging
               </button>
               <button
-                class={helpTab === "claim" ? "active" : ""}
+                className={helpTab === "claim" ? "active" : ""}
                 onClick={() => setHelpTab("claim")}
               >
                 3. Claim Character
               </button>
               <button
-                class={helpTab === "coaching" ? "active" : ""}
+                className={helpTab === "coaching" ? "active" : ""}
                 onClick={() => setHelpTab("coaching")}
               >
                 4. Reading Your Coach
               </button>
             </div>
 
-            <div class="wcl-help-body">
+            <div className="wcl-help-body">
               {helpTab === "api" && (
-                <div class="wcl-help-section">
+                <div className="wcl-help-section">
                   <h4>30-Second Warcraft Logs API Client Setup</h4>
-                  <ol class="wcl-ordered-steps">
+                  <ol className="wcl-ordered-steps">
                     <li>
                       Open{" "}
                       <a
@@ -1447,7 +1447,7 @@ export function ParsesView({
                       Enter any Name (e.g. <code>LiteForge</code>) and paste{" "}
                       <strong>Redirect URL</strong>:
                       <div
-                        class="wcl-copy-box"
+                        className="wcl-copy-box"
                         style={{ marginTop: "6px", maxWidth: "340px" }}
                       >
                         <code>{CALLBACK_URL}</code>
@@ -1468,8 +1468,8 @@ export function ParsesView({
                     </li>
                   </ol>
 
-                  <div class="wcl-inline-creds">
-                    <div class="field">
+                  <div className="wcl-inline-creds">
+                    <div className="field">
                       <label>
                         Client ID{" "}
                         {authStatus?.clientIdPreview
@@ -1480,25 +1480,25 @@ export function ParsesView({
                         type="text"
                         placeholder="Paste Client ID"
                         value={clientIdInput}
-                        onInput={(e) =>
+                        onChange={(e) =>
                           setClientIdInput(e.currentTarget.value)
                         }
                       />
                     </div>
-                    <div class="field">
+                    <div className="field">
                       <label>Client Secret</label>
                       <input
                         type="password"
                         placeholder="Paste Client Secret"
                         value={clientSecretInput}
-                        onInput={(e) =>
+                        onChange={(e) =>
                           setClientSecretInput(e.currentTarget.value)
                         }
                       />
                     </div>
-                    <div class="title-line">
+                    <div className="title-line">
                       <button
-                        class="primary"
+                        className="primary"
                         disabled={verifyingAuth}
                         onClick={() => void handleSaveCredentials()}
                       >
@@ -1522,9 +1522,9 @@ export function ParsesView({
               )}
 
               {helpTab === "logging" && (
-                <div class="wcl-help-section">
+                <div className="wcl-help-section">
                   <h4>How to Record Valid Raid Logs in World of Warcraft</h4>
-                  <ol class="wcl-ordered-steps">
+                  <ol className="wcl-ordered-steps">
                     <li>
                       <strong>
                         Enable Advanced Combat Logging (Required by WCL):
@@ -1556,15 +1556,15 @@ export function ParsesView({
               )}
 
               {helpTab === "claim" && (
-                <div class="wcl-help-section">
+                <div className="wcl-help-section">
                   <h4>How to Claim Your Character on Warcraft Logs</h4>
-                  <p class="meta">
+                  <p className="meta">
                     Note: You <strong>do not</strong> need to claim your
                     character to view your parses or get coached in LiteForge!
                     Claiming simply links your character badge to your WCL web
                     profile.
                   </p>
-                  <ol class="wcl-ordered-steps">
+                  <ol className="wcl-ordered-steps">
                     <li>
                       Open{" "}
                       <a
@@ -1596,9 +1596,9 @@ export function ParsesView({
               )}
 
               {helpTab === "coaching" && (
-                <div class="wcl-help-section">
+                <div className="wcl-help-section">
                   <h4>How LiteForge Calculates Your 90%+ Action Plan</h4>
-                  <ul class="wcl-ordered-steps">
+                  <ul className="wcl-ordered-steps">
                     <li>
                       <strong>True Percentile DPS Cutoffs:</strong> LiteForge
                       queries live same-spec rankings for each boss to show the
@@ -1648,36 +1648,36 @@ function PullRowCard({
   const pColor = wclParseColor(pull.parsePercent);
 
   return (
-    <div class={`wcl-pull-card ${expanded ? "expanded" : ""}`}>
-      <div class="wcl-pull-summary" onClick={onToggle}>
-        <div class="wcl-pull-boss">
-          <span class="meta">#{pull.fightId}</span>
+    <div className={`wcl-pull-card ${expanded ? "expanded" : ""}`}>
+      <div className="wcl-pull-summary" onClick={onToggle}>
+        <div className="wcl-pull-boss">
+          <span className="meta">#{pull.fightId}</span>
           <strong>{pull.bossName}</strong>
           {pull.kill ? (
-            <span class="pill ok">Kill • {formatDuration(pull.durationSec)}</span>
+            <span className="pill ok">Kill • {formatDuration(pull.durationSec)}</span>
           ) : (
-            <span class="pill">
+            <span className="pill">
               Wipe{pull.bossPct != null ? ` (${pull.bossPct.toFixed(1)}%)` : ""} •{" "}
               {formatDuration(pull.durationSec)}
             </span>
           )}
         </div>
 
-        <div class="wcl-pull-metrics">
-          <div class="wcl-pull-stat">
-            <span class="meta">DPS (Raid)</span>
+        <div className="wcl-pull-metrics">
+          <div className="wcl-pull-stat">
+            <span className="meta">DPS (Raid)</span>
             <strong>
               {pull.dps.toFixed(1)}{" "}
-              <span class="meta">
+              <span className="meta">
                 (#{pull.raidRank}/{pull.raidDpsCount})
               </span>
             </strong>
           </div>
 
-          <div class="wcl-pull-stat">
-            <span class="meta">Parse</span>
+          <div className="wcl-pull-stat">
+            <span className="meta">Parse</span>
             <span
-              class="wcl-parse-badge"
+              className="wcl-parse-badge"
               style={{ color: pColor, borderColor: `${pColor}55` }}
             >
               {pull.parsePercent != null
@@ -1686,8 +1686,8 @@ function PullRowCard({
             </span>
           </div>
 
-          <div class="wcl-pull-stat">
-            <span class="meta">90% Target</span>
+          <div className="wcl-pull-stat">
+            <span className="meta">90% Target</span>
             {pull.target90Dps != null ? (
               pull.dps >= pull.target90Dps ? (
                 <strong style={{ color: "var(--ok)" }}>
@@ -1702,12 +1702,12 @@ function PullRowCard({
                 </strong>
               )
             ) : (
-              <span class="meta">—</span>
+              <span className="meta">—</span>
             )}
           </div>
 
-          <div class="wcl-pull-stat">
-            <span class="meta">Active</span>
+          <div className="wcl-pull-stat">
+            <span className="meta">Active</span>
             <strong
               style={{
                 color:
@@ -1720,8 +1720,8 @@ function PullRowCard({
             </strong>
           </div>
 
-          <div class="wcl-pull-stat">
-            <span class="meta">Misses</span>
+          <div className="wcl-pull-stat">
+            <span className="meta">Misses</span>
             <strong
               style={{
                 color: pull.missCount > 0 ? "var(--warn)" : "var(--muted)",
@@ -1734,20 +1734,20 @@ function PullRowCard({
       </div>
 
       {(pull.pullNotes.length > 0 || pull.missingConsumables.length > 0) && (
-        <div class="wcl-pull-tags" onClick={onToggle}>
+        <div className="wcl-pull-tags" onClick={onToggle}>
           {pull.died && (
-            <span class="wcl-tag danger">
+            <span className="wcl-tag danger">
               Died{pull.deathTimeSec != null ? ` @ ${formatDuration(pull.deathTimeSec)}` : ""}
               {pull.deathAbility ? ` (${pull.deathAbility})` : ""}
             </span>
           )}
           {pull.missingConsumables.slice(0, 3).map((mc) => (
-            <span key={mc} class="wcl-tag warn">
+            <span key={mc} className="wcl-tag warn">
               Missing: {mc}
             </span>
           ))}
           {pull.missingConsumables.length > 3 && (
-            <span class="wcl-tag warn">
+            <span className="wcl-tag warn">
               +{pull.missingConsumables.length - 3} more missing
             </span>
           )}
@@ -1755,7 +1755,7 @@ function PullRowCard({
             .filter((n) => !n.startsWith("Died "))
             .slice(0, 3)
             .map((nt, i) => (
-              <span key={i} class="wcl-tag">
+              <span key={i} className="wcl-tag">
                 {nt}
               </span>
             ))}
@@ -1763,9 +1763,9 @@ function PullRowCard({
       )}
 
       {expanded && (
-        <div class="wcl-pull-detail">
-          <div class="wcl-detail-topbar">
-            <div class="meta">
+        <div className="wcl-pull-detail">
+          <div className="wcl-detail-topbar">
+            <div className="meta">
               {pull.top1Dps != null && (
                 <span>
                   #1 Benchmark:{" "}
@@ -1802,8 +1802,8 @@ function PullRowCard({
             </button>
           </div>
 
-          <div class="wcl-ability-table-wrap">
-            <table class="wcl-ability-table">
+          <div className="wcl-ability-table-wrap">
+            <table className="wcl-ability-table">
               <thead>
                 <tr>
                   <th>Ability</th>
@@ -1826,7 +1826,7 @@ function PullRowCard({
                     <td>
                       {ab.sharePct.toFixed(1)}%
                       {ab.topBenchmarkSharePct != null && (
-                        <span class="meta">
+                        <span className="meta">
                           {" "}
                           ({ab.topBenchmarkSharePct.toFixed(0)}%)
                         </span>
@@ -1835,7 +1835,7 @@ function PullRowCard({
                     <td>
                       {ab.casts} ({ab.cpm.toFixed(1)})
                       {ab.topBenchmarkCpm != null && (
-                        <span class="meta">
+                        <span className="meta">
                           {" "}
                           ({ab.topBenchmarkCpm.toFixed(1)})
                         </span>
@@ -1856,7 +1856,7 @@ function PullRowCard({
                     >
                       {ab.misses}
                     </td>
-                    <td class="meta">{ab.targetsSummary || "—"}</td>
+                    <td className="meta">{ab.targetsSummary || "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1864,12 +1864,12 @@ function PullRowCard({
           </div>
 
           {pull.missingConsumables.length > 0 && (
-            <div class="wcl-market-links" style={{ marginTop: "10px" }}>
-              <span class="meta">Missing vs. #1 Benchmark on This Pull:</span>
+            <div className="wcl-market-links" style={{ marginTop: "10px" }}>
+              <span className="meta">Missing vs. #1 Benchmark on This Pull:</span>
               {pull.missingConsumables.map((mc) => (
                 <button
                   key={mc}
-                  class="wcl-market-btn"
+                  className="wcl-market-btn"
                   onClick={() => onJumpToMarket(mc)}
                 >
                   <TrendingUpIcon />

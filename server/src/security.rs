@@ -169,6 +169,18 @@ pub fn build_spa_csp(is_https: bool) -> &'static str {
     }
 }
 
+pub fn build_spa_csp_with_nonce(is_https: bool, nonce: &str) -> String {
+    if is_https {
+        format!(
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net http://127.0.0.1:* http://localhost:*; upgrade-insecure-requests"
+        )
+    } else {
+        format!(
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net http://127.0.0.1:* http://localhost:*"
+        )
+    }
+}
+
 pub fn build_nonce_html_csp(nonce: &str, allow_self_fetch: bool) -> String {
     let connect = if allow_self_fetch { "'self'" } else { "'none'" };
     format!(
@@ -380,6 +392,9 @@ pub fn classify_rate_bucket(method: &Method, path: &str) -> Option<RateBucket> {
             return Some(RateBucket::AuthFlow);
         }
         return Some(RateBucket::AuthCheck);
+    }
+    if path.starts_with("/_serverFn") {
+        return Some(RateBucket::ReadApi);
     }
     if path.starts_with("/api/") {
         if matches!(

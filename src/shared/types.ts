@@ -350,6 +350,54 @@ export interface WebRealmMarketResponse {
   items: WebRealmMarketItem[];
 }
 
+export type ShareVisibility = "public" | "guild" | "private";
+
+export interface LiteForgeGuild {
+  id: number;
+  name: string;
+  slug: string;
+  realm: string;
+  flavor: string;
+  faction: string;
+  role: "owner" | "officer" | "member" | string;
+  memberCount: number;
+  inviteCode?: string;
+  createdAt: number;
+}
+
+export interface NewsPostSummary {
+  postId: number;
+  slug: string;
+  flavor: string;
+  categoryId: number;
+  categoryLabel: string;
+  badge: string;
+  topicId: number;
+  postNumber: number;
+  title: string;
+  excerpt: string;
+  hasFullBody: boolean;
+  authorName: string;
+  authorRole: string;
+  authorAvatar: string;
+  sourceUrl: string;
+  replyCount: number;
+  isPinned: boolean;
+  publishedAt: number;
+}
+
+export interface NewsPostDetail {
+  post: NewsPostSummary;
+  bodyHtml: string;
+  related: NewsPostSummary[];
+}
+
+export interface NewsFeedResponse {
+  flavor: string;
+  total: number;
+  posts: NewsPostSummary[];
+}
+
 export interface WebCommunityPackSummary {
   id: string;
   kind: "addon" | "leveling" | string;
@@ -367,6 +415,10 @@ export interface WebCommunityPackSummary {
   downloads: number;
   createdAt: number;
   updatedAt: number;
+  isOwner?: boolean;
+  visibility?: ShareVisibility;
+  guildId?: number | null;
+  guildName?: string | null;
 }
 
 export interface WebCommunityPackListResponse {
@@ -591,6 +643,9 @@ export interface LogReportListItem {
   playerCount: number;
   hasRawLog?: boolean;
   rawGzBytes?: number;
+  visibility?: ShareVisibility;
+  guildId?: number | null;
+  guildName?: string | null;
   createdAt: number;
 }
 
@@ -608,6 +663,9 @@ export interface LogReportOverview {
   wipes: number;
   hasRawLog?: boolean;
   rawGzBytes?: number;
+  visibility?: ShareVisibility;
+  guildId?: number | null;
+  guildName?: string | null;
   createdAt: number;
   participants: LogReportParticipantSummary[];
   fights: LogFightSummaryCard[];

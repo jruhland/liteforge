@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   CopyIcon,
   GlobeIcon,
@@ -51,9 +51,23 @@ export interface SelectedCodexEntity {
   id: number;
 }
 
+export interface CodexSsrInitialData {
+  flavor: string;
+  stats?: CodexStats | null;
+  zones?: CodexZoneSummary[];
+  results?: CodexSearchHit[];
+  itemDetail?: CodexItemDetail | null;
+  spellDetail?: CodexSpellDetail | null;
+  questDetail?: CodexQuestDetail | null;
+  npcDetail?: CodexNpcDetail | null;
+  objectDetail?: CodexObjectDetail | null;
+  detailError?: string | null;
+}
+
 export interface CodexViewProps {
   defaultFlavor?: string;
   initialQuery?: string;
+  initialData?: CodexSsrInitialData;
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
   companionInstalled?: boolean;
@@ -92,7 +106,7 @@ function CodexCommentsSection(props: {
       ? props.authUser
       : loadWebAuthSession()?.user ?? null;
 
-  async function handlePost(e: Event) {
+  async function handlePost(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const body = draft.trim();
     if (body.length < 3) return;
@@ -125,7 +139,7 @@ function CodexCommentsSection(props: {
   }
 
   return (
-    <div class="lf-section-card" style={{ marginTop: "14px" }}>
+    <div className="lf-section-card" style={{ marginTop: "14px" }}>
       <div
         style={{
           display: "flex",
@@ -143,7 +157,7 @@ function CodexCommentsSection(props: {
           (isTauriDesktop() && props.onRequestLogin ? (
             <button
               type="button"
-              class="lf-mini-btn"
+              className="lf-mini-btn"
               onClick={() => props.onRequestLogin?.()}
             >
               <UserIcon />
@@ -156,7 +170,7 @@ function CodexCommentsSection(props: {
                   ? window.location.pathname + window.location.search
                   : "/db",
               )}
-              class="lf-mini-btn"
+              className="lf-mini-btn"
               style={{ textDecoration: "none" }}
             >
               <UserIcon />
@@ -168,7 +182,7 @@ function CodexCommentsSection(props: {
       {effectiveUser && (
         <form onSubmit={(e) => void handlePost(e)} style={{ marginBottom: "12px" }}>
           <textarea
-            class="lf-input"
+            className="lf-input"
             rows={3}
             style={{
               width: "100%",
@@ -179,12 +193,12 @@ function CodexCommentsSection(props: {
             }}
             placeholder={`Share drop tips, coordinates, or strategies as ${effectiveUser.battletag}...`}
             value={draft}
-            onInput={(e) => setDraft(e.currentTarget.value)}
+            onChange={(e) => setDraft(e.currentTarget.value)}
           />
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <button
               type="submit"
-              class="primary"
+              className="primary"
               disabled={submitting || draft.trim().length < 3}
             >
               <span>{submitting ? "Posting..." : "Post Comment"}</span>
@@ -194,7 +208,7 @@ function CodexCommentsSection(props: {
       )}
 
       {comments.length === 0 ? (
-        <p class="meta" style={{ margin: 0 }}>
+        <p className="meta" style={{ margin: 0 }}>
           No community comments yet. Be the first to share tips, drop
           locations, or quest notes!
         </p>
@@ -220,15 +234,15 @@ function CodexCommentsSection(props: {
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <strong class="gold-accent">{c.authorBattletag}</strong>
-                  <span class="meta">
+                  <strong className="gold-accent">{c.authorBattletag}</strong>
+                  <span className="meta">
                     {new Date(c.createdAt * 1000).toLocaleDateString()}
                   </span>
                 </div>
                 {effectiveUser && effectiveUser.id === c.authorUserId && (
                   <button
                     type="button"
-                    class="lf-mini-btn"
+                    className="lf-mini-btn"
                     onClick={() => void handleDelete(c.id)}
                     title="Delete your comment"
                   >
@@ -266,9 +280,15 @@ export function CodexView(props: CodexViewProps) {
   }, [props.initialQuery]);
   const [kindFilter, setKindFilter] = useState<CodexEntityKind>("all");
   const [zoneFilter, setZoneFilter] = useState("");
-  const [stats, setStats] = useState<CodexStats | null>(null);
-  const [zones, setZones] = useState<CodexZoneSummary[]>([]);
-  const [results, setResults] = useState<CodexSearchHit[]>([]);
+  const [stats, setStats] = useState<CodexStats | null>(
+    () => props.initialData?.stats ?? null,
+  );
+  const [zones, setZones] = useState<CodexZoneSummary[]>(
+    () => props.initialData?.zones ?? [],
+  );
+  const [results, setResults] = useState<CodexSearchHit[]>(
+    () => props.initialData?.results ?? [],
+  );
   const [loadingList, setLoadingList] = useState(false);
   const [syncingDesktop, setSyncingDesktop] = useState(false);
   const [syncState, setSyncState] = useState<CodexSyncSummary | null>(null);
@@ -291,12 +311,24 @@ export function CodexView(props: CodexViewProps) {
     props.selectedEntity !== undefined ? props.selectedEntity : internalSelected;
 
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [itemDetail, setItemDetail] = useState<CodexItemDetail | null>(null);
-  const [spellDetail, setSpellDetail] = useState<CodexSpellDetail | null>(null);
-  const [questDetail, setQuestDetail] = useState<CodexQuestDetail | null>(null);
-  const [npcDetail, setNpcDetail] = useState<CodexNpcDetail | null>(null);
-  const [objectDetail, setObjectDetail] = useState<CodexObjectDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(
+    () => props.initialData?.detailError ?? null,
+  );
+  const [itemDetail, setItemDetail] = useState<CodexItemDetail | null>(
+    () => props.initialData?.itemDetail ?? null,
+  );
+  const [spellDetail, setSpellDetail] = useState<CodexSpellDetail | null>(
+    () => props.initialData?.spellDetail ?? null,
+  );
+  const [questDetail, setQuestDetail] = useState<CodexQuestDetail | null>(
+    () => props.initialData?.questDetail ?? null,
+  );
+  const [npcDetail, setNpcDetail] = useState<CodexNpcDetail | null>(
+    () => props.initialData?.npcDetail ?? null,
+  );
+  const [objectDetail, setObjectDetail] = useState<CodexObjectDetail | null>(
+    () => props.initialData?.objectDetail ?? null,
+  );
 
   const autoSyncedKeyRef = useRef<string>("");
 
@@ -331,8 +363,16 @@ export function CodexView(props: CodexViewProps) {
   }
 
   useEffect(() => {
+    if (
+      props.initialData?.stats &&
+      normalizeGameFlavor(props.initialData.flavor) === flavor
+    ) {
+      setStats(props.initialData.stats);
+      if (props.initialData.zones) setZones(props.initialData.zones);
+      return;
+    }
     void refreshOverview(flavor);
-  }, [flavor]);
+  }, [flavor, props.initialData]);
 
   // Passive auto-harvest & catch-up sync on Desktop when entering Codex or signing into Battle.net
   useEffect(() => {
@@ -362,6 +402,17 @@ export function CodexView(props: CodexViewProps) {
 
   // Debounced search
   useEffect(() => {
+    if (
+      props.initialData?.results &&
+      normalizeGameFlavor(props.initialData.flavor) === flavor &&
+      query === (props.initialQuery || "") &&
+      kindFilter === "all" &&
+      zoneFilter === ""
+    ) {
+      setResults(props.initialData.results);
+      setLoadingList(false);
+      return;
+    }
     let cancelled = false;
     setLoadingList(true);
     const timer = setTimeout(() => {
@@ -401,8 +452,25 @@ export function CodexView(props: CodexViewProps) {
       setDetailError(null);
       return;
     }
+    if (
+      props.initialData &&
+      normalizeGameFlavor(props.initialData.flavor) === flavor &&
+      ((selected.kind === "item" && props.initialData.itemDetail?.id === selected.id) ||
+        (selected.kind === "spell" && props.initialData.spellDetail?.id === selected.id) ||
+        (selected.kind === "quest" && props.initialData.questDetail?.id === selected.id) ||
+        (selected.kind === "npc" && props.initialData.npcDetail?.id === selected.id) ||
+        (selected.kind === "object" && props.initialData.objectDetail?.id === selected.id))
+    ) {
+      setItemDetail(selected.kind === "item" ? (props.initialData.itemDetail ?? null) : null);
+      setSpellDetail(selected.kind === "spell" ? (props.initialData.spellDetail ?? null) : null);
+      setQuestDetail(selected.kind === "quest" ? (props.initialData.questDetail ?? null) : null);
+      setNpcDetail(selected.kind === "npc" ? (props.initialData.npcDetail ?? null) : null);
+      setObjectDetail(selected.kind === "object" ? (props.initialData.objectDetail ?? null) : null);
+      setDetailError(props.initialData.detailError ?? null);
+      setLoadingDetail(false);
+      return;
+    }
     let cancelled = false;
-    setLoadingDetail(true);
     setDetailError(null);
     setItemDetail(null);
     setSpellDetail(null);
@@ -503,19 +571,19 @@ export function CodexView(props: CodexViewProps) {
   const featuredZones = useMemo(() => zones.slice(0, 14), [zones]);
 
   return (
-    <div class="lf-codex-wrap">
+    <div className="lf-codex-wrap">
       {/* Header */}
-      <div class="stage-header has-tabs">
-        <div class="stage-title-row">
+      <div className="stage-header has-tabs">
+        <div className="stage-title-row">
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <GlobeIcon />
               <span>LiteForge Codex</span>
-              <span class="lf-codex-chip forever">
+              <span className="lf-codex-chip forever">
                 {getFlavorInfo(flavor).label}
               </span>
             </h2>
-            <p class="stage-sub">
+            <p className="stage-sub">
               Live persistent server database of items, searchable tooltip
               stats, spells, quests, multi-pin NPC &amp; node spawn maps, real
               drop rates, and Battle.net comments.
@@ -528,7 +596,7 @@ export function CodexView(props: CodexViewProps) {
               (!props.companionInstalled || props.companionOutdated ? (
                 <button
                   type="button"
-                  class="lf-mini-btn"
+                  className="lf-mini-btn"
                   onClick={() => props.onInstallCompanion?.()}
                   title="Install or update the modular LiteForge Companion WoW addon (includes Codex Collector, Leveling Guide HUD & Cooldowns)"
                 >
@@ -542,7 +610,7 @@ export function CodexView(props: CodexViewProps) {
               ) : props.onOpenCompanionHub ? (
                 <button
                   type="button"
-                  class="lf-mini-btn"
+                  className="lf-mini-btn"
                   onClick={() => props.onOpenCompanionHub?.()}
                   title="Open LiteForge Companion Hub"
                 >
@@ -552,7 +620,7 @@ export function CodexView(props: CodexViewProps) {
             {isTauriDesktop() && Boolean(props.activeDesktopClient) && (
               <button
                 type="button"
-                class="primary"
+                className="primary"
                 disabled={syncingDesktop}
                 onClick={() => void handleManualDesktopSync()}
                 title={
@@ -580,7 +648,7 @@ export function CodexView(props: CodexViewProps) {
 
         {/* Stats Strip */}
         {stats && (
-          <div class="lf-codex-stats-strip">
+          <div className="lf-codex-stats-strip">
             <span>
               <strong>{stats.itemCount.toLocaleString()}</strong> Items
             </span>
@@ -601,7 +669,7 @@ export function CodexView(props: CodexViewProps) {
               <strong>{stats.objectCount.toLocaleString()}</strong> Objects
             </span>
             <span>•</span>
-            <span class="gold-accent">
+            <span className="gold-accent">
               <strong>{stats.dropSamples.toLocaleString()}</strong> Loot Samples
             </span>
             {(stats.commentCount ?? 0) > 0 && (
@@ -617,14 +685,14 @@ export function CodexView(props: CodexViewProps) {
         )}
 
         {/* Search & Kind Tabs */}
-        <div class="lf-codex-toolbar">
-          <div class="search-box" style={{ flex: "1", minWidth: "240px" }}>
+        <div className="lf-codex-toolbar">
+          <div className="search-box" style={{ flex: "1", minWidth: "240px" }}>
             <SearchIcon />
             <input
               type="text"
               placeholder="Search item names, tooltip stats (+hit, spell power), spells, quests, NPCs, nodes, or #ID..."
               value={query}
-              onInput={(e) => {
+              onChange={(e) => {
                 setQuery(e.currentTarget.value);
                 if (selected) selectEntity(null);
               }}
@@ -632,7 +700,7 @@ export function CodexView(props: CodexViewProps) {
             {(query || zoneFilter) && (
               <button
                 type="button"
-                class="clear-btn"
+                className="clear-btn"
                 onClick={() => {
                   setQuery("");
                   setZoneFilter("");
@@ -643,7 +711,7 @@ export function CodexView(props: CodexViewProps) {
             )}
           </div>
 
-          <div class="lf-kind-pills">
+          <div className="lf-kind-pills">
             {(
               [
                 ["all", "All"],
@@ -657,7 +725,7 @@ export function CodexView(props: CodexViewProps) {
               <button
                 type="button"
                 key={k}
-                class={kindFilter === k ? "active" : ""}
+                className={kindFilter === k ? "active" : ""}
                 onClick={() => {
                   setKindFilter(k);
                   if ((k === "item" || k === "spell") && zoneFilter) {
@@ -676,11 +744,11 @@ export function CodexView(props: CodexViewProps) {
         {featuredZones.length > 0 &&
           kindFilter !== "item" &&
           kindFilter !== "spell" && (
-          <div class="lf-zone-pills-row">
-            <span class="lf-zone-pills-label">Zones:</span>
+          <div className="lf-zone-pills-row">
+            <span className="lf-zone-pills-label">Zones:</span>
             <button
               type="button"
-              class={`lf-zone-pill ${zoneFilter === "" ? "active" : ""}`}
+              className={`lf-zone-pill ${zoneFilter === "" ? "active" : ""}`}
               onClick={() => {
                 setZoneFilter("");
                 if (selected) selectEntity(null);
@@ -692,7 +760,7 @@ export function CodexView(props: CodexViewProps) {
               <button
                 type="button"
                 key={z.zoneName}
-                class={`lf-zone-pill ${zoneFilter === z.zoneName ? "active" : ""} ${z.isCustomForever ? "forever" : ""}`}
+                className={`lf-zone-pill ${zoneFilter === z.zoneName ? "active" : ""} ${z.isCustomForever ? "forever" : ""}`}
                 onClick={() => {
                   setZoneFilter(zoneFilter === z.zoneName ? "" : z.zoneName);
                   if (selected) selectEntity(null);
@@ -700,7 +768,7 @@ export function CodexView(props: CodexViewProps) {
               >
                 {z.zoneName}
                 {z.maxLevel > 0 && (
-                  <span class="lf-zone-pill-lvl">
+                  <span className="lf-zone-pill-lvl">
                     {z.minLevel > 0 && z.minLevel !== z.maxLevel
                       ? `${z.minLevel}–${z.maxLevel}`
                       : z.maxLevel}
@@ -713,24 +781,24 @@ export function CodexView(props: CodexViewProps) {
       </div>
 
       {/* Main Content Body */}
-      <div class="stage-body lf-codex-body">
+      <div className="stage-body lf-codex-body">
         {selected ? (
-          <div class="lf-codex-detail-pane">
-            <div class="lf-codex-breadcrumb">
+          <div className="lf-codex-detail-pane">
+            <div className="lf-codex-breadcrumb">
               <button
                 type="button"
-                class="lf-mini-btn"
+                className="lf-mini-btn"
                 onClick={() => selectEntity(null)}
               >
                 ← Back to Results
               </button>
               <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                <span class="meta">
+                <span className="meta">
                   {selected.kind.toUpperCase()} #{selected.id}
                 </span>
                 <button
                   type="button"
-                  class="lf-mini-btn"
+                  className="lf-mini-btn"
                   onClick={() => copyPermalink(selected.kind, selected.id)}
                 >
                   <ShareIcon />
@@ -740,20 +808,20 @@ export function CodexView(props: CodexViewProps) {
             </div>
 
             {loadingDetail ? (
-              <div class="empty-state">
+              <div className="empty-state">
                 <RefreshIcon />
                 <p>Loading {selected.kind} #{selected.id}...</p>
               </div>
             ) : detailError ? (
-              <div class="empty-state">
+              <div className="empty-state">
                 <p>{detailError}</p>
                 <button type="button" onClick={() => selectEntity(null)}>
                   Back to Search
                 </button>
               </div>
             ) : itemDetail ? (
-              <div class="lf-entity-grid">
-                <div class="lf-entity-main">
+              <div className="lf-entity-grid">
+                <div className="lf-entity-main">
                   <WowTooltipCard
                     name={itemDetail.name}
                     quality={itemDetail.quality}
@@ -770,11 +838,11 @@ export function CodexView(props: CodexViewProps) {
 
                   {/* Dropped By NPCs */}
                   {itemDetail.droppedBy.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h3>
                         Dropped By ({itemDetail.droppedBy.length})
                       </h3>
-                      <table class="lf-data-table">
+                      <table className="lf-data-table">
                         <thead>
                           <tr>
                             <th>NPC</th>
@@ -787,7 +855,7 @@ export function CodexView(props: CodexViewProps) {
                           {itemDetail.droppedBy.map((d) => (
                             <tr
                               key={d.npcId}
-                              class="clickable"
+                              className="clickable"
                               onClick={() =>
                                 selectEntity({ kind: "npc", id: d.npcId })
                               }
@@ -795,17 +863,17 @@ export function CodexView(props: CodexViewProps) {
                               <td>
                                 <strong>{d.npcName}</strong>
                                 {d.rank >= 3 ? (
-                                  <span class="lf-codex-chip boss">Boss</span>
+                                  <span className="lf-codex-chip boss">Boss</span>
                                 ) : d.rank === 1 ? (
-                                  <span class="lf-codex-chip elite">Elite</span>
+                                  <span className="lf-codex-chip elite">Elite</span>
                                 ) : d.rank === 2 || d.rank === 4 ? (
-                                  <span class="lf-codex-chip rare">Rare</span>
+                                  <span className="lf-codex-chip rare">Rare</span>
                                 ) : null}
                               </td>
                               <td>
                                 {d.zoneName || "—"}
                                 {d.x > 0 && d.y > 0 && (
-                                  <span class="meta">
+                                  <span className="meta">
                                     {" "}
                                     ({d.x.toFixed(1)}, {d.y.toFixed(1)})
                                   </span>
@@ -820,14 +888,14 @@ export function CodexView(props: CodexViewProps) {
                               </td>
                               <td style={{ textAlign: "right" }}>
                                 {d.dropPct != null ? (
-                                  <span class="gold-accent">
+                                  <span className="gold-accent">
                                     <strong>{d.dropPct.toFixed(1)}%</strong>{" "}
-                                    <span class="meta">
+                                    <span className="meta">
                                       ({d.dropCount}/{d.killSamples})
                                     </span>
                                   </span>
                                 ) : (
-                                  <span class="meta">Confirmed Drop</span>
+                                  <span className="meta">Confirmed Drop</span>
                                 )}
                               </td>
                             </tr>
@@ -839,12 +907,12 @@ export function CodexView(props: CodexViewProps) {
 
                   {/* Contained In Chests / Nodes */}
                   {(itemDetail.containedIn?.length ?? 0) > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h3>
                         Contained In Chests &amp; Nodes (
                         {itemDetail.containedIn!.length})
                       </h3>
-                      <table class="lf-data-table">
+                      <table className="lf-data-table">
                         <thead>
                           <tr>
                             <th>Object / Node</th>
@@ -856,7 +924,7 @@ export function CodexView(props: CodexViewProps) {
                           {itemDetail.containedIn!.map((o) => (
                             <tr
                               key={o.objectId}
-                              class="clickable"
+                              className="clickable"
                               onClick={() =>
                                 selectEntity({
                                   kind: "object",
@@ -866,14 +934,14 @@ export function CodexView(props: CodexViewProps) {
                             >
                               <td>
                                 <strong>{o.objectName}</strong>{" "}
-                                <span class="lf-codex-chip neutral">
+                                <span className="lf-codex-chip neutral">
                                   {o.objectType}
                                 </span>
                               </td>
                               <td>
                                 {o.zoneName || "—"}
                                 {o.x > 0 && o.y > 0 && (
-                                  <span class="meta">
+                                  <span className="meta">
                                     {" "}
                                     ({o.x.toFixed(1)}, {o.y.toFixed(1)})
                                   </span>
@@ -881,14 +949,14 @@ export function CodexView(props: CodexViewProps) {
                               </td>
                               <td style={{ textAlign: "right" }}>
                                 {o.dropPct != null ? (
-                                  <span class="gold-accent">
+                                  <span className="gold-accent">
                                     <strong>{o.dropPct.toFixed(1)}%</strong>{" "}
-                                    <span class="meta">
+                                    <span className="meta">
                                       ({o.dropCount}/{o.openSamples})
                                     </span>
                                   </span>
                                 ) : (
-                                  <span class="meta">Observed</span>
+                                  <span className="meta">Observed</span>
                                 )}
                               </td>
                             </tr>
@@ -900,9 +968,9 @@ export function CodexView(props: CodexViewProps) {
 
                   {/* Sold By Vendors */}
                   {itemDetail.soldBy.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h3>Sold By Vendors ({itemDetail.soldBy.length})</h3>
-                      <table class="lf-data-table">
+                      <table className="lf-data-table">
                         <thead>
                           <tr>
                             <th>Vendor</th>
@@ -915,7 +983,7 @@ export function CodexView(props: CodexViewProps) {
                           {itemDetail.soldBy.map((v) => (
                             <tr
                               key={v.npcId}
-                              class="clickable"
+                              className="clickable"
                               onClick={() =>
                                 selectEntity({ kind: "npc", id: v.npcId })
                               }
@@ -923,13 +991,13 @@ export function CodexView(props: CodexViewProps) {
                               <td>
                                 <strong>{v.npcName}</strong>
                                 {v.subName && (
-                                  <div class="meta">&lt;{v.subName}&gt;</div>
+                                  <div className="meta">&lt;{v.subName}&gt;</div>
                                 )}
                               </td>
                               <td>
                                 {v.zoneName || "—"}
                                 {v.x > 0 && v.y > 0 && (
-                                  <span class="meta">
+                                  <span className="meta">
                                     {" "}
                                     ({v.x.toFixed(1)}, {v.y.toFixed(1)})
                                   </span>
@@ -942,7 +1010,7 @@ export function CodexView(props: CodexViewProps) {
                                 {v.priceCopper > 0 ? (
                                   <CopperPrice copper={v.priceCopper} />
                                 ) : (
-                                  <span class="meta">Vendor</span>
+                                  <span className="meta">Vendor</span>
                                 )}
                               </td>
                             </tr>
@@ -964,19 +1032,19 @@ export function CodexView(props: CodexViewProps) {
                 </div>
 
                 {/* Right Sidebar: Market Price + Quest Links + In-Game Link */}
-                <div class="lf-entity-side">
-                  <div class="lf-section-card">
+                <div className="lf-entity-side">
+                  <div className="lf-section-card">
                     <h4>Auction House Market</h4>
                     {itemDetail.market ? (
-                      <div class="lf-market-mini">
-                        <div class="lf-market-price-big">
+                      <div className="lf-market-mini">
+                        <div className="lf-market-price-big">
                           <CopperPrice copper={itemDetail.market.latestCopper} />
                         </div>
-                        <div class="meta">
+                        <div className="meta">
                           Realm: <strong>{itemDetail.market.realm}</strong> •{" "}
                           {itemDetail.market.day}
                         </div>
-                        <div class="meta" style={{ marginTop: "4px" }}>
+                        <div className="meta" style={{ marginTop: "4px" }}>
                           Range:{" "}
                           <CopperPrice copper={itemDetail.market.lowCopper} /> –{" "}
                           <CopperPrice copper={itemDetail.market.highCopper} />
@@ -984,7 +1052,7 @@ export function CodexView(props: CodexViewProps) {
                         {props.onJumpToMarket && (
                           <button
                             type="button"
-                            class="lf-mini-btn"
+                            className="lf-mini-btn"
                             style={{ marginTop: "10px", width: "100%" }}
                             onClick={() =>
                               props.onJumpToMarket?.(
@@ -999,7 +1067,7 @@ export function CodexView(props: CodexViewProps) {
                         )}
                       </div>
                     ) : (
-                      <p class="meta">
+                      <p className="meta">
                         No recent Auction House scans uploaded for this item
                         (likely Bind on Pickup or unauctioned).
                       </p>
@@ -1007,11 +1075,11 @@ export function CodexView(props: CodexViewProps) {
                   </div>
 
                   {itemDetail.startsQuest && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h4>Starts Quest</h4>
                       <button
                         type="button"
-                        class="lf-link-row"
+                        className="lf-link-row"
                         onClick={() =>
                           selectEntity({
                             kind: "quest",
@@ -1020,7 +1088,7 @@ export function CodexView(props: CodexViewProps) {
                         }
                       >
                         <strong>{itemDetail.startsQuest.name}</strong>
-                        <span class="meta">
+                        <span className="meta">
                           Lv {itemDetail.startsQuest.questLevel}
                         </span>
                       </button>
@@ -1028,22 +1096,22 @@ export function CodexView(props: CodexViewProps) {
                   )}
 
                   {itemDetail.rewardFromQuests.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h4>
                         Reward From ({itemDetail.rewardFromQuests.length})
                       </h4>
-                      <div class="lf-link-stack">
+                      <div className="lf-link-stack">
                         {itemDetail.rewardFromQuests.map((rq) => (
                           <button
                             type="button"
                             key={rq.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "quest", id: rq.id })
                             }
                           >
                             <span>{rq.name}</span>
-                            <span class="meta">
+                            <span className="meta">
                               {rq.zoneName ? `${rq.zoneName} · ` : ""}Lv{" "}
                               {rq.questLevel || rq.reqLevel}
                             </span>
@@ -1053,11 +1121,11 @@ export function CodexView(props: CodexViewProps) {
                     </div>
                   )}
 
-                  <div class="lf-section-card">
+                  <div className="lf-section-card">
                     <h4>In-Game Macros</h4>
                     <button
                       type="button"
-                      class="lf-mini-btn"
+                      className="lf-mini-btn"
                       style={{ width: "100%" }}
                       onClick={() => {
                         const script = `/run DEFAULT_CHAT_FRAME:AddMessage("\\124cffffffff\\124Hitem:${itemDetail.id}:0:0:0\\124h[${itemDetail.name}]\\124h\\124r")`;
@@ -1077,8 +1145,8 @@ export function CodexView(props: CodexViewProps) {
                 </div>
               </div>
             ) : spellDetail ? (
-              <div class="lf-entity-grid">
-                <div class="lf-entity-main">
+              <div className="lf-entity-grid">
+                <div className="lf-entity-main">
                   <SpellTooltipCard
                     name={spellDetail.name}
                     rankText={spellDetail.rankText}
@@ -1102,10 +1170,10 @@ export function CodexView(props: CodexViewProps) {
                     notify={notify}
                   />
                 </div>
-                <div class="lf-entity-side">
-                  <div class="lf-section-card">
+                <div className="lf-entity-side">
+                  <div className="lf-section-card">
                     <h4>Spell Metadata</h4>
-                    <div class="meta" style={{ lineHeight: 1.6 }}>
+                    <div className="meta" style={{ lineHeight: 1.6 }}>
                       <div>
                         Spell ID: <strong>#{spellDetail.id}</strong>
                       </div>
@@ -1126,7 +1194,7 @@ export function CodexView(props: CodexViewProps) {
                     </div>
                     <button
                       type="button"
-                      class="lf-mini-btn"
+                      className="lf-mini-btn"
                       style={{ width: "100%", marginTop: "10px" }}
                       onClick={() => {
                         const macro = `/cast ${spellDetail.name}${spellDetail.rankText ? `(${spellDetail.rankText})` : ""}`;
@@ -1146,9 +1214,9 @@ export function CodexView(props: CodexViewProps) {
                 </div>
               </div>
             ) : questDetail ? (
-              <div class="lf-entity-grid">
-                <div class="lf-entity-main">
-                  <div class="lf-section-card">
+              <div className="lf-entity-grid">
+                <div className="lf-entity-main">
+                  <div className="lf-section-card">
                     <div
                       style={{
                         display: "flex",
@@ -1162,7 +1230,7 @@ export function CodexView(props: CodexViewProps) {
                       {questDetail.crowdsourced && <CrowdsourcedBadge />}
                       <FactionBadge faction={questDetail.faction} />
                     </div>
-                    <div class="lf-quest-meta-row">
+                    <div className="lf-quest-meta-row">
                       {questDetail.questLevel > 0 && (
                         <span>
                           Level <strong>{questDetail.questLevel}</strong>
@@ -1185,7 +1253,7 @@ export function CodexView(props: CodexViewProps) {
                         </span>
                       )}
                       {questDetail.xpReward > 0 && (
-                        <span class="gold-accent">
+                        <span className="gold-accent">
                           <strong>
                             {questDetail.xpReward.toLocaleString()} XP
                           </strong>
@@ -1200,14 +1268,14 @@ export function CodexView(props: CodexViewProps) {
                     </div>
 
                     {questDetail.objectives && (
-                      <div class="lf-quest-text-block">
+                      <div className="lf-quest-text-block">
                         <h4>Objectives</h4>
                         <p>{questDetail.objectives}</p>
                       </div>
                     )}
 
                     {questDetail.description && (
-                      <div class="lf-quest-text-block">
+                      <div className="lf-quest-text-block">
                         <h4>Description</h4>
                         <p>{questDetail.description}</p>
                       </div>
@@ -1215,16 +1283,16 @@ export function CodexView(props: CodexViewProps) {
 
                     {(questDetail.choiceItems.length > 0 ||
                       questDetail.rewardItems.length > 0) && (
-                      <div class="lf-quest-rewards-block">
+                      <div className="lf-quest-rewards-block">
                         {questDetail.choiceItems.length > 0 && (
                           <div>
                             <h4>Choose One of:</h4>
-                            <div class="lf-item-pill-grid">
+                            <div className="lf-item-pill-grid">
                               {questDetail.choiceItems.map((it) => (
                                 <button
                                   type="button"
                                   key={it.id}
-                                  class="lf-item-pill"
+                                  className="lf-item-pill"
                                   onClick={() =>
                                     selectEntity({ kind: "item", id: it.id })
                                   }
@@ -1237,7 +1305,7 @@ export function CodexView(props: CodexViewProps) {
                                   >
                                     {it.name}
                                   </span>
-                                  <span class="meta">
+                                  <span className="meta">
                                     {it.subtypeLabel || it.typeLabel}
                                     {it.itemLevel > 0
                                       ? ` · iLvl ${it.itemLevel}`
@@ -1251,12 +1319,12 @@ export function CodexView(props: CodexViewProps) {
                         {questDetail.rewardItems.length > 0 && (
                           <div style={{ marginTop: "12px" }}>
                             <h4>Rewards:</h4>
-                            <div class="lf-item-pill-grid">
+                            <div className="lf-item-pill-grid">
                               {questDetail.rewardItems.map((it) => (
                                 <button
                                   type="button"
                                   key={it.id}
-                                  class="lf-item-pill"
+                                  className="lf-item-pill"
                                   onClick={() =>
                                     selectEntity({ kind: "item", id: it.id })
                                   }
@@ -1269,7 +1337,7 @@ export function CodexView(props: CodexViewProps) {
                                   >
                                     {it.name}
                                   </span>
-                                  <span class="meta">
+                                  <span className="meta">
                                     {it.subtypeLabel || it.typeLabel}
                                     {it.itemLevel > 0
                                       ? ` · iLvl ${it.itemLevel}`
@@ -1307,25 +1375,25 @@ export function CodexView(props: CodexViewProps) {
                   />
                 </div>
 
-                <div class="lf-entity-side">
-                  <div class="lf-section-card">
+                <div className="lf-entity-side">
+                  <div className="lf-section-card">
                     <h4>Quest Givers &amp; Turn-In</h4>
                     {questDetail.startNpcs.length > 0 && (
                       <div style={{ marginBottom: "10px" }}>
-                        <div class="meta" style={{ marginBottom: "4px" }}>
+                        <div className="meta" style={{ marginBottom: "4px" }}>
                           Starts at:
                         </div>
                         {questDetail.startNpcs.map((n) => (
                           <button
                             type="button"
                             key={n.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "npc", id: n.id })
                             }
                           >
                             <strong>{n.name}</strong>
-                            <span class="meta">
+                            <span className="meta">
                               {n.zoneName}
                               {n.x > 0
                                 ? ` (${n.x.toFixed(1)}, ${n.y.toFixed(1)})`
@@ -1337,20 +1405,20 @@ export function CodexView(props: CodexViewProps) {
                     )}
                     {questDetail.endNpcs.length > 0 && (
                       <div>
-                        <div class="meta" style={{ marginBottom: "4px" }}>
+                        <div className="meta" style={{ marginBottom: "4px" }}>
                           Ends at:
                         </div>
                         {questDetail.endNpcs.map((n) => (
                           <button
                             type="button"
                             key={n.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "npc", id: n.id })
                             }
                           >
                             <strong>{n.name}</strong>
-                            <span class="meta">
+                            <span className="meta">
                               {n.zoneName}
                               {n.x > 0
                                 ? ` (${n.x.toFixed(1)}, ${n.y.toFixed(1)})`
@@ -1364,30 +1432,30 @@ export function CodexView(props: CodexViewProps) {
 
                   {(questDetail.preQuests.length > 0 ||
                     questDetail.nextQuest) && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h4>Quest Chain</h4>
-                      <div class="lf-link-stack">
+                      <div className="lf-link-stack">
                         {questDetail.preQuests.map((pq) => (
                           <button
                             type="button"
                             key={pq.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "quest", id: pq.id })
                             }
                           >
                             <span>← {pq.name}</span>
-                            <span class="meta">Prereq</span>
+                            <span className="meta">Prereq</span>
                           </button>
                         ))}
-                        <div class="lf-link-row current">
+                        <div className="lf-link-row current">
                           <strong>● {questDetail.name}</strong>
-                          <span class="meta">#{questDetail.id}</span>
+                          <span className="meta">#{questDetail.id}</span>
                         </div>
                         {questDetail.nextQuest && (
                           <button
                             type="button"
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({
                                 kind: "quest",
@@ -1396,7 +1464,7 @@ export function CodexView(props: CodexViewProps) {
                             }
                           >
                             <span>→ {questDetail.nextQuest.name}</span>
-                            <span class="meta">Follow-up</span>
+                            <span className="meta">Follow-up</span>
                           </button>
                         )}
                       </div>
@@ -1405,9 +1473,9 @@ export function CodexView(props: CodexViewProps) {
                 </div>
               </div>
             ) : npcDetail ? (
-              <div class="lf-entity-grid">
-                <div class="lf-entity-main">
-                  <div class="lf-section-card">
+              <div className="lf-entity-grid">
+                <div className="lf-entity-main">
+                  <div className="lf-section-card">
                     <div
                       style={{
                         display: "flex",
@@ -1418,22 +1486,22 @@ export function CodexView(props: CodexViewProps) {
                     >
                       <h2 style={{ margin: 0 }}>{npcDetail.name}</h2>
                       {npcDetail.subName && (
-                        <span class="meta" style={{ fontSize: "14px" }}>
+                        <span className="meta" style={{ fontSize: "14px" }}>
                           &lt;{npcDetail.subName}&gt;
                         </span>
                       )}
                       {npcDetail.rank >= 3 ? (
-                        <span class="lf-codex-chip boss">Boss</span>
+                        <span className="lf-codex-chip boss">Boss</span>
                       ) : npcDetail.rank === 1 ? (
-                        <span class="lf-codex-chip elite">Elite</span>
+                        <span className="lf-codex-chip elite">Elite</span>
                       ) : npcDetail.rank === 2 || npcDetail.rank === 4 ? (
-                        <span class="lf-codex-chip rare">Rare</span>
+                        <span className="lf-codex-chip rare">Rare</span>
                       ) : null}
                       {npcDetail.isCustomForever && <ForeverCustomBadge />}
                       {npcDetail.crowdsourced && <CrowdsourcedBadge />}
                       <FactionBadge faction={npcDetail.faction} />
                     </div>
-                    <div class="lf-quest-meta-row">
+                    <div className="lf-quest-meta-row">
                       {npcDetail.maxLevel > 0 && (
                         <span>
                           Level{" "}
@@ -1467,7 +1535,7 @@ export function CodexView(props: CodexViewProps) {
                         </span>
                       )}
                       {npcDetail.killSamples > 0 && (
-                        <span class="gold-accent">
+                        <span className="gold-accent">
                           <strong>
                             {npcDetail.killSamples.toLocaleString()}
                           </strong>{" "}
@@ -1487,9 +1555,9 @@ export function CodexView(props: CodexViewProps) {
                   />
 
                   {npcDetail.loot.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h3>Loot Table ({npcDetail.loot.length})</h3>
-                      <table class="lf-data-table">
+                      <table className="lf-data-table">
                         <thead>
                           <tr>
                             <th>Item</th>
@@ -1502,7 +1570,7 @@ export function CodexView(props: CodexViewProps) {
                           {npcDetail.loot.map((l) => (
                             <tr
                               key={l.itemId}
-                              class="clickable"
+                              className="clickable"
                               onClick={() =>
                                 selectEntity({ kind: "item", id: l.itemId })
                               }
@@ -1514,20 +1582,20 @@ export function CodexView(props: CodexViewProps) {
                                   {l.itemName}
                                 </strong>
                               </td>
-                              <td class="meta">
+                              <td className="meta">
                                 {l.subtypeLabel || l.typeLabel}
                               </td>
                               <td>{l.itemLevel || "—"}</td>
                               <td style={{ textAlign: "right" }}>
                                 {l.dropPct != null ? (
-                                  <span class="gold-accent">
+                                  <span className="gold-accent">
                                     <strong>{l.dropPct.toFixed(1)}%</strong>{" "}
-                                    <span class="meta">
+                                    <span className="meta">
                                       ({l.dropCount}/{l.killSamples})
                                     </span>
                                   </span>
                                 ) : (
-                                  <span class="meta">Drops</span>
+                                  <span className="meta">Drops</span>
                                 )}
                               </td>
                             </tr>
@@ -1538,9 +1606,9 @@ export function CodexView(props: CodexViewProps) {
                   )}
 
                   {npcDetail.vendorItems.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h3>Sells ({npcDetail.vendorItems.length})</h3>
-                      <table class="lf-data-table">
+                      <table className="lf-data-table">
                         <thead>
                           <tr>
                             <th>Item</th>
@@ -1552,7 +1620,7 @@ export function CodexView(props: CodexViewProps) {
                           {npcDetail.vendorItems.map((v) => (
                             <tr
                               key={v.itemId}
-                              class="clickable"
+                              className="clickable"
                               onClick={() =>
                                 selectEntity({ kind: "item", id: v.itemId })
                               }
@@ -1564,12 +1632,12 @@ export function CodexView(props: CodexViewProps) {
                                   {v.itemName}
                                 </strong>
                               </td>
-                              <td class="meta">{v.typeLabel}</td>
+                              <td className="meta">{v.typeLabel}</td>
                               <td style={{ textAlign: "right" }}>
                                 {v.priceCopper > 0 ? (
                                   <CopperPrice copper={v.priceCopper} />
                                 ) : (
-                                  <span class="meta">Sold</span>
+                                  <span className="meta">Sold</span>
                                 )}
                               </td>
                             </tr>
@@ -1590,22 +1658,22 @@ export function CodexView(props: CodexViewProps) {
                   />
                 </div>
 
-                <div class="lf-entity-side">
+                <div className="lf-entity-side">
                   {npcDetail.startsQuests.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h4>Starts Quests ({npcDetail.startsQuests.length})</h4>
-                      <div class="lf-link-stack">
+                      <div className="lf-link-stack">
                         {npcDetail.startsQuests.map((q) => (
                           <button
                             type="button"
                             key={q.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "quest", id: q.id })
                             }
                           >
                             <span>! {q.name}</span>
-                            <span class="meta">
+                            <span className="meta">
                               Lv {q.questLevel || q.reqLevel}
                             </span>
                           </button>
@@ -1615,20 +1683,20 @@ export function CodexView(props: CodexViewProps) {
                   )}
 
                   {npcDetail.endsQuests.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h4>Ends Quests ({npcDetail.endsQuests.length})</h4>
-                      <div class="lf-link-stack">
+                      <div className="lf-link-stack">
                         {npcDetail.endsQuests.map((q) => (
                           <button
                             type="button"
                             key={q.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "quest", id: q.id })
                             }
                           >
                             <span>? {q.name}</span>
-                            <span class="meta">
+                            <span className="meta">
                               Lv {q.questLevel || q.reqLevel}
                             </span>
                           </button>
@@ -1639,9 +1707,9 @@ export function CodexView(props: CodexViewProps) {
                 </div>
               </div>
             ) : objectDetail ? (
-              <div class="lf-entity-grid">
-                <div class="lf-entity-main">
-                  <div class="lf-section-card">
+              <div className="lf-entity-grid">
+                <div className="lf-entity-main">
+                  <div className="lf-section-card">
                     <div
                       style={{
                         display: "flex",
@@ -1652,14 +1720,14 @@ export function CodexView(props: CodexViewProps) {
                     >
                       <h2 style={{ margin: 0 }}>{objectDetail.name}</h2>
                       {objectDetail.objectType && (
-                        <span class="lf-codex-chip neutral">
+                        <span className="lf-codex-chip neutral">
                           {objectDetail.objectType.toUpperCase()}
                         </span>
                       )}
                       {objectDetail.isCustomForever && <ForeverCustomBadge />}
                       <CrowdsourcedBadge />
                     </div>
-                    <div class="lf-quest-meta-row">
+                    <div className="lf-quest-meta-row">
                       <span>World Object #{objectDetail.id}</span>
                       {objectDetail.zoneName && (
                         <span>
@@ -1667,7 +1735,7 @@ export function CodexView(props: CodexViewProps) {
                         </span>
                       )}
                       {(objectDetail.openSamples ?? 0) > 0 && (
-                        <span class="gold-accent">
+                        <span className="gold-accent">
                           <strong>
                             {objectDetail.openSamples!.toLocaleString()}
                           </strong>{" "}
@@ -1685,11 +1753,11 @@ export function CodexView(props: CodexViewProps) {
                     onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                   />
                   {(objectDetail.loot?.length ?? 0) > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h3>
                         Contained Loot ({objectDetail.loot!.length})
                       </h3>
-                      <table class="lf-data-table">
+                      <table className="lf-data-table">
                         <thead>
                           <tr>
                             <th>Item</th>
@@ -1701,7 +1769,7 @@ export function CodexView(props: CodexViewProps) {
                           {objectDetail.loot!.map((l) => (
                             <tr
                               key={l.itemId}
-                              class="clickable"
+                              className="clickable"
                               onClick={() =>
                                 selectEntity({ kind: "item", id: l.itemId })
                               }
@@ -1713,19 +1781,19 @@ export function CodexView(props: CodexViewProps) {
                                   {l.itemName}
                                 </strong>
                               </td>
-                              <td class="meta">
+                              <td className="meta">
                                 {l.subtypeLabel || l.typeLabel}
                               </td>
                               <td style={{ textAlign: "right" }}>
                                 {l.dropPct != null ? (
-                                  <span class="gold-accent">
+                                  <span className="gold-accent">
                                     <strong>{l.dropPct.toFixed(1)}%</strong>{" "}
-                                    <span class="meta">
+                                    <span className="meta">
                                       ({l.dropCount}/{l.killSamples})
                                     </span>
                                   </span>
                                 ) : (
-                                  <span class="meta">Observed</span>
+                                  <span className="meta">Observed</span>
                                 )}
                               </td>
                             </tr>
@@ -1744,42 +1812,42 @@ export function CodexView(props: CodexViewProps) {
                     notify={notify}
                   />
                 </div>
-                <div class="lf-entity-side">
+                <div className="lf-entity-side">
                   {objectDetail.startsQuests.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h4>Starts Quests</h4>
-                      <div class="lf-link-stack">
+                      <div className="lf-link-stack">
                         {objectDetail.startsQuests.map((q) => (
                           <button
                             type="button"
                             key={q.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "quest", id: q.id })
                             }
                           >
                             <span>! {q.name}</span>
-                            <span class="meta">Lv {q.questLevel}</span>
+                            <span className="meta">Lv {q.questLevel}</span>
                           </button>
                         ))}
                       </div>
                     </div>
                   )}
                   {objectDetail.endsQuests.length > 0 && (
-                    <div class="lf-section-card">
+                    <div className="lf-section-card">
                       <h4>Ends Quests</h4>
-                      <div class="lf-link-stack">
+                      <div className="lf-link-stack">
                         {objectDetail.endsQuests.map((q) => (
                           <button
                             type="button"
                             key={q.id}
-                            class="lf-link-row"
+                            className="lf-link-row"
                             onClick={() =>
                               selectEntity({ kind: "quest", id: q.id })
                             }
                           >
                             <span>? {q.name}</span>
-                            <span class="meta">Lv {q.questLevel}</span>
+                            <span className="meta">Lv {q.questLevel}</span>
                           </button>
                         ))}
                       </div>
@@ -1790,12 +1858,12 @@ export function CodexView(props: CodexViewProps) {
             ) : null}
           </div>
         ) : loadingList ? (
-          <div class="empty-state">
+          <div className="empty-state">
             <RefreshIcon />
             <p>Searching LiteForge Codex...</p>
           </div>
         ) : results.length === 0 ? (
-          <div class="empty-state">
+          <div className="empty-state">
             <GlobeIcon />
             <p>
               {query || zoneFilter ? (
@@ -1811,7 +1879,7 @@ export function CodexView(props: CodexViewProps) {
                 </>
               )}
             </p>
-            <p class="meta" style={{ maxWidth: "520px" }}>
+            <p className="meta" style={{ maxWidth: "520px" }}>
               LiteForge Codex is 100% live persistent server storage — play with{" "}
               <strong>LiteForge Companion</strong> installed and LiteForge
               passively indexes items, full tooltip stats, spells, quests,
@@ -1820,21 +1888,21 @@ export function CodexView(props: CodexViewProps) {
             </p>
           </div>
         ) : (
-          <div class="lf-codex-results-wrap">
-            <div class="lf-results-caption">
+          <div className="lf-codex-results-wrap">
+            <div className="lf-results-caption">
               <span>
                 {query.trim() || zoneFilter
                   ? `Showing ${results.length} matches`
                   : `Recently Discovered & Verified Entries (${results.length})`}
               </span>
               {stats && stats.recentContributors.length > 0 && (
-                <span class="meta">
+                <span className="meta">
                   Recent contributors:{" "}
                   <strong>{stats.recentContributors.slice(0, 4).join(", ")}</strong>
                 </span>
               )}
             </div>
-            <table class="lf-data-table">
+            <table className="lf-data-table">
               <thead>
                 <tr>
                   <th style={{ width: "84px" }}>Type</th>
@@ -1847,13 +1915,13 @@ export function CodexView(props: CodexViewProps) {
                 {results.map((hit) => (
                   <tr
                     key={`${hit.kind}:${hit.id}`}
-                    class="clickable"
+                    className="clickable"
                     onClick={() =>
                       selectEntity({ kind: hit.kind, id: hit.id })
                     }
                   >
                     <td>
-                      <span class={`lf-kind-tag ${hit.kind}`}>
+                      <span className={`lf-kind-tag ${hit.kind}`}>
                         {hit.kind.toUpperCase()}
                       </span>
                     </td>
@@ -1876,14 +1944,14 @@ export function CodexView(props: CodexViewProps) {
                         >
                           {hit.name}
                         </strong>
-                        <span class="meta">#{hit.id}</span>
+                        <span className="meta">#{hit.id}</span>
                         {hit.isCustomForever && <ForeverCustomBadge />}
                         {hit.crowdsourced && <CrowdsourcedBadge />}
                         <FactionBadge faction={hit.faction} />
                       </div>
                       {hit.matchedLine && (
                         <div
-                          class="meta"
+                          className="meta"
                           style={{
                             marginTop: "3px",
                             color: "#5eead4",
@@ -1894,7 +1962,7 @@ export function CodexView(props: CodexViewProps) {
                         </div>
                       )}
                     </td>
-                    <td class="meta">
+                    <td className="meta">
                       {hit.subtitle}
                       {hit.zone && !hit.subtitle.includes(hit.zone)
                         ? ` · ${hit.zone}`
@@ -1906,7 +1974,7 @@ export function CodexView(props: CodexViewProps) {
                           {hit.kind === "item" ? `iLvl ${hit.level}` : `Lv ${hit.level}`}
                         </span>
                       ) : (
-                        <span class="meta">—</span>
+                        <span className="meta">—</span>
                       )}
                     </td>
                   </tr>

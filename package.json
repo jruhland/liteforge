@@ -1,12 +1,13 @@
 {
   "name": "liteforge",
   "private": true,
-  "version": "0.37.0",
+  "version": "0.38.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:web": "vite --config vite.web.config.ts",
     "build": "tsc && vite build",
-    "build:web": "tsc && vite build --config vite.web.config.ts",
+    "build:web": "vite build --config vite.web.config.ts && tsc --noEmit",
     "build:ota": "vite build --config vite.ota.config.ts && node scripts/package-ota-ui.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
@@ -14,6 +15,9 @@
     "clean:all": "cargo clean --manifest-path src-tauri/Cargo.toml && cargo clean gc"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.8",
+    "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-start": "^1.170.1",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-deep-link": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
@@ -21,12 +25,17 @@
     "@tauri-apps/plugin-opener": "^2.2.6",
     "@tauri-apps/plugin-process": "^2.2.0",
     "@tauri-apps/plugin-updater": "^2.5.0",
-    "preact": "^10.25.4"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@preact/preset-vite": "^2.9.3",
+    "@tanstack/router-plugin": "^1.170.1",
     "@tauri-apps/cli": "^2.2.7",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^5.7.3",
-    "vite": "^6.1.0"
+    "vite": "^8.4.4"
   }
 }

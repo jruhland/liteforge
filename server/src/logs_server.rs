@@ -23,6 +23,10 @@ use crate::{now_secs, packs_auth, sanitize_part, AppState};
 // Public API Response & Query Types
 // ============================================================================
 
+fn default_public_vis() -> String {
+    "public".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogReportListItem {
@@ -42,6 +46,12 @@ pub struct LogReportListItem {
     pub has_raw_log: bool,
     #[serde(default)]
     pub raw_gz_bytes: u64,
+    #[serde(default = "default_public_vis")]
+    pub visibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_name: Option<String>,
     pub created_at: i64,
 }
 
@@ -63,9 +73,32 @@ pub struct LogReportOverview {
     pub has_raw_log: bool,
     #[serde(default)]
     pub raw_gz_bytes: u64,
+    #[serde(default = "default_public_vis")]
+    pub visibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_name: Option<String>,
     pub created_at: i64,
     pub participants: Vec<ReportParticipantSummary>,
     pub fights: Vec<FightSummaryCard>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedLogUploadQuery {
+    #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub guild_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateReportVisibilityRequest {
+    pub visibility: String,
+    #[serde(default)]
+    pub guild_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,6 +118,10 @@ pub struct RawLogUploadQuery {
     pub realm: String,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub guild_id: Option<i64>,
 }
 
 fn default_forever() -> String {
@@ -102,6 +139,10 @@ pub struct ReportsListQuery {
     pub q: String,
     #[serde(default)]
     pub mine: Option<bool>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub guild_id: Option<i64>,
     #[serde(default)]
     pub limit: Option<usize>,
 }
@@ -305,6 +346,11 @@ pub fn init_logs_tables(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE log_reports ADD COLUMN raw_gz_bytes INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    let _ = conn.execute(
+        "ALTER TABLE log_reports ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE log_reports ADD COLUMN guild_id INTEGER", []);
     Ok(())
 }
 
@@ -346,8 +392,31 @@ pub fn store_parsed_report(
     mut report: ParsedCombatReport,
     author_user_id: Option<i64>,
     author_name: &str,
+    visibility_opt: Option<&str>,
+    guild_id_opt: Option<i64>,
     now: i64,
 ) -> Result<LogReportOverview, String> {
+    let visibility = packs_auth::normalize_visibility(visibility_opt);
+    let (effective_guild_id, effective_guild_name) = match visibility {
+        "private" => {
+            if author_user_id.is_none() {
+                return Err("Sign in with Battle.net to upload Private combat logs.".to_string());
+            }
+            (None, None)
+        }
+        "guild" => {
+            let uid = author_user_id
+                .ok_or_else(|| "Sign in with Battle.net to upload Guild combat logs.".to_string())?;
+            let gid = guild_id_opt
+                .ok_or_else(|| "Select a guild when uploading with Guild visibility.".to_string())?;
+            if !packs_auth::is_guild_member(conn, gid, uid) {
+                return Err("You are not a member of the selected guild.".to_string());
+            }
+            let gname = packs_auth::guild_name_by_id(conn, gid);
+            (Some(gid), gname)
+        }
+        _ => (None, None),
+    };
     let code = preallocated_code.unwrap_or_else(generate_report_code);
     let has_raw_log = raw_gz_bytes > 0;
     let flavor = sanitize_part(&report.flavor, 24);
@@ -409,7 +478,11 @@ pub fn store_parsed_report(
             )
             .map_err(|e| format!("Failed inserting fight summary: {}", e))?;
 
-            if fight.summary.is_boss && fight.summary.kill && fight.summary.encounter_id > 0 {
+            if visibility == "public"
+                && fight.summary.is_boss
+                && fight.summary.kill
+                && fight.summary.encounter_id > 0
+            {
                 for p in &fight.players {
                     if p.name.trim().is_empty() || (p.dps <= 0.0 && p.hps <= 0.0) {
                         continue;
@@ -478,6 +551,9 @@ pub fn store_parsed_report(
         wipes: report.wipes,
         has_raw_log,
         raw_gz_bytes,
+        visibility: visibility.to_string(),
+        guild_id: effective_guild_id,
+        guild_name: effective_guild_name,
         created_at: now,
         participants: report.participants,
         fights: summary_cards,
@@ -488,8 +564,8 @@ pub fn store_parsed_report(
         "INSERT INTO log_reports (
             code, title, zone_name, flavor, realm, author_user_id, author_name,
             started_at, duration_ms, boss_kills, wipes, player_count,
-            has_raw_log, raw_gz_bytes, overview_gz, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            has_raw_log, raw_gz_bytes, visibility, guild_id, overview_gz, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             code,
             clean_title,
@@ -505,6 +581,8 @@ pub fn store_parsed_report(
             overview.participants.len() as i64,
             if has_raw_log { 1 } else { 0 },
             raw_gz_bytes as i64,
+            visibility,
+            effective_guild_id,
             overview_gz,
             now,
         ],
@@ -590,6 +668,7 @@ fn enrich_fight_parse_percentiles(conn: &Connection, flavor: &str, fight: &mut F
 pub async fn upload_parsed_log(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(q): Query<ParsedLogUploadQuery>,
     body: Bytes,
 ) -> impl IntoResponse {
     let auth_user = {
@@ -646,6 +725,8 @@ pub async fn upload_parsed_log(
         parsed,
         Some(auth_user.id),
         &auth_user.battletag,
+        q.visibility.as_deref(),
+        q.guild_id,
         now_secs() as i64,
     ) {
         Ok(overview) => (
@@ -798,6 +879,8 @@ pub async fn upload_raw_combat_log(
         parsed,
         Some(auth_user.id),
         &auth_user.battletag,
+        q.visibility.as_deref(),
+        q.guild_id,
         now_secs() as i64,
     ) {
         Ok(overview) => (
@@ -828,10 +911,12 @@ pub async fn list_log_reports(
 ) -> impl IntoResponse {
     let db = state.db.lock().expect("db mutex poisoned");
     let auth_user = packs_auth::authenticate_headers(&db, &headers);
-    let mine_uid = if q.mine == Some(true) {
-        auth_user.map(|u| u.id).or(Some(-999))
+    let viewer_uid = auth_user.as_ref().map(|u| u.id);
+
+    let scope = if q.mine == Some(true) {
+        "mine"
     } else {
-        None
+        q.scope.as_deref().map(str::trim).unwrap_or("public")
     };
 
     let flavor = if q.flavor.trim().is_empty() || q.flavor == "all" {
@@ -844,48 +929,109 @@ pub async fn list_log_reports(
     let has_search = !q.q.trim().is_empty();
     let lim = q.limit.unwrap_or(35).clamp(1, 100) as i64;
 
+    let mut where_parts: Vec<String> = Vec::new();
+    let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+    if !flavor.is_empty() {
+        where_parts.push("r.flavor = ?".to_string());
+        bind_vals.push(rusqlite::types::Value::Text(flavor));
+    }
+    if !zone.is_empty() {
+        where_parts.push("LOWER(r.zone_name) = ?".to_string());
+        bind_vals.push(rusqlite::types::Value::Text(zone));
+    }
+    if has_search {
+        where_parts.push(
+            "(LOWER(r.title) LIKE ? OR LOWER(r.zone_name) LIKE ? OR LOWER(r.author_name) LIKE ? OR LOWER(r.code) LIKE ?)"
+                .to_string(),
+        );
+        for _ in 0..4 {
+            bind_vals.push(rusqlite::types::Value::Text(search.clone()));
+        }
+    }
+
+    match scope {
+        "mine" => {
+            let Some(uid) = viewer_uid else {
+                return Json(Vec::<LogReportListItem>::new());
+            };
+            where_parts.push("r.author_user_id = ?".to_string());
+            bind_vals.push(rusqlite::types::Value::Integer(uid));
+        }
+        "guild" => {
+            let Some(uid) = viewer_uid else {
+                return Json(Vec::<LogReportListItem>::new());
+            };
+            let gids = packs_auth::user_guild_ids(&db, uid);
+            if gids.is_empty() {
+                return Json(Vec::<LogReportListItem>::new());
+            }
+            if let Some(req_gid) = q.guild_id {
+                if !gids.contains(&req_gid) {
+                    return Json(Vec::<LogReportListItem>::new());
+                }
+                where_parts.push("r.visibility = 'guild' AND r.guild_id = ?".to_string());
+                bind_vals.push(rusqlite::types::Value::Integer(req_gid));
+            } else {
+                let placeholders = vec!["?"; gids.len()].join(",");
+                where_parts.push(format!(
+                    "r.visibility = 'guild' AND r.guild_id IN ({})",
+                    placeholders
+                ));
+                for gid in gids {
+                    bind_vals.push(rusqlite::types::Value::Integer(gid));
+                }
+            }
+        }
+        _ => {
+            where_parts.push("COALESCE(r.visibility, 'public') = 'public'".to_string());
+        }
+    }
+
+    let where_sql = if where_parts.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", where_parts.join(" AND "))
+    };
+    bind_vals.push(rusqlite::types::Value::Integer(lim));
+
+    let sql = format!(
+        "SELECT r.code, r.title, r.zone_name, r.flavor, r.realm, r.author_name, r.author_user_id,
+                r.started_at, r.duration_ms, r.boss_kills, r.wipes, r.player_count,
+                r.has_raw_log, r.raw_gz_bytes, r.created_at,
+                COALESCE(r.visibility, 'public'), r.guild_id, g.name
+         FROM log_reports r
+         LEFT JOIN guilds g ON g.id = r.guild_id
+         {}
+         ORDER BY r.created_at DESC
+         LIMIT ?",
+        where_sql
+    );
+
     let mut out: Vec<LogReportListItem> = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT code, title, zone_name, flavor, realm, author_name, author_user_id,
-                started_at, duration_ms, boss_kills, wipes, player_count,
-                has_raw_log, raw_gz_bytes, created_at
-         FROM log_reports
-         WHERE (?1 = '' OR flavor = ?1)
-           AND (?2 = '' OR LOWER(zone_name) = ?2)
-           AND (?3 = 0 OR LOWER(title) LIKE ?4 OR LOWER(zone_name) LIKE ?4 OR LOWER(author_name) LIKE ?4 OR LOWER(code) LIKE ?4)
-           AND (?5 IS NULL OR author_user_id = ?5)
-         ORDER BY created_at DESC
-         LIMIT ?6",
-    ) {
-        if let Ok(rows) = stmt.query_map(
-            params![
-                flavor,
-                zone,
-                if has_search { 1 } else { 0 },
-                search,
-                mine_uid,
-                lim
-            ],
-            |r| {
-                Ok(LogReportListItem {
-                    code: r.get(0)?,
-                    title: r.get(1)?,
-                    zone_name: r.get(2)?,
-                    flavor: r.get(3)?,
-                    realm: r.get(4)?,
-                    author_name: r.get(5)?,
-                    author_user_id: r.get(6)?,
-                    started_at: r.get(7)?,
-                    duration_ms: r.get::<_, i64>(8)?.max(0) as u64,
-                    boss_kills: r.get::<_, i64>(9)?.max(0) as u32,
-                    wipes: r.get::<_, i64>(10)?.max(0) as u32,
-                    player_count: r.get::<_, i64>(11)?.max(0) as u32,
-                    has_raw_log: r.get::<_, i64>(12).unwrap_or(0) > 0,
-                    raw_gz_bytes: r.get::<_, i64>(13).unwrap_or(0).max(0) as u64,
-                    created_at: r.get(14)?,
-                })
-            },
-        ) {
+    if let Ok(mut stmt) = db.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(bind_vals.iter()), |r| {
+            Ok(LogReportListItem {
+                code: r.get(0)?,
+                title: r.get(1)?,
+                zone_name: r.get(2)?,
+                flavor: r.get(3)?,
+                realm: r.get(4)?,
+                author_name: r.get(5)?,
+                author_user_id: r.get(6)?,
+                started_at: r.get(7)?,
+                duration_ms: r.get::<_, i64>(8)?.max(0) as u64,
+                boss_kills: r.get::<_, i64>(9)?.max(0) as u32,
+                wipes: r.get::<_, i64>(10)?.max(0) as u32,
+                player_count: r.get::<_, i64>(11)?.max(0) as u32,
+                has_raw_log: r.get::<_, i64>(12).unwrap_or(0) > 0,
+                raw_gz_bytes: r.get::<_, i64>(13).unwrap_or(0).max(0) as u64,
+                created_at: r.get(14)?,
+                visibility: r.get(15)?,
+                guild_id: r.get(16)?,
+                guild_name: r.get(17)?,
+            })
+        }) {
             out = rows.flatten().collect();
         }
     }
@@ -893,8 +1039,151 @@ pub async fn list_log_reports(
     Json(out)
 }
 
+fn check_report_access(
+    conn: &Connection,
+    clean_code: &str,
+    viewer_uid: Option<i64>,
+) -> Result<(String, String, String, Option<i64>, Option<String>, Vec<u8>), (StatusCode, &'static str)> {
+    let row: Option<(String, String, Option<i64>, String, Option<i64>, Option<String>, Vec<u8>)> = conn
+        .query_row(
+            "SELECT r.code, r.flavor, r.author_user_id, COALESCE(r.visibility, 'public'), r.guild_id, g.name, r.overview_gz
+             FROM log_reports r
+             LEFT JOIN guilds g ON g.id = r.guild_id
+             WHERE UPPER(r.code) = UPPER(?1)",
+            params![clean_code],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()
+        .unwrap_or(None);
+
+    let Some((real_code, flavor, author_uid, vis, gid, gname, ov_gz)) = row else {
+        return Err((StatusCode::NOT_FOUND, "Report not found"));
+    };
+
+    if !packs_auth::can_access_shared_item(conn, &vis, author_uid, gid, viewer_uid) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "This combat log report is private or restricted to guild members.",
+        ));
+    }
+
+    Ok((real_code, flavor, vis, gid, gname, ov_gz))
+}
+
+pub async fn update_log_report_visibility(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(code): AxumPath<String>,
+    Json(req): Json<UpdateReportVisibilityRequest>,
+) -> impl IntoResponse {
+    let clean_code: String = code
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(20)
+        .collect();
+    let db = state.db.lock().expect("db mutex poisoned");
+    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
+        )
+            .into_response();
+    };
+
+    let row: Option<(String, Option<i64>, Vec<u8>)> = db
+        .query_row(
+            "SELECT code, author_user_id, overview_gz FROM log_reports WHERE UPPER(code) = UPPER(?1)",
+            params![clean_code],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+    let Some((real_code, owner_uid, ov_gz)) = row else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Report not found." })),
+        )
+            .into_response();
+    };
+    if owner_uid != Some(user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Only the report owner can change its visibility." })),
+        )
+            .into_response();
+    }
+
+    let next_vis = packs_auth::normalize_visibility(Some(&req.visibility));
+    let (next_gid, next_gname) = if next_vis == "guild" {
+        let Some(gid) = req.guild_id else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "Select a guild for Guild visibility." })),
+            )
+                .into_response();
+        };
+        if !packs_auth::is_guild_member(&db, gid, user.id) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "You are not a member of that guild." })),
+            )
+                .into_response();
+        }
+        (Some(gid), packs_auth::guild_name_by_id(&db, gid))
+    } else {
+        (None, None)
+    };
+
+    // Remove from public leaderboards when switched to non-public
+    if next_vis != "public" {
+        let _ = db.execute(
+            "DELETE FROM log_rankings WHERE report_code = ?1",
+            params![real_code],
+        );
+    }
+
+    let mut updated_gz = ov_gz;
+    if let Ok(mut ov) = gunzip_json::<LogReportOverview>(&updated_gz) {
+        ov.visibility = next_vis.to_string();
+        ov.guild_id = next_gid;
+        ov.guild_name = next_gname.clone();
+        if let Ok(gz) = gzip_json(&ov) {
+            updated_gz = gz;
+        }
+    }
+
+    let _ = db.execute(
+        "UPDATE log_reports SET visibility = ?1, guild_id = ?2, overview_gz = ?3 WHERE code = ?4",
+        params![next_vis, next_gid, updated_gz, real_code],
+    );
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "code": real_code,
+            "visibility": next_vis,
+            "guildId": next_gid,
+            "guildName": next_gname,
+        })),
+    )
+        .into_response()
+}
+
 pub async fn get_log_report_overview(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
     let clean_code: String = code
@@ -904,25 +1193,20 @@ pub async fn get_log_report_overview(
         .take(20)
         .collect();
     let db = state.db.lock().expect("db mutex poisoned");
-    let gz_opt: Option<Vec<u8>> = db
-        .query_row(
-            "SELECT overview_gz FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-            params![clean_code],
-            |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None);
-
-    let Some(gz) = gz_opt else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": format!("Report {} not found", clean_code) })),
-        )
-            .into_response();
-    };
+    let viewer_uid = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
+    let (_real_code, _flavor, vis, gid, gname, gz) =
+        match check_report_access(&db, &clean_code, viewer_uid) {
+            Ok(t) => t,
+            Err((st, msg)) => {
+                return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+            }
+        };
 
     match gunzip_json::<LogReportOverview>(&gz) {
         Ok(mut ov) => {
+            ov.visibility = vis;
+            ov.guild_id = gid;
+            ov.guild_name = gname;
             if !ov.has_raw_log {
                 let raw_path = state.logs_dir.join(&ov.code).join("raw.log.gz");
                 if let Ok(meta) = fs::metadata(&raw_path) {
@@ -944,6 +1228,7 @@ pub async fn get_log_report_overview(
 
 pub async fn get_log_fight_detail(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath((code, fight_id)): AxumPath<(String, u32)>,
 ) -> impl IntoResponse {
     let clean_code: String = code
@@ -955,22 +1240,13 @@ pub async fn get_log_fight_detail(
 
     let (real_code, flavor): (String, String) = {
         let db = state.db.lock().expect("db mutex poisoned");
-        let row = db
-            .query_row(
-                "SELECT code, flavor FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-                params![clean_code],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()
-            .unwrap_or(None);
-        let Some(pair) = row else {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Report not found" })),
-            )
-                .into_response();
-        };
-        pair
+        let viewer_uid = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
+        match check_report_access(&db, &clean_code, viewer_uid) {
+            Ok((rc, fl, _, _, _, _)) => (rc, fl),
+            Err((st, msg)) => {
+                return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+            }
+        }
     };
 
     let fight_path = state
@@ -1340,6 +1616,7 @@ pub async fn delete_log_report(
 
 pub async fn get_log_raw_events(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
     Query(q): Query<RawEventsQuery>,
 ) -> impl IntoResponse {
@@ -1350,23 +1627,15 @@ pub async fn get_log_raw_events(
         .take(20)
         .collect();
 
-    let row_opt: Option<(String, Vec<u8>)> = {
+    let (real_code, overview_gz) = {
         let db = state.db.lock().expect("db mutex poisoned");
-        db.query_row(
-            "SELECT code, overview_gz FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-            params![clean_code],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .unwrap_or(None)
-    };
-
-    let Some((real_code, overview_gz)) = row_opt else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Report not found" })),
-        )
-            .into_response();
+        let viewer_uid = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
+        match check_report_access(&db, &clean_code, viewer_uid) {
+            Ok((rc, _, _, _, _, gz)) => (rc, gz),
+            Err((st, msg)) => {
+                return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+            }
+        }
     };
 
     let mut start_line: Option<u64> = None;
@@ -1434,6 +1703,7 @@ pub async fn get_log_raw_events(
 
 pub async fn download_raw_combat_log(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
     let clean_code: String = code
@@ -1443,23 +1713,15 @@ pub async fn download_raw_combat_log(
         .take(20)
         .collect();
 
-    let real_code_opt: Option<String> = {
+    let real_code = {
         let db = state.db.lock().expect("db mutex poisoned");
-        db.query_row(
-            "SELECT code FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-            params![clean_code],
-            |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None)
-    };
-
-    let Some(real_code) = real_code_opt else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Report not found" })),
-        )
-            .into_response();
+        let viewer_uid = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
+        match check_report_access(&db, &clean_code, viewer_uid) {
+            Ok((rc, _, _, _, _, _)) => rc,
+            Err((st, msg)) => {
+                return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+            }
+        }
     };
 
     let raw_gz_path = state.logs_dir.join(&real_code).join("raw.log.gz");
@@ -1522,7 +1784,7 @@ mod tests {
         let p1 = parse_combat_log_reader(Cursor::new(log1.as_bytes()), "forever", "Forever", None).unwrap();
         let p2 = parse_combat_log_reader(Cursor::new(log2.as_bytes()), "forever", "Forever", None).unwrap();
 
-        let ov1 = store_parsed_report(&mut conn, &tmp_dir, None, 0, p1, Some(1), "Jarrod#1234", 1_797_600_000).unwrap();
+        let ov1 = store_parsed_report(&mut conn, &tmp_dir, None, 0, p1, Some(1), "Jarrod#1234", None, None, 1_797_600_000).unwrap();
         let code2 = generate_report_code();
         let raw2_dir = tmp_dir.join(&code2);
         fs::create_dir_all(&raw2_dir).unwrap();
@@ -1533,7 +1795,7 @@ mod tests {
             enc.finish().unwrap();
         }
         let raw2_len = fs::metadata(&raw2_gz_path).unwrap().len();
-        let ov2 = store_parsed_report(&mut conn, &tmp_dir, Some(code2), raw2_len, p2, Some(1), "Jarrod#1234", 1_797_603_600).unwrap();
+        let ov2 = store_parsed_report(&mut conn, &tmp_dir, Some(code2), raw2_len, p2, Some(1), "Jarrod#1234", None, None, 1_797_603_600).unwrap();
 
         assert!(tmp_dir.join(&ov1.code).join("fight_1.json.gz").is_file());
         assert!(!ov1.has_raw_log);
@@ -1567,6 +1829,33 @@ mod tests {
         let thrall_pct = compute_player_parse_percentile(&conn, "forever", 91001, "Shaman", "dps", 500.0, 0.0);
         assert_eq!(drek_pct, Some(100.0));
         assert_eq!(thrall_pct, Some(1.0));
+
+        // Verify Private report access control & exclusion from public rankings
+        packs_auth::init_auth_and_packs_tables(&conn).unwrap();
+        let p_priv = parse_combat_log_reader(Cursor::new(log2.as_bytes()), "forever", "Forever", Some("Private Guild Trial")).unwrap();
+        let ov_priv = store_parsed_report(
+            &mut conn,
+            &tmp_dir,
+            None,
+            0,
+            p_priv,
+            Some(1),
+            "Jarrod#1234",
+            Some("private"),
+            None,
+            1_797_604_000,
+        )
+        .unwrap();
+        assert_eq!(ov_priv.visibility, "private");
+        assert!(check_report_access(&conn, &ov_priv.code, Some(1)).is_ok());
+        assert_eq!(
+            check_report_access(&conn, &ov_priv.code, Some(2)).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            check_report_access(&conn, &ov_priv.code, None).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { api } from "./api";
 import {
   CheckIcon,
@@ -1024,7 +1024,7 @@ export function GuideView({
     }
   }
 
-  async function handleAddCharacter(e: Event) {
+  async function handleAddCharacter(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const trimmed = newCharName.trim();
     if (!trimmed) return;
@@ -1039,7 +1039,7 @@ export function GuideView({
     }
   }
 
-  async function handleRenameSubmit(e: Event) {
+  async function handleRenameSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!activeChar || !renameDraft.trim()) return;
     try {
@@ -1072,7 +1072,7 @@ export function GuideView({
     }
   }
 
-  async function handleSetActiveStep(e: Event) {
+  async function handleSetActiveStep(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!activeChar || !rewindTargetId) return;
     try {
@@ -1104,7 +1104,7 @@ export function GuideView({
     }
   }
 
-  async function handleImportFile(e: Event) {
+  async function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
@@ -1343,7 +1343,7 @@ export function GuideView({
     }
   }
 
-  async function handleImportPackFileChange(e: Event) {
+  async function handleImportPackFileChange(e: ChangeEvent<HTMLInputElement>) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
@@ -1397,7 +1397,7 @@ export function GuideView({
     setPublishPackDraft(draft);
   }
 
-  async function handlePublishPackSubmit(e: Event) {
+  async function handlePublishPackSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!publishPackDraft || !publishPackDraft.name.trim()) return;
     setPublishingPack(true);
@@ -1538,28 +1538,28 @@ export function GuideView({
         : null;
 
     return (
-      <div class="lfg-step-details">
+      <div className="lfg-step-details">
         {/* Opinionated Class & Spec Gold-Saver Skill Box on Training Steps */}
         {stepTraining && activeSpecPlan && (
-          <div class={`lfg-train-plan-box prio-${stepTraining.priority}`}>
-            <div class="lfg-train-plan-head">
-              <span class={`lfg-train-verdict prio-${stepTraining.priority}`}>
+          <div className={`lfg-train-plan-box prio-${stepTraining.priority}`}>
+            <div className="lfg-train-plan-head">
+              <span className={`lfg-train-verdict prio-${stepTraining.priority}`}>
                 {stepTraining.priority === "skip-visit"
                   ? `⊘ SKIP TRAINER VISIT — SAVE MOUNT GOLD`
                   : stepTraining.priority === "essential"
                     ? `★ MUST TRAIN (${activeSpecPlan.shortName} Lv ${stepTraining.level})`
                     : `● TRAIN IF PASSING TOWN (${activeSpecPlan.shortName} Lv ${stepTraining.level})`}
               </span>
-              <span class="meta">
+              <span className="meta">
                 {choiceLabel(activeClassName)} · {activeSpecPlan.name}
               </span>
             </div>
             {stepTraining.train.length > 0 && (
-              <div class="lfg-train-group">
-                <strong class="train-lbl">Train:</strong>
-                <div class="lfg-skill-chips">
+              <div className="lfg-train-group">
+                <strong className="train-lbl">Train:</strong>
+                <div className="lfg-skill-chips">
                   {stepTraining.train.map((sk, si) => (
-                    <span key={si} class="lfg-skill-chip train">
+                    <span key={si} className="lfg-skill-chip train">
                       ✓ {sk}
                     </span>
                   ))}
@@ -1567,11 +1567,11 @@ export function GuideView({
               </div>
             )}
             {stepTraining.skip.length > 0 && (
-              <div class="lfg-train-group">
-                <strong class="skip-lbl">Skip (Save Gold):</strong>
-                <div class="lfg-skill-chips">
+              <div className="lfg-train-group">
+                <strong className="skip-lbl">Skip (Save Gold):</strong>
+                <div className="lfg-skill-chips">
                   {stepTraining.skip.map((sk, si) => (
-                    <span key={si} class="lfg-skill-chip skip">
+                    <span key={si} className="lfg-skill-chip skip">
                       ⊘ {sk}
                     </span>
                   ))}
@@ -1579,29 +1579,29 @@ export function GuideView({
               </div>
             )}
             {stepTalent && (
-              <div class="lfg-train-talent-line">
+              <div className="lfg-train-talent-line">
                 <strong>Lv {trainLvl} Talent Point:</strong> {stepTalent.tree} —{" "}
-                <span class="talent-hl">
+                <span className="talent-hl">
                   {stepTalent.talent} ({stepTalent.points})
                 </span>{" "}
-                <span class="meta">— {stepTalent.note}</span>
+                <span className="meta">— {stepTalent.note}</span>
               </div>
             )}
             {stepTraining.tip && (
-              <div class="lfg-train-tip">💡 {stepTraining.tip}</div>
+              <div className="lfg-train-tip">💡 {stepTraining.tip}</div>
             )}
           </div>
         )}
 
         {/* Live Companion Quest Status Pills */}
         {qids.length > 0 && activeChar?.live && activeChar.live.lastSeen > 0 && (
-          <div class="lfg-live-quest-pills">
+          <div className="lfg-live-quest-pills">
             {qids.map((qid) => {
               const isTurnedIn = liveCompletedSet.has(qid);
               const inLog = liveActiveMap.get(qid);
               if (isTurnedIn) {
                 return (
-                  <span key={qid} class="lfg-qpill done">
+                  <span key={qid} className="lfg-qpill done">
                     ✓ Turned In (#{qid})
                   </span>
                 );
@@ -1610,7 +1610,7 @@ export function GuideView({
                 return (
                   <span
                     key={qid}
-                    class={`lfg-qpill ${inLog.complete ? "ready" : "active"}`}
+                    className={`lfg-qpill ${inLog.complete ? "ready" : "active"}`}
                   >
                     {inLog.complete ? "✓ Complete in Log" : "● In Quest Log"}
                     {inLog.text ? ` — ${inLog.text}` : ""}
@@ -1623,7 +1623,7 @@ export function GuideView({
         )}
 
         {step.cardDetails && step.cardDetails.length > 0 && (
-          <ul class="lfg-bullet-list">
+          <ul className="lfg-bullet-list">
             {step.cardDetails.map((d, i) => (
               <li key={i}>
                 {d.label ? <strong>{d.label}: </strong> : null}
@@ -1634,18 +1634,18 @@ export function GuideView({
         )}
 
         {requiredObjs.length > 0 && (
-          <div class="lfg-obj-group">
+          <div className="lfg-obj-group">
             {requiredObjs.map((obj, idx) => {
               const meta =
                 OBJECTIVE_ACTIONS[obj.action] ?? OBJECTIVE_ACTIONS.complete;
               return (
-                <div key={idx} class={`lfg-obj-box act-${obj.action}`}>
-                  <div class="lfg-obj-title" title={meta.desc}>
-                    <span class="lfg-obj-badge">{meta.label}</span>
+                <div key={idx} className={`lfg-obj-box act-${obj.action}`}>
+                  <div className="lfg-obj-title" title={meta.desc}>
+                    <span className="lfg-obj-badge">{meta.label}</span>
                     {obj.sourceUrl ? (
                       <button
                         type="button"
-                        class="lfg-inline-link"
+                        className="lfg-inline-link"
                         onClick={() => void api.openExternal(obj.sourceUrl!)}
                       >
                         <span>{obj.quest}</span>
@@ -1656,7 +1656,7 @@ export function GuideView({
                     )}
                   </div>
                   {obj.instruction && (
-                    <div class="lfg-obj-inst">
+                    <div className="lfg-obj-inst">
                       {obj.instruction.replace(
                         /^(PROGRESS|PARTIALLY COMPLETE|COMPLETE|START|FOLLOW):\s*/i,
                         "",
@@ -1664,7 +1664,7 @@ export function GuideView({
                     </div>
                   )}
                   {obj.requirements.length > 0 && (
-                    <ul class="lfg-bullet-list">
+                    <ul className="lfg-bullet-list">
                       {obj.requirements.map((req, ri) => (
                         <li key={ri}>{req}</li>
                       ))}
@@ -1677,20 +1677,20 @@ export function GuideView({
         )}
 
         {(step.incidentalText || optionalObjs.length > 0) && (
-          <div class="lfg-obj-group optional">
+          <div className="lfg-obj-group optional">
             {step.incidentalText && (
-              <div class="lfg-incidental">
+              <div className="lfg-incidental">
                 <strong>Along the way:</strong> {step.incidentalText}
               </div>
             )}
             {optionalObjs.map((obj, idx) => (
-              <div key={idx} class="lfg-obj-box act-progress">
-                <div class="lfg-obj-title">
-                  <span class="lfg-obj-badge">ALONG THE WAY</span>
+              <div key={idx} className="lfg-obj-box act-progress">
+                <div className="lfg-obj-title">
+                  <span className="lfg-obj-badge">ALONG THE WAY</span>
                   <strong>{obj.quest}</strong>
                 </div>
                 {obj.requirements.length > 0 && (
-                  <ul class="lfg-bullet-list">
+                  <ul className="lfg-bullet-list">
                     {obj.requirements.map((req, ri) => (
                       <li key={ri}>{req}</li>
                     ))}
@@ -1702,14 +1702,14 @@ export function GuideView({
         )}
 
         {step.playerNote && (
-          <div class="lfg-player-note">
+          <div className="lfg-player-note">
             <strong>Tip:</strong> {step.playerNote}
           </div>
         )}
 
         {tracker && (
-          <div class="lfg-tracker-box">
-            <div class="lfg-tracker-row">
+          <div className="lfg-tracker-box">
+            <div className="lfg-tracker-row">
               <span>
                 Update tracked quests ({tracker.quests.length} quest
                 {tracker.quests.length === 1 ? "" : "s"} for this leg — or click{" "}
@@ -1717,7 +1717,7 @@ export function GuideView({
               </span>
               <button
                 type="button"
-                class="primary"
+                className="primary"
                 onClick={() => void copyTrackerMacro(step.id, tracker.command)}
               >
                 <CopyIcon />
@@ -1728,9 +1728,9 @@ export function GuideView({
                 </span>
               </button>
             </div>
-            <div class="lfg-tracker-quests">
+            <div className="lfg-tracker-quests">
               {tracker.quests.map((q) => (
-                <span key={q.id} class="lfg-tag">
+                <span key={q.id} className="lfg-tag">
                   {q.name}
                 </span>
               ))}
@@ -1739,9 +1739,9 @@ export function GuideView({
         )}
 
         {step.optionalInstructions && (
-          <details class="lfg-expand">
+          <details className="lfg-expand">
             <summary>{step.optionalInstructions.title}</summary>
-            <ol class="lfg-ordered-sub">
+            <ol className="lfg-ordered-sub">
               {step.optionalInstructions.steps.map((inst, ii) => (
                 <li key={ii}>{inst}</li>
               ))}
@@ -1750,22 +1750,22 @@ export function GuideView({
         )}
 
         {(step.locationNote || matchingLocs.length > 0) && (
-          <details class="lfg-expand" open={isHero}>
+          <details className="lfg-expand" open={isHero}>
             <summary>
               {step.locationSummary ?? "Locations & Coordinates"} (
               {matchingLocs.length})
             </summary>
-            <div class="lfg-locs-list">
+            <div className="lfg-locs-list">
               {step.locationNote && <p>{step.locationNote}</p>}
               {matchingLocs.map((loc, li) => (
-                <div key={li} class="lfg-loc-row">
+                <div key={li} className="lfg-loc-row">
                   {loc.purpose && (
-                    <span class="lfg-loc-purpose">{loc.purpose}:</span>
+                    <span className="lfg-loc-purpose">{loc.purpose}:</span>
                   )}
                   {loc.sourceUrl ? (
                     <button
                       type="button"
-                      class="lfg-inline-link"
+                      className="lfg-inline-link"
                       onClick={() => void api.openExternal(loc.sourceUrl!)}
                     >
                       <span>{loc.name}</span>
@@ -1774,7 +1774,7 @@ export function GuideView({
                   ) : (
                     <strong>{loc.name}</strong>
                   )}
-                  <span class="meta">— {formatLocationText(loc)}</span>
+                  <span className="meta">— {formatLocationText(loc)}</span>
                 </div>
               ))}
             </div>
@@ -1795,10 +1795,10 @@ export function GuideView({
       <div
         key={step.id}
         id={`lfg-step-${step.id}`}
-        class={`lfg-step-card ${status === "done" ? "done" : ""} ${status === "skipped" ? "skipped" : ""} ${isNext ? "is-next" : ""}`}
+        className={`lfg-step-card ${status === "done" ? "done" : ""} ${status === "skipped" ? "skipped" : ""} ${isNext ? "is-next" : ""}`}
       >
-        <div class="lfg-step-top">
-          <label class="lfg-step-check-wrap">
+        <div className="lfg-step-top">
+          <label className="lfg-step-check-wrap">
             <input
               type="checkbox"
               checked={status === "done"}
@@ -1809,10 +1809,10 @@ export function GuideView({
                 )
               }
             />
-            <div class="lfg-step-heading">
-              <div class="lfg-step-badges">
+            <div className="lfg-step-heading">
+              <div className="lfg-step-badges">
                 <span
-                  class="lfg-cat-pill"
+                  className="lfg-cat-pill"
                   style={{
                     borderColor: `${catMeta.color}55`,
                     color: catMeta.color,
@@ -1821,40 +1821,40 @@ export function GuideView({
                   {catMeta.short}
                 </span>
                 {step.targetLevel && (
-                  <span class="lfg-lvl-pill">Lv {step.targetLevel}</span>
+                  <span className="lfg-lvl-pill">Lv {step.targetLevel}</span>
                 )}
                 {step.essential && (
-                  <span class="lfg-tag essential" title="Preserved during level catch-up">
+                  <span className="lfg-tag essential" title="Preserved during level catch-up">
                     ★ Essential
                   </span>
                 )}
                 {step.secondaryCategories.map((sc) => (
-                  <span key={sc} class="lfg-tag">
+                  <span key={sc} className="lfg-tag">
                     + {CATEGORY_META[sc]?.short ?? sc}
                   </span>
                 ))}
                 {step.conditions.map((cond, ci) => (
-                  <span key={ci} class="lfg-tag warn">
+                  <span key={ci} className="lfg-tag warn">
                     {cond}
                   </span>
                 ))}
                 {step.noteLabel && (
-                  <span class="lfg-tag info">{step.noteLabel}</span>
+                  <span className="lfg-tag info">{step.noteLabel}</span>
                 )}
-                <span class="lfg-sec-label">{step.section}</span>
-                {isNext && <span class="lfg-next-pill">WHAT'S NEXT</span>}
+                <span className="lfg-sec-label">{step.section}</span>
+                {isNext && <span className="lfg-next-pill">WHAT'S NEXT</span>}
               </div>
-              <div class="lfg-step-main-text">
-                <span class="lfg-step-num">{num}.</span> {text}
+              <div className="lfg-step-main-text">
+                <span className="lfg-step-num">{num}.</span> {text}
               </div>
             </div>
           </label>
 
-          <div class="lfg-step-actions">
+          <div className="lfg-step-actions">
             {status !== "done" && status !== "skipped" && (
               <button
                 type="button"
-                class="ghost-sm"
+                className="ghost-sm"
                 onClick={() => void handleSetStepStatus(step.id, "deferred")}
               >
                 Do later
@@ -1863,7 +1863,7 @@ export function GuideView({
             {status !== "done" && (
               <button
                 type="button"
-                class="ghost-sm"
+                className="ghost-sm"
                 onClick={() =>
                   void handleSetStepStatus(
                     step.id,
@@ -1892,34 +1892,34 @@ export function GuideView({
 
   return (
     <>
-      <div class="stage-header">
-        <div class="stage-title-group">
-          <div class="title-line" style={{ flexWrap: "wrap", gap: "8px" }}>
-            <h1 class="stage-title">Leveling Guide</h1>
+      <div className="stage-header">
+        <div className="stage-title-group">
+          <div className="title-line" style={{ flexWrap: "wrap", gap: "8px" }}>
+            <h1 className="stage-title">Leveling Guide</h1>
             {activePackSummary && (
               <button
                 type="button"
-                class="lfg-active-pack-chip"
+                className="lfg-active-pack-chip"
                 onClick={() => setPacksModalOpen(true)}
                 title="Click to switch, build/export JSON, upload, or browse community Leveling Packs"
               >
                 <PackageIcon />
                 <span>{activePackSummary.name}</span>
-                <span class="pill">v{activePackSummary.version}</span>
+                <span className="pill">v{activePackSummary.version}</span>
               </button>
             )}
           </div>
-          <div class="stage-subtitle">
+          <div className="stage-subtitle">
             {activePackSummary && !activePackSummary.isBuiltin
               ? `${activePackSummary.tagline || "Custom Leveling Pack"} • by ${activePackSummary.author} • Synced with `
               : "WoW Forever 1–60 Route & Class Skill Planner • Synced with "}
             <strong>{activeClient.name}</strong> &amp; In-Game HUD
           </div>
         </div>
-        <div class="header-actions">
+        <div className="header-actions">
           {guideState && !guideState.companionGuideReady && (
             <button
-              class="primary"
+              className="primary"
               disabled={installingComp}
               onClick={() => void handleInstallOrUpgradeCompanion()}
             >
@@ -1934,7 +1934,7 @@ export function GuideView({
             </button>
           )}
           <button
-            class={packsModalOpen ? "primary" : ""}
+            className={packsModalOpen ? "primary" : ""}
             onClick={() => setPacksModalOpen(true)}
             title="Build/export JSON leveling packs, upload under your Battle.net login, or search community packs"
           >
@@ -1974,17 +1974,17 @@ export function GuideView({
         </div>
       </div>
 
-      <div class="stage-content">
+      <div className="stage-content">
         {loading ? (
-          <div class="empty-card">
+          <div className="empty-card">
             <MapIcon />
             <h4>Loading Leveling Guide…</h4>
           </div>
         ) : (
-          <div class="lfg-container">
+          <div className="lfg-container">
             {/* Companion Upgrade Callout if missing in-game guide data */}
             {guideState && !guideState.companionGuideReady && (
-              <div class="lfg-companion-banner">
+              <div className="lfg-companion-banner">
                 <div>
                   <strong>Enable the In-Game Leveling Guide HUD & Auto-Sync</strong>
                   <p>
@@ -1996,7 +1996,7 @@ export function GuideView({
                   </p>
                 </div>
                 <button
-                  class="primary"
+                  className="primary"
                   disabled={installingComp}
                   onClick={() => void handleInstallOrUpgradeCompanion()}
                 >
@@ -2011,7 +2011,7 @@ export function GuideView({
             )}
 
             {/* Addon-Tracked Character Select & Sync Control Panel */}
-            <div class="lfg-panel">
+            <div className="lfg-panel">
               {(() => {
                 const chars = guideState?.characters ?? [];
                 const trackedChars = chars.filter(
@@ -2033,15 +2033,15 @@ export function GuideView({
                   ).id ?? null;
 
                 return (
-                  <div class="lfg-tracked-bar">
-                    <div class="lfg-tracked-head">
-                      <span class="lfg-tracked-label">
+                  <div className="lfg-tracked-bar">
+                    <div className="lfg-tracked-head">
+                      <span className="lfg-tracked-label">
                         {trackedChars.length > 0
                           ? `Tracked Characters (${trackedChars.length})`
                           : "Character Select"}
                       </span>
                       {chars.length > 0 ? (
-                        <div class="lfg-char-pills">
+                        <div className="lfg-char-pills">
                           {chars.map((c) => {
                             const isActive = activeChar?.id === c.id;
                             const isTracked = !!(c.live && c.live.lastSeen > 0);
@@ -2087,7 +2087,7 @@ export function GuideView({
                               <button
                                 type="button"
                                 key={c.id}
-                                class={`lfg-char-pill ${isActive ? "active" : ""}`}
+                                className={`lfg-char-pill ${isActive ? "active" : ""}`}
                                 onClick={async () => {
                                   if (isActive) return;
                                   const st = await api.selectGuideCharacter(
@@ -2104,31 +2104,31 @@ export function GuideView({
                                 }
                               >
                                 <span
-                                  class="wcl-class-dot"
+                                  className="wcl-class-dot"
                                   style={{ background: color }}
                                 />
                                 <span
-                                  class="lfg-char-pill-name"
+                                  className="lfg-char-pill-name"
                                   style={{ color }}
                                 >
                                   {c.name}
                                 </span>
                                 {subParts.length > 0 && (
-                                  <span class="lfg-char-pill-meta">
+                                  <span className="lfg-char-pill-meta">
                                     {subParts.join(" ")}
                                   </span>
                                 )}
                                 {realmLabel && (
-                                  <span class="lfg-char-pill-meta">
+                                  <span className="lfg-char-pill-meta">
                                     • {realmLabel}
                                   </span>
                                 )}
                                 {!isTracked && (
-                                  <span class="lfg-char-pill-meta">Manual</span>
+                                  <span className="lfg-char-pill-meta">Manual</span>
                                 )}
                                 {c.id === newestCharId && (
                                   <span
-                                    class="lfg-char-live-badge"
+                                    className="lfg-char-live-badge"
                                     title="Most recently active in WoW"
                                   >
                                     ●
@@ -2139,7 +2139,7 @@ export function GuideView({
                           })}
                         </div>
                       ) : (
-                        <span class="lfg-tracked-empty">
+                        <span className="lfg-tracked-empty">
                           {guideState?.companionInstalled
                             ? "Log into WoW on any character (and /reload or log out) so LiteForge Companion populates your characters here."
                             : "Install LiteForge Companion above to auto-populate your WoW characters and progress."}
@@ -2150,10 +2150,10 @@ export function GuideView({
                 );
               })()}
 
-              <div class="lfg-char-toolbar">
-                <div class="lfg-char-left">
+              <div className="lfg-char-toolbar">
+                <div className="lfg-char-left">
                   <select
-                    class="lfg-select"
+                    className="lfg-select"
                     value={activeChar?.id ?? ""}
                     disabled={!guideState?.characters.length}
                     onChange={async (e) => {
@@ -2198,7 +2198,7 @@ export function GuideView({
                   {activeChar && (
                     <button
                       type="button"
-                      class={routePanelOpen || !ready ? "primary" : ""}
+                      className={routePanelOpen || !ready ? "primary" : ""}
                       onClick={() => setRoutePanelOpen((o) => !o)}
                     >
                       <span>
@@ -2212,7 +2212,7 @@ export function GuideView({
                   {activeChar && activeSpecPlan && (
                     <button
                       type="button"
-                      class={buildPanelOpen ? "primary" : ""}
+                      className={buildPanelOpen ? "primary" : ""}
                       onClick={() => setBuildPanelOpen((o) => !o)}
                       title="View opinionated leveling spec, 10–60 talents, and 2–60 gold-saving skill training plan"
                     >
@@ -2256,7 +2256,7 @@ export function GuideView({
                   )}
                 </div>
 
-                <div class="lfg-char-right">
+                <div className="lfg-char-right">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -2283,17 +2283,17 @@ export function GuideView({
               </div>
 
               {addingChar && (
-                <form class="lfg-inline-form" onSubmit={handleAddCharacter}>
+                <form className="lfg-inline-form" onSubmit={handleAddCharacter}>
                   <input
                     type="text"
                     placeholder="Character name (e.g. Blackhearts)"
                     maxLength={48}
                     value={newCharName}
-                    onInput={(e) =>
+                    onChange={(e) =>
                       setNewCharName((e.currentTarget as HTMLInputElement).value)
                     }
                   />
-                  <button type="submit" class="primary">
+                  <button type="submit" className="primary">
                     Add Character
                   </button>
                   <button type="button" onClick={() => setAddingChar(false)}>
@@ -2303,16 +2303,16 @@ export function GuideView({
               )}
 
               {renamingChar && activeChar && (
-                <form class="lfg-inline-form" onSubmit={handleRenameSubmit}>
+                <form className="lfg-inline-form" onSubmit={handleRenameSubmit}>
                   <input
                     type="text"
                     maxLength={48}
                     value={renameDraft}
-                    onInput={(e) =>
+                    onChange={(e) =>
                       setRenameDraft((e.currentTarget as HTMLInputElement).value)
                     }
                   />
-                  <button type="submit" class="primary">
+                  <button type="submit" className="primary">
                     Save Name
                   </button>
                   <button type="button" onClick={() => setRenamingChar(false)}>
@@ -2323,8 +2323,8 @@ export function GuideView({
 
               {/* Live Companion Telemetry Strip */}
               {activeChar?.live && activeChar.live.lastSeen > 0 && (
-                <div class="lfg-live-strip">
-                  <span class="lfg-sync-dot">● Companion Synced</span>
+                <div className="lfg-live-strip">
+                  <span className="lfg-sync-dot">● Companion Synced</span>
                   <span>
                     Last seen <strong>{formatTimeAgo(activeChar.live.lastSeen)}</strong>
                   </span>
@@ -2373,7 +2373,7 @@ export function GuideView({
 
               {/* Collapsible Route Configuration Picker */}
               {activeChar && (routePanelOpen || !ready) && (
-                <div class="lfg-route-setup">
+                <div className="lfg-route-setup">
                   {(() => {
                     const packFaction = (
                       activePackSummary?.faction ?? "horde"
@@ -2401,19 +2401,19 @@ export function GuideView({
                           )
                         : baseRaces;
                     return (
-                      <div class="lfg-choice-group">
-                        <span class="lfg-choice-label">
+                      <div className="lfg-choice-group">
+                        <span className="lfg-choice-label">
                           1. Race (Levels 1–12)
                           {!activeChar.settings?.race && knownCls
                             ? ` — Compatible with ${choiceLabel(knownCls)}`
                             : ""}
                         </span>
-                        <div class="lfg-choice-row">
+                        <div className="lfg-choice-row">
                           {filteredRaces.map((r) => (
                             <button
                               type="button"
                               key={r}
-                              class={
+                              className={
                                 activeChar.settings?.race === r ? "primary" : ""
                               }
                               onClick={() => void handleRouteField("race", r)}
@@ -2427,9 +2427,9 @@ export function GuideView({
                   })()}
 
                   {activeChar.settings?.race && (
-                    <div class="lfg-choice-group">
-                      <span class="lfg-choice-label">2. Class</span>
-                      <div class="lfg-choice-row">
+                    <div className="lfg-choice-group">
+                      <span className="lfg-choice-label">2. Class</span>
+                      <div className="lfg-choice-row">
                         {CLASSES.filter((c) =>
                           classAvailableForRace(
                             activeChar.settings?.race,
@@ -2440,7 +2440,7 @@ export function GuideView({
                           <button
                             type="button"
                             key={c}
-                            class={
+                            className={
                               activeChar.settings?.class === c ? "primary" : ""
                             }
                             onClick={() => void handleRouteField("class", c)}
@@ -2457,11 +2457,11 @@ export function GuideView({
                     activeChar.settings?.class,
                     activePackSummary?.faction ?? "horde",
                   ) && (
-                    <div class="lfg-choice-group">
-                      <span class="lfg-choice-label">
+                    <div className="lfg-choice-group">
+                      <span className="lfg-choice-label">
                         3. Continuation Route (Levels 6–30 Leg, then 30–60 Unified)
                       </span>
-                      <div class="lfg-choice-row">
+                      <div className="lfg-choice-row">
                         {(isAllianceRace(
                           activeChar.settings?.race,
                           activePackSummary?.faction ?? "horde",
@@ -2472,7 +2472,7 @@ export function GuideView({
                           <button
                             type="button"
                             key={s}
-                            class={
+                            className={
                               activeChar.settings?.start === s ? "primary" : ""
                             }
                             onClick={() => void handleRouteField("start", s)}
@@ -2485,26 +2485,26 @@ export function GuideView({
                   )}
 
                   {activeClassPlan && activeSpecPlan && (
-                    <div class="lfg-choice-group">
-                      <span class="lfg-choice-label">
+                    <div className="lfg-choice-group">
+                      <span className="lfg-choice-label">
                         4. Leveling Spec & Gold-Saver Skill Plan
                         {activeClassPlan.specs.length > 1
                           ? ` — Both ${activeClassPlan.specs.map((s) => s.shortName).join(" & ")} are viable in WoW Forever`
                           : " — Opinionated Meta Leveling Build"}
                       </span>
-                      <div class="lfg-choice-row">
+                      <div className="lfg-choice-row">
                         {activeClassPlan.specs.map((sp) => (
                           <button
                             type="button"
                             key={sp.id}
-                            class={activeSpecId === sp.id ? "primary" : ""}
+                            className={activeSpecId === sp.id ? "primary" : ""}
                             onClick={() => void handleRouteField("spec", sp.id)}
                           >
                             {sp.name}
                           </button>
                         ))}
                       </div>
-                      <p class="meta" style={{ marginTop: "6px" }}>
+                      <p className="meta" style={{ marginTop: "6px" }}>
                         <strong>{activeSpecPlan.roleTag}:</strong>{" "}
                         {activeSpecPlan.whyThisSpec}
                       </p>
@@ -2512,7 +2512,7 @@ export function GuideView({
                   )}
 
                   {warnings.length > 0 && (
-                    <div class="lfg-route-warnings">
+                    <div className="lfg-route-warnings">
                       {warnings.map((w, i) => (
                         <p key={i}>⚠ {w}</p>
                       ))}
@@ -2523,7 +2523,7 @@ export function GuideView({
             </div>
 
             {!activeChar ? (
-              <div class="empty-card">
+              <div className="empty-card">
                 <MapIcon />
                 <h4>Log Into WoW to Sync Your Tracked Characters</h4>
                 <p>
@@ -2534,7 +2534,7 @@ export function GuideView({
                 </p>
               </div>
             ) : !ready ? (
-              <div class="empty-card">
+              <div className="empty-card">
                 <MapIcon />
                 <h4>Select Race, Class, and Route Above</h4>
                 <p>
@@ -2566,20 +2566,20 @@ export function GuideView({
                     ) ?? null;
 
                   return (
-                    <div class="lfg-panel lfg-build-panel">
-                      <div class="lfg-build-summary-bar">
-                        <div class="lfg-build-summary-left">
-                          <span class="lfg-spec-badge">
+                    <div className="lfg-panel lfg-build-panel">
+                      <div className="lfg-build-summary-bar">
+                        <div className="lfg-build-summary-left">
+                          <span className="lfg-spec-badge">
                             ⚔ {choiceLabel(activeClassName)}:{" "}
                             {activeSpecPlan.name}
                           </span>
                           {activeClassPlan.specs.length > 1 && (
-                            <div class="lfg-spec-inline-switch">
+                            <div className="lfg-spec-inline-switch">
                               {activeClassPlan.specs.map((sp) => (
                                 <button
                                   type="button"
                                   key={sp.id}
-                                  class={
+                                  className={
                                     activeSpecId === sp.id
                                       ? "primary"
                                       : "ghost-sm"
@@ -2594,7 +2594,7 @@ export function GuideView({
                             </div>
                           )}
                           {curTalent && (
-                            <span class="lfg-build-quick-chip talent">
+                            <span className="lfg-build-quick-chip talent">
                               <strong>
                                 {charLvl >= 10
                                   ? `Lv ${Math.min(60, charLvl)} Talent:`
@@ -2606,7 +2606,7 @@ export function GuideView({
                           )}
                           {nextSkillMilestone && (
                             <span
-                              class={`lfg-build-quick-chip prio-${nextSkillMilestone.priority}`}
+                              className={`lfg-build-quick-chip prio-${nextSkillMilestone.priority}`}
                             >
                               <strong>Lv {nextEvenLvl} Skills:</strong>{" "}
                               {nextSkillMilestone.priority === "skip-visit"
@@ -2620,7 +2620,7 @@ export function GuideView({
                         </div>
                         <button
                           type="button"
-                          class={buildPanelOpen ? "primary" : ""}
+                          className={buildPanelOpen ? "primary" : ""}
                           onClick={() => setBuildPanelOpen((o) => !o)}
                         >
                           <span>
@@ -2632,26 +2632,26 @@ export function GuideView({
                       </div>
 
                       {buildPanelOpen && (
-                        <div class="lfg-build-drawer">
-                          <div class="lfg-build-tabs-row">
-                            <div class="tabs-row">
+                        <div className="lfg-build-drawer">
+                          <div className="lfg-build-tabs-row">
+                            <div className="tabs-row">
                               <button
                                 type="button"
-                                class={buildTab === "skills" ? "primary" : ""}
+                                className={buildTab === "skills" ? "primary" : ""}
                                 onClick={() => setBuildTab("skills")}
                               >
                                 Gold-Saver Skills (Lv 2–60)
                               </button>
                               <button
                                 type="button"
-                                class={buildTab === "talents" ? "primary" : ""}
+                                className={buildTab === "talents" ? "primary" : ""}
                                 onClick={() => setBuildTab("talents")}
                               >
                                 Talent Roadmap (Lv 10–60)
                               </button>
                               <button
                                 type="button"
-                                class={buildTab === "guide" ? "primary" : ""}
+                                className={buildTab === "guide" ? "primary" : ""}
                                 onClick={() => setBuildTab("guide")}
                               >
                                 Rotation, Weapons & Gold Rules
@@ -2660,7 +2660,7 @@ export function GuideView({
                             {buildTab === "skills" && (
                               <button
                                 type="button"
-                                class="ghost-sm"
+                                className="ghost-sm"
                                 onClick={() =>
                                   setShowAllSkillLevels((v) => !v)
                                 }
@@ -2673,7 +2673,7 @@ export function GuideView({
                           </div>
 
                           {buildTab === "skills" && (
-                            <div class="lfg-training-table">
+                            <div className="lfg-training-table">
                               {activeSpecPlan.training
                                 .filter(
                                   (m) =>
@@ -2685,12 +2685,12 @@ export function GuideView({
                                   return (
                                     <div
                                       key={m.level}
-                                      class={`lfg-training-row prio-${m.priority} ${isCurrent ? "is-current" : ""}`}
+                                      className={`lfg-training-row prio-${m.priority} ${isCurrent ? "is-current" : ""}`}
                                     >
-                                      <div class="lfg-training-lvl">
+                                      <div className="lfg-training-lvl">
                                         <strong>Lv {m.level}</strong>
                                         <span
-                                          class={`lfg-train-verdict prio-${m.priority}`}
+                                          className={`lfg-train-verdict prio-${m.priority}`}
                                         >
                                           {m.priority === "skip-visit"
                                             ? "⊘ Skip Visit"
@@ -2699,31 +2699,31 @@ export function GuideView({
                                               : "● If In Town"}
                                         </span>
                                       </div>
-                                      <div class="lfg-training-cols">
+                                      <div className="lfg-training-cols">
                                         {m.train.length > 0 ? (
-                                          <div class="lfg-skill-chips">
+                                          <div className="lfg-skill-chips">
                                             {m.train.map((sk, i) => (
                                               <span
                                                 key={i}
-                                                class="lfg-skill-chip train"
+                                                className="lfg-skill-chip train"
                                               >
                                                 ✓ {sk}
                                               </span>
                                             ))}
                                           </div>
                                         ) : (
-                                          <div class="lfg-skip-visit-note">
+                                          <div className="lfg-skip-visit-note">
                                             Save travel time & mount gold — no
                                             worthwhile {activeSpecPlan.shortName}{" "}
                                             upgrades unlock at Level {m.level}.
                                           </div>
                                         )}
                                         {m.skip.length > 0 && (
-                                          <div class="lfg-skill-chips">
+                                          <div className="lfg-skill-chips">
                                             {m.skip.map((sk, i) => (
                                               <span
                                                 key={i}
-                                                class="lfg-skill-chip skip"
+                                                className="lfg-skill-chip skip"
                                               >
                                                 ⊘ Skip: {sk}
                                               </span>
@@ -2731,7 +2731,7 @@ export function GuideView({
                                           </div>
                                         )}
                                         {m.tip && (
-                                          <div class="lfg-train-tip">
+                                          <div className="lfg-train-tip">
                                             💡 {m.tip}
                                           </div>
                                         )}
@@ -2743,7 +2743,7 @@ export function GuideView({
                           )}
 
                           {buildTab === "talents" && (
-                            <div class="lfg-talents-list">
+                            <div className="lfg-talents-list">
                               {activeSpecPlan.talents.map((tb, idx) => {
                                 const isHere =
                                   charLvl >= tb.startLevel &&
@@ -2752,25 +2752,25 @@ export function GuideView({
                                 return (
                                   <div
                                     key={idx}
-                                    class={`lfg-talent-row ${isHere ? "is-here" : ""} ${isPast ? "is-past" : ""}`}
+                                    className={`lfg-talent-row ${isHere ? "is-here" : ""} ${isPast ? "is-past" : ""}`}
                                   >
-                                    <span class="lfg-talent-lvls">
+                                    <span className="lfg-talent-lvls">
                                       {tb.startLevel === tb.endLevel
                                         ? `Lv ${tb.startLevel}`
                                         : `Lv ${tb.startLevel}–${tb.endLevel}`}
                                     </span>
-                                    <span class="lfg-talent-tree">
+                                    <span className="lfg-talent-tree">
                                       {tb.tree}
                                     </span>
-                                    <strong class="lfg-talent-name">
+                                    <strong className="lfg-talent-name">
                                       {tb.talent} ({tb.points})
                                     </strong>
                                     {isHere && (
-                                      <span class="lfg-next-pill">
+                                      <span className="lfg-next-pill">
                                         CURRENT POINT
                                       </span>
                                     )}
-                                    <span class="meta">— {tb.note}</span>
+                                    <span className="meta">— {tb.note}</span>
                                   </div>
                                 );
                               })}
@@ -2778,24 +2778,24 @@ export function GuideView({
                           )}
 
                           {buildTab === "guide" && (
-                            <div class="lfg-spec-guide-cards">
-                              <div class="lfg-spec-card">
+                            <div className="lfg-spec-guide-cards">
+                              <div className="lfg-spec-card">
                                 <h4>
                                   Why {activeSpecPlan.name} ({activeSpecPlan.roleTag})
                                 </h4>
                                 <p>{activeSpecPlan.whyThisSpec}</p>
                               </div>
-                              <div class="lfg-spec-card">
+                              <div className="lfg-spec-card">
                                 <h4>Leveling Rotation & Pull Rhythm</h4>
                                 <p>{activeSpecPlan.rotationSummary}</p>
                               </div>
-                              <div class="lfg-spec-card">
+                              <div className="lfg-spec-card">
                                 <h4>1–60 Weapon & Stat Progression</h4>
                                 <p>{activeSpecPlan.weaponProgression}</p>
                               </div>
-                              <div class="lfg-spec-card">
+                              <div className="lfg-spec-card">
                                 <h4>Mount Gold Optimization Rules</h4>
-                                <ul class="lfg-bullet-list">
+                                <ul className="lfg-bullet-list">
                                   {activeSpecPlan.goldRules.map((gr, gi) => (
                                     <li key={gi}>{gr}</li>
                                   ))}
@@ -2815,7 +2815,7 @@ export function GuideView({
                   summaryInfo.nextStep?.targetLevel &&
                   activeChar.live.level >=
                     summaryInfo.nextStep.targetLevel + 2 && (
-                    <div class="lfg-catchup-banner">
+                    <div className="lfg-catchup-banner">
                       <div>
                         <strong>
                           ⚡ Level {activeChar.live.level} Detected on Level{" "}
@@ -2834,7 +2834,7 @@ export function GuideView({
                       </div>
                       <button
                         type="button"
-                        class="primary"
+                        className="primary"
                         disabled={catchingUpLevel}
                         onClick={() => void handleLevelCatchUp()}
                       >
@@ -2849,21 +2849,21 @@ export function GuideView({
 
                 {/* WHAT'S NEXT Hero Spotlight Card */}
                 {summaryInfo.nextStep ? (
-                  <div class="lfg-hero-next">
-                    <div class="lfg-hero-header">
-                      <div class="lfg-step-badges">
-                        <span class="lfg-next-pill">
+                  <div className="lfg-hero-next">
+                    <div className="lfg-hero-header">
+                      <div className="lfg-step-badges">
+                        <span className="lfg-next-pill">
                           WHERE YOU'RE AT — STEP #
                           {stepNumberMap.get(summaryInfo.nextStep.id)} OF{" "}
                           {summaryInfo.total}
                         </span>
                         {summaryInfo.nextStep.targetLevel && (
-                          <span class="lfg-lvl-pill">
+                          <span className="lfg-lvl-pill">
                             Lv {summaryInfo.nextStep.targetLevel}
                           </span>
                         )}
                         <span
-                          class="lfg-cat-pill"
+                          className="lfg-cat-pill"
                           style={{
                             borderColor: `${(CATEGORY_META[summaryInfo.nextStep.category] ?? CATEGORY_META.note).color}66`,
                             color: (
@@ -2880,18 +2880,18 @@ export function GuideView({
                           }
                         </span>
                         {summaryInfo.nextStep.conditions.map((c, i) => (
-                          <span key={i} class="lfg-tag warn">
+                          <span key={i} className="lfg-tag warn">
                             {c}
                           </span>
                         ))}
-                        <span class="lfg-sec-label">
+                        <span className="lfg-sec-label">
                           {summaryInfo.nextStep.section}
                         </span>
                       </div>
-                      <div class="lfg-hero-actions">
+                      <div className="lfg-hero-actions">
                         <button
                           type="button"
-                          class="primary"
+                          className="primary"
                           onClick={() =>
                             void handleSetStepStatus(
                               summaryInfo.nextStep!.id,
@@ -2935,7 +2935,7 @@ export function GuideView({
                       </div>
                     </div>
 
-                    <div class="lfg-hero-title">
+                    <div className="lfg-hero-title">
                       {resolveStepText(
                         summaryInfo.nextStep,
                         activeChar.settings,
@@ -2945,11 +2945,11 @@ export function GuideView({
                     {renderStepBody(summaryInfo.nextStep, true)}
                   </div>
                 ) : (
-                  <div class="lfg-hero-next finished">
-                    <div class="lfg-hero-title">
+                  <div className="lfg-hero-next finished">
+                    <div className="lfg-hero-title">
                       🎉 All Main Route Steps Completed!
                     </div>
-                    <p class="meta">
+                    <p className="meta">
                       {summaryInfo.deferred.length > 0
                         ? `You still have ${summaryInfo.deferred.length} deferred step(s) in 'Do Later' below.`
                         : "You have completed or skipped every step in this route."}
@@ -2958,17 +2958,17 @@ export function GuideView({
                 )}
 
                 {/* Progress Bar, Undo/Redo, Set Active Step, & Do Later Drawer */}
-                <div class="lfg-panel">
-                  <div class="lfg-progress-row">
-                    <div class="lfg-progress-stats">
+                <div className="lfg-panel">
+                  <div className="lfg-progress-row">
+                    <div className="lfg-progress-stats">
                       <strong>{progressPct}% Complete</strong>
-                      <span class="meta">
+                      <span className="meta">
                         {summaryInfo.done} done • {summaryInfo.skipped} skipped
                         • {summaryInfo.deferred.length} do later •{" "}
                         {summaryInfo.total} total steps
                       </span>
                     </div>
-                    <div class="lfg-progress-btns">
+                    <div className="lfg-progress-btns">
                       <button
                         type="button"
                         disabled={!activeChar.history.length}
@@ -2998,7 +2998,7 @@ export function GuideView({
                       </button>
                       <button
                         type="button"
-                        class={deferredOpen ? "primary" : ""}
+                        className={deferredOpen ? "primary" : ""}
                         onClick={() => setDeferredOpen((o) => !o)}
                       >
                         <span>Do Later ({summaryInfo.deferred.length})</span>
@@ -3006,16 +3006,16 @@ export function GuideView({
                     </div>
                   </div>
 
-                  <div class="lfg-bar-track">
+                  <div className="lfg-bar-track">
                     <div
-                      class="lfg-bar-fill"
+                      className="lfg-bar-fill"
                       style={{ width: `${progressPct}%` }}
                     />
                   </div>
 
-                  <form class="lfg-rewind-row" onSubmit={handleSetActiveStep}>
+                  <form className="lfg-rewind-row" onSubmit={handleSetActiveStep}>
                     <select
-                      class="lfg-select grow"
+                      className="lfg-select grow"
                       value={rewindTargetId}
                       onChange={(e) =>
                         setRewindTargetId(
@@ -3033,14 +3033,14 @@ export function GuideView({
                     <button type="submit">
                       <span>Set Active Step</span>
                     </button>
-                    <div class="lfg-manual-catchup">
-                      <span class="meta">Catch Up Lv:</span>
+                    <div className="lfg-manual-catchup">
+                      <span className="meta">Catch Up Lv:</span>
                       <input
                         type="number"
                         min={2}
                         max={60}
                         value={manualCatchUpLevel}
-                        onInput={(e) =>
+                        onChange={(e) =>
                           setManualCatchUpLevel(
                             (e.currentTarget as HTMLInputElement).value,
                           )
@@ -3066,16 +3066,16 @@ export function GuideView({
 
                   {/* Deferred / Do Later Drawer */}
                   {deferredOpen && (
-                    <div class="lfg-deferred-drawer">
+                    <div className="lfg-deferred-drawer">
                       <h4>Do Later ({summaryInfo.deferred.length})</h4>
                       {summaryInfo.deferred.length === 0 ? (
-                        <p class="meta">
+                        <p className="meta">
                           Nothing set aside. Click <strong>Do Later</strong> on
                           any step to park it here while keeping the main route
                           moving.
                         </p>
                       ) : (
-                        <div class="lfg-deferred-list">
+                        <div className="lfg-deferred-list">
                           {summaryInfo.deferred.map((st) => {
                             const draftKey = `${activeChar.id}:${st.id}`;
                             const noteVal =
@@ -3083,19 +3083,19 @@ export function GuideView({
                               activeChar.stepNotes[st.id] ??
                               "";
                             return (
-                              <div key={st.id} class="lfg-deferred-card">
-                                <div class="lfg-deferred-head">
+                              <div key={st.id} className="lfg-deferred-card">
+                                <div className="lfg-deferred-head">
                                   <div>
                                     <strong>
                                       #{stepNumberMap.get(st.id)} ·{" "}
                                       {resolveStepText(st, activeChar.settings)}
                                     </strong>
-                                    <div class="meta">{st.section}</div>
+                                    <div className="meta">{st.section}</div>
                                   </div>
-                                  <div class="lfg-step-actions">
+                                  <div className="lfg-step-actions">
                                     <button
                                       type="button"
-                                      class="primary"
+                                      className="primary"
                                       onClick={() =>
                                         void handleSetStepStatus(st.id, null)
                                       }
@@ -3123,13 +3123,13 @@ export function GuideView({
                                     </button>
                                   </div>
                                 </div>
-                                <div class="lfg-deferred-note-row">
+                                <div className="lfg-deferred-note-row">
                                   <input
                                     type="text"
                                     placeholder="Personal note (e.g. Need group, return at 26)..."
                                     maxLength={500}
                                     value={noteVal}
-                                    onInput={(e) => {
+                                    onChange={(e) => {
                                       const v = (
                                         e.currentTarget as HTMLInputElement
                                       ).value;
@@ -3165,14 +3165,14 @@ export function GuideView({
                 </div>
 
                 {/* Filters & Search Toolbar */}
-                <div class="lfg-filter-bar">
-                  <div class="lfg-search-box">
+                <div className="lfg-filter-bar">
+                  <div className="lfg-search-box">
                     <SearchIcon />
                     <input
                       type="text"
                       placeholder="Search steps, quests, NPCs, or zones…"
                       value={searchQuery}
-                      onInput={(e) =>
+                      onChange={(e) =>
                         setSearchQuery(
                           (e.currentTarget as HTMLInputElement).value,
                         )
@@ -3181,7 +3181,7 @@ export function GuideView({
                     {searchQuery && (
                       <button
                         type="button"
-                        class="ghost-sm"
+                        className="ghost-sm"
                         onClick={() => setSearchQuery("")}
                       >
                         Clear
@@ -3189,8 +3189,8 @@ export function GuideView({
                     )}
                   </div>
 
-                  <div class="lfg-vis-pills">
-                    <span class="meta">Completed:</span>
+                  <div className="lfg-vis-pills">
+                    <span className="meta">Completed:</span>
                     {(
                       [
                         ["hidden", "Hide"],
@@ -3203,7 +3203,7 @@ export function GuideView({
                       <button
                         type="button"
                         key={mode}
-                        class={completedFilter === mode ? "primary" : ""}
+                        className={completedFilter === mode ? "primary" : ""}
                         onClick={() => setCompletedFilter(mode)}
                       >
                         {lbl}
@@ -3213,10 +3213,10 @@ export function GuideView({
                 </div>
 
                 {dataset && dataset.chapters.length > 1 && (
-                  <div class="lfg-cat-filter-row">
+                  <div className="lfg-cat-filter-row">
                     <button
                       type="button"
-                      class={chapterFilter === "all" ? "primary" : ""}
+                      className={chapterFilter === "all" ? "primary" : ""}
                       onClick={() => setChapterFilter("all")}
                     >
                       All Brackets (1–60)
@@ -3236,7 +3236,7 @@ export function GuideView({
                         <button
                           type="button"
                           key={ch.id}
-                          class={chapterFilter === ch.id ? "primary" : ""}
+                          className={chapterFilter === ch.id ? "primary" : ""}
                           onClick={() =>
                             setChapterFilter((cur) =>
                               cur === ch.id ? "all" : ch.id,
@@ -3251,10 +3251,10 @@ export function GuideView({
                   </div>
                 )}
 
-                <div class="lfg-cat-filter-row">
+                <div className="lfg-cat-filter-row">
                   <button
                     type="button"
-                    class={categoryFilter === "all" ? "primary" : ""}
+                    className={categoryFilter === "all" ? "primary" : ""}
                     onClick={() => setCategoryFilter("all")}
                   >
                     All Categories
@@ -3263,7 +3263,7 @@ export function GuideView({
                     <button
                       type="button"
                       key={id}
-                      class={categoryFilter === id ? "primary" : ""}
+                      className={categoryFilter === id ? "primary" : ""}
                       onClick={() =>
                         setCategoryFilter((cur) => (cur === id ? "all" : id))
                       }
@@ -3274,9 +3274,9 @@ export function GuideView({
                 </div>
 
                 {/* Step List & Dungeon Path Groups */}
-                <div class="lfg-steps-list">
+                <div className="lfg-steps-list">
                   {groupedBlocks.length === 0 ? (
-                    <div class="empty-card">
+                    <div className="empty-card">
                       <h4>No matching steps visible</h4>
                       <p>
                         Adjust your search query, category filter, or switch{" "}
@@ -3302,9 +3302,9 @@ export function GuideView({
                         return !st || st === "deferred";
                       }).length;
                       return (
-                        <div key={`${p.id}-${bIdx}`} class="lfg-path-group">
+                        <div key={`${p.id}-${bIdx}`} className="lfg-path-group">
                           <div
-                            class="lfg-path-header"
+                            className="lfg-path-header"
                             onClick={() =>
                               setCollapsedPaths((prev) => ({
                                 ...prev,
@@ -3316,15 +3316,15 @@ export function GuideView({
                               <strong>
                                 {isCollapsed ? "▸" : "▾"} {p.title}
                               </strong>
-                              <span class="lfg-tag info">
+                              <span className="lfg-tag info">
                                 Steps {firstNum}–{lastNum} · {remaining}{" "}
                                 remaining
                               </span>
                             </div>
-                            <div class="meta">{p.description}</div>
+                            <div className="meta">{p.description}</div>
                           </div>
                           {!isCollapsed && (
-                            <div class="lfg-path-steps">
+                            <div className="lfg-path-steps">
                               {block.steps.map((st) => renderStepRow(st))}
                             </div>
                           )}
@@ -3342,46 +3342,46 @@ export function GuideView({
       {/* (?) In-Game HUD & Leveling Guide Help Modal */}
       {helpOpen && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={(e) => {
             if (e.target === e.currentTarget) setHelpOpen(false);
           }}
         >
-          <div class="modal-card wcl-help-modal">
-            <div class="modal-header">
+          <div className="modal-card wcl-help-modal">
+            <div className="modal-header">
               <h3>Leveling Guide & In-Game Companion Sync</h3>
               <button type="button" onClick={() => setHelpOpen(false)}>
                 Close
               </button>
             </div>
-            <div class="tabs-row" style={{ marginBottom: "12px" }}>
+            <div className="tabs-row" style={{ marginBottom: "12px" }}>
               <button
                 type="button"
-                class={helpTab === "ingame" ? "primary" : ""}
+                className={helpTab === "ingame" ? "primary" : ""}
                 onClick={() => setHelpTab("ingame")}
               >
                 1. In-Game HUD & Auto-Sync
               </button>
               <button
                 type="button"
-                class={helpTab === "how" ? "primary" : ""}
+                className={helpTab === "how" ? "primary" : ""}
                 onClick={() => setHelpTab("how")}
               >
                 2. Using the Route
               </button>
               <button
                 type="button"
-                class={helpTab === "backup" ? "primary" : ""}
+                className={helpTab === "backup" ? "primary" : ""}
                 onClick={() => setHelpTab("backup")}
               >
                 3. Backups & Quest Tracker
               </button>
             </div>
-            <div class="wcl-help-body">
+            <div className="wcl-help-body">
               {helpTab === "ingame" && (
-                <div class="wcl-help-section">
+                <div className="wcl-help-section">
                   <h4>How LiteForge Companion Works In-Game</h4>
-                  <ol class="wcl-ordered-steps">
+                  <ol className="wcl-ordered-steps">
                     <li>
                       <strong>Install / Upgrade Companion:</strong> Click{" "}
                       <strong>Install / Upgrade In-Game Guide</strong> in the
@@ -3422,9 +3422,9 @@ export function GuideView({
                 </div>
               )}
               {helpTab === "how" && (
-                <div class="wcl-help-section">
+                <div className="wcl-help-section">
                   <h4>Following the Route</h4>
-                  <ol class="wcl-ordered-steps">
+                  <ol className="wcl-ordered-steps">
                     <li>
                       <strong>Race, Route & Leveling Spec (1–60):</strong> Your{" "}
                       <strong>Race</strong> determines your opening quests
@@ -3466,15 +3466,15 @@ export function GuideView({
                 </div>
               )}
               {helpTab === "backup" && (
-                <div class="wcl-help-section">
+                <div className="wcl-help-section">
                   <h4>rizzydoors.com/guide Compatibility & Quest Tracker</h4>
-                  <ol class="wcl-ordered-steps">
+                  <ol className="wcl-ordered-steps">
                     <li>
                       <strong>100% Backup Compatibility:</strong> Already have
                       progress saved on{" "}
                       <button
                         type="button"
-                        class="lfg-inline-link"
+                        className="lfg-inline-link"
                         onClick={() =>
                           void api.openExternal("https://rizzydoors.com/guide/")
                         }
@@ -3505,22 +3505,22 @@ export function GuideView({
       {/* Leveling Packs Manager, JSON Builder & Community Directory Modal */}
       {packsModalOpen && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={(e) => {
             if (e.target === e.currentTarget) setPacksModalOpen(false);
           }}
         >
           <div
-            class="modal lfg-packs-modal"
+            className="modal lfg-packs-modal"
             style={{ maxWidth: "920px", width: "94vw" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
+            <div className="modal-head">
               <div>
                 <h3 style={{ margin: 0 }}>
                   Leveling Packs — JSON Builder &amp; Community Directory
                 </h3>
-                <div class="meta" style={{ marginTop: "2px" }}>
+                <div className="meta" style={{ marginTop: "2px" }}>
                   Build or customize JSON routes, sync any active pack directly
                   into <code>LiteForgeCompanion</code> in-game, and publish or
                   pull community packs under your Battle.net login
@@ -3544,7 +3544,7 @@ export function GuideView({
                   </span>
                 </button>
                 <button
-                  class="modal-close"
+                  className="modal-close"
                   onClick={() => setPacksModalOpen(false)}
                 >
                   ✕
@@ -3552,11 +3552,11 @@ export function GuideView({
               </div>
             </div>
 
-            <div class="lfg-packs-toolbar">
-              <div class="segmented">
+            <div className="lfg-packs-toolbar">
+              <div className="segmented">
                 <button
                   type="button"
-                  class={`seg-btn ${packsTab === "local" ? "active" : ""}`}
+                  className={`seg-btn ${packsTab === "local" ? "active" : ""}`}
                   onClick={() => setPacksTab("local")}
                 >
                   <PackageIcon />
@@ -3566,7 +3566,7 @@ export function GuideView({
                 </button>
                 <button
                   type="button"
-                  class={`seg-btn ${packsTab === "community" ? "active" : ""}`}
+                  className={`seg-btn ${packsTab === "community" ? "active" : ""}`}
                   onClick={() => setPacksTab("community")}
                 >
                   <GlobeIcon />
@@ -3575,7 +3575,7 @@ export function GuideView({
               </div>
 
               {packsTab === "local" ? (
-                <div class="lfg-packs-actions">
+                <div className="lfg-packs-actions">
                   <input
                     ref={packFileInputRef}
                     type="file"
@@ -3602,7 +3602,7 @@ export function GuideView({
                   </button>
                   <button
                     type="button"
-                    class={pastePackOpen ? "primary" : ""}
+                    className={pastePackOpen ? "primary" : ""}
                     onClick={() => setPastePackOpen((v) => !v)}
                   >
                     <ShareIcon />
@@ -3610,21 +3610,21 @@ export function GuideView({
                   </button>
                 </div>
               ) : (
-                <div class="lfg-packs-filters">
-                  <div class="search-input-box compact">
+                <div className="lfg-packs-filters">
+                  <div className="search-input-box compact">
                     <SearchIcon />
                     <input
                       type="text"
                       placeholder="Search leveling packs, BattleTag, faction, or tag..."
                       value={communityQuery}
-                      onInput={(e) =>
+                      onChange={(e) =>
                         setCommunityQuery(e.currentTarget.value)
                       }
                     />
                     {communityQuery && (
                       <button
                         type="button"
-                        class="search-clear"
+                        className="search-clear"
                         onClick={() => setCommunityQuery("")}
                       >
                         ✕
@@ -3671,7 +3671,7 @@ export function GuideView({
                   {authStatus?.loggedIn && (
                     <button
                       type="button"
-                      class={communityMineOnly ? "active" : ""}
+                      className={communityMineOnly ? "active" : ""}
                       onClick={() => setCommunityMineOnly((v) => !v)}
                     >
                       My Uploads
@@ -3690,7 +3690,7 @@ export function GuideView({
             </div>
 
             {packsTab === "local" && pastePackOpen && (
-              <div class="lfg-paste-pack-box">
+              <div className="lfg-paste-pack-box">
                 <label>
                   Paste a Leveling Pack JSON document or an{" "}
                   <code>LFG1:...</code> share code:
@@ -3699,7 +3699,7 @@ export function GuideView({
                   rows={4}
                   placeholder='Paste {"format":"liteforge-leveling-pack", ...} JSON or LFG1:... share code here...'
                   value={pastePackInput}
-                  onInput={(e) => setPastePackInput(e.currentTarget.value)}
+                  onChange={(e) => setPastePackInput(e.currentTarget.value)}
                 />
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                   <button
@@ -3721,7 +3721,7 @@ export function GuideView({
                   </button>
                   <button
                     type="button"
-                    class="primary"
+                    className="primary"
                     disabled={
                       !pastePackInput.trim() || busyPackAction === "import"
                     }
@@ -3737,9 +3737,9 @@ export function GuideView({
               </div>
             )}
 
-            <div class="lfg-packs-body">
+            <div className="lfg-packs-body">
               {packsTab === "local" ? (
-                <div class="lfg-pack-list">
+                <div className="lfg-pack-list">
                   {(packsState?.packs ?? []).map((pack) => {
                     const isOwnServer =
                       !!pack.serverId &&
@@ -3748,50 +3748,50 @@ export function GuideView({
                     return (
                       <div
                         key={pack.id}
-                        class={`lfg-pack-card ${pack.isActive ? "is-active" : ""}`}
+                        className={`lfg-pack-card ${pack.isActive ? "is-active" : ""}`}
                       >
-                        <div class="lfg-pack-card-main">
-                          <div class="title-line" style={{ flexWrap: "wrap" }}>
-                            <strong class="lfg-pack-name">{pack.name}</strong>
-                            <span class="pill">v{pack.version}</span>
+                        <div className="lfg-pack-card-main">
+                          <div className="title-line" style={{ flexWrap: "wrap" }}>
+                            <strong className="lfg-pack-name">{pack.name}</strong>
+                            <span className="pill">v{pack.version}</span>
                             {pack.isActive && (
-                              <span class="pill ok">● Active &amp; Synced</span>
+                              <span className="pill ok">● Active &amp; Synced</span>
                             )}
                             {pack.isBuiltin && (
-                              <span class="pill">Official Built-in</span>
+                              <span className="pill">Official Built-in</span>
                             )}
                             {pack.serverId && (
-                              <span class="pill gold">Server Linked</span>
+                              <span className="pill gold">Server Linked</span>
                             )}
-                            <span class="pill">{pack.faction}</span>
-                            <span class="pill">
+                            <span className="pill">{pack.faction}</span>
+                            <span className="pill">
                               {pack.stepCount.toLocaleString()} steps ·{" "}
                               {pack.chapterCount} ch
                             </span>
                           </div>
                           {pack.tagline && (
-                            <div class="lfg-pack-tagline">{pack.tagline}</div>
+                            <div className="lfg-pack-tagline">{pack.tagline}</div>
                           )}
                           {pack.description && (
-                            <div class="meta" style={{ marginTop: "3px" }}>
+                            <div className="meta" style={{ marginTop: "3px" }}>
                               {pack.description}
                             </div>
                           )}
-                          <div class="community-pack-meta" style={{ marginTop: "6px" }}>
+                          <div className="community-pack-meta" style={{ marginTop: "6px" }}>
                             <span>
                               by <strong>{pack.author}</strong>
                             </span>
                             <span>•</span>
                             <span>{pack.flavor}</span>
                             {pack.tags.map((t) => (
-                              <span class="pill" key={t}>
+                              <span className="pill" key={t}>
                                 #{t}
                               </span>
                             ))}
                           </div>
                         </div>
 
-                        <div class="lfg-pack-card-actions">
+                        <div className="lfg-pack-card-actions">
                           {pack.isActive ? (
                             <button type="button" disabled>
                               <CheckIcon />
@@ -3800,7 +3800,7 @@ export function GuideView({
                           ) : (
                             <button
                               type="button"
-                              class="primary"
+                              className="primary"
                               disabled={
                                 busyPackAction === `activate:${pack.id}`
                               }
@@ -3850,7 +3850,7 @@ export function GuideView({
                           {!pack.isBuiltin && (
                             <button
                               type="button"
-                              class="ghost"
+                              className="ghost"
                               onClick={() => void handleDeleteLocalPack(pack)}
                               title="Delete local copy of this leveling pack"
                             >
@@ -3863,7 +3863,7 @@ export function GuideView({
                   })}
                 </div>
               ) : loadingCommunity && communityPacks.length === 0 ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <GlobeIcon />
                   <h4>Loading community leveling packs...</h4>
                   <p>
@@ -3871,7 +3871,7 @@ export function GuideView({
                   </p>
                 </div>
               ) : communityPacks.length === 0 ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <GlobeIcon />
                   <h4>No community leveling packs found</h4>
                   <p>
@@ -3883,7 +3883,7 @@ export function GuideView({
                   </p>
                   <button
                     type="button"
-                    class="primary"
+                    className="primary"
                     onClick={() => setPacksTab("local")}
                   >
                     <UploadIcon />
@@ -3892,50 +3892,50 @@ export function GuideView({
                 </div>
               ) : (
                 <>
-                  <div class="sv-summary" style={{ marginBottom: "10px" }}>
+                  <div className="sv-summary" style={{ marginBottom: "10px" }}>
                     <span>
                       Showing <strong>{communityPacks.length}</strong> of{" "}
                       <strong>{communityTotal}</strong> community leveling pack
                       {communityTotal === 1 ? "" : "s"}
                     </span>
-                    <span class="meta">
+                    <span className="meta">
                       Pull &amp; Activate compiles the pack directly into{" "}
                       <code>LiteForgeCompanion</code> (<code>/reload</code> in
                       WoW)
                     </span>
                   </div>
-                  <div class="lfg-pack-list">
+                  <div className="lfg-pack-list">
                     {communityPacks.map((cp) => {
                       const isPulling = busyPackAction === `pull:${cp.id}`;
                       const isDeleting = busyPackAction === `del-srv:${cp.id}`;
                       return (
                         <div
                           key={cp.id}
-                          class={`lfg-pack-card ${cp.isOwner ? "is-owner" : ""}`}
+                          className={`lfg-pack-card ${cp.isOwner ? "is-owner" : ""}`}
                         >
-                          <div class="lfg-pack-card-main">
-                            <div class="title-line" style={{ flexWrap: "wrap" }}>
-                              <strong class="lfg-pack-name">{cp.name}</strong>
-                              <span class="pill">v{cp.version}</span>
+                          <div className="lfg-pack-card-main">
+                            <div className="title-line" style={{ flexWrap: "wrap" }}>
+                              <strong className="lfg-pack-name">{cp.name}</strong>
+                              <span className="pill">v{cp.version}</span>
                               {cp.isOwner && (
-                                <span class="pill gold">Your Upload</span>
+                                <span className="pill gold">Your Upload</span>
                               )}
-                              <span class="pill">{cp.faction}</span>
-                              <span class="pill">{cp.flavor}</span>
-                              <span class="pill">
+                              <span className="pill">{cp.faction}</span>
+                              <span className="pill">{cp.flavor}</span>
+                              <span className="pill">
                                 {cp.itemCount.toLocaleString()} steps
                               </span>
                             </div>
                             {cp.tagline && (
-                              <div class="lfg-pack-tagline">{cp.tagline}</div>
+                              <div className="lfg-pack-tagline">{cp.tagline}</div>
                             )}
                             {cp.description && (
-                              <div class="meta" style={{ marginTop: "3px" }}>
+                              <div className="meta" style={{ marginTop: "3px" }}>
                                 {cp.description}
                               </div>
                             )}
                             <div
-                              class="community-pack-meta"
+                              className="community-pack-meta"
                               style={{ marginTop: "6px" }}
                             >
                               <span>
@@ -3946,17 +3946,17 @@ export function GuideView({
                                 ↓ {cp.downloads.toLocaleString()} downloads
                               </span>
                               {cp.tags.map((t) => (
-                                <span class="pill" key={t}>
+                                <span className="pill" key={t}>
                                   #{t}
                                 </span>
                               ))}
                             </div>
                           </div>
 
-                          <div class="lfg-pack-card-actions">
+                          <div className="lfg-pack-card-actions">
                             <button
                               type="button"
-                              class="primary"
+                              className="primary"
                               disabled={isPulling}
                               onClick={() =>
                                 void handlePullCommunityLevelingPack(cp, true)
@@ -3979,7 +3979,7 @@ export function GuideView({
                             {cp.isOwner && (
                               <button
                                 type="button"
-                                class="ghost"
+                                className="ghost"
                                 disabled={isDeleting}
                                 onClick={() =>
                                   void handleDeleteCommunityLevelingPack(cp)
@@ -3998,12 +3998,12 @@ export function GuideView({
               )}
             </div>
 
-            <div class="modal-footer">
-              <span class="meta">
+            <div className="modal-footer">
+              <span className="meta">
                 Per-character quest progress is saved separately for each
                 leveling pack so you can switch freely without losing progress.
               </span>
-              <div class="spacer" />
+              <div className="spacer" />
               <button onClick={() => setPacksModalOpen(false)}>Close</button>
             </div>
           </div>
@@ -4013,28 +4013,28 @@ export function GuideView({
       {/* Upload / Update Leveling Pack to Community Server Modal */}
       {publishPackDraft && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setPublishPackDraft(null)}
         >
           <div
-            class="modal"
+            className="modal"
             style={{ maxWidth: "540px", width: "92vw" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
+            <div className="modal-head">
               <div>
                 <h3 style={{ margin: 0 }}>
                   {publishPackDraft.isUpdate
                     ? "Update Leveling Pack on Server"
                     : "Upload Leveling Pack to Server"}
                 </h3>
-                <div class="meta" style={{ marginTop: "2px" }}>
+                <div className="meta" style={{ marginTop: "2px" }}>
                   Publishing under{" "}
                   <strong>{authStatus?.user?.battletag ?? "BattleTag"}</strong>
                 </div>
               </div>
               <button
-                class="modal-close"
+                className="modal-close"
                 onClick={() => setPublishPackDraft(null)}
               >
                 ✕
@@ -4042,13 +4042,13 @@ export function GuideView({
             </div>
 
             <form onSubmit={(e) => void handlePublishPackSubmit(e)}>
-              <div class="field">
+              <div className="field">
                 <label>Pack Name</label>
                 <input
                   type="text"
                   required
                   value={publishPackDraft.name}
-                  onInput={(e) =>
+                  onChange={(e) =>
                     setPublishPackDraft({
                       ...publishPackDraft,
                       name: e.currentTarget.value,
@@ -4056,13 +4056,13 @@ export function GuideView({
                   }
                 />
               </div>
-              <div class="field">
+              <div className="field">
                 <label>Tagline</label>
                 <input
                   type="text"
                   placeholder="e.g. Alliance 1–60 Speedrun Route with early Lv 57 Mount Hyjal"
                   value={publishPackDraft.tagline}
-                  onInput={(e) =>
+                  onChange={(e) =>
                     setPublishPackDraft({
                       ...publishPackDraft,
                       tagline: e.currentTarget.value,
@@ -4070,13 +4070,13 @@ export function GuideView({
                   }
                 />
               </div>
-              <div class="field">
+              <div className="field">
                 <label>Description / Route Notes (optional)</label>
                 <textarea
                   rows={3}
                   placeholder="Describe target classes, dungeon skips, gold-saving tips, or changelog..."
                   value={publishPackDraft.description}
-                  onInput={(e) =>
+                  onChange={(e) =>
                     setPublishPackDraft({
                       ...publishPackDraft,
                       description: e.currentTarget.value,
@@ -4091,7 +4091,7 @@ export function GuideView({
                   gap: "10px",
                 }}
               >
-                <div class="field">
+                <div className="field">
                   <label>Faction</label>
                   <select
                     value={publishPackDraft.faction}
@@ -4107,7 +4107,7 @@ export function GuideView({
                     <option value="all">Both / Neutral</option>
                   </select>
                 </div>
-                <div class="field">
+                <div className="field">
                   <label>WoW Flavor</label>
                   <select
                     value={publishPackDraft.flavor}
@@ -4128,13 +4128,13 @@ export function GuideView({
                     <option value="retail">Retail</option>
                   </select>
                 </div>
-                <div class="field">
+                <div className="field">
                   <label>Version</label>
                   <input
                     type="text"
                     placeholder="1.0.0"
                     value={publishPackDraft.version}
-                    onInput={(e) =>
+                    onChange={(e) =>
                       setPublishPackDraft({
                         ...publishPackDraft,
                         version: e.currentTarget.value,
@@ -4143,13 +4143,13 @@ export function GuideView({
                   />
                 </div>
               </div>
-              <div class="field">
+              <div className="field">
                 <label>Tags (comma-separated)</label>
                 <input
                   type="text"
                   placeholder="1-60, hyjal, speedrun, solo, gold-saver"
                   value={publishPackDraft.tagsInput}
-                  onInput={(e) =>
+                  onChange={(e) =>
                     setPublishPackDraft({
                       ...publishPackDraft,
                       tagsInput: e.currentTarget.value,
@@ -4158,8 +4158,8 @@ export function GuideView({
                 />
               </div>
 
-              <div class="modal-footer">
-                <div class="spacer" />
+              <div className="modal-footer">
+                <div className="spacer" />
                 <button
                   type="button"
                   onClick={() => setPublishPackDraft(null)}
@@ -4168,7 +4168,7 @@ export function GuideView({
                 </button>
                 <button
                   type="submit"
-                  class="primary"
+                  className="primary"
                   disabled={publishingPack || !publishPackDraft.name.trim()}
                 >
                   <UploadIcon />

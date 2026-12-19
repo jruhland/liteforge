@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useState } from "react";
 import type { CooldownProfit, MarketPricePoint, OhlcCandle } from "./types";
 
 export interface RaidPresetItem {
@@ -108,13 +108,13 @@ export function CopperPrice({
   const prefix = neg ? "-" : showSign && abs > 0 ? "+" : "";
 
   return (
-    <span class="price-num">
+    <span className="price-num">
       {prefix && <span>{prefix}</span>}
-      {g > 0 && <span class="gold-c">{g.toLocaleString()}g</span>}
+      {g > 0 && <span className="gold-c">{g.toLocaleString()}g</span>}
       {g > 0 && s > 0 && " "}
-      {s > 0 && <span class="silver-c">{s}s</span>}
+      {s > 0 && <span className="silver-c">{s}s</span>}
       {g === 0 && s > 0 && c > 0 && " "}
-      {g === 0 && (s === 0 || c > 0) && <span class="copper-c">{c}c</span>}
+      {g === 0 && (s === 0 || c > 0) && <span className="copper-c">{c}c</span>}
     </span>
   );
 }
@@ -128,7 +128,7 @@ export function Sparkline({
 }) {
   if (!points || points.length < 2) {
     return (
-      <span class="meta" style={{ fontSize: "11px" }}>
+      <span className="meta" style={{ fontSize: "11px" }}>
         —
       </span>
     );
@@ -154,7 +154,7 @@ export function Sparkline({
 
   return (
     <svg
-      class="sparkline-svg"
+      className="sparkline-svg"
       width={w}
       height={h}
       viewBox={`0 0 ${w} ${h}`}
@@ -163,9 +163,9 @@ export function Sparkline({
       <polyline
         fill="none"
         stroke={stroke}
-        stroke-width="1.6"
-        stroke-linecap="round"
-        stroke-linejoin="round"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
         points={coords.join(" ")}
       />
       <circle cx={last[0]} cy={last[1]} r="2.2" fill={stroke} />
@@ -178,7 +178,7 @@ export function CandlestickChart({ candles }: { candles: OhlcCandle[] }) {
 
   if (!candles || candles.length === 0) {
     return (
-      <div class="meta" style={{ padding: "36px 16px", textAlign: "center" }}>
+      <div className="meta" style={{ padding: "36px 16px", textAlign: "center" }}>
         No candlestick history available yet for this item.
       </div>
     );
@@ -241,7 +241,7 @@ export function CandlestickChart({ candles }: { candles: OhlcCandle[] }) {
         <span>
           C: <CopperPrice copper={activeCandle.close} />
         </span>
-        <span class="meta">
+        <span className="meta">
           {activeCandle.samples} sample{activeCandle.samples === 1 ? "" : "s"}
           {activeCandle.qty != null ? ` • ${activeCandle.qty} posted` : ""}
         </span>
@@ -267,7 +267,7 @@ export function CandlestickChart({ candles }: { candles: OhlcCandle[] }) {
               x2={w - padR}
               y2={t.y}
               stroke="rgba(255,255,255,0.06)"
-              stroke-width="1"
+              strokeWidth="1"
             />
             <text
               x={padL - 8}
@@ -316,7 +316,7 @@ export function CandlestickChart({ candles }: { candles: OhlcCandle[] }) {
                 x2={cx}
                 y2={yLow}
                 stroke={color}
-                stroke-width="1.5"
+                strokeWidth="1.5"
               />
               <rect
                 x={cx - bodyW / 2}

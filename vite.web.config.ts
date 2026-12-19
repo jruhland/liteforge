@@ -1,14 +1,35 @@
 import { defineConfig } from "vite";
-import preact from "@preact/preset-vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
 
-// Builds the shared Preact + LiteForge CSS Web SPA served directly by the Rust Axum server.
 export default defineConfig({
-  plugins: [preact()],
   build: {
     outDir: "dist-web",
     emptyOutDir: true,
-    rollupOptions: {
-      input: "index.web.html",
+  },
+  ssr: {
+    noExternal: true,
+  },
+  environments: {
+    ssr: {
+      resolve: {
+        noExternal: true,
+      },
     },
   },
+  server: {
+    port: 3001,
+    proxy: {
+      "/api": "http://127.0.0.1:8080",
+      "/auth": "http://127.0.0.1:8080",
+      "/login": "http://127.0.0.1:8080",
+      "/health": "http://127.0.0.1:8080",
+    },
+  },
+  plugins: [
+    tanstackStart({
+      srcDirectory: "src/web",
+    }),
+    viteReact(),
+  ],
 });

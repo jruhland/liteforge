@@ -1,4 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { api, type AppUpdateCheckResult, type DeepLinkInstall } from "./api";
 import { renderRichDescription } from "./richText";
 import { STARTER_PACKS, type StarterPack } from "./starterPacks";
@@ -43,10 +53,17 @@ import {
   UploadIcon,
   UserIcon,
 } from "./icons";
-import { GuideView } from "./GuideView";
-import { ParsesView } from "./ParsesView";
+const preloadGuideView = () =>
+  import("./GuideView").then((m) => ({ default: m.GuideView }));
+const preloadParsesView = () =>
+  import("./ParsesView").then((m) => ({ default: m.ParsesView }));
+const preloadCodexView = () =>
+  import("./shared/CodexView").then((m) => ({ default: m.CodexView }));
+
+const LazyGuideView = lazy(preloadGuideView);
+const LazyParsesView = lazy(preloadParsesView);
+const LazyCodexView = lazy(preloadCodexView);
 import { setSharedServerBase, sharedClient } from "./shared/client";
-import { CodexView } from "./shared/CodexView";
 import type { CodexSyncSummary } from "./shared/types";
 import type {
   AddonDetails,
@@ -473,7 +490,10 @@ export function App() {
     });
   }
 
-  async function handleToggleFavoriteClient(id: string, e: Event) {
+  async function handleToggleFavoriteClient(
+    id: string,
+    e: { stopPropagation: () => void },
+  ) {
     e.stopPropagation();
     if (!config) return;
     const nextFav = config.favoriteClientId === id ? null : id;
@@ -510,7 +530,10 @@ export function App() {
     await api.saveConfig(next);
   }
 
-  function handleClientPointerDown(id: string, e: PointerEvent) {
+  function handleClientPointerDown(
+    id: string,
+    e: ReactPointerEvent<HTMLDivElement>,
+  ) {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement | null)?.closest("button")) return;
     const startY = e.clientY;
@@ -1608,7 +1631,7 @@ export function App() {
     setStatusMsg("Restored built-in WoW Forever Staples");
   }
 
-  async function handleResolveAndAddItem(e: Event) {
+  async function handleResolveAndAddItem(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!addItemInput.trim()) return;
     setResolvingItem(true);
@@ -2009,7 +2032,7 @@ export function App() {
     authStatus?.loggedIn,
   ]);
 
-  async function handlePublishAddonPackSubmit(e?: Event) {
+  async function handlePublishAddonPackSubmit(e?: { preventDefault: () => void }) {
     e?.preventDefault();
     if (!publishAddonDraft) return;
     if (!publishAddonDraft.name.trim()) {
@@ -2327,7 +2350,7 @@ export function App() {
     setStatusMsg(`Found ${plural(ordered.length, "WoW installation")}`);
   }
 
-  async function handleSearchSubmit(e?: Event) {
+  async function handleSearchSubmit(e?: { preventDefault: () => void }) {
     e?.preventDefault();
     if (!activeClient) return;
     await runSearch(
@@ -3051,7 +3074,7 @@ export function App() {
     [detailChangelog],
   );
 
-  function handleRichTextClick(e: MouseEvent) {
+  function handleRichTextClick(e: ReactMouseEvent<HTMLElement>) {
     const anchor = (e.target as HTMLElement | null)?.closest("a");
     if (!anchor) return;
     const href = anchor.getAttribute("href");
@@ -3071,11 +3094,11 @@ export function App() {
           ? 55
           : (p.percent ?? 15);
     return (
-      <div class="progress-wrap">
-        <div class="progress-track">
-          <div class="progress-fill" style={{ width: `${pct}%` }} />
+      <div className="progress-wrap">
+        <div className="progress-track">
+          <div className="progress-fill" style={{ width: `${pct}%` }} />
         </div>
-        <span class="progress-label">
+        <span className="progress-label">
           {p.stage === "extracting"
             ? "Extracting..."
             : p.stage === "browser_download"
@@ -3089,19 +3112,19 @@ export function App() {
   }
 
   return (
-    <div class="app-shell">
-      <aside class="sidebar">
-        <div class="brand-row">
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-row">
           <BrandMark />
-          <span class="brand-title">LiteForge</span>
-          {appVersion && <span class="version-chip">v{appVersion}</span>}
+          <span className="brand-title">LiteForge</span>
+          {appVersion && <span className="version-chip">v{appVersion}</span>}
         </div>
 
-        <div class="client-picker-wrap" ref={clientMenuRef}>
-          <div class="client-picker-row">
+        <div className="client-picker-wrap" ref={clientMenuRef}>
+          <div className="client-picker-row">
             <button
               type="button"
-              class={`client-picker-btn ${openClientMenu ? "open" : ""}`}
+              className={`client-picker-btn ${openClientMenu ? "open" : ""}`}
               onClick={() => setOpenClientMenu((v) => !v)}
               title={
                 activeClient
@@ -3111,20 +3134,20 @@ export function App() {
             >
               {activeClient ? (
                 <>
-                  <span class={`flavor-dot ${activeClient.flavor}`} />
-                  <span class="client-name">{activeClient.name}</span>
+                  <span className={`flavor-dot ${activeClient.flavor}`} />
+                  <span className="client-name">{activeClient.name}</span>
                 </>
               ) : (
-                <span class="client-name" style={{ color: "var(--muted)" }}>
+                <span className="client-name" style={{ color: "var(--muted)" }}>
                   No WoW Client
                 </span>
               )}
-              <span class="client-picker-chevron">▾</span>
+              <span className="client-picker-chevron">▾</span>
             </button>
             {activeClient && (
               <button
                 type="button"
-                class="primary client-launch-btn"
+                className="primary client-launch-btn"
                 onClick={() => void handleLaunchWow()}
                 title={`Launch ${activeClient.name} via Battle.net`}
               >
@@ -3134,19 +3157,19 @@ export function App() {
           </div>
 
           {openClientMenu && (
-            <div class="client-dropdown-menu">
-              <div class="dropdown-header">
+            <div className="client-dropdown-menu">
+              <div className="dropdown-header">
                 <span>WoW Clients</span>
                 <span style={{ fontWeight: 500, textTransform: "none" }}>
                   drag to reorder
                 </span>
               </div>
               {clients.length === 0 ? (
-                <div class="meta" style={{ padding: "6px 8px" }}>
+                <div className="meta" style={{ padding: "6px 8px" }}>
                   No installs detected
                 </div>
               ) : (
-                <div class="client-list">
+                <div className="client-list">
                   {clients.map((c) => {
                     const isFav = config?.favoriteClientId === c.id;
                     const isDragging = draggingClientId === c.id;
@@ -3155,7 +3178,7 @@ export function App() {
                         key={c.id}
                         data-client-id={c.id}
                         onPointerDown={(e) => handleClientPointerDown(c.id, e)}
-                        class={`client-item ${c.id === selectedClientId ? "active" : ""} ${isDragging ? "dragging" : ""} ${dragOverClientId === c.id && draggingClientId && draggingClientId !== c.id ? "drag-over" : ""}`}
+                        className={`client-item ${c.id === selectedClientId ? "active" : ""} ${isDragging ? "dragging" : ""} ${dragOverClientId === c.id && draggingClientId && draggingClientId !== c.id ? "drag-over" : ""}`}
                         onClick={() => {
                           if (justDraggedClientRef.current) return;
                           handleSelectClient(c.id);
@@ -3163,11 +3186,11 @@ export function App() {
                         }}
                         title={`${c.path} (drag to reorder)`}
                       >
-                        <span class={`flavor-dot ${c.flavor}`} />
-                        <span class="client-name">{c.name}</span>
+                        <span className={`flavor-dot ${c.flavor}`} />
+                        <span className="client-name">{c.name}</span>
                         <button
                           type="button"
-                          class={`star-btn ${isFav ? "starred" : ""}`}
+                          className={`star-btn ${isFav ? "starred" : ""}`}
                           onClick={(e) =>
                             void handleToggleFavoriteClient(c.id, e)
                           }
@@ -3184,11 +3207,11 @@ export function App() {
                   })}
                 </div>
               )}
-              <div class="client-dropdown-footer">
+              <div className="client-dropdown-footer">
                 {clients.length > 1 && activeClient && (
                   <button
                     type="button"
-                    class="client-dropdown-action"
+                    className="client-dropdown-action"
                     onClick={() => {
                       setOpenClientMenu(false);
                       handleOpenCloneModal();
@@ -3200,7 +3223,7 @@ export function App() {
                 )}
                 <button
                   type="button"
-                  class="client-dropdown-action"
+                  className="client-dropdown-action"
                   onClick={() => {
                     setOpenClientMenu(false);
                     void handleAddFolder();
@@ -3211,7 +3234,7 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  class="client-dropdown-action"
+                  className="client-dropdown-action"
                   onClick={() => {
                     setOpenClientMenu(false);
                     void handleRescanClients();
@@ -3225,22 +3248,22 @@ export function App() {
           )}
         </div>
 
-        <nav class="nav-section">
-          <div class="nav-label">Library</div>
+        <nav className="nav-section">
+          <div className="nav-label">Library</div>
           <button
-            class={`nav-item ${pageView === "installed" || pageView === "search" || pageView === "packs" ? "active" : ""}`}
+            className={`nav-item ${pageView === "installed" || pageView === "search" || pageView === "packs" ? "active" : ""}`}
             onClick={() => setPageView("installed")}
           >
             <PackageIcon />
             <span>Addons</span>
             {updatesCount > 0 ? (
-              <span class="nav-badge accent">{updatesCount}</span>
+              <span className="nav-badge accent">{updatesCount}</span>
             ) : (
-              <span class="nav-badge">{installed.length}</span>
+              <span className="nav-badge">{installed.length}</span>
             )}
           </button>
           <button
-            class={`nav-item ${pageView === "companion" ? "active" : ""}`}
+            className={`nav-item ${pageView === "companion" ? "active" : ""}`}
             onClick={() => {
               setPageView("companion");
               if (activeClient) {
@@ -3257,11 +3280,11 @@ export function App() {
             <span>Companion</span>
             {activeClient &&
               (!tradeskills?.companionInstalled ? (
-                <span class="nav-badge accent">Install</span>
+                <span className="nav-badge accent">Install</span>
               ) : companionOutdated ? (
-                <span class="nav-badge accent">Update</span>
+                <span className="nav-badge accent">Update</span>
               ) : (
-                <span class="nav-badge">
+                <span className="nav-badge">
                   {companionAddon?.installedVersion
                     ? `v${companionAddon.installedVersion.replace(/^v/i, "")}`
                     : "Active"}
@@ -3269,7 +3292,7 @@ export function App() {
               ))}
           </button>
           <button
-            class={`nav-item ${pageView === "tradeskills" ? "active" : ""}`}
+            className={`nav-item ${pageView === "tradeskills" ? "active" : ""}`}
             onClick={() => {
               setPageView("tradeskills");
               if (activeClient) {
@@ -3292,14 +3315,14 @@ export function App() {
                   0,
                 );
                 return readyCount > 0 ? (
-                  <span class="nav-badge accent">{readyCount}</span>
+                  <span className="nav-badge accent">{readyCount}</span>
                 ) : (
-                  <span class="nav-badge">{totalCount}</span>
+                  <span className="nav-badge">{totalCount}</span>
                 );
               })()}
           </button>
           <button
-            class={`nav-item ${pageView === "market" ? "active" : ""}`}
+            className={`nav-item ${pageView === "market" ? "active" : ""}`}
             onClick={() => {
               setPageView("market");
               if (activeClient) void refreshMarket(activeClient);
@@ -3313,31 +3336,37 @@ export function App() {
                   (it) => it.signal === "buy",
                 ).length;
                 return buys > 0 ? (
-                  <span class="nav-badge accent">{buys}</span>
+                  <span className="nav-badge accent">{buys}</span>
                 ) : null;
               })()}
           </button>
           <button
-            class={`nav-item ${pageView === "parses" ? "active" : ""}`}
+            className={`nav-item ${pageView === "parses" ? "active" : ""}`}
+            onMouseEnter={() => void preloadParsesView()}
+            onFocus={() => void preloadParsesView()}
             onClick={() => setPageView("parses")}
           >
             <BarChartIcon />
             <span>Parses</span>
             {(config?.wclRecentReports?.length ?? 0) > 0 && (
-              <span class="nav-badge">
+              <span className="nav-badge">
                 {config!.wclRecentReports!.length}
               </span>
             )}
           </button>
           <button
-            class={`nav-item ${pageView === "guide" ? "active" : ""}`}
+            className={`nav-item ${pageView === "guide" ? "active" : ""}`}
+            onMouseEnter={() => void preloadGuideView()}
+            onFocus={() => void preloadGuideView()}
             onClick={() => setPageView("guide")}
           >
             <MapIcon />
             <span>Guide</span>
           </button>
           <button
-            class={`nav-item ${pageView === "codex" ? "active" : ""}`}
+            className={`nav-item ${pageView === "codex" ? "active" : ""}`}
+            onMouseEnter={() => void preloadCodexView()}
+            onFocus={() => void preloadCodexView()}
             onClick={() => setPageView("codex")}
           >
             <GlobeIcon />
@@ -3345,10 +3374,10 @@ export function App() {
           </button>
         </nav>
 
-        <div class="sidebar-footer">
+        <div className="sidebar-footer">
           <button
             type="button"
-            class={`nav-item account-nav-item ${authStatus?.loggedIn ? "logged-in" : ""}`}
+            className={`nav-item account-nav-item ${authStatus?.loggedIn ? "logged-in" : ""}`}
             onClick={() => requestBattleNetLogin()}
             title={
               authStatus?.loggedIn
@@ -3357,15 +3386,15 @@ export function App() {
             }
           >
             <UserIcon />
-            <span class="account-nav-label">
+            <span className="account-nav-label">
               {authStatus?.loggedIn && authStatus.user
                 ? authStatus.user.battletag
                 : "Battle.net Sign In"}
             </span>
-            {authStatus?.loggedIn && <span class="bnet-online-dot" />}
+            {authStatus?.loggedIn && <span className="bnet-online-dot" />}
           </button>
           <button
-            class={`nav-item ${pageView === "backups" ? "active" : ""}`}
+            className={`nav-item ${pageView === "backups" ? "active" : ""}`}
             onClick={() => {
               setPageView("backups");
               if (activeClient) {
@@ -3377,11 +3406,11 @@ export function App() {
             <ShieldIcon />
             <span>WTF Backups</span>
             {backups.length > 0 && (
-              <span class="nav-badge">{backups.length}</span>
+              <span className="nav-badge">{backups.length}</span>
             )}
           </button>
           <button
-            class={`nav-item ${pageView === "settings" ? "active" : ""}`}
+            className={`nav-item ${pageView === "settings" ? "active" : ""}`}
             onClick={() => setPageView("settings")}
           >
             <SettingsIcon />
@@ -3390,14 +3419,14 @@ export function App() {
         </div>
       </aside>
 
-      <main class="main-stage">
+      <main className="main-stage">
         {appUpdate && (
-          <div class="update-banner">
+          <div className="update-banner">
             <span>
               LiteForge <strong>v{appUpdate.version}</strong> is ready
               {appVersion ? ` (currently v${appVersion})` : ""}
             </span>
-            <div class="actions">
+            <div className="actions">
               {appUpdate.fallback && (
                 <button
                   onClick={() =>
@@ -3408,7 +3437,7 @@ export function App() {
                 </button>
               )}
               <button
-                class="primary"
+                className="primary"
                 disabled={updatingApp}
                 onClick={handleApplyAppUpdate}
               >
@@ -3428,27 +3457,27 @@ export function App() {
 
         {pageView === "settings" ? (
           <>
-            <div class="stage-header">
-              <div class="stage-title-group">
-                <h1 class="stage-title">Settings</h1>
-                <div class="stage-subtitle">
+            <div className="stage-header">
+              <div className="stage-title-group">
+                <h1 className="stage-title">Settings</h1>
+                <div className="stage-subtitle">
                   Preferred addon source, background updates, and desktop
                   behavior
                 </div>
               </div>
-              <div class="header-actions">
-                <button class="primary" onClick={handleSaveSettings}>
+              <div className="header-actions">
+                <button className="primary" onClick={handleSaveSettings}>
                   Save Changes
                 </button>
               </div>
             </div>
 
-            <div class="stage-content">
+            <div className="stage-content">
               {config && (
-                <div class="settings-grid">
-                  <div class="settings-card">
+                <div className="settings-grid">
+                  <div className="settings-card">
                     <h4>Preferred Addon Provider</h4>
-                    <div class="field">
+                    <div className="field">
                       <label>
                         Default source for browsing and adopting newly detected
                         addons
@@ -3468,7 +3497,7 @@ export function App() {
                       </select>
                     </div>
 
-                    <div class="field">
+                    <div className="field">
                       <label>Default Release Channel</label>
                       <select
                         value={channelDraft}
@@ -3485,9 +3514,9 @@ export function App() {
                     </div>
                   </div>
 
-                  <div class="settings-card">
+                  <div className="settings-card">
                     <h4>CurseForge Connection</h4>
-                    <div class="field">
+                    <div className="field">
                       <label>
                         {apiKeyStatus?.configured
                           ? `Connected (${apiKeyStatus.source})`
@@ -3497,14 +3526,14 @@ export function App() {
                         type="password"
                         placeholder="Optional: paste a personal CurseForge API key"
                         value={cfKeyDraft}
-                        onInput={(e) => setCfKeyDraft(e.currentTarget.value)}
+                        onChange={(e) => setCfKeyDraft(e.currentTarget.value)}
                       />
                     </div>
                   </div>
 
-                  <div class="settings-card">
+                  <div className="settings-card">
                     <div
-                      class="title-line"
+                      className="title-line"
                       style={{ justifyContent: "space-between" }}
                     >
                       <h4 style={{ margin: 0 }}>Warcraft Logs Connection</h4>
@@ -3518,7 +3547,7 @@ export function App() {
                         <span>(?) Setup Guide</span>
                       </button>
                     </div>
-                    <div class="field" style={{ marginTop: "8px" }}>
+                    <div className="field" style={{ marginTop: "8px" }}>
                       <label>
                         Client ID (Callback URL: <code>https://www.localhost</code>)
                       </label>
@@ -3526,27 +3555,27 @@ export function App() {
                         type="text"
                         placeholder="Paste WCL v2 Client ID"
                         value={wclClientIdDraft}
-                        onInput={(e) =>
+                        onChange={(e) =>
                           setWclClientIdDraft(e.currentTarget.value)
                         }
                       />
                     </div>
-                    <div class="field">
+                    <div className="field">
                       <label>Client Secret (leave Public Client unchecked)</label>
                       <input
                         type="password"
                         placeholder="Paste WCL v2 Client Secret"
                         value={wclClientSecretDraft}
-                        onInput={(e) =>
+                        onChange={(e) =>
                           setWclClientSecretDraft(e.currentTarget.value)
                         }
                       />
                     </div>
                   </div>
 
-                  <div class="settings-card">
+                  <div className="settings-card">
                     <h4>Background Mode &amp; Safety</h4>
-                    <label class="checkbox-row">
+                    <label className="checkbox-row">
                       <input
                         type="checkbox"
                         checked={closeToTrayDraft}
@@ -3559,7 +3588,7 @@ export function App() {
                         deeplinks &amp; checks)
                       </span>
                     </label>
-                    <label class="checkbox-row">
+                    <label className="checkbox-row">
                       <input
                         type="checkbox"
                         checked={autoBackupDraft}
@@ -3571,11 +3600,11 @@ export function App() {
                         Auto-backup <code>WTF/</code> before Update All
                       </span>
                     </label>
-                    <div class="meta">
+                    <div className="meta">
                       Addon updates are checked automatically every 5 minutes
                       and LiteForge app updates every hour while open.
                     </div>
-                    <label class="checkbox-row">
+                    <label className="checkbox-row">
                       <input
                         type="checkbox"
                         checked={bgAutoUpdateDraft}
@@ -3590,19 +3619,19 @@ export function App() {
                     </label>
                   </div>
 
-                  <div class="settings-card">
+                  <div className="settings-card">
                     <h4>Custom WoW Folders</h4>
                     {config.customPaths.length === 0 ? (
-                      <div class="meta">
+                      <div className="meta">
                         No custom folders added. Use "+ Folder" in the sidebar
                         to add one.
                       </div>
                     ) : (
                       config.customPaths.map((p) => (
-                        <div class="path-item" key={p}>
+                        <div className="path-item" key={p}>
                           <span>{p}</span>
                           <button
-                            class="danger"
+                            className="danger"
                             onClick={() => handleRemoveCustomPath(p)}
                           >
                             Remove
@@ -3612,9 +3641,9 @@ export function App() {
                     )}
                   </div>
 
-                  <div class="settings-card">
+                  <div className="settings-card">
                     <h4>Community Market Server</h4>
-                    <div class="meta">
+                    <div className="meta">
                       Automatically loads historic Auction House prices and
                       checks local scan file SHA-256 hashes every 10 minutes to
                       auto-upload new scans by{" "}
@@ -3622,18 +3651,18 @@ export function App() {
                       <strong>Server</strong> (Retail &amp; Classic) under your
                       Battle.net BattleTag.
                     </div>
-                    <div class="field">
+                    <div className="field">
                       <label>Server URL</label>
                       <input
                         type="text"
                         placeholder="https://liteforge-market.fly.dev"
                         value={marketServerUrlDraft}
-                        onInput={(e) =>
+                        onChange={(e) =>
                           setMarketServerUrlDraft(e.currentTarget.value)
                         }
                       />
                     </div>
-                    <div class="field">
+                    <div className="field">
                       <label>Region</label>
                       <select
                         value={marketRegionDraft}
@@ -3649,9 +3678,9 @@ export function App() {
                     </div>
                   </div>
 
-                  <div class="settings-card">
+                  <div className="settings-card">
                     <h4>LiteForge Companion Suite</h4>
-                    <div class="meta">
+                    <div className="meta">
                       Modular 4-addon in-game WoW suite (compatible with WoW
                       Forever, Retail, Classic, Anniversary &amp; Era): Core
                       minimap &amp; module manager (<code>/lc</code>), passive{" "}
@@ -3660,9 +3689,9 @@ export function App() {
                       <code>/lfguide</code>), and 1h+{" "}
                       <strong>Tradeskill Cooldowns</strong>.
                     </div>
-                    <div class="settings-actions">
+                    <div className="settings-actions">
                       <button
-                        class="primary"
+                        className="primary"
                         disabled={!activeClient || installingCompanion}
                         onClick={() => void handleInstallCompanion()}
                       >
@@ -3680,14 +3709,14 @@ export function App() {
                         <span>Open Companion Hub</span>
                       </button>
                       {tradeskills?.companionInstalled && (
-                        <span class="pill ok">Installed</span>
+                        <span className="pill ok">Installed</span>
                       )}
                     </div>
                   </div>
 
-                  <div class="settings-card">
+                  <div className="settings-card">
                     <h4>LiteForge Application</h4>
-                    <div class="settings-actions">
+                    <div className="settings-actions">
                       <button
                         onClick={async () => {
                           const u = await api.checkAppUpdate();
@@ -3703,7 +3732,7 @@ export function App() {
                       </button>
                       {!confirmUninstallApp ? (
                         <button
-                          class="danger"
+                          className="danger"
                           onClick={() => setConfirmUninstallApp(true)}
                         >
                           <TrashIcon />
@@ -3712,13 +3741,13 @@ export function App() {
                       ) : (
                         <>
                           <button
-                            class="danger"
+                            className="danger"
                             onClick={handleUninstallLiteForge}
                           >
                             Confirm Uninstall
                           </button>
                           <button
-                            class="ghost"
+                            className="ghost"
                             onClick={() => setConfirmUninstallApp(false)}
                           >
                             Cancel
@@ -3732,8 +3761,8 @@ export function App() {
             </div>
           </>
         ) : !activeClient ? (
-          <div class="stage-content">
-            <div class="empty-card">
+          <div className="stage-content">
+            <div className="empty-card">
               <BrandMark />
               <h4>No World of Warcraft client found</h4>
               <p>
@@ -3741,7 +3770,7 @@ export function App() {
                 flavor folder like <code>_retail_</code> or{" "}
                 <code>__forever__</code>).
               </p>
-              <button class="primary" onClick={handleAddFolder}>
+              <button className="primary" onClick={handleAddFolder}>
                 <FolderPlusIcon />
                 <span>Select WoW Folder</span>
               </button>
@@ -3775,18 +3804,18 @@ export function App() {
 
             return (
               <>
-                <div class="stage-header">
-                  <div class="stage-title-group">
-                    <div class="title-line">
-                      <h1 class="stage-title">LiteForge Companion</h1>
+                <div className="stage-header">
+                  <div className="stage-title-group">
+                    <div className="title-line">
+                      <h1 className="stage-title">LiteForge Companion</h1>
                       {coreReady ? (
                         companionOutdated ? (
-                          <span class="pill gold">
+                          <span className="pill gold">
                             Update Available
                             {appVersion ? ` (v${appVersion})` : ""}
                           </span>
                         ) : (
-                          <span class="pill ok">
+                          <span className="pill ok">
                             Installed
                             {companionAddon?.installedVersion
                               ? ` v${companionAddon.installedVersion.replace(/^v/i, "")}`
@@ -3794,17 +3823,17 @@ export function App() {
                           </span>
                         )
                       ) : (
-                        <span class="pill">Not Installed</span>
+                        <span className="pill">Not Installed</span>
                       )}
                     </div>
-                    <div class="stage-subtitle">
+                    <div className="stage-subtitle">
                       Modular in-game WoW addon suite for{" "}
                       <strong>{activeClient.name}</strong> — Codex Collector,
                       1–60 Leveling HUD, Character Telemetry &amp; Tradeskill
                       Cooldowns
                     </div>
                   </div>
-                  <div class="header-actions">
+                  <div className="header-actions">
                     {coreReady && (
                       <button
                         disabled={syncingCompanionHub || installingCompanion}
@@ -3818,7 +3847,7 @@ export function App() {
                       </button>
                     )}
                     <button
-                      class="primary"
+                      className="primary"
                       disabled={installingCompanion}
                       onClick={() => void handleInstallCompanion()}
                     >
@@ -3836,10 +3865,10 @@ export function App() {
                   </div>
                 </div>
 
-                <div class="stage-content">
+                <div className="stage-content">
                   {/* Local-First Spool & Battle.net Sync Banner */}
                   <div
-                    class="settings-card"
+                    className="settings-card"
                     style={{
                       marginBottom: "14px",
                       display: "flex",
@@ -3851,25 +3880,25 @@ export function App() {
                   >
                     <div style={{ flex: 1, minWidth: "260px" }}>
                       <div
-                        class="title-line"
+                        className="title-line"
                         style={{ marginBottom: "4px", gap: "8px" }}
                       >
                         <h4 style={{ margin: 0 }}>
                           Local-First Disk Spool &amp; Battle.net Catch-Up Sync
                         </h4>
                         {authStatus?.loggedIn && authStatus.user ? (
-                          <span class="pill ok">
+                          <span className="pill ok">
                             Cloud Sync Active • {authStatus.user.battletag}
                           </span>
                         ) : (
-                          <span class="pill">
+                          <span className="pill">
                             {pendingSpoolTotal > 0
                               ? `${pendingSpoolTotal.toLocaleString()} Queued Locally`
                               : "Local Disk Mode"}
                           </span>
                         )}
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         In-game modules write strictly to local disk (
                         <code>SavedVariables/LiteForgeCompanion.lua</code>) out
                         of combat. LiteForge Desktop harvests your discoveries
@@ -3877,10 +3906,10 @@ export function App() {
                         once you sign in with Battle.net.
                       </div>
                     </div>
-                    <div class="settings-actions" style={{ marginTop: 0 }}>
+                    <div className="settings-actions" style={{ marginTop: 0 }}>
                       {!authStatus?.loggedIn ? (
                         <button
-                          class="primary"
+                          className="primary"
                           onClick={() => requestBattleNetLogin()}
                         >
                           <UserIcon />
@@ -3903,30 +3932,30 @@ export function App() {
                   </div>
 
                   {/* 4 Modular Addons Grid */}
-                  <div class="settings-grid">
-                    <div class="settings-card">
+                  <div className="settings-grid">
+                    <div className="settings-card">
                       <div
-                        class="title-line"
+                        className="title-line"
                         style={{ justifyContent: "space-between" }}
                       >
                         <h4 style={{ margin: 0 }}>
                           Core Hub &amp; Module Manager
                         </h4>
-                        <span class={`pill ${coreReady ? "ok" : ""}`}>
+                        <span className={`pill ${coreReady ? "ok" : ""}`}>
                           {coreReady ? "Active" : "Not Installed"}
                         </span>
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         <code>LiteForgeCompanion</code> — Lightweight shared{" "}
                         <code>SavedVariables</code> hub, minimap launcher,
                         character &amp; realm roster detection, and per-module
                         enable/disable manager (like BigWigs).
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         In-game commands: <code>/lc</code> •{" "}
                         <code>/lc modules</code> • Right-click minimap icon
                       </div>
-                      <div class="settings-actions">
+                      <div className="settings-actions">
                         <button
                           onClick={() => {
                             setInstalledQuery("LiteForge");
@@ -3939,23 +3968,23 @@ export function App() {
                       </div>
                     </div>
 
-                    <div class="settings-card">
+                    <div className="settings-card">
                       <div
-                        class="title-line"
+                        className="title-line"
                         style={{ justifyContent: "space-between" }}
                       >
                         <h4 style={{ margin: 0 }}>Codex Collector</h4>
-                        <span class={`pill ${codexModReady ? "ok" : ""}`}>
+                        <span className={`pill ${codexModReady ? "ok" : ""}`}>
                           {codexModReady ? "Active" : "Not Installed"}
                         </span>
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         <code>LiteForgeCompanion_Codex</code> — Passively
                         collects item tooltips, spells, quests, multi-pin NPC
                         &amp; object spawn coordinates, vendor inventories, and
                         real loot drop counts out of combat.
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         Local DB:{" "}
                         <strong>
                           {(
@@ -3979,7 +4008,7 @@ export function App() {
                           ? ` (${pendingSpoolTotal.toLocaleString()} queued in local spool)`
                           : ""}
                       </div>
-                      <div class="settings-actions">
+                      <div className="settings-actions">
                         <button onClick={() => setPageView("codex")}>
                           <GlobeIcon />
                           <span>Open Codex DB</span>
@@ -3987,29 +4016,29 @@ export function App() {
                       </div>
                     </div>
 
-                    <div class="settings-card">
+                    <div className="settings-card">
                       <div
-                        class="title-line"
+                        className="title-line"
                         style={{ justifyContent: "space-between" }}
                       >
                         <h4 style={{ margin: 0 }}>
                           In-Game Leveling Guide HUD
                         </h4>
-                        <span class={`pill ${guideModReady ? "ok" : ""}`}>
+                        <span className={`pill ${guideModReady ? "ok" : ""}`}>
                           {guideModReady ? "Active" : "Not Installed"}
                         </span>
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         <code>LiteForgeCompanion_Guide</code> — Draggable 1–60
                         class &amp; spec questing HUD (<code>/lfguide</code>),
                         live quest-log step auto-advance, skill trainer
                         reminders, and custom community route sync.
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         In-game command: <code>/lfguide</code> (auto-syncs on{" "}
                         <code>/reload</code>)
                       </div>
-                      <div class="settings-actions">
+                      <div className="settings-actions">
                         <button onClick={() => setPageView("guide")}>
                           <MapIcon />
                           <span>Open Leveling Guide</span>
@@ -4017,29 +4046,29 @@ export function App() {
                       </div>
                     </div>
 
-                    <div class="settings-card">
+                    <div className="settings-card">
                       <div
-                        class="title-line"
+                        className="title-line"
                         style={{ justifyContent: "space-between" }}
                       >
                         <h4 style={{ margin: 0 }}>Tradeskill Cooldowns</h4>
-                        <span class={`pill ${cdsModReady ? "ok" : ""}`}>
+                        <span className={`pill ${cdsModReady ? "ok" : ""}`}>
                           {cdsModReady ? "Active" : "Not Installed"}
                         </span>
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         <code>LiteForgeCompanion_Cooldowns</code> — Tracks 1h+
                         profession cooldowns (Transmutes, Mooncloth, Salt
                         Shaker, Imperial Silk) across all characters with
                         desktop ready notifications &amp; Market profit checks.
                       </div>
-                      <div class="meta">
+                      <div className="meta">
                         Characters tracked: <strong>{charsTracked}</strong>
                         {readyCdsCount > 0
                           ? ` • ${readyCdsCount} cooldown${readyCdsCount === 1 ? "" : "s"} ready now`
                           : ""}
                       </div>
-                      <div class="settings-actions">
+                      <div className="settings-actions">
                         <button onClick={() => setPageView("tradeskills")}>
                           <FlameIcon />
                           <span>Open Trade Skills</span>
@@ -4063,18 +4092,18 @@ export function App() {
           })()
         ) : pageView === "tradeskills" ? (
           <>
-            <div class="stage-header">
-              <div class="stage-title-group">
-                <h1 class="stage-title">Trade Skills</h1>
-                <div class="stage-subtitle">
+            <div className="stage-header">
+              <div className="stage-title-group">
+                <h1 className="stage-title">Trade Skills</h1>
+                <div className="stage-subtitle">
                   Long profession cooldowns (≥ 1h) tracked for{" "}
                   <strong>{activeClient.name}</strong>
                 </div>
               </div>
-              <div class="header-actions">
+              <div className="header-actions">
                 {companionOutdated && (
                   <button
-                    class="primary"
+                    className="primary"
                     onClick={() => void handleInstallCompanion()}
                   >
                     <FlameIcon />
@@ -4088,9 +4117,9 @@ export function App() {
               </div>
             </div>
 
-            <div class="stage-content">
+            <div className="stage-content">
               {!tradeskills?.companionInstalled ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <FlameIcon />
                   <h4>Track Long Tradeskill Cooldowns</h4>
                   <p>
@@ -4102,7 +4131,7 @@ export function App() {
                     launching WoW.
                   </p>
                   <button
-                    class="primary"
+                    className="primary"
                     onClick={() => void handleInstallCompanion()}
                   >
                     <FlameIcon />
@@ -4110,7 +4139,7 @@ export function App() {
                   </button>
                 </div>
               ) : !tradeskills.hasData ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <FlameIcon />
                   <h4>Companion Installed — Waiting for First Sync</h4>
                   <p>
@@ -4142,41 +4171,41 @@ export function App() {
                 );
                 return (
                   <>
-                    <div class="sv-summary">
+                    <div className="sv-summary">
                       <span>
                         <strong>{readyTotal}</strong> ready now •{" "}
                         <strong>{coolingTotal}</strong> cooling down across{" "}
                         <strong>{charsWithCds.length}</strong> character
                         {charsWithCds.length === 1 ? "" : "s"}
                       </span>
-                      <span class="meta">
+                      <span className="meta">
                         Run <code>/lc</code> in-game or open your profession
                         window to sync
                       </span>
                     </div>
                     {charsWithCds.map((ch) => (
-                      <div class="ts-char-card" key={`${ch.account}:${ch.key}`}>
-                        <div class="ts-char-head">
+                      <div className="ts-char-card" key={`${ch.account}:${ch.key}`}>
+                        <div className="ts-char-head">
                           <div>
                             <span
-                              class="ts-char-name"
+                              className="ts-char-name"
                               style={{ color: wowClassColor(ch.classFile) }}
                             >
                               {ch.name}
                             </span>
-                            <span class="meta" style={{ marginLeft: "8px" }}>
+                            <span className="meta" style={{ marginLeft: "8px" }}>
                               {ch.realm}
                               {ch.level > 0 ? ` • Lv ${ch.level}` : ""}
                             </span>
                           </div>
-                          <span class="meta">
+                          <span className="meta">
                             Synced{" "}
                             {ch.lastSeen > 0
                               ? new Date(ch.lastSeen * 1000).toLocaleString()
                               : "recently"}
                           </span>
                         </div>
-                        <div class="ts-cd-list">
+                        <div className="ts-cd-list">
                           {ch.cooldowns.map((cd) => {
                             const isReady = cd.readyAt <= nowSec;
                             const profit = matchCooldownProfit(
@@ -4185,15 +4214,15 @@ export function App() {
                             );
                             return (
                               <div
-                                class={`ts-cd-row ${isReady ? "ready" : ""}`}
+                                className={`ts-cd-row ${isReady ? "ready" : ""}`}
                                 key={cd.id}
                               >
-                                <div class="title-line">
-                                  <span class="addon-name">{cd.name}</span>
-                                  <span class="pill">{cd.profession}</span>
+                                <div className="title-line">
+                                  <span className="addon-name">{cd.name}</span>
+                                  <span className="pill">{cd.profession}</span>
                                   {profit && (
                                     <span
-                                      class={`profit-pill ${profit.profitCopper >= 0 ? "pos" : "neg"}`}
+                                      className={`profit-pill ${profit.profitCopper >= 0 ? "pos" : "neg"}`}
                                       title={`Auctionator live profit (${profit.reagentsSummary})`}
                                     >
                                       {formatCopperText(
@@ -4204,9 +4233,9 @@ export function App() {
                                     </span>
                                   )}
                                 </div>
-                                <div class="title-line">
+                                <div className="title-line">
                                   {!isReady && (
-                                    <span class="meta">
+                                    <span className="meta">
                                       Ready{" "}
                                       {new Date(
                                         cd.readyAt * 1000,
@@ -4219,7 +4248,7 @@ export function App() {
                                     </span>
                                   )}
                                   <span
-                                    class={`pill ${isReady ? "ok" : "gold"}`}
+                                    className={`pill ${isReady ? "ok" : "gold"}`}
                                   >
                                     {formatCountdown(cd.readyAt, nowSec)}
                                   </span>
@@ -4237,74 +4266,80 @@ export function App() {
             </div>
           </>
         ) : pageView === "parses" && activeClient ? (
-          <ParsesView
-            activeClient={activeClient}
-            config={config}
-            liteforgeUserId={authStatus?.user?.id ?? null}
-            onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
-            onConfigUpdated={async () => {
-              const fresh = await api.getConfig();
-              setConfig(fresh);
-              setWclClientIdDraft(fresh.wclClientId ?? "");
-              setWclClientSecretDraft(fresh.wclClientSecret ?? "");
-            }}
-            onJumpToMarket={(q) => {
-              setMarketTab("trends");
-              setActiveMarketListId("all_ah");
-              setAllAhSignal("all");
-              setMarketQuery(q);
-              setPageView("market");
-              void refreshMarket(activeClient);
-            }}
-            showToast={(msg, isErr) => {
-              if (isErr) setError(msg);
-              else setStatusMsg(msg);
-            }}
-            externalHelpOpen={openParsesHelpOnEnter}
-            onExternalHelpHandled={() => setOpenParsesHelpOnEnter(false)}
-          />
+          <Suspense fallback={<div className="stage-body" style={{ opacity: 0.7 }}>Loading Parses…</div>}>
+            <LazyParsesView
+              activeClient={activeClient}
+              config={config}
+              liteforgeUserId={authStatus?.user?.id ?? null}
+              onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
+              onConfigUpdated={async () => {
+                const fresh = await api.getConfig();
+                setConfig(fresh);
+                setWclClientIdDraft(fresh.wclClientId ?? "");
+                setWclClientSecretDraft(fresh.wclClientSecret ?? "");
+              }}
+              onJumpToMarket={(q) => {
+                setMarketTab("trends");
+                setActiveMarketListId("all_ah");
+                setAllAhSignal("all");
+                setMarketQuery(q);
+                setPageView("market");
+                void refreshMarket(activeClient);
+              }}
+              showToast={(msg, isErr) => {
+                if (isErr) setError(msg);
+                else setStatusMsg(msg);
+              }}
+              externalHelpOpen={openParsesHelpOnEnter}
+              onExternalHelpHandled={() => setOpenParsesHelpOnEnter(false)}
+            />
+          </Suspense>
         ) : pageView === "codex" ? (
-          <CodexView
-            defaultFlavor={activeClient?.flavor ?? "forever"}
-            activeDesktopClient={activeClient}
-            companionInstalled={tradeskills?.companionInstalled}
-            companionOutdated={companionOutdated}
-            onInstallCompanion={() => void handleInstallCompanion()}
-            onOpenCompanionHub={() => setPageView("companion")}
-            authUser={authStatus?.user ?? null}
-            onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
-            onJumpToMarket={(q) => {
-              setMarketTab("trends");
-              setActiveMarketListId("all_ah");
-              setAllAhSignal("all");
-              setMarketQuery(q);
-              setPageView("market");
-              if (activeClient) void refreshMarket(activeClient);
-            }}
-            showToast={(msg, isErr) => {
-              if (isErr) setError(msg);
-              else setStatusMsg(msg);
-            }}
-          />
+          <Suspense fallback={<div className="stage-body" style={{ opacity: 0.7 }}>Loading Codex…</div>}>
+            <LazyCodexView
+              defaultFlavor={activeClient?.flavor ?? "forever"}
+              activeDesktopClient={activeClient}
+              companionInstalled={tradeskills?.companionInstalled}
+              companionOutdated={companionOutdated}
+              onInstallCompanion={() => void handleInstallCompanion()}
+              onOpenCompanionHub={() => setPageView("companion")}
+              authUser={authStatus?.user ?? null}
+              onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
+              onJumpToMarket={(q) => {
+                setMarketTab("trends");
+                setActiveMarketListId("all_ah");
+                setAllAhSignal("all");
+                setMarketQuery(q);
+                setPageView("market");
+                if (activeClient) void refreshMarket(activeClient);
+              }}
+              showToast={(msg, isErr) => {
+                if (isErr) setError(msg);
+                else setStatusMsg(msg);
+              }}
+            />
+          </Suspense>
         ) : pageView === "guide" && activeClient ? (
-          <GuideView
-            activeClient={activeClient}
-            authStatus={authStatus}
-            onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
-            onInstallCompanion={async () => {
-              await handleInstallCompanion();
-            }}
-            showToast={(msg, isErr) => {
-              if (isErr) setError(msg);
-              else setStatusMsg(msg);
-            }}
-          />
+          <Suspense fallback={<div className="stage-body" style={{ opacity: 0.7 }}>Loading Leveling Guide…</div>}>
+            <LazyGuideView
+              activeClient={activeClient}
+              authStatus={authStatus}
+              onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
+              onInstallCompanion={async () => {
+                await handleInstallCompanion();
+              }}
+              showToast={(msg, isErr) => {
+                if (isErr) setError(msg);
+                else setStatusMsg(msg);
+              }}
+            />
+          </Suspense>
         ) : pageView === "market" ? (
           <>
-            <div class="stage-header has-tabs">
-              <div class="stage-title-group">
-                <h1 class="stage-title">Market</h1>
-                <div class="stage-subtitle">
+            <div className="stage-header has-tabs">
+              <div className="stage-title-group">
+                <h1 className="stage-title">Market</h1>
+                <div className="stage-subtitle">
                   {market?.source === "community"
                     ? "Community historic Auction House prices, cooldown profits & raid shopping for "
                     : market?.source === "hybrid"
@@ -4316,7 +4351,7 @@ export function App() {
                     : ""}
                 </div>
               </div>
-              <div class="header-actions">
+              <div className="header-actions">
                 {market?.realms && market.realms.length > 0 && (
                   <label
                     style={{
@@ -4330,7 +4365,7 @@ export function App() {
                         : "Select server for prices & automatic uploads"
                     }
                   >
-                    <span class="meta" style={{ fontWeight: 600 }}>
+                    <span className="meta" style={{ fontWeight: 600 }}>
                       {activeClient.flavor === "forever"
                         ? "Ruleset:"
                         : "Server:"}
@@ -4353,7 +4388,7 @@ export function App() {
                 {market?.hasLocalScan && (
                   <>
                     <span
-                      class={`pill ${syncingMarket ? "" : authStatus?.loggedIn ? "ok" : ""}`}
+                      className={`pill ${syncingMarket ? "" : authStatus?.loggedIn ? "ok" : ""}`}
                       title={
                         authStatus?.loggedIn
                           ? market.localScanSha256
@@ -4370,7 +4405,7 @@ export function App() {
                     </span>
                     {!authStatus?.loggedIn && (
                       <button
-                        class="primary"
+                        className="primary"
                         onClick={() => requestBattleNetLogin()}
                         title="Sign in with Battle.net to sync queued local scans to LiteForge Market"
                       >
@@ -4389,30 +4424,30 @@ export function App() {
                 </button>
               </div>
             </div>
-            <div class="stage-tabs">
+            <div className="stage-tabs">
               <button
-                class={`stage-tab ${marketTab === "trends" ? "active" : ""}`}
+                className={`stage-tab ${marketTab === "trends" ? "active" : ""}`}
                 onClick={() => setMarketTab("trends")}
               >
                 Trends &amp; Watchlist
               </button>
               <button
-                class={`stage-tab ${marketTab === "cooldowns" ? "active" : ""}`}
+                className={`stage-tab ${marketTab === "cooldowns" ? "active" : ""}`}
                 onClick={() => setMarketTab("cooldowns")}
               >
                 Cooldown Profits
               </button>
               <button
-                class={`stage-tab ${marketTab === "raid" ? "active" : ""}`}
+                className={`stage-tab ${marketTab === "raid" ? "active" : ""}`}
                 onClick={() => setMarketTab("raid")}
               >
                 Raid Shopping List
               </button>
             </div>
 
-            <div class="stage-content">
+            <div className="stage-content">
               {!market?.hasData ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <TrendingUpIcon />
                   <h4>No Market Prices Available Yet</h4>
                   <p>
@@ -4549,18 +4584,18 @@ export function App() {
 
                   return (
                     <>
-                      <div class="market-toolbar">
-                        <div class="market-cats">
+                      <div className="market-toolbar">
+                        <div className="market-cats">
                           <button
                             type="button"
-                            class={`market-cat-btn ${activeMarketListId === "staples" ? "active" : ""}`}
+                            className={`market-cat-btn ${activeMarketListId === "staples" ? "active" : ""}`}
                             onClick={() => setActiveMarketListId("staples")}
                           >
                             Staples
                           </button>
                           <button
                             type="button"
-                            class={`market-cat-btn ${activeMarketListId === "watchlist" ? "active" : ""}`}
+                            className={`market-cat-btn ${activeMarketListId === "watchlist" ? "active" : ""}`}
                             onClick={() => setActiveMarketListId("watchlist")}
                           >
                             Watchlist
@@ -4570,7 +4605,7 @@ export function App() {
                           </button>
                           <button
                             type="button"
-                            class={`market-cat-btn ${activeMarketListId === "all_ah" ? "active" : ""}`}
+                            className={`market-cat-btn ${activeMarketListId === "all_ah" ? "active" : ""}`}
                             onClick={() => setActiveMarketListId("all_ah")}
                           >
                             All AH
@@ -4582,7 +4617,7 @@ export function App() {
                             <button
                               key={list.id}
                               type="button"
-                              class={`market-cat-btn ${activeMarketListId === list.id ? "active" : ""}`}
+                              className={`market-cat-btn ${activeMarketListId === list.id ? "active" : ""}`}
                               onClick={() => setActiveMarketListId(list.id)}
                             >
                               {list.name}
@@ -4593,7 +4628,7 @@ export function App() {
                           ))}
                           <button
                             type="button"
-                            class="market-cat-btn"
+                            className="market-cat-btn"
                             onClick={() => {
                               setRenamingListId(null);
                               setNewListName("");
@@ -4604,17 +4639,17 @@ export function App() {
                             + New List
                           </button>
                         </div>
-                        <div class="spacer" />
+                        <div className="spacer" />
                         <input
                           type="text"
                           placeholder="Filter items..."
                           value={marketQuery}
-                          onInput={(e) => setMarketQuery(e.currentTarget.value)}
+                          onChange={(e) => setMarketQuery(e.currentTarget.value)}
                           style={{ width: "170px" }}
                         />
                         <button
                           type="button"
-                          class="primary"
+                          className="primary"
                           onClick={() => {
                             setAddItemInput("");
                             setAddItemErr(null);
@@ -4627,14 +4662,14 @@ export function App() {
 
                       {activeMarketListId === "staples" && (
                         <div
-                          class="market-cats"
+                          className="market-cats"
                           style={{ marginBottom: "10px" }}
                         >
                           {categories.map((cat) => (
                             <button
                               key={cat}
                               type="button"
-                              class={`market-cat-btn ${marketCategory === cat ? "active" : ""}`}
+                              className={`market-cat-btn ${marketCategory === cat ? "active" : ""}`}
                               onClick={() => setMarketCategory(cat)}
                             >
                               {cat}
@@ -4645,10 +4680,10 @@ export function App() {
 
                       {activeMarketListId === "all_ah" && (
                         <div
-                          class="market-toolbar"
+                          className="market-toolbar"
                           style={{ marginBottom: "10px" }}
                         >
-                          <div class="market-cats">
+                          <div className="market-cats">
                             {(
                               [
                                 { id: "all", label: "All Signals" },
@@ -4659,14 +4694,14 @@ export function App() {
                               <button
                                 key={s.id}
                                 type="button"
-                                class={`market-cat-btn ${allAhSignal === s.id ? "active" : ""}`}
+                                className={`market-cat-btn ${allAhSignal === s.id ? "active" : ""}`}
                                 onClick={() => setAllAhSignal(s.id)}
                               >
                                 {s.label}
                               </button>
                             ))}
                           </div>
-                          <div class="spacer" />
+                          <div className="spacer" />
                           <select
                             value={allAhSort}
                             onChange={(e) =>
@@ -4687,7 +4722,7 @@ export function App() {
                         </div>
                       )}
 
-                      <div class="sv-summary">
+                      <div className="sv-summary">
                         <span>
                           {activeMarketListId === "all_ah" ? (
                             <>
@@ -4728,11 +4763,11 @@ export function App() {
                             </>
                           )}
                         </span>
-                        <div class="actions">
+                        <div className="actions">
                           {activeMarketListId === "staples" &&
                             isStaplesCustomized && (
                               <button
-                                class="ghost"
+                                className="ghost"
                                 onClick={() => void handleResetStaples()}
                               >
                                 Reset Staples
@@ -4741,7 +4776,7 @@ export function App() {
                           {activeCustomList && (
                             <>
                               <button
-                                class="ghost"
+                                className="ghost"
                                 onClick={() => {
                                   setRenamingListId(activeCustomList.id);
                                   setNewListName(activeCustomList.name);
@@ -4751,7 +4786,7 @@ export function App() {
                                 Rename
                               </button>
                               <button
-                                class="ghost"
+                                className="ghost"
                                 onClick={() =>
                                   void handleDeleteMarketList(
                                     activeCustomList.id,
@@ -4766,7 +4801,7 @@ export function App() {
                       </div>
 
                       {filtered.length === 0 ? (
-                        <div class="empty-card">
+                        <div className="empty-card">
                           <SearchIcon />
                           <h4>
                             {activeCustomList && baseRows.length === 0
@@ -4783,7 +4818,7 @@ export function App() {
                                 : "Try clearing your search or switching categories."}
                           </p>
                           <button
-                            class="primary"
+                            className="primary"
                             onClick={() => {
                               setAddItemInput("");
                               setAddItemErr(null);
@@ -4794,8 +4829,8 @@ export function App() {
                           </button>
                         </div>
                       ) : (
-                        <div class="market-table">
-                          <div class="market-head-row">
+                        <div className="market-table">
+                          <div className="market-head-row">
                             <span />
                             <span>Item</span>
                             <span>Current</span>
@@ -4815,7 +4850,7 @@ export function App() {
                               : "—";
                             return (
                               <div
-                                class="market-row"
+                                className="market-row"
                                 key={row.itemId}
                                 style={{ cursor: "pointer" }}
                                 onClick={() =>
@@ -4828,7 +4863,7 @@ export function App() {
                               >
                                 <button
                                   type="button"
-                                  class={`market-star ${starred ? "active" : ""}`}
+                                  className={`market-star ${starred ? "active" : ""}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     toggleMarketWatch(row.itemId);
@@ -4841,11 +4876,11 @@ export function App() {
                                 >
                                   <StarIcon filled={starred} />
                                 </button>
-                                <div class="market-item-title">
-                                  <span class="market-item-name">
+                                <div className="market-item-title">
+                                  <span className="market-item-name">
                                     {row.name}
                                   </span>
-                                  <span class="market-item-sub">
+                                  <span className="market-item-sub">
                                     {row.category}
                                     {item?.availableQty != null
                                       ? ` • ${item.availableQty} posted`
@@ -4858,7 +4893,7 @@ export function App() {
                                   {item ? (
                                     <CopperPrice copper={item.currentCopper} />
                                   ) : (
-                                    <span class="meta">—</span>
+                                    <span className="meta">—</span>
                                   )}
                                 </div>
                                 <div>
@@ -4868,10 +4903,10 @@ export function App() {
                                       signal={item.signal}
                                     />
                                   ) : (
-                                    <span class="meta">—</span>
+                                    <span className="meta">—</span>
                                   )}
                                 </div>
-                                <div class="market-item-sub">
+                                <div className="market-item-sub">
                                   {item ? (
                                     <>
                                       <div>
@@ -4890,7 +4925,7 @@ export function App() {
                                   )}
                                 </div>
                                 <div
-                                  class="price-num"
+                                  className="price-num"
                                   style={{
                                     fontWeight: 600,
                                     color: !item
@@ -4906,17 +4941,17 @@ export function App() {
                                 </div>
                                 <div>
                                   {item ? (
-                                    <span class={`signal-pill ${item.signal}`}>
+                                    <span className={`signal-pill ${item.signal}`}>
                                       {item.signal}
                                     </span>
                                   ) : (
-                                    <span class="meta">—</span>
+                                    <span className="meta">—</span>
                                   )}
                                 </div>
                                 {activeMarketListId === "all_ah" ? (
                                   <button
                                     type="button"
-                                    class="market-remove-btn"
+                                    className="market-remove-btn"
                                     style={{ opacity: 0.75 }}
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -4934,7 +4969,7 @@ export function App() {
                                 ) : (
                                   <button
                                     type="button"
-                                    class="market-remove-btn"
+                                    className="market-remove-btn"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       void handleRemoveItemFromActiveList(
@@ -4960,7 +4995,7 @@ export function App() {
                 })()
               ) : marketTab === "cooldowns" ? (
                 market.cooldownProfits.length === 0 ? (
-                  <div class="empty-card">
+                  <div className="empty-card">
                     <FlameIcon />
                     <h4>Not Enough Price Data for Cooldown Crafts</h4>
                     <p>
@@ -4970,30 +5005,30 @@ export function App() {
                   </div>
                 ) : (
                   <>
-                    <div class="sv-summary">
+                    <div className="sv-summary">
                       <span>
                         Live net profit for WoW Forever long cooldowns on{" "}
                         <strong>{market.activeRealm}</strong> (before 5% AH cut)
                       </span>
-                      <span class="meta">
+                      <span className="meta">
                         Also shown inline on your Trade Skills tab
                       </span>
                     </div>
-                    <div class="addon-list">
+                    <div className="addon-list">
                       {market.cooldownProfits.map((cp, idx) => (
                         <div
-                          class={`cd-profit-card ${idx === 0 && cp.profitCopper > 0 ? "top" : ""}`}
+                          className={`cd-profit-card ${idx === 0 && cp.profitCopper > 0 ? "top" : ""}`}
                           key={cp.name}
                         >
-                          <div class="info">
-                            <div class="title-line">
-                              <span class="addon-name">{cp.name}</span>
-                              <span class="pill">{cp.profession}</span>
+                          <div className="info">
+                            <div className="title-line">
+                              <span className="addon-name">{cp.name}</span>
+                              <span className="pill">{cp.profession}</span>
                               {idx === 0 && cp.profitCopper > 0 && (
-                                <span class="pill ok">Best Profit</span>
+                                <span className="pill ok">Best Profit</span>
                               )}
                             </div>
-                            <div class="meta">
+                            <div className="meta">
                               Output:{" "}
                               <CopperPrice copper={cp.outputCopper} /> − Mats (
                               {cp.reagentsSummary}):{" "}
@@ -5002,7 +5037,7 @@ export function App() {
                           </div>
                           <div>
                             <span
-                              class={`profit-pill ${cp.profitCopper >= 0 ? "pos" : "neg"}`}
+                              className={`profit-pill ${cp.profitCopper >= 0 ? "pos" : "neg"}`}
                             >
                               <CopperPrice
                                 copper={cp.profitCopper}
@@ -5046,22 +5081,22 @@ export function App() {
 
                   return (
                     <>
-                      <div class="market-toolbar">
-                        <div class="market-cats">
+                      <div className="market-toolbar">
+                        <div className="market-cats">
                           {RAID_ROLE_PRESETS.map((r) => (
                             <button
                               key={r.id}
                               type="button"
-                              class={`market-cat-btn ${raidRole === r.id ? "active" : ""}`}
+                              className={`market-cat-btn ${raidRole === r.id ? "active" : ""}`}
                               onClick={() => setRaidRole(r.id)}
                             >
                               {r.label}
                             </button>
                           ))}
                         </div>
-                        <div class="spacer" />
+                        <div className="spacer" />
                         <button
-                          class="ghost"
+                          className="ghost"
                           onClick={() => {
                             setRaidQtys((prev) => {
                               const next = { ...prev };
@@ -5076,32 +5111,32 @@ export function App() {
                         </button>
                       </div>
 
-                      <div class="raid-summary-bar">
+                      <div className="raid-summary-bar">
                         <div>
-                          <div class="meta">
+                          <div className="meta">
                             Estimated Weekly Raid Cost ({preset.label} •{" "}
                             {market.activeRealm})
                           </div>
-                          <div class="raid-total-value">
+                          <div className="raid-total-value">
                             <CopperPrice copper={totalCopper} />
                           </div>
                         </div>
                         {dipCount > 0 && (
-                          <span class="signal-pill buy">
+                          <span className="signal-pill buy">
                             {dipCount} item{dipCount === 1 ? "" : "s"} on dip —
                             stock up now
                           </span>
                         )}
                       </div>
 
-                      <div class="market-table">
+                      <div className="market-table">
                         {rows.map((r) => (
-                          <div class="raid-row" key={r.item.itemId}>
-                            <div class="market-item-title">
-                              <span class="market-item-name">
+                          <div className="raid-row" key={r.item.itemId}>
+                            <div className="market-item-title">
+                              <span className="market-item-name">
                                 {r.item.name}
                               </span>
-                              <span class="market-item-sub">
+                              <span className="market-item-sub">
                                 {r.trend
                                   ? `30d avg: ${formatCopperText(r.trend.avg30dCopper)}`
                                   : "Not in recent scan"}
@@ -5111,11 +5146,11 @@ export function App() {
                               {r.unitCopper > 0 ? (
                                 <CopperPrice copper={r.unitCopper} />
                               ) : (
-                                <span class="meta">—</span>
+                                <span className="meta">—</span>
                               )}
                             </div>
                             <div>
-                              <div class="qty-stepper">
+                              <div className="qty-stepper">
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -5145,14 +5180,14 @@ export function App() {
                               {r.subtotal > 0 ? (
                                 <CopperPrice copper={r.subtotal} />
                               ) : (
-                                <span class="meta">0g</span>
+                                <span className="meta">0g</span>
                               )}
                             </div>
                             <div>
                               {r.isDip && r.qty > 0 ? (
-                                <span class="signal-pill buy">Buy Dip</span>
+                                <span className="signal-pill buy">Buy Dip</span>
                               ) : r.trend?.signal === "sell" && r.qty > 0 ? (
-                                <span class="signal-pill sell">High</span>
+                                <span className="signal-pill sell">High</span>
                               ) : null}
                             </div>
                           </div>
@@ -5166,26 +5201,26 @@ export function App() {
           </>
         ) : pageView === "backups" ? (
           <>
-            <div class="stage-header has-tabs">
-              <div class="stage-title-group">
-                <h1 class="stage-title">WTF Backups &amp; SavedVariables</h1>
-                <div class="stage-subtitle">
+            <div className="stage-header has-tabs">
+              <div className="stage-title-group">
+                <h1 className="stage-title">WTF Backups &amp; SavedVariables</h1>
+                <div className="stage-subtitle">
                   Snapshots &amp; SavedVariables bloat inspector for{" "}
                   <strong>{activeClient.name}</strong>
                 </div>
               </div>
-              <div class="header-actions">
+              <div className="header-actions">
                 {backupsTab === "snapshots" ? (
                   <>
                     <input
                       type="text"
                       placeholder="Optional label (e.g. pre-patch)"
                       value={backupLabel}
-                      onInput={(e) => setBackupLabel(e.currentTarget.value)}
+                      onChange={(e) => setBackupLabel(e.currentTarget.value)}
                       style={{ width: "180px" }}
                     />
                     <button
-                      class="primary"
+                      className="primary"
                       disabled={busyBackup}
                       onClick={handleCreateBackup}
                     >
@@ -5203,16 +5238,16 @@ export function App() {
                 )}
               </div>
             </div>
-            <div class="stage-tabs">
+            <div className="stage-tabs">
               <button
-                class={`stage-tab ${backupsTab === "snapshots" ? "active" : ""}`}
+                className={`stage-tab ${backupsTab === "snapshots" ? "active" : ""}`}
                 onClick={() => setBackupsTab("snapshots")}
               >
                 <span>Snapshots</span>
-                <span class="stage-tab-count">{backups.length}</span>
+                <span className="stage-tab-count">{backups.length}</span>
               </button>
               <button
-                class={`stage-tab ${backupsTab === "savedvars" ? "active" : ""}`}
+                className={`stage-tab ${backupsTab === "savedvars" ? "active" : ""}`}
                 onClick={() => {
                   setBackupsTab("savedvars");
                   void refreshSavedVars(activeClient);
@@ -5220,17 +5255,17 @@ export function App() {
               >
                 <span>SavedVariables</span>
                 {savedVars.filter((s) => s.isBloated).length > 0 && (
-                  <span class="stage-tab-count">
+                  <span className="stage-tab-count">
                     {savedVars.filter((s) => s.isBloated).length} bloated
                   </span>
                 )}
               </button>
             </div>
 
-            <div class="stage-content">
+            <div className="stage-content">
               {backupsTab === "savedvars" ? (
                 savedVars.length === 0 ? (
-                  <div class="empty-card">
+                  <div className="empty-card">
                     <ShieldIcon />
                     <h4>No SavedVariables files found</h4>
                     <p>
@@ -5254,7 +5289,7 @@ export function App() {
                       );
                       return (
                         <>
-                          <div class="sv-summary">
+                          <div className="sv-summary">
                             <span>
                               Found <strong>{savedVars.length}</strong>{" "}
                               SavedVariables files totaling{" "}
@@ -5262,51 +5297,51 @@ export function App() {
                             </span>
                             <span>
                               {bloatedCount > 0 ? (
-                                <span class="pill warn">
+                                <span className="pill warn">
                                   {bloatedCount} file
                                   {bloatedCount === 1 ? "" : "s"} ≥ 5 MB (may
                                   slow WoW load screens)
                                 </span>
                               ) : (
-                                <span class="pill ok">
+                                <span className="pill ok">
                                   All files healthy (&lt; 5 MB)
                                 </span>
                               )}
                             </span>
                           </div>
-                          <div class="addon-list">
+                          <div className="addon-list">
                             {savedVars.slice(0, 120).map((sv) => {
                               const pct = Math.max(
                                 3,
                                 Math.round((sv.sizeBytes / maxBytes) * 100),
                               );
                               return (
-                                <div class="addon-row" key={sv.path}>
-                                  <div class="thumb-placeholder">LUA</div>
-                                  <div class="info">
-                                    <div class="title-line">
-                                      <span class="addon-name">
+                                <div className="addon-row" key={sv.path}>
+                                  <div className="thumb-placeholder">LUA</div>
+                                  <div className="info">
+                                    <div className="title-line">
+                                      <span className="addon-name">
                                         {sv.addonName}
                                       </span>
-                                      <span class="pill">
+                                      <span className="pill">
                                         {formatBytes(sv.sizeBytes)}
                                       </span>
-                                      <span class="pill">{sv.scope}</span>
+                                      <span className="pill">{sv.scope}</span>
                                       {sv.isBloated && (
-                                        <span class="pill warn">Bloated</span>
+                                        <span className="pill warn">Bloated</span>
                                       )}
                                     </div>
-                                    <div class="meta">{sv.fileName}</div>
-                                    <div class="sv-meter">
+                                    <div className="meta">{sv.fileName}</div>
+                                    <div className="sv-meter">
                                       <div
-                                        class={`sv-meter-fill ${sv.isBloated ? "bloated" : ""}`}
+                                        className={`sv-meter-fill ${sv.isBloated ? "bloated" : ""}`}
                                         style={{ width: `${pct}%` }}
                                       />
                                     </div>
                                   </div>
-                                  <div class="actions">
+                                  <div className="actions">
                                     <button
-                                      class="ghost"
+                                      className="ghost"
                                       onClick={() =>
                                         void api.revealInFileManager(sv.path)
                                       }
@@ -5317,7 +5352,7 @@ export function App() {
                                     {confirmResetSvPath === sv.path ? (
                                       <>
                                         <button
-                                          class="danger"
+                                          className="danger"
                                           disabled={busySvPath === sv.path}
                                           onClick={() =>
                                             void handleResetSavedVar(sv)
@@ -5328,7 +5363,7 @@ export function App() {
                                             : "Confirm Backup & Reset"}
                                         </button>
                                         <button
-                                          class="ghost"
+                                          className="ghost"
                                           onClick={() =>
                                             setConfirmResetSvPath(null)
                                           }
@@ -5338,7 +5373,7 @@ export function App() {
                                       </>
                                     ) : (
                                       <button
-                                        class={sv.isBloated ? "danger" : ""}
+                                        className={sv.isBloated ? "danger" : ""}
                                         disabled={busySvPath === sv.path}
                                         onClick={() =>
                                           setConfirmResetSvPath(sv.path)
@@ -5359,7 +5394,7 @@ export function App() {
                   </>
                 )
               ) : backups.length === 0 ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <ShieldIcon />
                   <h4>No WTF backups yet</h4>
                   <p>
@@ -5367,7 +5402,7 @@ export function App() {
                     to safeguard ElvUI profiles, WeakAuras, and addon settings.
                   </p>
                   <button
-                    class="primary"
+                    className="primary"
                     disabled={busyBackup}
                     onClick={handleCreateBackup}
                   >
@@ -5375,29 +5410,29 @@ export function App() {
                   </button>
                 </div>
               ) : (
-                <div class="addon-list">
+                <div className="addon-list">
                   {backups.map((b) => (
-                    <div class="addon-row" key={b.id}>
-                      <div class="thumb-placeholder">WTF</div>
-                      <div class="info">
-                        <div class="title-line">
-                          <span class="addon-name">{b.label}</span>
-                          <span class="pill">{formatBytes(b.sizeBytes)}</span>
+                    <div className="addon-row" key={b.id}>
+                      <div className="thumb-placeholder">WTF</div>
+                      <div className="info">
+                        <div className="title-line">
+                          <span className="addon-name">{b.label}</span>
+                          <span className="pill">{formatBytes(b.sizeBytes)}</span>
                         </div>
-                        <div class="meta">
+                        <div className="meta">
                           {new Date(b.createdAt * 1000).toLocaleString()}
                         </div>
                       </div>
-                      <div class="actions">
+                      <div className="actions">
                         <button
-                          class="ghost"
+                          className="ghost"
                           onClick={() => void api.revealInFileManager(b.path)}
                           title="Show backup .zip in Explorer / Finder"
                         >
                           <FolderIcon />
                         </button>
                         <button
-                          class="ghost"
+                          className="ghost"
                           disabled={busyBackup}
                           onClick={() =>
                             setBackupConfirmAction({
@@ -5410,7 +5445,7 @@ export function App() {
                           <UndoIcon />
                         </button>
                         <button
-                          class="ghost"
+                          className="ghost"
                           disabled={busyBackup}
                           onClick={() =>
                             setBackupConfirmAction({
@@ -5431,32 +5466,32 @@ export function App() {
           </>
         ) : pageView === "installed" ? (
           <>
-            <div class="stage-header has-tabs">
-              <div class="stage-title-group">
-                <h1 class="stage-title">Addons</h1>
-                <div class="stage-subtitle">
+            <div className="stage-header has-tabs">
+              <div className="stage-title-group">
+                <h1 className="stage-title">Addons</h1>
+                <div className="stage-subtitle">
                   <strong>{activeClient.name}</strong> •{" "}
                   {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
                 </div>
               </div>
-              <div class="header-actions">
-                <div class="dropdown-anchor" ref={toolsMenuRef}>
+              <div className="header-actions">
+                <div className="dropdown-anchor" ref={toolsMenuRef}>
                   <button
                     type="button"
-                    class={openToolsMenu || healthIssues.length > 0 ? "active" : ""}
+                    className={openToolsMenu || healthIssues.length > 0 ? "active" : ""}
                     onClick={() => setOpenToolsMenu((v) => !v)}
                   >
                     <span>Tools</span>
                     {healthIssues.length > 0 && (
-                      <span class="icon-count">({healthIssues.length})</span>
+                      <span className="icon-count">({healthIssues.length})</span>
                     )}
                     <span style={{ fontSize: "10px", opacity: 0.7 }}>▾</span>
                   </button>
                   {openToolsMenu && (
-                    <div class="dropdown-menu" style={{ minWidth: "210px" }}>
+                    <div className="dropdown-menu" style={{ minWidth: "210px" }}>
                       <button
                         type="button"
-                        class="dropdown-item"
+                        className="dropdown-item"
                         onClick={() => {
                           setOpenToolsMenu(false);
                           void refreshInstalled(activeClient, true);
@@ -5467,7 +5502,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        class="dropdown-item"
+                        className="dropdown-item"
                         onClick={() => {
                           setOpenToolsMenu(false);
                           void handleInstallLocalZip();
@@ -5478,7 +5513,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        class="dropdown-item"
+                        className="dropdown-item"
                         onClick={() => {
                           setOpenToolsMenu(false);
                           void handleOpenShareModal();
@@ -5489,7 +5524,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        class="dropdown-item"
+                        className="dropdown-item"
                         onClick={() => {
                           setOpenToolsMenu(false);
                           void refreshHealth(activeClient);
@@ -5509,7 +5544,7 @@ export function App() {
                 </div>
                 {updatesCount > 0 ? (
                   <button
-                    class="primary"
+                    className="primary"
                     disabled={loadingInstalled}
                     onClick={handleUpdateAll}
                   >
@@ -5528,42 +5563,42 @@ export function App() {
                 )}
               </div>
             </div>
-            <div class="stage-tabs">
+            <div className="stage-tabs">
               <button
-                class="stage-tab active"
+                className="stage-tab active"
                 onClick={() => setPageView("installed")}
               >
                 <span>My Addons</span>
-                <span class="stage-tab-count">{installed.length}</span>
+                <span className="stage-tab-count">{installed.length}</span>
               </button>
               <button
-                class="stage-tab"
+                className="stage-tab"
                 onClick={() => setPageView("search")}
               >
                 Browse &amp; Install
               </button>
               <button
-                class="stage-tab"
+                className="stage-tab"
                 onClick={() => setPageView("packs")}
               >
                 Addon Packs
               </button>
             </div>
 
-            <div class="search-bar-wrap">
-              <div class="search-row">
-                <div class="search-input-box">
+            <div className="search-bar-wrap">
+              <div className="search-row">
+                <div className="search-input-box">
                   <SearchIcon />
                   <input
                     type="text"
                     placeholder="Filter installed addons by name, author, or folder..."
                     value={installedQuery}
-                    onInput={(e) => setInstalledQuery(e.currentTarget.value)}
+                    onChange={(e) => setInstalledQuery(e.currentTarget.value)}
                   />
                   {installedQuery && (
                     <button
                       type="button"
-                      class="search-clear"
+                      className="search-clear"
                       onClick={() => setInstalledQuery("")}
                       title="Clear filter"
                     >
@@ -5572,29 +5607,29 @@ export function App() {
                   )}
                 </div>
 
-                <div class="toolbar-controls" ref={installedFilterRef}>
-                  <div class="dropdown-anchor">
+                <div className="toolbar-controls" ref={installedFilterRef}>
+                  <div className="dropdown-anchor">
                     <button
                       type="button"
-                      class={`icon-btn ${installedFilters.length > 0 || openInstalledFilter ? "active" : ""}`}
+                      className={`icon-btn ${installedFilters.length > 0 || openInstalledFilter ? "active" : ""}`}
                       onClick={() => setOpenInstalledFilter((v) => !v)}
                       title="Filter installed addons"
                     >
                       <FilterIcon />
                       {installedFilters.length > 0 && (
-                        <span class="icon-count">
+                        <span className="icon-count">
                           ({installedFilters.length})
                         </span>
                       )}
                     </button>
                     {openInstalledFilter && (
-                      <div class="dropdown-menu">
-                        <div class="dropdown-header">
+                      <div className="dropdown-menu">
+                        <div className="dropdown-header">
                           <span>Filter Installed</span>
                           {installedFilters.length > 0 && (
                             <button
                               type="button"
-                              class="dropdown-clear"
+                              className="dropdown-clear"
                               onClick={() => setInstalledFilters([])}
                             >
                               Clear
@@ -5611,10 +5646,10 @@ export function App() {
                             <button
                               type="button"
                               key={opt.id}
-                              class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                              className={`dropdown-item ${isSelected ? "selected" : ""}`}
                               onClick={() => toggleInstalledFilter(opt.id)}
                             >
-                              <span class="dropdown-check">
+                              <span className="dropdown-check">
                                 {isSelected && <CheckIcon />}
                               </span>
                               <span>{opt.label}</span>
@@ -5628,9 +5663,9 @@ export function App() {
               </div>
             </div>
 
-            <div class="stage-content">
+            <div className="stage-content">
               {installed.length === 0 ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <PackageIcon />
                   <h4>
                     {loadingInstalled
@@ -5644,7 +5679,7 @@ export function App() {
                   </p>
                   {!loadingInstalled && (
                     <button
-                      class="primary"
+                      className="primary"
                       onClick={() => setPageView("search")}
                     >
                       <CompassIcon />
@@ -5653,7 +5688,7 @@ export function App() {
                   )}
                 </div>
               ) : filteredInstalled.length === 0 ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <SearchIcon />
                   <h4>No installed addons match your filter</h4>
                   <p>Clear your search or filter selection to see all {installed.length} installed addons.</p>
@@ -5667,10 +5702,10 @@ export function App() {
                   </button>
                 </div>
               ) : (
-                <div class="addon-list">
+                <div className="addon-list">
                   {filteredInstalled.map((addon) => (
                     <div
-                      class="addon-row"
+                      className="addon-row"
                       key={addon.id}
                       style={{
                         cursor:
@@ -5681,33 +5716,33 @@ export function App() {
                       onClick={() => openInstalledDetail(addon)}
                     >
                       {addon.thumbnailUrl ? (
-                        <img class="thumb" src={addon.thumbnailUrl} alt="" />
+                        <img className="thumb" src={addon.thumbnailUrl} alt="" />
                       ) : (
-                        <div class="thumb-placeholder">
+                        <div className="thumb-placeholder">
                           {addon.name.slice(0, 2).toUpperCase()}
                         </div>
                       )}
-                      <div class="info">
-                        <div class="title-line">
+                      <div className="info">
+                        <div className="title-line">
                           <span
-                            class={`addon-name ${addon.externalId && addon.provider !== "local" ? "link" : ""}`}
+                            className={`addon-name ${addon.externalId && addon.provider !== "local" ? "link" : ""}`}
                           >
                             {addon.name}
                           </span>
-                          <span class="pill">
+                          <span className="pill">
                             {providerLabel(addon.provider)}
                           </span>
                           {addon.status === "pinned" && (
-                            <span class="pill gold">Pinned</span>
+                            <span className="pill gold">Pinned</span>
                           )}
                           {addon.status === "up_to_date" && (
-                            <span class="pill ok">Up to date</span>
+                            <span className="pill ok">Up to date</span>
                           )}
                           {addon.status === "update_available" && (
-                            <span class="pill warn">Update available</span>
+                            <span className="pill warn">Update available</span>
                           )}
                         </div>
-                        <div class="meta">
+                        <div className="meta">
                           {cleanVersionLabel(addon.installedVersion) ||
                             "Installed"}
                           {addon.latestVersion &&
@@ -5722,14 +5757,14 @@ export function App() {
                         {renderProgress(addon.id)}
                       </div>
                       <div
-                        class="actions"
+                        className="actions"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {addon.status === "update_available" &&
                           addon.externalId &&
                           !addon.pinned && (
                             <button
-                              class="primary"
+                              className="primary"
                               disabled={!!busyIds[addon.id]}
                               onClick={() =>
                                 handleInstall(
@@ -5745,7 +5780,7 @@ export function App() {
                           )}
                         {addon.hasRollback && addon.externalId && (
                           <button
-                            class="ghost"
+                            className="ghost"
                             disabled={!!busyIds[addon.id]}
                             onClick={() => handleRollback(addon)}
                             title="Roll back to previous version"
@@ -5755,7 +5790,7 @@ export function App() {
                         )}
                         {addon.externalId && addon.provider !== "local" && (
                           <button
-                            class={addon.pinned ? "" : "ghost"}
+                            className={addon.pinned ? "" : "ghost"}
                             disabled={!!busyIds[addon.id]}
                             onClick={() => handleTogglePin(addon)}
                             title={
@@ -5768,7 +5803,7 @@ export function App() {
                           </button>
                         )}
                         <button
-                          class="ghost"
+                          className="ghost"
                           disabled={!!busyIds[addon.id]}
                           onClick={() => handleUninstall(addon)}
                           title="Uninstall addon"
@@ -5784,15 +5819,15 @@ export function App() {
           </>
         ) : pageView === "packs" ? (
           <>
-            <div class="stage-header has-tabs">
-              <div class="stage-title-group">
-                <h1 class="stage-title">Addons</h1>
-                <div class="stage-subtitle">
+            <div className="stage-header has-tabs">
+              <div className="stage-title-group">
+                <h1 className="stage-title">Addons</h1>
+                <div className="stage-subtitle">
                   <strong>{activeClient.name}</strong> •{" "}
                   {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
                 </div>
               </div>
-              <div class="header-actions">
+              <div className="header-actions">
                 <button
                   onClick={() => requestBattleNetLogin()}
                   title={
@@ -5818,7 +5853,7 @@ export function App() {
                   <span>Import Code</span>
                 </button>
                 <button
-                  class="primary"
+                  className="primary"
                   onClick={() => {
                     setNewPackName(`${activeClient.name} Setup`);
                     setNewPackTagline("");
@@ -5831,40 +5866,40 @@ export function App() {
                 </button>
               </div>
             </div>
-            <div class="stage-tabs">
+            <div className="stage-tabs">
               <button
-                class="stage-tab"
+                className="stage-tab"
                 onClick={() => setPageView("installed")}
               >
                 <span>My Addons</span>
-                <span class="stage-tab-count">{installed.length}</span>
+                <span className="stage-tab-count">{installed.length}</span>
               </button>
               <button
-                class="stage-tab"
+                className="stage-tab"
                 onClick={() => setPageView("search")}
               >
                 Browse &amp; Install
               </button>
               <button
-                class="stage-tab active"
+                className="stage-tab active"
                 onClick={() => setPageView("packs")}
               >
                 Addon Packs
               </button>
             </div>
 
-            <div class="packs-subbar">
-              <div class="segmented">
+            <div className="packs-subbar">
+              <div className="segmented">
                 <button
                   type="button"
-                  class={`seg-btn ${packsSubTab === "local" ? "active" : ""}`}
+                  className={`seg-btn ${packsSubTab === "local" ? "active" : ""}`}
                   onClick={() => setPacksSubTab("local")}
                 >
                   My &amp; Starter Packs
                 </button>
                 <button
                   type="button"
-                  class={`seg-btn ${packsSubTab === "community" ? "active" : ""}`}
+                  className={`seg-btn ${packsSubTab === "community" ? "active" : ""}`}
                   onClick={() => setPacksSubTab("community")}
                 >
                   <GlobeIcon />
@@ -5873,21 +5908,21 @@ export function App() {
               </div>
 
               {packsSubTab === "community" ? (
-                <div class="packs-subbar-filters">
-                  <div class="search-input-box compact">
+                <div className="packs-subbar-filters">
+                  <div className="search-input-box compact">
                     <SearchIcon />
                     <input
                       type="text"
                       placeholder="Search community addon packs, BattleTag, or tag..."
                       value={communityAddonQuery}
-                      onInput={(e) =>
+                      onChange={(e) =>
                         setCommunityAddonQuery(e.currentTarget.value)
                       }
                     />
                     {communityAddonQuery && (
                       <button
                         type="button"
-                        class="search-clear"
+                        className="search-clear"
                         onClick={() => setCommunityAddonQuery("")}
                       >
                         ✕
@@ -5922,7 +5957,7 @@ export function App() {
                   {authStatus?.loggedIn && (
                     <button
                       type="button"
-                      class={communityAddonMineOnly ? "active" : ""}
+                      className={communityAddonMineOnly ? "active" : ""}
                       onClick={() => setCommunityAddonMineOnly((v) => !v)}
                     >
                       My Uploads
@@ -5938,17 +5973,17 @@ export function App() {
                   </button>
                 </div>
               ) : (
-                <span class="meta">
+                <span className="meta">
                   Build a custom pack from your installed addons and upload it to
                   the server under your Battle.net login
                 </span>
               )}
             </div>
 
-            <div class="stage-content">
+            <div className="stage-content">
               {packsSubTab === "community" ? (
                 loadingCommunityAddons && communityAddonPacks.length === 0 ? (
-                  <div class="empty-card">
+                  <div className="empty-card">
                     <GlobeIcon />
                     <h4>Loading community addon packs...</h4>
                     <p>
@@ -5957,7 +5992,7 @@ export function App() {
                     </p>
                   </div>
                 ) : communityAddonPacks.length === 0 ? (
-                  <div class="empty-card">
+                  <div className="empty-card">
                     <GlobeIcon />
                     <h4>No community addon packs found</h4>
                     <p>
@@ -5966,7 +6001,7 @@ export function App() {
                         : `Be the first to publish an addon pack for ${activeClient.name}! Click Create Pack above to build and upload one under your BattleTag.`}
                     </p>
                     <button
-                      class="primary"
+                      className="primary"
                       onClick={() => {
                         setNewPackName(`${activeClient.name} Setup`);
                         setNewPackTagline("");
@@ -5980,18 +6015,18 @@ export function App() {
                   </div>
                 ) : (
                   <>
-                    <div class="sv-summary" style={{ marginBottom: "12px" }}>
+                    <div className="sv-summary" style={{ marginBottom: "12px" }}>
                       <span>
                         Showing <strong>{communityAddonPacks.length}</strong> of{" "}
                         <strong>{communityAddonTotal}</strong> community addon
                         pack{communityAddonTotal === 1 ? "" : "s"}
                       </span>
-                      <span class="meta">
+                      <span className="meta">
                         Pull a pack to inspect its addons locally, or Pull &amp;
                         Install in one click
                       </span>
                     </div>
-                    <div class="packs-grid">
+                    <div className="packs-grid">
                       {communityAddonPacks.map((cp) => {
                         const isBusy = busyCommunityPackId === cp.id;
                         const alreadyPulled = (config?.customPacks ?? []).some(
@@ -5999,30 +6034,30 @@ export function App() {
                         );
                         return (
                           <div
-                            class={`pack-card ${cp.isOwner ? "recommended" : ""}`}
+                            className={`pack-card ${cp.isOwner ? "recommended" : ""}`}
                             key={cp.id}
                           >
-                            <div class="pack-head">
+                            <div className="pack-head">
                               <div>
-                                <div class="title-line" style={{ flexWrap: "wrap" }}>
-                                  <h3 class="pack-title">{cp.name}</h3>
-                                  <span class="pill">v{cp.version}</span>
+                                <div className="title-line" style={{ flexWrap: "wrap" }}>
+                                  <h3 className="pack-title">{cp.name}</h3>
+                                  <span className="pill">v{cp.version}</span>
                                   {cp.isOwner && (
-                                    <span class="pill gold">Your Pack</span>
+                                    <span className="pill gold">Your Pack</span>
                                   )}
                                 </div>
-                                <p class="pack-tagline">{cp.tagline}</p>
+                                <p className="pack-tagline">{cp.tagline}</p>
                               </div>
-                              <span class="pill">
+                              <span className="pill">
                                 {plural(cp.itemCount, "addon")}
                               </span>
                             </div>
 
                             {cp.description && (
-                              <p class="community-pack-desc">{cp.description}</p>
+                              <p className="community-pack-desc">{cp.description}</p>
                             )}
 
-                            <div class="community-pack-meta">
+                            <div className="community-pack-meta">
                               <span>
                                 by <strong>{cp.authorName}</strong>
                               </span>
@@ -6041,17 +6076,17 @@ export function App() {
                             </div>
 
                             {cp.tags.length > 0 && (
-                              <div class="community-pack-tags">
+                              <div className="community-pack-tags">
                                 {cp.tags.map((tag) => (
-                                  <span class="pill" key={tag}>
+                                  <span className="pill" key={tag}>
                                     #{tag}
                                   </span>
                                 ))}
                               </div>
                             )}
 
-                            <div class="pack-footer">
-                              <div class="actions">
+                            <div className="pack-footer">
+                              <div className="actions">
                                 <button
                                   disabled={isBusy}
                                   onClick={() =>
@@ -6066,7 +6101,7 @@ export function App() {
                                 </button>
                                 {cp.isOwner && (
                                   <button
-                                    class="ghost"
+                                    className="ghost"
                                     disabled={isBusy}
                                     onClick={() =>
                                       void handleDeleteCommunityAddonPack(cp)
@@ -6078,7 +6113,7 @@ export function App() {
                                 )}
                               </div>
                               <button
-                                class="primary"
+                                className="primary"
                                 disabled={isBusy || installingPackId !== null}
                                 onClick={() =>
                                   void handlePullCommunityAddonPack(cp, true)
@@ -6130,7 +6165,7 @@ export function App() {
 
                   if (visiblePacks.length === 0) {
                     return (
-                      <div class="empty-card">
+                      <div className="empty-card">
                         <PackageIcon />
                         <h4>No starter packs for {activeClient.name} yet</h4>
                         <p>
@@ -6143,7 +6178,7 @@ export function App() {
                   }
 
                   return (
-                    <div class="packs-grid">
+                    <div className="packs-grid">
                       {visiblePacks.map((pack) => {
                         const selectedCount = pack.addons.filter((addon) => {
                           const k = `${pack.id}:${addon.externalId}`;
@@ -6163,30 +6198,30 @@ export function App() {
 
                         return (
                           <div
-                            class={`pack-card ${pack.isCustom ? "recommended" : ""}`}
+                            className={`pack-card ${pack.isCustom ? "recommended" : ""}`}
                             key={pack.id}
                           >
-                            <div class="pack-head">
+                            <div className="pack-head">
                               <div>
-                                <div class="title-line" style={{ flexWrap: "wrap" }}>
-                                  <h3 class="pack-title">{pack.name}</h3>
+                                <div className="title-line" style={{ flexWrap: "wrap" }}>
+                                  <h3 className="pack-title">{pack.name}</h3>
                                   {pack.isCustom && pack.version && (
-                                    <span class="pill">v{pack.version}</span>
+                                    <span className="pill">v{pack.version}</span>
                                   )}
                                 </div>
-                                <p class="pack-tagline">
+                                <p className="pack-tagline">
                                   {pack.tagline}
                                   {pack.author ? ` • by ${pack.author}` : ""}
                                 </p>
                               </div>
                               <span
-                                class={`pill ${pack.isCustom ? "gold" : ""}`}
+                                className={`pill ${pack.isCustom ? "gold" : ""}`}
                               >
                                 {pack.badge}
                               </span>
                             </div>
 
-                            <div class="pack-addon-list">
+                            <div className="pack-addon-list">
                               {pack.addons.map((addon) => {
                                 const k = `${pack.id}:${addon.externalId}`;
                                 const already = isPackAddonInstalled(
@@ -6198,7 +6233,7 @@ export function App() {
                                     ? !packSkipped[k]
                                     : !already;
                                 return (
-                                  <label class="pack-addon-row" key={k}>
+                                  <label className="pack-addon-row" key={k}>
                                     <input
                                       type="checkbox"
                                       checked={checked}
@@ -6212,9 +6247,9 @@ export function App() {
                                     />
                                     <span>{addon.name}</span>
                                     {already && (
-                                      <span class="pill ok">Installed</span>
+                                      <span className="pill ok">Installed</span>
                                     )}
-                                    <span class="pack-addon-role">
+                                    <span className="pack-addon-role">
                                       {addon.role}
                                     </span>
                                   </label>
@@ -6222,10 +6257,10 @@ export function App() {
                               })}
                             </div>
 
-                            <div class="pack-footer">
-                              <div class="actions">
+                            <div className="pack-footer">
+                              <div className="actions">
                                 <button
-                                  class="ghost"
+                                  className="ghost"
                                   onClick={() =>
                                     requestOpenPublishAddonPack({
                                       localPackId: pack.isCustom
@@ -6262,7 +6297,7 @@ export function App() {
                                   </span>
                                 </button>
                                 <button
-                                  class="ghost"
+                                  className="ghost"
                                   onClick={() => void handleSharePack(pack)}
                                   title="Copy offline share code for this pack"
                                 >
@@ -6271,7 +6306,7 @@ export function App() {
                                 </button>
                                 {pack.isCustom && (
                                   <button
-                                    class="ghost"
+                                    className="ghost"
                                     onClick={() =>
                                       void handleDeleteCustomPack(pack.id)
                                     }
@@ -6282,7 +6317,7 @@ export function App() {
                                 )}
                               </div>
                               <button
-                                class="primary"
+                                className="primary"
                                 disabled={
                                   selectedCount === 0 ||
                                   installingPackId !== null
@@ -6307,54 +6342,54 @@ export function App() {
           </>
         ) : (
           <>
-            <div class="stage-header has-tabs">
-              <div class="stage-title-group">
-                <h1 class="stage-title">Addons</h1>
-                <div class="stage-subtitle">
+            <div className="stage-header has-tabs">
+              <div className="stage-title-group">
+                <h1 className="stage-title">Addons</h1>
+                <div className="stage-subtitle">
                   <strong>{activeClient.name}</strong> •{" "}
                   {activeClient.addonsPath.replace(/^\\\\\?\\/, "")}
                 </div>
               </div>
-              <div class="header-actions" />
+              <div className="header-actions" />
             </div>
-            <div class="stage-tabs">
+            <div className="stage-tabs">
               <button
-                class="stage-tab"
+                className="stage-tab"
                 onClick={() => setPageView("installed")}
               >
                 <span>My Addons</span>
-                <span class="stage-tab-count">{installed.length}</span>
+                <span className="stage-tab-count">{installed.length}</span>
               </button>
               <button
-                class="stage-tab active"
+                className="stage-tab active"
                 onClick={() => setPageView("search")}
               >
                 Browse &amp; Install
               </button>
               <button
-                class="stage-tab"
+                className="stage-tab"
                 onClick={() => setPageView("packs")}
               >
                 Addon Packs
               </button>
             </div>
 
-            <div class="search-bar-wrap">
-              <form class="search-row" onSubmit={handleSearchSubmit}>
-                <div class="search-input-box">
+            <div className="search-bar-wrap">
+              <form className="search-row" onSubmit={handleSearchSubmit}>
+                <div className="search-input-box">
                   <SearchIcon />
                   <input
                     type="text"
                     placeholder="Search addons or paste a CurseForge or GitHub link..."
                     value={searchQuery}
-                    onInput={(e) => setSearchQuery(e.currentTarget.value)}
+                    onChange={(e) => setSearchQuery(e.currentTarget.value)}
                   />
                   {searching ? (
-                    <span class="search-status">Searching...</span>
+                    <span className="search-status">Searching...</span>
                   ) : searchQuery ? (
                     <button
                       type="button"
-                      class="search-clear"
+                      className="search-clear"
                       onClick={() => setSearchQuery("")}
                       title="Clear search"
                     >
@@ -6362,11 +6397,11 @@ export function App() {
                     </button>
                   ) : null}
                 </div>
-                <div class="toolbar-controls" ref={toolbarControlsRef}>
-                  <div class="dropdown-anchor">
+                <div className="toolbar-controls" ref={toolbarControlsRef}>
+                  <div className="dropdown-anchor">
                     <button
                       type="button"
-                      class={`icon-btn ${selectedCategories.length > 0 || openMenu === "filter" ? "active" : ""}`}
+                      className={`icon-btn ${selectedCategories.length > 0 || openMenu === "filter" ? "active" : ""}`}
                       onClick={() =>
                         setOpenMenu((m) => (m === "filter" ? null : "filter"))
                       }
@@ -6374,19 +6409,19 @@ export function App() {
                     >
                       <FilterIcon />
                       {selectedCategories.length > 0 && (
-                        <span class="icon-count">
+                        <span className="icon-count">
                           ({selectedCategories.length})
                         </span>
                       )}
                     </button>
                     {openMenu === "filter" && (
-                      <div class="dropdown-menu">
-                        <div class="dropdown-header">
+                      <div className="dropdown-menu">
+                        <div className="dropdown-header">
                           <span>Categories</span>
                           {selectedCategories.length > 0 && (
                             <button
                               type="button"
-                              class="dropdown-clear"
+                              className="dropdown-clear"
                               onClick={() => setSelectedCategories([])}
                             >
                               Clear
@@ -6399,10 +6434,10 @@ export function App() {
                             <button
                               type="button"
                               key={cat.label}
-                              class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                              className={`dropdown-item ${isSelected ? "selected" : ""}`}
                               onClick={() => toggleCategory(idx)}
                             >
-                              <span class="dropdown-check">
+                              <span className="dropdown-check">
                                 {isSelected && <CheckIcon />}
                               </span>
                               <span>{cat.label}</span>
@@ -6413,26 +6448,26 @@ export function App() {
                     )}
                   </div>
 
-                  <div class="dropdown-anchor">
+                  <div className="dropdown-anchor">
                     <button
                       type="button"
-                      class={`icon-btn ${sortField !== 2 || openMenu === "sort" ? "active" : ""}`}
+                      className={`icon-btn ${sortField !== 2 || openMenu === "sort" ? "active" : ""}`}
                       onClick={() =>
                         setOpenMenu((m) => (m === "sort" ? null : "sort"))
                       }
                       title="Sort addons"
                     >
                       <SortIcon />
-                      {sortField !== 2 && <span class="icon-count">(1)</span>}
+                      {sortField !== 2 && <span className="icon-count">(1)</span>}
                     </button>
                     {openMenu === "sort" && (
-                      <div class="dropdown-menu">
-                        <div class="dropdown-header">
+                      <div className="dropdown-menu">
+                        <div className="dropdown-header">
                           <span>Sort By</span>
                           {sortField !== 2 && (
                             <button
                               type="button"
-                              class="dropdown-clear"
+                              className="dropdown-clear"
                               onClick={() => {
                                 setSortField(2);
                                 setOpenMenu(null);
@@ -6448,13 +6483,13 @@ export function App() {
                             <button
                               type="button"
                               key={opt.value}
-                              class={`dropdown-item ${isSelected ? "selected" : ""}`}
+                              className={`dropdown-item ${isSelected ? "selected" : ""}`}
                               onClick={() => {
                                 setSortField(opt.value);
                                 setOpenMenu(null);
                               }}
                             >
-                              <span class="dropdown-check radio">
+                              <span className="dropdown-check radio">
                                 {isSelected && <CheckIcon />}
                               </span>
                               <span>{opt.label}</span>
@@ -6467,7 +6502,7 @@ export function App() {
 
                   <button
                     type="button"
-                    class="icon-btn"
+                    className="icon-btn"
                     onClick={() =>
                       setViewMode((v) => (v === "grid" ? "list" : "grid"))
                     }
@@ -6479,9 +6514,9 @@ export function App() {
               </form>
             </div>
 
-            <div class="stage-content">
+            <div className="stage-content">
               {searchResults.length === 0 ? (
-                <div class="empty-card">
+                <div className="empty-card">
                   <CompassIcon />
                   <h4>
                     {searching ? "Loading addons..." : "No matching addons"}
@@ -6493,61 +6528,61 @@ export function App() {
                   </p>
                 </div>
               ) : viewMode === "grid" ? (
-                <div class="gallery-grid">
+                <div className="gallery-grid">
                   {searchResults.map((item) => {
                     const key = `${item.provider}:${item.externalId}`;
                     const coverUrl = item.screenshots[0]?.thumbnailUrl ?? null;
                     const updatedStr = formatUpdated(item.lastUpdated);
                     return (
                       <div
-                        class="card"
+                        className="card"
                         key={key}
                         onClick={() => openDetail(item)}
                       >
-                        <div class="card-banner">
+                        <div className="card-banner">
                           {coverUrl ? (
                             <img
-                              class="cover"
+                              className="cover"
                               src={coverUrl}
                               alt=""
                               loading="lazy"
                             />
                           ) : item.thumbnailUrl ? (
                             <img
-                              class="logo-bg"
+                              className="logo-bg"
                               src={item.thumbnailUrl}
                               alt=""
                               loading="lazy"
                             />
                           ) : (
-                            <div class="mono-badge">
+                            <div className="mono-badge">
                               {item.name.slice(0, 2).toUpperCase()}
                             </div>
                           )}
-                          <span class="card-badge-top">
+                          <span className="card-badge-top">
                             {providerLabel(item.provider)}
                             {item.downloadCount > 0
                               ? ` • ${formatDownloads(item.downloadCount)}`
                               : ""}
                           </span>
                         </div>
-                        <div class="card-body">
-                          <div class="card-title">{item.name}</div>
-                          <div class="meta">
+                        <div className="card-body">
+                          <div className="card-title">{item.name}</div>
+                          <div className="meta">
                             {item.author ? `by ${item.author}` : ""}
                             {updatedStr ? ` • ${updatedStr}` : ""}
                           </div>
-                          <div class="card-summary">{item.summary}</div>
+                          <div className="card-summary">{item.summary}</div>
                           {(item.categories.length > 0 ||
                             item.gameVersions.length > 0) && (
-                            <div class="card-tags">
+                            <div className="card-tags">
                               {item.categories.slice(0, 2).map((c) => (
-                                <span class="pill" key={c}>
+                                <span className="pill" key={c}>
                                   {c}
                                 </span>
                               ))}
                               {item.gameVersions.slice(0, 2).map((gv) => (
-                                <span class="pill ok" key={gv}>
+                                <span className="pill ok" key={gv}>
                                   {gv}
                                 </span>
                               ))}
@@ -6555,16 +6590,16 @@ export function App() {
                           )}
                           {renderProgress(key)}
                           <div
-                            class="card-footer"
+                            className="card-footer"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <span class="meta">
+                            <span className="meta">
                               {item.screenshots.length > 0
                                 ? `${item.screenshots.length} screenshot${item.screenshots.length > 1 ? "s" : ""}`
                                 : "Details"}
                             </span>
                             <button
-                              class={item.installed ? "" : "primary"}
+                              className={item.installed ? "" : "primary"}
                               disabled={!!busyIds[key]}
                               onClick={() =>
                                 handleInstall(
@@ -6588,52 +6623,52 @@ export function App() {
                   })}
                 </div>
               ) : (
-                <div class="addon-list">
+                <div className="addon-list">
                   {searchResults.map((item) => {
                     const key = `${item.provider}:${item.externalId}`;
                     return (
                       <div
-                        class="addon-row"
+                        className="addon-row"
                         key={key}
                         style={{ cursor: "pointer" }}
                         onClick={() => openDetail(item)}
                       >
                         {item.thumbnailUrl ? (
-                          <img class="thumb" src={item.thumbnailUrl} alt="" />
+                          <img className="thumb" src={item.thumbnailUrl} alt="" />
                         ) : (
-                          <div class="thumb-placeholder">
+                          <div className="thumb-placeholder">
                             {item.name.slice(0, 2).toUpperCase()}
                           </div>
                         )}
-                        <div class="info">
-                          <div class="title-line">
-                            <span class="addon-name">{item.name}</span>
-                            <span class="pill">
+                        <div className="info">
+                          <div className="title-line">
+                            <span className="addon-name">{item.name}</span>
+                            <span className="pill">
                               {providerLabel(item.provider)}
                             </span>
                             {item.downloadCount > 0 && (
-                              <span class="meta">
+                              <span className="meta">
                                 {formatDownloads(item.downloadCount)}
                               </span>
                             )}
                             {item.lastUpdated && (
-                              <span class="meta">
+                              <span className="meta">
                                 • {formatUpdated(item.lastUpdated)}
                               </span>
                             )}
                           </div>
-                          <div class="meta">
+                          <div className="meta">
                             {item.author ? `by ${item.author} — ` : ""}
                             {item.summary}
                           </div>
                           {renderProgress(key)}
                         </div>
                         <div
-                          class="actions"
+                          className="actions"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <button
-                            class={item.installed ? "" : "primary"}
+                            className={item.installed ? "" : "primary"}
                             disabled={!!busyIds[key]}
                             onClick={() =>
                               handleInstall(
@@ -6658,7 +6693,7 @@ export function App() {
               )}
 
               {hasMore && (
-                <div class="load-more">
+                <div className="load-more">
                   <button
                     disabled={searching}
                     onClick={() =>
@@ -6682,10 +6717,10 @@ export function App() {
         )}
 
         {(error || statusMsg) && (
-          <div class={`toast ${error ? "error" : ""}`}>
+          <div className={`toast ${error ? "error" : ""}`}>
             <span style={{ flex: 1 }}>{error ?? statusMsg}</span>
             <button
-              class="ghost"
+              className="ghost"
               onClick={() => {
                 setError(null);
                 setStatusMsg(null);
@@ -6699,16 +6734,16 @@ export function App() {
 
       {/* Command Palette (Cmd+K / Ctrl+K) */}
       {showPalette && (
-        <div class="palette-backdrop" onClick={() => setShowPalette(false)}>
-          <div class="palette-modal" onClick={(e) => e.stopPropagation()}>
-            <div class="palette-input-row">
+        <div className="palette-backdrop" onClick={() => setShowPalette(false)}>
+          <div className="palette-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="palette-input-row">
               <SearchIcon />
               <input
                 ref={paletteInputRef}
                 type="text"
                 placeholder="Type a command, WoW client, or addon name..."
                 value={paletteQuery}
-                onInput={(e) => {
+                onChange={(e) => {
                   setPaletteQuery(e.currentTarget.value);
                   setPaletteIdx(0);
                 }}
@@ -6737,35 +6772,35 @@ export function App() {
                   }
                 }}
               />
-              <span class="kbd-hint">ESC</span>
+              <span className="kbd-hint">ESC</span>
             </div>
-            <div class="palette-list">
+            <div className="palette-list">
               {paletteItems.length === 0 ? (
-                <div class="detail-empty-tab">No matching commands</div>
+                <div className="detail-empty-tab">No matching commands</div>
               ) : (
                 paletteItems.slice(0, 30).map((item, idx) => (
                   <button
                     type="button"
                     key={item.id}
-                    class={`palette-item ${idx === paletteIdx ? "selected" : ""}`}
+                    className={`palette-item ${idx === paletteIdx ? "selected" : ""}`}
                     onMouseEnter={() => setPaletteIdx(idx)}
                     onClick={() => {
                       setShowPalette(false);
                       item.run();
                     }}
                   >
-                    <span class="palette-item-left">
+                    <span className="palette-item-left">
                       {item.flavorDot && (
-                        <span class={`flavor-dot ${item.flavorDot}`} />
+                        <span className={`flavor-dot ${item.flavorDot}`} />
                       )}
-                      <span class="palette-item-title">{item.label}</span>
+                      <span className="palette-item-title">{item.label}</span>
                     </span>
-                    <span class="palette-item-group">{item.group}</span>
+                    <span className="palette-item-group">{item.group}</span>
                   </button>
                 ))
               )}
             </div>
-            <div class="palette-footer">
+            <div className="palette-footer">
               <span>↑↓ Navigate • ↵ Run</span>
               <span>{MOD_KEY_LABEL} to toggle</span>
             </div>
@@ -6776,16 +6811,16 @@ export function App() {
       {/* One-Click Client Clone Modal */}
       {showCloneModal && activeClient && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setShowCloneModal(false)}
         >
           <div
-            class="detail-modal share-modal"
+            className="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
-              class="modal-close-btn"
+              className="modal-close-btn"
               onClick={() => setShowCloneModal(false)}
               title="Close (Esc)"
               aria-label="Close"
@@ -6801,7 +6836,7 @@ export function App() {
             >
               Clone Addons into {activeClient.name}
             </h3>
-            <div class="field">
+            <div className="field">
               <label>Copy addon setup from</label>
               <select
                 value={cloneSourceId}
@@ -6820,19 +6855,19 @@ export function App() {
                   ))}
               </select>
             </div>
-            <div class="field">
+            <div className="field">
               <label>
                 Remote addons found ({cloneSourceAddons.length})
               </label>
               {loadingCloneSource ? (
-                <div class="meta">Scanning source client...</div>
+                <div className="meta">Scanning source client...</div>
               ) : cloneSourceAddons.length === 0 ? (
-                <div class="meta">
+                <div className="meta">
                   No tracked remote addons found in that WoW client.
                 </div>
               ) : (
                 <div
-                  class="pack-addon-list"
+                  className="pack-addon-list"
                   style={{ maxHeight: "230px", overflowY: "auto" }}
                 >
                   {cloneSourceAddons.map((addon) => {
@@ -6846,7 +6881,7 @@ export function App() {
                         ? !cloneExcluded[k]
                         : !already;
                     return (
-                      <label class="pack-addon-row" key={k}>
+                      <label className="pack-addon-row" key={k}>
                         <input
                           type="checkbox"
                           checked={checked}
@@ -6858,8 +6893,8 @@ export function App() {
                           }
                         />
                         <span>{addon.name}</span>
-                        {already && <span class="pill ok">Installed</span>}
-                        <span class="pack-addon-role">
+                        {already && <span className="pill ok">Installed</span>}
+                        <span className="pack-addon-role">
                           {providerLabel(addon.provider)}
                         </span>
                       </label>
@@ -6867,7 +6902,7 @@ export function App() {
                   })}
                 </div>
               )}
-              <label class="checkbox-row" style={{ marginTop: "6px" }}>
+              <label className="checkbox-row" style={{ marginTop: "6px" }}>
                 <input
                   type="checkbox"
                   checked={cloneCleanInstall}
@@ -6890,13 +6925,13 @@ export function App() {
                   : !already;
               }).length;
               return (
-                <div class="modal-footer">
-                  <div class="spacer" />
+                <div className="modal-footer">
+                  <div className="spacer" />
                   <button onClick={() => setShowCloneModal(false)}>
                     Cancel
                   </button>
                   <button
-                    class={cloneCleanInstall ? "danger" : "primary"}
+                    className={cloneCleanInstall ? "danger" : "primary"}
                     disabled={cloning || selectedCount === 0}
                     onClick={() => void handleRunClone()}
                   >
@@ -6916,16 +6951,16 @@ export function App() {
       {/* Create Custom Shareable Pack Modal */}
       {showCreatePackModal && activeClient && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setShowCreatePackModal(false)}
         >
           <div
-            class="detail-modal share-modal"
+            className="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
-              class="modal-close-btn"
+              className="modal-close-btn"
               onClick={() => setShowCreatePackModal(false)}
               title="Close (Esc)"
               aria-label="Close"
@@ -6935,37 +6970,37 @@ export function App() {
             <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               Create Shareable Pack
             </h3>
-            <div class="field">
+            <div className="field">
               <label>Pack Name</label>
               <input
                 type="text"
                 placeholder="e.g. Jarrod's Mythic+ Loadout"
                 value={newPackName}
-                onInput={(e) => setNewPackName(e.currentTarget.value)}
+                onChange={(e) => setNewPackName(e.currentTarget.value)}
               />
             </div>
-            <div class="field">
+            <div className="field">
               <label>Tagline / Notes (optional)</label>
               <input
                 type="text"
                 placeholder="e.g. Everything needed for Season 1 raids & M+"
                 value={newPackTagline}
-                onInput={(e) => setNewPackTagline(e.currentTarget.value)}
+                onChange={(e) => setNewPackTagline(e.currentTarget.value)}
               />
             </div>
-            <div class="field">
+            <div className="field">
               <label>
                 Select installed remote addons to include from{" "}
                 <strong>{activeClient.name}</strong>
               </label>
               {installed.filter((a) => a.provider !== "local" && a.externalId)
                 .length === 0 ? (
-                <div class="meta">
+                <div className="meta">
                   No tracked remote addons installed in {activeClient.name} yet.
                 </div>
               ) : (
                 <div
-                  class="pack-addon-list"
+                  className="pack-addon-list"
                   style={{ maxHeight: "220px", overflowY: "auto" }}
                 >
                   {installed
@@ -6974,7 +7009,7 @@ export function App() {
                       const k = `${addon.provider}:${addon.externalId}`;
                       const checked = !newPackExcluded[k];
                       return (
-                        <label class="pack-addon-row" key={k}>
+                        <label className="pack-addon-row" key={k}>
                           <input
                             type="checkbox"
                             checked={checked}
@@ -6986,7 +7021,7 @@ export function App() {
                             }
                           />
                           <span>{addon.name}</span>
-                          <span class="pack-addon-role">
+                          <span className="pack-addon-role">
                             {providerLabel(addon.provider)}
                           </span>
                         </label>
@@ -6995,8 +7030,8 @@ export function App() {
                 </div>
               )}
             </div>
-            <div class="modal-footer">
-              <div class="spacer" />
+            <div className="modal-footer">
+              <div className="spacer" />
               <button onClick={() => setShowCreatePackModal(false)}>
                 Cancel
               </button>
@@ -7007,7 +7042,7 @@ export function App() {
                 Save &amp; Copy Code
               </button>
               <button
-                class="primary"
+                className="primary"
                 onClick={() => void handleSaveCustomPack("publish")}
               >
                 <UploadIcon />
@@ -7021,16 +7056,16 @@ export function App() {
       {/* Import Community Pack Modal */}
       {showImportPackModal && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setShowImportPackModal(false)}
         >
           <div
-            class="detail-modal share-modal"
+            className="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
-              class="modal-close-btn"
+              className="modal-close-btn"
               onClick={() => setShowImportPackModal(false)}
               title="Close (Esc)"
               aria-label="Close"
@@ -7040,23 +7075,23 @@ export function App() {
             <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               Import Shared Pack
             </h3>
-            <div class="field">
+            <div className="field">
               <label>
                 Paste a friend's share code to save it as a reusable pack card
               </label>
               <textarea
                 placeholder="Paste LiteForge share code here..."
                 value={importPackCode}
-                onInput={(e) => setImportPackCode(e.currentTarget.value)}
+                onChange={(e) => setImportPackCode(e.currentTarget.value)}
               />
             </div>
-            <div class="modal-footer">
-              <div class="spacer" />
+            <div className="modal-footer">
+              <div className="spacer" />
               <button onClick={() => setShowImportPackModal(false)}>
                 Cancel
               </button>
               <button
-                class="primary"
+                className="primary"
                 disabled={!importPackCode.trim()}
                 onClick={() => void handleSaveImportedPack()}
               >
@@ -7070,16 +7105,16 @@ export function App() {
       {/* AddOn Folder Doctor Modal */}
       {showDoctorModal && activeClient && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setShowDoctorModal(false)}
         >
           <div
-            class="detail-modal share-modal"
+            className="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
-              class="modal-close-btn"
+              className="modal-close-btn"
               onClick={() => setShowDoctorModal(false)}
               title="Close (Esc)"
               aria-label="Close"
@@ -7089,25 +7124,25 @@ export function App() {
             <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               AddOn Folder Doctor — {activeClient.name}
             </h3>
-            <div class="meta">
+            <div className="meta">
               Scans <code>Interface/AddOns</code> for empty or broken folders
               missing a <code>.toc</code> file (never touches Blizzard or valid
               addons).
             </div>
             {healthIssues.length === 0 ? (
-              <div class="detail-empty-tab">
+              <div className="detail-empty-tab">
                 All clean! No empty or broken addon folders detected.
               </div>
             ) : (
-              <div class="detail-files">
+              <div className="detail-files">
                 {healthIssues.map((issue) => (
-                  <div class="detail-file-row" key={issue.folderName}>
-                    <div class="detail-file-info">
-                      <div class="detail-file-name">{issue.folderName}</div>
-                      <div class="meta">{issue.reason}</div>
+                  <div className="detail-file-row" key={issue.folderName}>
+                    <div className="detail-file-info">
+                      <div className="detail-file-name">{issue.folderName}</div>
+                      <div className="meta">{issue.reason}</div>
                     </div>
                     <button
-                      class="danger"
+                      className="danger"
                       disabled={cleaningHealth}
                       onClick={() => handleCleanFolders([issue.folderName])}
                     >
@@ -7117,12 +7152,12 @@ export function App() {
                 ))}
               </div>
             )}
-            <div class="modal-footer">
-              <div class="spacer" />
+            <div className="modal-footer">
+              <div className="spacer" />
               <button onClick={() => setShowDoctorModal(false)}>Close</button>
               {healthIssues.length > 0 && (
                 <button
-                  class="danger"
+                  className="danger"
                   disabled={cleaningHealth}
                   onClick={() =>
                     handleCleanFolders(healthIssues.map((i) => i.folderName))
@@ -7141,16 +7176,16 @@ export function App() {
       {/* Export / Import Share Code Modal */}
       {showShareModal && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setShowShareModal(false)}
         >
           <div
-            class="detail-modal share-modal"
+            className="detail-modal share-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
-              class="modal-close-btn"
+              className="modal-close-btn"
               onClick={() => setShowShareModal(false)}
               title="Close (Esc)"
               aria-label="Close"
@@ -7160,7 +7195,7 @@ export function App() {
             <h3 style={{ margin: 0, paddingRight: "34px", fontFamily: "var(--font-display)" }}>
               Share &amp; Import Addon List
             </h3>
-            <div class="field">
+            <div className="field">
               <label>
                 Export your current {activeClient?.name} addon list (paste in
                 Discord or another PC)
@@ -7177,14 +7212,14 @@ export function App() {
                 </button>
               </div>
             </div>
-            <div class="field">
+            <div className="field">
               <label>Import a LiteForge share code</label>
               <textarea
                 placeholder="Paste LiteForge share code here to install addons into this client..."
                 value={importInput}
-                onInput={(e) => setImportInput(e.currentTarget.value)}
+                onChange={(e) => setImportInput(e.currentTarget.value)}
               />
-              <label class="checkbox-row" style={{ marginTop: "4px" }}>
+              <label className="checkbox-row" style={{ marginTop: "4px" }}>
                 <input
                   type="checkbox"
                   checked={importCleanInstall}
@@ -7197,11 +7232,11 @@ export function App() {
                 </span>
               </label>
             </div>
-            <div class="modal-footer">
-              <div class="spacer" />
+            <div className="modal-footer">
+              <div className="spacer" />
               <button onClick={() => setShowShareModal(false)}>Close</button>
               <button
-                class={importCleanInstall ? "danger" : "primary"}
+                className={importCleanInstall ? "danger" : "primary"}
                 disabled={importing || !importInput.trim()}
                 onClick={handleImportPack}
               >
@@ -7221,28 +7256,28 @@ export function App() {
       {/* Addon Detail Modal (CurseForge-style Tabbed View) */}
       {backupConfirmAction && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setBackupConfirmAction(null)}
         >
           <div
-            class="modal"
+            className="modal"
             style={{ maxWidth: "440px" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
+            <div className="modal-head">
               <h3>
                 {backupConfirmAction.kind === "restore"
                   ? "Restore WTF Snapshot?"
                   : "Delete WTF Snapshot?"}
               </h3>
               <button
-                class="modal-close"
+                className="modal-close"
                 onClick={() => setBackupConfirmAction(null)}
               >
                 ✕
               </button>
             </div>
-            <p class="meta" style={{ margin: "0 0 14px", lineHeight: 1.5 }}>
+            <p className="meta" style={{ margin: "0 0 14px", lineHeight: 1.5 }}>
               {backupConfirmAction.kind === "restore" ? (
                 <>
                   This will overwrite your current <code>WTF/</code> folder for{" "}
@@ -7259,8 +7294,8 @@ export function App() {
                 </>
               )}
             </p>
-            <div class="modal-footer">
-              <div class="spacer" />
+            <div className="modal-footer">
+              <div className="spacer" />
               <button
                 type="button"
                 onClick={() => setBackupConfirmAction(null)}
@@ -7269,7 +7304,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                class={
+                className={
                   backupConfirmAction.kind === "delete" ? "danger" : "primary"
                 }
                 disabled={busyBackup}
@@ -7295,28 +7330,28 @@ export function App() {
 
       {candleItem && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => {
             setCandleItem(null);
             setCandleData(null);
           }}
         >
           <div
-            class="modal"
+            className="modal"
             style={{ maxWidth: "740px", width: "92vw" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
+            <div className="modal-head">
               <div>
                 <h3 style={{ margin: 0 }}>{candleItem.name}</h3>
-                <div class="meta" style={{ marginTop: "2px" }}>
+                <div className="meta" style={{ marginTop: "2px" }}>
                   #{candleItem.itemId} • {candleItem.category}
                   {candleData && (
                     <>
                       {" "}
                       •{" "}
                       <span
-                        class={`pill ${candleData.source === "community" ? "ok" : ""}`}
+                        className={`pill ${candleData.source === "community" ? "ok" : ""}`}
                         style={{ marginLeft: "4px" }}
                       >
                         {candleData.source === "community"
@@ -7328,12 +7363,12 @@ export function App() {
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <div class="segmented">
+                <div className="segmented">
                   {[14, 30, 90].map((d) => (
                     <button
                       key={d}
                       type="button"
-                      class={`seg-btn ${candleDays === d ? "active" : ""}`}
+                      className={`seg-btn ${candleDays === d ? "active" : ""}`}
                       onClick={() => void openItemCandles(candleItem, d)}
                     >
                       {d}d
@@ -7341,7 +7376,7 @@ export function App() {
                   ))}
                 </div>
                 <button
-                  class="modal-close"
+                  className="modal-close"
                   onClick={() => {
                     setCandleItem(null);
                     setCandleData(null);
@@ -7355,7 +7390,7 @@ export function App() {
             <div style={{ padding: "6px 0 12px" }}>
               {loadingCandles ? (
                 <div
-                  class="meta"
+                  className="meta"
                   style={{ padding: "48px 16px", textAlign: "center" }}
                 >
                   Loading daily candlestick history...
@@ -7365,12 +7400,12 @@ export function App() {
               )}
             </div>
 
-            <div class="modal-footer">
-              <span class="meta">
+            <div className="modal-footer">
+              <span className="meta">
                 Green = price rose • Red = price fell • Thin lines = daily high
                 &amp; low
               </span>
-              <div class="spacer" />
+              <div className="spacer" />
               <button
                 onClick={() => {
                   setCandleItem(null);
@@ -7386,18 +7421,18 @@ export function App() {
 
       {showNewListModal && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setShowNewListModal(false)}
         >
           <div
-            class="modal"
+            className="modal"
             style={{ maxWidth: "420px" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
+            <div className="modal-head">
               <h3>{renamingListId ? "Rename Market List" : "New Market List"}</h3>
               <button
-                class="modal-close"
+                className="modal-close"
                 onClick={() => setShowNewListModal(false)}
               >
                 ✕
@@ -7409,18 +7444,18 @@ export function App() {
                 void handleSaveMarketListName();
               }}
             >
-              <div class="field">
+              <div className="field">
                 <label>List Name</label>
                 <input
                   type="text"
                   autoFocus
                   placeholder="e.g. Naxx Prep, Flipping, Enchanting Mats"
                   value={newListName}
-                  onInput={(e) => setNewListName(e.currentTarget.value)}
+                  onChange={(e) => setNewListName(e.currentTarget.value)}
                 />
               </div>
-              <div class="modal-footer">
-                <div class="spacer" />
+              <div className="modal-footer">
+                <div className="spacer" />
                 <button
                   type="button"
                   onClick={() => setShowNewListModal(false)}
@@ -7429,7 +7464,7 @@ export function App() {
                 </button>
                 <button
                   type="submit"
-                  class="primary"
+                  className="primary"
                   disabled={!newListName.trim()}
                 >
                   {renamingListId ? "Save Name" : "Create List"}
@@ -7442,15 +7477,15 @@ export function App() {
 
       {showAddItemModal && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setShowAddItemModal(false)}
         >
           <div
-            class="modal"
+            className="modal"
             style={{ maxWidth: "520px" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
+            <div className="modal-head">
               <h3>
                 Add Item to{" "}
                 {(config?.customMarketLists ?? []).find(
@@ -7461,7 +7496,7 @@ export function App() {
                     : "Staples")}
               </h3>
               <button
-                class="modal-close"
+                className="modal-close"
                 onClick={() => setShowAddItemModal(false)}
               >
                 ✕
@@ -7469,18 +7504,18 @@ export function App() {
             </div>
 
             <form
-              class="search-row"
+              className="search-row"
               style={{ marginBottom: "10px" }}
               onSubmit={(e) => void handleResolveAndAddItem(e)}
             >
-              <div class="search-input-box">
+              <div className="search-input-box">
                 <SearchIcon />
                 <input
                   type="text"
                   autoFocus
                   placeholder="Search Classic items, or paste Item ID / Wowhead URL..."
                   value={addItemInput}
-                  onInput={(e) => {
+                  onChange={(e) => {
                     setAddItemInput(e.currentTarget.value);
                     setAddItemErr(null);
                   }}
@@ -7488,7 +7523,7 @@ export function App() {
               </div>
               <button
                 type="submit"
-                class="primary"
+                className="primary"
                 disabled={resolvingItem || !addItemInput.trim()}
               >
                 {resolvingItem ? "Looking up..." : "Add"}
@@ -7496,13 +7531,13 @@ export function App() {
             </form>
 
             {addItemErr && (
-              <div class="banner error" style={{ marginBottom: "10px" }}>
+              <div className="banner error" style={{ marginBottom: "10px" }}>
                 <span>{addItemErr}</span>
               </div>
             )}
 
             <div
-              class="pack-addon-list"
+              className="pack-addon-list"
               style={{ maxHeight: "300px", overflowY: "auto" }}
             >
               {(() => {
@@ -7519,7 +7554,7 @@ export function App() {
                 if (matches.length === 0) {
                   return (
                     <div
-                      class="meta"
+                      className="meta"
                       style={{ padding: "14px", textAlign: "center" }}
                     >
                       Not in quick catalog — enter its numeric Item ID (e.g.{" "}
@@ -7530,23 +7565,23 @@ export function App() {
                 }
                 return matches.map((it) => (
                   <div
-                    class="pack-addon-row"
+                    className="pack-addon-row"
                     key={it.itemId}
                     onClick={() => void handleAddItemToActiveList(it)}
                   >
                     <span>{it.name}</span>
-                    <span class="meta">#{it.itemId}</span>
-                    <span class="pack-addon-role">{it.category ?? ""}</span>
+                    <span className="meta">#{it.itemId}</span>
+                    <span className="pack-addon-role">{it.category ?? ""}</span>
                   </div>
                 ));
               })()}
             </div>
 
-            <div class="modal-footer">
-              <span class="meta">
+            <div className="modal-footer">
+              <span className="meta">
                 Tip: paste any Wowhead Classic URL to track any item on the AH
               </span>
-              <div class="spacer" />
+              <div className="spacer" />
               <button onClick={() => setShowAddItemModal(false)}>Done</button>
             </div>
           </div>
@@ -7555,16 +7590,16 @@ export function App() {
 
       {detailTarget && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => {
             setDetailTarget(null);
             setDetailData(null);
           }}
         >
-          <div class="detail-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="detail-modal" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              class="modal-close-btn"
+              className="modal-close-btn"
               onClick={() => {
                 setDetailTarget(null);
                 setDetailData(null);
@@ -7574,31 +7609,31 @@ export function App() {
             >
               ✕
             </button>
-            <div class="detail-header">
+            <div className="detail-header">
               {detailTarget.thumbnailUrl ? (
-                <img class="thumb" src={detailTarget.thumbnailUrl} alt="" />
+                <img className="thumb" src={detailTarget.thumbnailUrl} alt="" />
               ) : (
-                <div class="thumb-placeholder">
+                <div className="thumb-placeholder">
                   {detailTarget.name.slice(0, 2).toUpperCase()}
                 </div>
               )}
-              <div class="info">
-                <div class="title-line">
+              <div className="info">
+                <div className="title-line">
                   <strong
                     style={{ fontSize: "18px", fontFamily: "var(--font-display)" }}
                   >
                     {detailTarget.name}
                   </strong>
-                  <span class="pill">
+                  <span className="pill">
                     {providerLabel(detailTarget.provider)}
                   </span>
                   {detailTarget.downloadCount > 0 && (
-                    <span class="meta">
+                    <span className="meta">
                       {formatDownloads(detailTarget.downloadCount)} downloads
                     </span>
                   )}
                 </div>
-                <div class="meta">
+                <div className="meta">
                   {detailTarget.author ? `by ${detailTarget.author}` : ""}
                   {(detailData?.latestVersion ?? detailTarget.latestVersion)
                     ? ` • Latest: ${detailData?.latestVersion ?? detailTarget.latestVersion}`
@@ -7610,37 +7645,37 @@ export function App() {
               </div>
             </div>
 
-            <div class="detail-tabs">
+            <div className="detail-tabs">
               <button
                 type="button"
-                class={`detail-tab ${detailTab === "description" ? "active" : ""}`}
+                className={`detail-tab ${detailTab === "description" ? "active" : ""}`}
                 onClick={() => setDetailTab("description")}
               >
                 Description
               </button>
               <button
                 type="button"
-                class={`detail-tab ${detailTab === "gallery" ? "active" : ""}`}
+                className={`detail-tab ${detailTab === "gallery" ? "active" : ""}`}
                 onClick={() => setDetailTab("gallery")}
               >
                 <span>Gallery</span>
                 {detailShots.length > 0 && (
-                  <span class="tab-count">{detailShots.length}</span>
+                  <span className="tab-count">{detailShots.length}</span>
                 )}
               </button>
               <button
                 type="button"
-                class={`detail-tab ${detailTab === "files" ? "active" : ""}`}
+                className={`detail-tab ${detailTab === "files" ? "active" : ""}`}
                 onClick={() => setDetailTab("files")}
               >
                 <span>Files</span>
                 {detailFiles.length > 0 && (
-                  <span class="tab-count">{detailFiles.length}</span>
+                  <span className="tab-count">{detailFiles.length}</span>
                 )}
               </button>
               <button
                 type="button"
-                class={`detail-tab ${detailTab === "changelog" ? "active" : ""}`}
+                className={`detail-tab ${detailTab === "changelog" ? "active" : ""}`}
                 onClick={() => {
                   setDetailTab("changelog");
                   if (detailChangelog == null && !loadingChangelog) {
@@ -7655,31 +7690,31 @@ export function App() {
               </button>
             </div>
 
-            <div class="detail-tab-body">
+            <div className="detail-tab-body">
               {detailTab === "description" ? (
                 <>
                   {(detailCategories.length > 0 ||
                     detailGameVersions.length > 0) && (
-                    <div class="detail-meta-tags">
+                    <div className="detail-meta-tags">
                       {detailCategories.map((c) => (
-                        <span class="pill" key={c}>
+                        <span className="pill" key={c}>
                           {c}
                         </span>
                       ))}
                       {detailGameVersions.slice(0, 6).map((gv) => (
-                        <span class="pill ok" key={gv}>
+                        <span className="pill ok" key={gv}>
                           {gv}
                         </span>
                       ))}
                     </div>
                   )}
                   {loadingDetail ? (
-                    <div class="detail-desc">
+                    <div className="detail-desc">
                       Loading full description &amp; files...
                     </div>
                   ) : (
                     <div
-                      class="detail-desc"
+                      className="detail-desc"
                       onClick={handleRichTextClick}
                       dangerouslySetInnerHTML={{
                         __html:
@@ -7690,32 +7725,32 @@ export function App() {
                 </>
               ) : detailTab === "gallery" ? (
                 detailShots.length === 0 ? (
-                  <div class="detail-empty-tab">
+                  <div className="detail-empty-tab">
                     {loadingDetail
                       ? "Loading screenshots..."
                       : "No screenshots provided for this addon."}
                   </div>
                 ) : (
-                  <div class="detail-gallery">
-                    <div class="detail-hero">
+                  <div className="detail-gallery">
+                    <div className="detail-hero">
                       <img
                         src={detailShots[activeShot]?.url ?? detailShots[0].url}
                         alt={detailShots[activeShot]?.title ?? ""}
                       />
                     </div>
                     {detailShots[activeShot]?.title && (
-                      <div class="detail-caption">
+                      <div className="detail-caption">
                         {detailShots[activeShot].title}
                       </div>
                     )}
                     {detailShots.length > 1 && (
-                      <div class="detail-thumbs">
+                      <div className="detail-thumbs">
                         {detailShots.map((s, i) => (
                           <img
                             key={s.url}
                             src={s.thumbnailUrl}
                             alt={s.title}
-                            class={i === activeShot ? "active" : ""}
+                            className={i === activeShot ? "active" : ""}
                             onClick={() => setActiveShot(i)}
                           />
                         ))}
@@ -7725,10 +7760,10 @@ export function App() {
                 )
               ) : detailTab === "changelog" ? (
                 loadingChangelog ? (
-                  <div class="detail-empty-tab">Loading release changelog...</div>
+                  <div className="detail-empty-tab">Loading release changelog...</div>
                 ) : (
                   <div
-                    class="detail-desc"
+                    className="detail-desc"
                     onClick={handleRichTextClick}
                     dangerouslySetInnerHTML={{
                       __html:
@@ -7738,27 +7773,27 @@ export function App() {
                   />
                 )
               ) : loadingDetail ? (
-                <div class="detail-empty-tab">Loading compatible files...</div>
+                <div className="detail-empty-tab">Loading compatible files...</div>
               ) : detailFiles.length === 0 ? (
-                <div class="detail-empty-tab">
+                <div className="detail-empty-tab">
                   No individual file versions listed for this source. Use the
                   Install button below to install the latest release.
                 </div>
               ) : (
-                <div class="detail-files">
+                <div className="detail-files">
                   {detailFiles.map((file) => {
                     const fileKey = `${detailTarget.provider}:${detailTarget.externalId}:${file.fileId}`;
                     const mainKey = `${detailTarget.provider}:${detailTarget.externalId}`;
                     const isBusy = !!busyIds[fileKey] || !!busyIds[mainKey];
                     return (
-                      <div class="detail-file-row" key={file.fileId}>
-                        <div class="detail-file-info">
-                          <div class="detail-file-name">
+                      <div className="detail-file-row" key={file.fileId}>
+                        <div className="detail-file-info">
+                          <div className="detail-file-name">
                             {file.displayName}
                           </div>
-                          <div class="detail-meta-tags">
+                          <div className="detail-meta-tags">
                             <span
-                              class={`pill ${
+                              className={`pill ${
                                 file.releaseType === "release"
                                   ? "ok"
                                   : file.releaseType === "beta"
@@ -7773,7 +7808,7 @@ export function App() {
                                   : "Alpha"}
                             </span>
                             {file.gameVersion && (
-                              <span class="pill">{file.gameVersion}</span>
+                              <span className="pill">{file.gameVersion}</span>
                             )}
                           </div>
                         </div>
@@ -7798,10 +7833,10 @@ export function App() {
               )}
             </div>
 
-            <div class="modal-footer">
+            <div className="modal-footer">
               {(detailData?.websiteUrl ?? detailTarget.websiteUrl) && (
                 <button
-                  class="ghost"
+                  className="ghost"
                   onClick={() =>
                     api.openExternal(
                       (detailData?.websiteUrl ?? detailTarget.websiteUrl)!,
@@ -7811,7 +7846,7 @@ export function App() {
                   View Project Page
                 </button>
               )}
-              <div class="spacer" />
+              <div className="spacer" />
               <button
                 onClick={() => {
                   setDetailTarget(null);
@@ -7821,7 +7856,7 @@ export function App() {
                 Close
               </button>
               <button
-                class="primary"
+                className="primary"
                 disabled={
                   !!busyIds[
                     `${detailTarget.provider}:${detailTarget.externalId}`
@@ -7850,7 +7885,7 @@ export function App() {
       {/* Blizzard Battle.net OAuth Account Modal */}
       {showBnetLoginModal && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => {
             setShowBnetLoginModal(false);
             if (bnetOAuthPending) {
@@ -7860,17 +7895,17 @@ export function App() {
           }}
         >
           <div
-            class="modal"
+            className="modal"
             style={{ maxWidth: "460px", width: "92vw" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
-              <div class="title-line">
+            <div className="modal-head">
+              <div className="title-line">
                 <UserIcon />
                 <h3 style={{ margin: 0 }}>Blizzard Battle.net Account</h3>
               </div>
               <button
-                class="modal-close"
+                className="modal-close"
                 onClick={() => {
                   setShowBnetLoginModal(false);
                   if (bnetOAuthPending) {
@@ -7885,29 +7920,29 @@ export function App() {
 
             {authStatus?.loggedIn && authStatus.user ? (
               <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                <div class="bnet-account-card">
+                <div className="bnet-account-card">
                   <div>
-                    <div class="bnet-battletag">{authStatus.user.battletag}</div>
-                    <div class="meta">
+                    <div className="bnet-battletag">{authStatus.user.battletag}</div>
+                    <div className="meta">
                       Connected to <code>{authStatus.serverUrl}</code>
                     </div>
                   </div>
-                  <span class="pill ok">Verified BattleTag</span>
+                  <span className="pill ok">Verified BattleTag</span>
                 </div>
-                <p class="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
                   Your published Leveling Packs, Addon Packs, Combat Logs, and
                   Auction House market uploads are linked to{" "}
                   <strong>{authStatus.user.battletag}</strong> across Desktop
                   and Web.
                 </p>
-                <div class="modal-footer">
+                <div className="modal-footer">
                   <button
-                    class="danger"
+                    className="danger"
                     onClick={() => void handleLogoutBnet()}
                   >
                     Sign Out
                   </button>
-                  <div class="spacer" />
+                  <div className="spacer" />
                   <button
                     type="button"
                     onClick={async () => {
@@ -7931,7 +7966,7 @@ export function App() {
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                <p class="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
                   Sign in via the LiteForge server page with Blizzard Battle.net
                   to link your BattleTag across <strong>Leveling Packs</strong>,{" "}
                   <strong>Addon Packs</strong>, <strong>Market Uploads</strong>,
@@ -7940,17 +7975,17 @@ export function App() {
                 </p>
 
                 {bnetError && (
-                  <div class="banner error" style={{ margin: 0 }}>
+                  <div className="banner error" style={{ margin: 0 }}>
                     <span>{bnetError}</span>
                   </div>
                 )}
 
                 {bnetOAuthPending ? (
-                  <div class="bnet-pending-box">
+                  <div className="bnet-pending-box">
                     <div style={{ fontWeight: 600, fontSize: "13px" }}>
                       Waiting for Battle.net sign-in in your browser...
                     </div>
-                    <div class="meta">
+                    <div className="meta">
                       Complete sign-in on the LiteForge login page and it will
                       redirect straight back to LiteForge (
                       <code>{bnetOAuthPending.callbackUrl}</code>).
@@ -7967,7 +8002,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        class="ghost"
+                        className="ghost"
                         onClick={() => {
                           void api.cancelBnetOAuthLogin().catch(() => {});
                           setBnetOAuthPending(null);
@@ -7978,8 +8013,8 @@ export function App() {
                     </div>
                   </div>
                 ) : (
-                  <div class="modal-footer">
-                    <div class="spacer" />
+                  <div className="modal-footer">
+                    <div className="spacer" />
                     <button
                       type="button"
                       onClick={() => setShowBnetLoginModal(false)}
@@ -7988,7 +8023,7 @@ export function App() {
                     </button>
                     <button
                       type="button"
-                      class="primary"
+                      className="primary"
                       disabled={bnetStarting}
                       onClick={() => void handleStartBnetLogin()}
                     >
@@ -8010,29 +8045,29 @@ export function App() {
       {/* Publish Addon Pack to Community Server Modal */}
       {publishAddonDraft && (
         <div
-          class="modal-backdrop"
+          className="modal-backdrop"
           onClick={() => setPublishAddonDraft(null)}
         >
           <div
-            class="modal"
+            className="modal"
             style={{ maxWidth: "520px", width: "92vw" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div class="modal-head">
+            <div className="modal-head">
               <div>
                 <h3 style={{ margin: 0 }}>
                   {publishAddonDraft.serverPackId
                     ? "Update Addon Pack on Server"
                     : "Upload Addon Pack to Server"}
                 </h3>
-                <div class="meta" style={{ marginTop: "2px" }}>
+                <div className="meta" style={{ marginTop: "2px" }}>
                   Publishing as{" "}
                   <strong>{authStatus?.user?.battletag ?? "BattleTag"}</strong>{" "}
                   • {plural(publishAddonDraft.addons.length, "addon")}
                 </div>
               </div>
               <button
-                class="modal-close"
+                className="modal-close"
                 onClick={() => setPublishAddonDraft(null)}
               >
                 ✕
@@ -8040,13 +8075,13 @@ export function App() {
             </div>
 
             <form onSubmit={(e) => void handlePublishAddonPackSubmit(e)}>
-              <div class="field">
+              <div className="field">
                 <label>Pack Name</label>
                 <input
                   type="text"
                   required
                   value={publishAddonDraft.name}
-                  onInput={(e) =>
+                  onChange={(e) =>
                     setPublishAddonDraft({
                       ...publishAddonDraft,
                       name: e.currentTarget.value,
@@ -8054,13 +8089,13 @@ export function App() {
                   }
                 />
               </div>
-              <div class="field">
+              <div className="field">
                 <label>Short Tagline</label>
                 <input
                   type="text"
                   placeholder="e.g. Clean WoW Forever raid & leveling UI essentials"
                   value={publishAddonDraft.tagline}
-                  onInput={(e) =>
+                  onChange={(e) =>
                     setPublishAddonDraft({
                       ...publishAddonDraft,
                       tagline: e.currentTarget.value,
@@ -8068,13 +8103,13 @@ export function App() {
                   }
                 />
               </div>
-              <div class="field">
+              <div className="field">
                 <label>Description / Setup Notes (optional)</label>
                 <textarea
                   rows={3}
                   placeholder="Optional notes on included addons, slash commands, or intended role..."
                   value={publishAddonDraft.description}
-                  onInput={(e) =>
+                  onChange={(e) =>
                     setPublishAddonDraft({
                       ...publishAddonDraft,
                       description: e.currentTarget.value,
@@ -8083,13 +8118,13 @@ export function App() {
                 />
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "140px 1fr", gap: "10px" }}>
-                <div class="field">
+                <div className="field">
                   <label>Version</label>
                   <input
                     type="text"
                     placeholder="1.0.0"
                     value={publishAddonDraft.version}
-                    onInput={(e) =>
+                    onChange={(e) =>
                       setPublishAddonDraft({
                         ...publishAddonDraft,
                         version: e.currentTarget.value,
@@ -8097,13 +8132,13 @@ export function App() {
                     }
                   />
                 </div>
-                <div class="field">
+                <div className="field">
                   <label>Tags (comma-separated)</label>
                   <input
                     type="text"
                     placeholder="raiding, leveling, forever, minimal"
                     value={publishAddonDraft.tagsInput}
-                    onInput={(e) =>
+                    onChange={(e) =>
                       setPublishAddonDraft({
                         ...publishAddonDraft,
                         tagsInput: e.currentTarget.value,
@@ -8113,8 +8148,8 @@ export function App() {
                 </div>
               </div>
 
-              <div class="modal-footer">
-                <div class="spacer" />
+              <div className="modal-footer">
+                <div className="spacer" />
                 <button
                   type="button"
                   onClick={() => setPublishAddonDraft(null)}
@@ -8123,7 +8158,7 @@ export function App() {
                 </button>
                 <button
                   type="submit"
-                  class="primary"
+                  className="primary"
                   disabled={
                     publishingAddonPack || !publishAddonDraft.name.trim()
                   }

@@ -5486,3 +5486,983 @@ textarea:focus {
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
 }
+
+
+/* ============================================================================
+   LiteForge Public Content & Codex Website Layout (v0.38.0)
+   Sticky Top Bar, Editorial Blue Post News Feed, Global Omnibar & Site Footer
+   ============================================================================ */
+
+html.lf-web-doc,
+body.lf-web-body,
+body.lf-web-body #app {
+  height: auto;
+  min-height: 100vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  user-select: text;
+  background: #09090d;
+  color: var(--text);
+}
+
+.lf-site-root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.lf-site-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 120;
+  background: rgba(11, 12, 17, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lf-site-topbar-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 0 20px;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.lf-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.lf-site-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  text-decoration: none;
+  color: #fff;
+}
+
+.lf-site-brand-text {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: linear-gradient(180deg, #ffffff 0%, #c7d2fe 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.lf-topbar-flavor,
+.lf-top-user-wrap {
+  position: relative;
+}
+
+.lf-flavor-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #14151c;
+  color: #f4f4f5;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.lf-flavor-pill-btn:hover,
+.lf-flavor-pill-btn.open {
+  border-color: rgba(129, 140, 248, 0.55);
+  background: #1b1c26;
+}
+
+.lf-chevron {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.lf-top-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 230px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #14151d;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lf-top-dropdown.right {
+  left: auto;
+  right: 0;
+}
+
+.lf-top-dropdown-label {
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  margin-bottom: 4px;
+}
+
+.lf-top-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #e4e4e7;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.lf-top-dropdown-item:hover,
+.lf-top-dropdown-item.active {
+  background: rgba(129, 140, 248, 0.14);
+  color: #fff;
+}
+
+.lf-top-dropdown-item.danger {
+  color: #f87171;
+}
+
+.lf-slug-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lf-topbar-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+}
+
+.lf-topnav-link {
+  padding: 7px 12px;
+  border-radius: 8px;
+  color: #a1a1aa;
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.lf-topnav-link:hover {
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.lf-topnav-link.active {
+  color: #ffffff;
+  background: rgba(99, 102, 241, 0.18);
+}
+
+.lf-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lf-omnibar-wrap {
+  position: relative;
+  width: 260px;
+}
+
+.lf-omnibar-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: #13141b;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--muted);
+}
+
+.lf-omnibar-form:focus-within {
+  border-color: rgba(129, 140, 248, 0.6);
+  background: #171822;
+}
+
+.lf-omnibar-form input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f4f4f5;
+  font-size: 12.5px;
+}
+
+.lf-omnibar-kbd {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+}
+
+.lf-omnibar-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(400px, 90vw);
+  background: #13141c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72);
+  padding: 6px;
+  z-index: 220;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lf-omnibar-hit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: inherit;
+}
+
+.lf-omnibar-hit:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.lf-omnibar-hit-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.lf-top-guild-btn,
+.lf-top-user-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: #15161e;
+  color: #e4e4e7;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lf-top-guild-btn:hover,
+.lf-top-user-btn:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+.lf-top-battletag {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lf-top-signin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: linear-gradient(180deg, #0088eb 0%, #0066c7 100%);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 116, 224, 0.32);
+}
+
+.lf-top-signin-btn:hover {
+  filter: brightness(1.08);
+}
+
+.lf-site-main {
+  flex: 1;
+  width: 100%;
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 0 20px 48px;
+}
+
+/* Override fixed desktop stage scrolling when shared views render inside the website */
+body.lf-web-body .lf-codex-wrap,
+body.lf-web-body .stage-body,
+body.lf-web-body .lf-codex-body {
+  height: auto;
+  overflow: visible;
+}
+
+body.lf-web-body .stage-header {
+  padding-left: 0;
+  padding-right: 0;
+  background: transparent;
+}
+
+body.lf-web-body .stage-body {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* News & Blue Post Editorial Portal */
+.lf-news-page {
+  width: 100%;
+}
+
+.lf-news-hero {
+  margin: 20px 0 24px;
+  padding: 28px 30px;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 85% 20%, rgba(56, 189, 248, 0.13), transparent 48%),
+    radial-gradient(circle at 12% 80%, rgba(129, 140, 248, 0.14), transparent 50%),
+    linear-gradient(180deg, #131520 0%, #0f1017 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.lf-news-hero-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+.lf-news-hero-copy {
+  flex: 1 1 380px;
+}
+
+.lf-news-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #7dd3fc;
+  margin-bottom: 8px;
+}
+
+.lf-news-hero-copy h1 {
+  margin: 0 0 8px;
+  font-size: clamp(22px, 2.5vw, 30px);
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+}
+
+.lf-news-hero-copy p {
+  margin: 0;
+  color: #a1a1aa;
+  font-size: 14px;
+  line-height: 1.55;
+  max-width: 560px;
+}
+
+.lf-hero-search-form {
+  flex: 1 1 420px;
+  max-width: 540px;
+}
+
+.lf-hero-search-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 12px;
+  background: #0a0b10;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.lf-hero-search-box:focus-within {
+  border-color: #38bdf8;
+}
+
+.lf-hero-search-box input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+}
+
+.lf-hero-search-btn {
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: none;
+  background: #4f46e5;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lf-hero-search-btn:hover {
+  background: #6366f1;
+}
+
+.lf-hero-quick-links {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.lf-hero-quick-links a {
+  color: #c7d2fe;
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.lf-hero-quick-links a:hover {
+  text-decoration: underline;
+}
+
+.lf-news-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 24px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .lf-news-layout {
+    grid-template-columns: 1fr;
+  }
+  .lf-omnibar-wrap {
+    width: 190px;
+  }
+}
+
+.lf-news-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.lf-news-badges-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lf-news-filter-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #12131a;
+  color: #a1a1aa;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lf-news-filter-pill:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.lf-news-filter-pill.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+
+.lf-news-mini-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #12131a;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+}
+
+.lf-news-mini-search input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f4f4f5;
+  font-size: 12.5px;
+  width: 140px;
+}
+
+/* Official Blue Post Styling */
+.lf-blue-lead-card {
+  padding: 24px 26px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #131824 0%, #10121a 100%);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  margin-bottom: 16px;
+}
+
+.lf-blue-meta-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+.lf-blue-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.lf-blue-badge.hotfix {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.lf-blue-badge.patch {
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.lf-blue-badge.ptr {
+  background: rgba(168, 85, 247, 0.16);
+  color: #c084fc;
+  border-color: rgba(168, 85, 247, 0.35);
+}
+
+.lf-blue-cat {
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.lf-blue-poster-inline {
+  color: #38bdf8;
+}
+
+.lf-blue-time {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.lf-blue-lead-title {
+  margin: 0 0 10px;
+  font-size: 22px;
+  line-height: 1.28;
+}
+
+.lf-blue-lead-title a,
+.lf-blue-card-title a {
+  color: #f8fafc;
+  text-decoration: none;
+}
+
+.lf-blue-lead-title a:hover,
+.lf-blue-card-title a:hover {
+  color: #7dd3fc;
+}
+
+.lf-blue-lead-excerpt {
+  margin: 0 0 18px;
+  color: #bae6fd;
+  opacity: 0.9;
+  font-size: 14.5px;
+  line-height: 1.62;
+}
+
+.lf-blue-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lf-blue-author {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lf-blue-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  object-fit: cover;
+}
+
+.lf-blue-avatar-fallback {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+  font-weight: 800;
+}
+
+.lf-blue-author-name {
+  color: #38bdf8;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.lf-blue-author-role {
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+
+.lf-blue-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lf-blue-read-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+  font-weight: 700;
+  font-size: 12.5px;
+  text-decoration: none;
+}
+
+.lf-blue-read-btn:hover {
+  background: rgba(56, 189, 248, 0.26);
+  color: #fff;
+}
+
+.lf-blue-src-link {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--muted);
+}
+
+.lf-blue-src-link:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.lf-blue-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lf-blue-card {
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: #12131a;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 3px solid #0284c7;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.lf-blue-card:hover {
+  background: #151720;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.lf-blue-card-title {
+  margin: 0 0 8px;
+  font-size: 16.5px;
+  line-height: 1.35;
+}
+
+.lf-blue-card-excerpt {
+  margin: 0 0 12px;
+  color: #cbd5e1;
+  font-size: 13.5px;
+  line-height: 1.58;
+}
+
+.lf-blue-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+
+.lf-blue-more-link {
+  color: #38bdf8;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.lf-blue-more-link:hover {
+  text-decoration: underline;
+}
+
+/* Full Blue Post Reader Article */
+.lf-blue-article-card {
+  padding: 28px 32px;
+  border-radius: 16px;
+  background: #12141d;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.lf-blue-article-title {
+  margin: 8px 0 18px;
+  font-size: clamp(22px, 2.4vw, 28px);
+  line-height: 1.25;
+}
+
+.lf-blue-article-author-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 0;
+  margin-bottom: 20px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lf-blue-prose {
+  color: #bae6fd;
+  font-size: 15px;
+  line-height: 1.72;
+}
+
+.lf-blue-prose p {
+  margin: 0 0 14px;
+}
+
+.lf-blue-prose h1,
+.lf-blue-prose h2,
+.lf-blue-prose h3,
+.lf-blue-prose h4 {
+  color: #f8fafc;
+  margin: 22px 0 10px;
+}
+
+.lf-blue-prose ul,
+.lf-blue-prose ol {
+  margin: 0 0 16px;
+  padding-left: 22px;
+}
+
+.lf-blue-prose li {
+  margin-bottom: 6px;
+}
+
+.lf-blue-prose a {
+  color: #38bdf8;
+}
+
+.lf-blue-prose blockquote,
+.lf-blue-prose aside.quote {
+  margin: 16px 0;
+  padding: 12px 16px;
+  border-left: 3px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.07);
+  border-radius: 0 8px 8px 0;
+}
+
+.lf-blue-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+/* Right Sidebar Editorial Rail */
+.lf-news-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lf-rail-card {
+  padding: 18px;
+  border-radius: 14px;
+  background: #12131a;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lf-rail-desktop-cta {
+  background: linear-gradient(180deg, #161827 0%, #11131c 100%);
+  border-color: rgba(129, 140, 248, 0.28);
+}
+
+.lf-rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.lf-rail-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.lf-rail-link {
+  color: #a5b4fc;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.lf-rail-link:hover {
+  text-decoration: underline;
+}
+
+.lf-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lf-rail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  text-decoration: none;
+  color: inherit;
+  transition: background 0.12s ease;
+}
+
+.lf-rail-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.lf-rail-row-title {
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+/* Modal Backdrop for Guilds Manager on Web */
+.lf-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.lf-modal-card {
+  padding: 22px 24px;
+  border-radius: 16px;
+  background: #13141d;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+/* Website Footer */
+.lf-site-footer {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: #0c0d12;
+  padding: 24px 20px;
+  margin-top: auto;
+}
+
+.lf-site-footer-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.lf-footer-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lf-footer-links {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.lf-footer-links a {
+  color: #a1a1aa;
+  text-decoration: none;
+}
+
+.lf-footer-links a:hover {
+  color: #fff;
+}

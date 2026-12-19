@@ -8,6 +8,7 @@ primary_region = "sjc"
   LITEFORGE_BIND = "0.0.0.0:8080"
   LITEFORGE_DATA_DIR = "/data"
   LITEFORGE_ENFORCE_HTTPS = "1"
+  LITEFORGE_SSR_SCRIPT = "/app/ssr-server.mjs"
 
 [mounts]
   source = "market_data"
@@ -29,6 +30,6 @@ primary_region = "sjc"
     path = "/health"
 
 [[vm]]
-  memory = "256mb"
+  memory = "512mb"
   cpu_kind = "shared"
   cpus = 1

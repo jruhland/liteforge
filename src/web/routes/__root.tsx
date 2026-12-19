@@ -1,0 +1,695 @@
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  createRootRouteWithContext,
+  HeadContent,
+  Link,
+  Outlet,
+  Scripts,
+  useLocation,
+  useNavigate,
+} from "@tanstack/react-router";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  BrandMark,
+  DownloadIcon,
+  ExternalLinkIcon,
+  SearchIcon,
+  ShieldIcon,
+  UserIcon,
+} from "../../icons";
+import { loadWebAuthSession, sharedClient } from "../../shared/client";
+import {
+  flavorToSlug,
+  GAME_FLAVORS,
+  getFlavorInfo,
+  normalizeGameFlavor,
+  slugToFlavor,
+} from "../../shared/flavors";
+import { GuildsModal } from "../../shared/GuildsModal";
+import type { CodexSearchHit, SharedAuthSession } from "../../shared/types";
+import { qualityHex } from "../../shared/ui";
+import appCss from "../../styles.css?url";
+import { getServerSessionUser, WebShellContext } from "../shellContext";
+
+const WEB_FLAVOR_STORAGE_KEY = "liteforge_web_flavor_v1";
+
+function loadSavedFlavor(): string {
+  if (
+    typeof window === "undefined" ||
+    typeof window.localStorage === "undefined"
+  ) {
+    return "forever";
+  }
+  try {
+    const saved = window.localStorage.getItem(WEB_FLAVOR_STORAGE_KEY);
+    if (saved) return normalizeGameFlavor(saved);
+  } catch {
+    // ignore
+  }
+  return "forever";
+}
+
+function saveFlavorPreference(flavor: string) {
+  if (
+    typeof window === "undefined" ||
+    typeof window.localStorage === "undefined"
+  ) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(
+      WEB_FLAVOR_STORAGE_KEY,
+      normalizeGameFlavor(flavor),
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function inferFlavorFromPath(
+  pathname: string,
+  searchFlavor?: string,
+): string | null {
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts.length >= 1) {
+    const matched = slugToFlavor(parts[0]);
+    if (matched) return matched;
+  }
+  if (searchFlavor) {
+    return slugToFlavor(searchFlavor) || normalizeGameFlavor(searchFlavor);
+  }
+  return null;
+}
+
+export const Route = createRootRouteWithContext<{
+  queryClient: QueryClient;
+}>()({
+  loader: async () => {
+    if (typeof window === "undefined") {
+      const ssrUser = await getServerSessionUser();
+      return { ssrUser };
+    }
+    const local = loadWebAuthSession();
+    if (local?.user) return { ssrUser: local.user };
+    const verified = await sharedClient.verifyWebAuthSession().catch(() => null);
+    return { ssrUser: verified?.user ?? null };
+  },
+  head: () => ({
+    meta: [
+      { charSet: "utf-8" },
+      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      {
+        title: "LiteForge — World of Warcraft News, Blue Tracker & Codex",
+      },
+      {
+        name: "description",
+        content:
+          "World of Warcraft Blue Post news tracker, open crowdsourced Codex database, Auction House prices, raid logs, and community packs.",
+      },
+      { property: "og:site_name", content: "LiteForge" },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+    links: [{ rel: "stylesheet", href: appCss }],
+  }),
+  component: RootComponent,
+  notFoundComponent: NotFoundPage,
+});
+
+function NotFoundPage() {
+  return (
+    <div className="lf-news-page">
+      <div className="lf-section-card" style={{ padding: "32px", marginTop: "24px" }}>
+        <h2 style={{ marginTop: 0 }}>Page Not Found</h2>
+        <p style={{ color: "var(--text-secondary)" }}>
+          The requested LiteForge page could not be found.
+        </p>
+        <Link
+          to="/"
+          className="lf-blue-read-btn"
+          style={{ display: "inline-flex", textDecoration: "none" }}
+        >
+          Back to News &amp; Codex
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function RootComponent() {
+  return (
+    <RootDocument>
+      <LiteForgeWebsiteLayout>
+        <Outlet />
+      </LiteForgeWebsiteLayout>
+    </RootDocument>
+  );
+}
+
+function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
+  return (
+    <html lang="en" className="lf-web-doc">
+      <head>
+        <HeadContent />
+      </head>
+      <body className="lf-web-body">
+        <div id="app">{children}</div>
+        <Scripts />
+      </body>
+    </html>
+  );
+}
+
+function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
+  const { ssrUser } = Route.useLoaderData();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const searchFlavor = useMemo(() => {
+    const raw = (location.search as Record<string, unknown>)?.flavor;
+    return typeof raw === "string" ? raw : undefined;
+  }, [location.search]);
+
+  const urlFlavor = inferFlavorFromPath(location.pathname, searchFlavor);
+
+  const [activeFlavor, setActiveFlavorState] = useState<string>(
+    () => urlFlavor || "forever",
+  );
+  const [openFlavorMenu, setOpenFlavorMenu] = useState(false);
+  const [openUserMenu, setOpenUserMenu] = useState(false);
+  const [guildsOpen, setGuildsOpen] = useState(false);
+  const flavorMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+  const omniRef = useRef<HTMLDivElement>(null);
+  const omniInputRef = useRef<HTMLInputElement>(null);
+
+  // Global Codex Omnibar state
+  const [omniQuery, setOmniQuery] = useState("");
+  const [omniHits, setOmniHits] = useState<CodexSearchHit[]>([]);
+  const [omniOpen, setOmniOpen] = useState(false);
+
+  const [webSession, setWebSession] = useState<SharedAuthSession | null>(() =>
+    ssrUser ? { token: "cookie", user: ssrUser } : loadWebAuthSession(),
+  );
+  const [toast, setToast] = useState<{ msg: string; isErr?: boolean } | null>(
+    null,
+  );
+
+  function showToast(msg: string, isErr?: boolean) {
+    setToast({ msg, isErr });
+    setTimeout(() => {
+      setToast((cur) => (cur?.msg === msg ? null : cur));
+    }, 3800);
+  }
+
+  useEffect(() => {
+    if (urlFlavor) {
+      if (urlFlavor !== activeFlavor) {
+        setActiveFlavorState(urlFlavor);
+      }
+      saveFlavorPreference(urlFlavor);
+    } else {
+      const saved = loadSavedFlavor();
+      if (saved && saved !== activeFlavor) {
+        setActiveFlavorState(saved);
+      }
+    }
+  }, [urlFlavor]);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (flavorMenuRef.current && !flavorMenuRef.current.contains(t)) {
+        setOpenFlavorMenu(false);
+      }
+      if (userMenuRef.current && !userMenuRef.current.contains(t)) {
+        setOpenUserMenu(false);
+      }
+      if (omniRef.current && !omniRef.current.contains(t)) {
+        setOmniOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "/" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        document.activeElement?.tagName !== "TEXTAREA" &&
+        document.activeElement?.tagName !== "SELECT"
+      ) {
+        e.preventDefault();
+        omniInputRef.current?.focus();
+      } else if (e.key === "Escape") {
+        setOmniOpen(false);
+        setOpenFlavorMenu(false);
+        setOpenUserMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  // Debounced Omnibar Codex live autocomplete
+  useEffect(() => {
+    const q = omniQuery.trim();
+    if (q.length < 2) {
+      setOmniHits([]);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      void sharedClient
+        .searchCodex({
+          q,
+          kind: "all",
+          flavor: activeFlavor,
+          limit: 8,
+        })
+        .then((res) => {
+          if (!cancelled) {
+            setOmniHits(res.results);
+            setOmniOpen(true);
+          }
+        })
+        .catch(() => {});
+    }, 130);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [omniQuery, activeFlavor]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncCookieOrLocalSession = () => {
+      void sharedClient
+        .verifyWebAuthSession()
+        .then((fresh) => setWebSession(fresh));
+    };
+
+    const url = new URL(window.location.href);
+    const authCode = url.searchParams.get("auth_code");
+    if (authCode) {
+      url.searchParams.delete("auth_code");
+      window.history.replaceState({}, "", url.pathname + url.search);
+      void sharedClient
+        .exchangeWebAuthCode(authCode)
+        .then((sess) => {
+          setWebSession(sess);
+          showToast(`Signed in as ${sess.user.battletag}`);
+        })
+        .catch((err) => {
+          showToast(String(err), true);
+          syncCookieOrLocalSession();
+        });
+    } else if (!ssrUser) {
+      syncCookieOrLocalSession();
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncCookieOrLocalSession();
+      }
+    };
+    window.addEventListener("focus", syncCookieOrLocalSession);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", syncCookieOrLocalSession);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  function handleSelectFlavor(nextFlavor: string) {
+    const norm = normalizeGameFlavor(nextFlavor);
+    setActiveFlavorState(norm);
+    saveFlavorPreference(norm);
+    setOpenFlavorMenu(false);
+
+    const parts = location.pathname.split("/").filter(Boolean);
+    const isCodexRoute =
+      (parts.length >= 1 && Boolean(slugToFlavor(parts[0]))) ||
+      parts[0] === "db";
+
+    if (isCodexRoute) {
+      void navigate({
+        to: "/$flavor",
+        params: { flavor: flavorToSlug(norm) },
+      });
+    } else if (location.pathname === "/") {
+      void navigate({
+        to: "/",
+        search: norm === "forever" ? {} : { flavor: norm },
+      });
+    }
+  }
+
+  function handleOmniSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const q = omniQuery.trim();
+    setOmniOpen(false);
+    void navigate({
+      to: "/$flavor",
+      params: { flavor: flavorToSlug(activeFlavor) },
+      search: q ? { q } : {},
+    });
+  }
+
+  const currentFlavorInfo = getFlavorInfo(activeFlavor);
+  const p = location.pathname;
+  const isNews = p === "/" || p.startsWith("/news/");
+  const isAddons = p === "/addons" || p.startsWith("/addons/");
+  const isLogs = p === "/logs" || p.startsWith("/logs/");
+  const isMarket = p === "/market" || p.startsWith("/market/");
+  const isPacks = p === "/packs" || p.startsWith("/packs/");
+  const isCodex = !isNews && !isAddons && !isLogs && !isMarket && !isPacks;
+
+  const loginUrl = sharedClient.getWebServerLoginUrl(location.pathname || "/");
+
+  const ctxValue = useMemo(
+    () => ({
+      activeFlavor,
+      setActiveFlavor: (f: string) => {
+        const norm = normalizeGameFlavor(f);
+        setActiveFlavorState(norm);
+        saveFlavorPreference(norm);
+      },
+      webSession,
+      setWebSession,
+      openGuildsModal: () => setGuildsOpen(true),
+      showToast,
+    }),
+    [activeFlavor, webSession],
+  );
+
+  return (
+    <WebShellContext.Provider value={ctxValue}>
+      <div className="lf-site-root">
+        {/* STICKY TOP NAVIGATION BAR */}
+        <header className="lf-site-topbar">
+          <div className="lf-site-topbar-inner">
+            {/* TOP LEFT: Brand + Unified Game Release Selector */}
+            <div className="lf-topbar-left">
+              <Link to="/" preload="intent" className="lf-site-brand">
+                <BrandMark />
+                <span className="lf-site-brand-text">LiteForge</span>
+              </Link>
+
+              <div className="lf-topbar-flavor" ref={flavorMenuRef}>
+                <button
+                  type="button"
+                  className={`lf-flavor-pill-btn ${openFlavorMenu ? "open" : ""}`}
+                  onClick={() => setOpenFlavorMenu((v) => !v)}
+                  title="Switch active World of Warcraft release"
+                >
+                  <span className={`flavor-dot ${currentFlavorInfo.id}`} />
+                  <span>{currentFlavorInfo.label}</span>
+                  <span className="lf-chevron">▾</span>
+                </button>
+
+                {openFlavorMenu && (
+                  <div className="lf-top-dropdown">
+                    <div className="lf-top-dropdown-label">Game Release</div>
+                    {GAME_FLAVORS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`lf-top-dropdown-item ${f.id === currentFlavorInfo.id ? "active" : ""}`}
+                        onClick={() => handleSelectFlavor(f.id)}
+                      >
+                        <span className={`flavor-dot ${f.id}`} />
+                        <span>{f.label}</span>
+                        <span className="lf-slug-hint">/{f.slug}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* PRIMARY WEBSITE SECTIONS */}
+              <nav className="lf-topbar-nav" aria-label="Main navigation">
+                <Link
+                  to="/"
+                  preload="intent"
+                  className={`lf-topnav-link ${isNews ? "active" : ""}`}
+                >
+                  News
+                </Link>
+                <Link
+                  to="/$flavor"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  preload="intent"
+                  className={`lf-topnav-link ${isCodex ? "active" : ""}`}
+                >
+                  Codex
+                </Link>
+                <Link
+                  to="/market"
+                  preload="intent"
+                  className={`lf-topnav-link ${isMarket ? "active" : ""}`}
+                >
+                  Market
+                </Link>
+                <Link
+                  to="/logs"
+                  preload="intent"
+                  className={`lf-topnav-link ${isLogs ? "active" : ""}`}
+                >
+                  Logs
+                </Link>
+                <Link
+                  to="/packs"
+                  preload="intent"
+                  className={`lf-topnav-link ${isPacks ? "active" : ""}`}
+                >
+                  Packs
+                </Link>
+                <Link
+                  to="/addons"
+                  preload="intent"
+                  className={`lf-topnav-link ${isAddons ? "active" : ""}`}
+                >
+                  Addons
+                </Link>
+              </nav>
+            </div>
+
+            {/* TOP RIGHT: Global Codex Omnibar + Guilds + Login */}
+            <div className="lf-topbar-right">
+              <div className="lf-omnibar-wrap" ref={omniRef}>
+                <form onSubmit={handleOmniSubmit} className="lf-omnibar-form">
+                  <SearchIcon />
+                  <input
+                    ref={omniInputRef}
+                    type="text"
+                    placeholder={`Search ${currentFlavorInfo.shortLabel} Codex…`}
+                    value={omniQuery}
+                    onFocus={() => {
+                      if (omniHits.length > 0) setOmniOpen(true);
+                    }}
+                    onChange={(e) => setOmniQuery(e.currentTarget.value)}
+                  />
+                  <kbd className="lf-omnibar-kbd">/</kbd>
+                </form>
+
+                {omniOpen && omniHits.length > 0 && (
+                  <div className="lf-omnibar-dropdown">
+                    {omniHits.map((hit) => (
+                      <Link
+                        key={`${hit.kind}-${hit.id}`}
+                        to="/$flavor/$kind/$id"
+                        params={{
+                          flavor: currentFlavorInfo.slug,
+                          kind: hit.kind,
+                          id: String(hit.id),
+                        }}
+                        preload="intent"
+                        className="lf-omnibar-hit"
+                        onClick={() => {
+                          setOmniOpen(false);
+                          setOmniQuery("");
+                        }}
+                      >
+                        <div>
+                          <div
+                            className="lf-omnibar-hit-name"
+                            style={{
+                              color:
+                                hit.kind === "item"
+                                  ? qualityHex(hit.quality)
+                                  : "var(--text)",
+                            }}
+                          >
+                            {hit.name}
+                          </div>
+                          <div className="meta">
+                            {hit.subtitle || hit.kind}
+                            {hit.zone ? ` · ${hit.zone}` : ""}
+                          </div>
+                        </div>
+                        <span className="lf-codex-chip">{hit.kind}</span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="lf-top-guild-btn"
+                onClick={() => setGuildsOpen(true)}
+                title="Manage Guilds & Private Sharing"
+              >
+                <ShieldIcon />
+                <span>Guilds</span>
+              </button>
+
+              {webSession ? (
+                <div className="lf-top-user-wrap" ref={userMenuRef}>
+                  <button
+                    type="button"
+                    className="lf-top-user-btn"
+                    onClick={() => setOpenUserMenu((v) => !v)}
+                  >
+                    <UserIcon />
+                    <span className="lf-top-battletag">
+                      {webSession.user.battletag}
+                    </span>
+                    <span className="lf-chevron">▾</span>
+                  </button>
+
+                  {openUserMenu && (
+                    <div className="lf-top-dropdown right">
+                      <div className="lf-top-dropdown-label">
+                        {webSession.user.battletag}
+                      </div>
+                      <button
+                        type="button"
+                        className="lf-top-dropdown-item"
+                        onClick={() => {
+                          setOpenUserMenu(false);
+                          setGuildsOpen(true);
+                        }}
+                      >
+                        <ShieldIcon />
+                        <span>My Guilds &amp; Invites</span>
+                      </button>
+                      <Link
+                        to="/logs"
+                        preload="intent"
+                        className="lf-top-dropdown-item"
+                        onClick={() => setOpenUserMenu(false)}
+                      >
+                        <span>My Raid Logs</span>
+                      </Link>
+                      <Link
+                        to="/packs"
+                        preload="intent"
+                        className="lf-top-dropdown-item"
+                        onClick={() => setOpenUserMenu(false)}
+                      >
+                        <span>My Packs</span>
+                      </Link>
+                      <a
+                        href="https://github.com/jruhland/liteforge/releases/latest"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="lf-top-dropdown-item"
+                        onClick={() => setOpenUserMenu(false)}
+                      >
+                        <DownloadIcon />
+                        <span>Download Desktop App</span>
+                        <ExternalLinkIcon />
+                      </a>
+                      <button
+                        type="button"
+                        className="lf-top-dropdown-item danger"
+                        onClick={async () => {
+                          setOpenUserMenu(false);
+                          await sharedClient.logoutWebSession();
+                          setWebSession(null);
+                          showToast("Signed out of Battle.net");
+                        }}
+                      >
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <a href={loginUrl} className="lf-top-signin-btn">
+                  <UserIcon />
+                  <span>Sign In</span>
+                </a>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* MAIN WEBSITE CONTENT */}
+        <main className="lf-site-main">
+          {toast && (
+            <div className={`lf-web-toast ${toast.isErr ? "err" : ""}`}>
+              {toast.msg}
+            </div>
+          )}
+          {children}
+        </main>
+
+        {/* WEBSITE FOOTER */}
+        <footer className="lf-site-footer">
+          <div className="lf-site-footer-inner">
+            <div className="lf-footer-brand">
+              <BrandMark />
+              <div>
+                <strong>LiteForge</strong>
+                <div className="meta">
+                  World of Warcraft Blue Tracker, Open Codex, Market &amp; Raid
+                  Analytics.
+                </div>
+              </div>
+            </div>
+
+            <div className="lf-footer-links">
+              {GAME_FLAVORS.map((f) => (
+                <Link
+                  key={f.id}
+                  to="/$flavor"
+                  params={{ flavor: f.slug }}
+                  preload="intent"
+                >
+                  {f.shortLabel} Codex
+                </Link>
+              ))}
+              <a
+                href="https://github.com/jruhland/liteforge/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Desktop App
+              </a>
+            </div>
+          </div>
+        </footer>
+
+        <GuildsModal
+          open={guildsOpen}
+          onClose={() => setGuildsOpen(false)}
+          activeFlavor={activeFlavor}
+          authUser={webSession?.user ?? null}
+          loginUrl={loginUrl}
+          showToast={showToast}
+        />
+      </div>
+    </WebShellContext.Provider>
+  );
+}

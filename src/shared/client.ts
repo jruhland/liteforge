@@ -13,6 +13,7 @@ import type {
   DesktopArchivedCombatLogFile,
   DesktopClientLoggingStatus,
   DesktopLocalCombatLogPreview,
+  LiteForgeGuild,
   LogCharacterProfile,
   LogFightDetailPayload,
   LogRankingsResponse,
@@ -20,12 +21,13 @@ import type {
   LogReportListItem,
   LogReportOverview,
   LogUploadResponse,
+  NewsFeedResponse,
+  NewsPostDetail,
   SharedAuthSession,
   SharedAuthUser,
+  ShareVisibility,
   WebAddonCatalogResponse,
   WebCommunityPackListResponse,
-  WebMarketUploadEntry,
-  WebPlatformSummary,
   WebRealmMarketResponse,
   WebRealmSummary,
 } from "./types";
@@ -43,7 +45,7 @@ let customServerBase = "";
 const WEB_AUTH_STORAGE_KEY = "liteforge_web_auth_v1";
 
 export function loadWebAuthSession(): SharedAuthSession | null {
-  if (isTauriDesktop() || typeof localStorage === "undefined") return null;
+  if (isTauriDesktop() || typeof window === "undefined" || typeof window.localStorage === "undefined") return null;
   try {
     const raw = localStorage.getItem(WEB_AUTH_STORAGE_KEY);
     if (!raw) return null;
@@ -56,7 +58,7 @@ export function loadWebAuthSession(): SharedAuthSession | null {
 }
 
 function saveWebAuthSession(sess: SharedAuthSession | null) {
-  if (isTauriDesktop() || typeof localStorage === "undefined") return;
+  if (isTauriDesktop() || typeof window === "undefined" || typeof window.localStorage === "undefined") return;
   try {
     if (sess) {
       localStorage.setItem(WEB_AUTH_STORAGE_KEY, JSON.stringify(sess));
@@ -81,8 +83,15 @@ export function setSharedServerBase(baseUrl?: string | null) {
 
 export function resolveApiBase(): string {
   if (customServerBase) return customServerBase;
-  if (!isTauriDesktop() && typeof window !== "undefined" && window.location) {
-    // On the hosted Web SPA (or Vite web dev proxy), call same-origin relative /api/v1/...
+  if (typeof window === "undefined") {
+    const internal =
+      typeof process !== "undefined"
+        ? process.env?.LITEFORGE_INTERNAL_API?.trim()
+        : undefined;
+    return (internal || "http://127.0.0.1:8080").replace(/\/+$/, "");
+  }
+  if (!isTauriDesktop() && window.location) {
+    // On the hosted Web app (or Vite web dev proxy), call same-origin relative /api/v1/...
     const proto = window.location.protocol;
     if (proto === "http:" || proto === "https:") {
       return "";
@@ -91,7 +100,28 @@ export function resolveApiBase(): string {
   return DEFAULT_SERVER_BASE;
 }
 
+const inflightGetRequests = new Map<string, Promise<unknown>>();
+const clientSeedCache = new Map<string, { data: unknown; expiresAt: number }>();
+
+export function seedSharedClientCache(relPathAndQuery: string, data: unknown, ttlMs = 12_000) {
+  if (typeof window === "undefined") return;
+  clientSeedCache.set(relPathAndQuery, {
+    data,
+    expiresAt: Date.now() + ttlMs,
+  });
+}
+
 async function getJson<T>(relPathAndQuery: string): Promise<T> {
+  if (typeof window !== "undefined") {
+    const seeded = clientSeedCache.get(relPathAndQuery);
+    if (seeded) {
+      clientSeedCache.delete(relPathAndQuery);
+      if (Date.now() < seeded.expiresAt) {
+        return seeded.data as T;
+      }
+    }
+  }
+
   if (isTauriDesktop() && relPathAndQuery.startsWith("/api/v1/db/")) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -109,22 +139,40 @@ async function getJson<T>(relPathAndQuery: string): Promise<T> {
     });
   }
 
-  const url = `${resolveApiBase()}${relPathAndQuery}`;
-  const resp = await fetch(url, {
-    credentials: "same-origin",
-    headers: { Accept: "application/json", ...webAuthHeaders() },
-  });
-  if (!resp.ok) {
-    let errMsg = `HTTP ${resp.status}`;
-    try {
-      const j = await resp.json();
-      if (j && typeof j.error === "string") errMsg = j.error;
-    } catch {
-      // ignore
-    }
-    throw new Error(errMsg);
+  if (typeof window !== "undefined") {
+    const existing = inflightGetRequests.get(relPathAndQuery);
+    if (existing) return existing as Promise<T>;
   }
-  return (await resp.json()) as T;
+
+  const url = `${resolveApiBase()}${relPathAndQuery}`;
+  const reqPromise = (async () => {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...webAuthHeaders() },
+    });
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j && typeof j.error === "string") errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return (await resp.json()) as T;
+  })();
+
+  if (typeof window !== "undefined") {
+    inflightGetRequests.set(relPathAndQuery, reqPromise);
+    void reqPromise.finally(() => {
+      if (inflightGetRequests.get(relPathAndQuery) === reqPromise) {
+        inflightGetRequests.delete(relPathAndQuery);
+      }
+    });
+  }
+
+  return reqPromise;
 }
 
 export const sharedClient = {
@@ -250,13 +298,134 @@ export const sharedClient = {
     return invoke<CodexSyncSummary>("sync_codex_from_client", { client });
   },
 
-  // Web Platform, Addon Catalog, Market & Community Packs helpers
-  getPlatformSummary(): Promise<WebPlatformSummary> {
-    return getJson<WebPlatformSummary>("/api/v1/platform/summary");
+  // ==========================================================================
+  // Mirrored Official Blue Posts & Patch News API
+  // ==========================================================================
+
+  listNews(params: {
+    flavor?: string;
+    badge?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<NewsFeedResponse> {
+    const qs = new URLSearchParams();
+    qs.set("flavor", params.flavor || "forever");
+    if (params.badge && params.badge !== "all") qs.set("badge", params.badge);
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.offset) qs.set("offset", String(params.offset));
+    return getJson<NewsFeedResponse>(`/api/v1/news?${qs.toString()}`);
   },
 
-  listMarketUploads(limit = 120): Promise<WebMarketUploadEntry[]> {
-    return getJson<WebMarketUploadEntry[]>(`/api/v1/uploads?limit=${limit}`);
+  getNewsPost(idOrSlug: string): Promise<NewsPostDetail> {
+    return getJson<NewsPostDetail>(
+      `/api/v1/news/${encodeURIComponent(idOrSlug.trim())}`,
+    );
+  },
+
+  // ==========================================================================
+  // LiteForge Guilds API (Web Cookie & Desktop Bearer)
+  // ==========================================================================
+
+  async listMyGuilds(): Promise<LiteForgeGuild[]> {
+    if (isTauriDesktop()) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const res = await invoke<{ guilds: LiteForgeGuild[] }>(
+          "server_api_request",
+          {
+            method: "GET",
+            relPathAndQuery: "/api/v1/guilds",
+            body: null,
+          },
+        );
+        return res.guilds ?? [];
+      } catch {
+        return [];
+      }
+    }
+    const resp = await fetch(`${resolveApiBase()}/api/v1/guilds`, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...webAuthHeaders() },
+    });
+    if (!resp.ok) return [];
+    const j = (await resp.json()) as { guilds?: LiteForgeGuild[] };
+    return j.guilds ?? [];
+  },
+
+  async createGuild(params: {
+    name: string;
+    realm: string;
+    flavor: string;
+    faction: string;
+  }): Promise<LiteForgeGuild> {
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<LiteForgeGuild>("server_api_request", {
+        method: "POST",
+        relPathAndQuery: "/api/v1/guilds",
+        body: params,
+      });
+    }
+    const resp = await fetch(`${resolveApiBase()}/api/v1/guilds`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify(params),
+    });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j?.error || `HTTP ${resp.status}`);
+    return j as LiteForgeGuild;
+  },
+
+  async joinGuild(inviteCode: string): Promise<LiteForgeGuild> {
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<LiteForgeGuild>("server_api_request", {
+        method: "POST",
+        relPathAndQuery: "/api/v1/guilds/join",
+        body: { inviteCode },
+      });
+    }
+    const resp = await fetch(`${resolveApiBase()}/api/v1/guilds/join`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify({ inviteCode }),
+    });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j?.error || `HTTP ${resp.status}`);
+    return j as LiteForgeGuild;
+  },
+
+  async leaveGuild(guildId: number): Promise<void> {
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("server_api_request", {
+        method: "DELETE",
+        relPathAndQuery: `/api/v1/guilds/${guildId}`,
+        body: null,
+      });
+      return;
+    }
+    const resp = await fetch(`${resolveApiBase()}/api/v1/guilds/${guildId}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...webAuthHeaders() },
+    });
+    if (!resp.ok) {
+      const j = await resp.json().catch(() => null);
+      throw new Error(j?.error || `HTTP ${resp.status}`);
+    }
   },
 
   searchAddonCatalog(params: {
@@ -304,6 +473,8 @@ export const sharedClient = {
     flavor?: string;
     faction?: string;
     q?: string;
+    scope?: "public" | "guild" | "mine";
+    guildId?: number | null;
     sort?: string;
   }): Promise<WebCommunityPackListResponse> {
     const qs = new URLSearchParams();
@@ -311,6 +482,8 @@ export const sharedClient = {
     if (params.flavor && params.flavor !== "all") qs.set("flavor", params.flavor);
     if (params.faction && params.faction !== "all") qs.set("faction", params.faction);
     if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.scope && params.scope !== "public") qs.set("scope", params.scope);
+    if (params.guildId) qs.set("guildId", String(params.guildId));
     if (params.sort) qs.set("sort", params.sort);
     return getJson<WebCommunityPackListResponse>(`/api/v1/packs?${qs.toString()}`);
   },
@@ -331,6 +504,8 @@ export const sharedClient = {
     zone?: string;
     q?: string;
     mine?: boolean;
+    scope?: "public" | "guild" | "mine";
+    guildId?: number | null;
     limit?: number;
   }): Promise<LogReportListItem[]> {
     const qs = new URLSearchParams();
@@ -338,8 +513,48 @@ export const sharedClient = {
     if (params.zone?.trim()) qs.set("zone", params.zone.trim());
     if (params.q?.trim()) qs.set("q", params.q.trim());
     if (params.mine) qs.set("mine", "true");
+    if (params.scope && params.scope !== "public") qs.set("scope", params.scope);
+    if (params.guildId) qs.set("guildId", String(params.guildId));
     if (params.limit) qs.set("limit", String(params.limit));
     return getJson<LogReportListItem[]>(`/api/v1/logs/reports?${qs.toString()}`);
+  },
+
+  async updateLogReportVisibility(params: {
+    code: string;
+    visibility: ShareVisibility;
+    guildId?: number | null;
+  }): Promise<{
+    ok: boolean;
+    visibility: ShareVisibility;
+    guildId?: number | null;
+    guildName?: string | null;
+  }> {
+    const path = `/api/v1/logs/reports/${encodeURIComponent(params.code.trim())}/visibility`;
+    const body = {
+      visibility: params.visibility,
+      guildId: params.guildId ?? null,
+    };
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke("server_api_request", {
+        method: "POST",
+        relPathAndQuery: path,
+        body,
+      });
+    }
+    const resp = await fetch(`${resolveApiBase()}${path}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify(body),
+    });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j?.error || `HTTP ${resp.status}`);
+    return j;
   },
 
   getLogReportOverview(code: string): Promise<LogReportOverview> {
@@ -435,6 +650,8 @@ export const sharedClient = {
     realm?: string;
     title?: string;
     uploader?: string;
+    visibility?: ShareVisibility;
+    guildId?: number | null;
   }): Promise<LogUploadResponse> {
     const webSess = loadWebAuthSession();
     if (!webSess?.user) {
@@ -445,6 +662,8 @@ export const sharedClient = {
     if (params.realm?.trim()) qs.set("realm", params.realm.trim());
     if (params.title?.trim()) qs.set("title", params.title.trim());
     if (params.uploader?.trim()) qs.set("uploader", params.uploader.trim());
+    if (params.visibility) qs.set("visibility", params.visibility);
+    if (params.guildId) qs.set("guildId", String(params.guildId));
 
     const isAlreadyGz = params.file.name.toLowerCase().endsWith(".gz");
     let bodyBlob: Blob = params.file;
@@ -506,12 +725,16 @@ export const sharedClient = {
     logPath: string,
     title?: string,
     archiveAfterUpload = true,
+    visibility: ShareVisibility = "public",
+    guildId?: number | null,
   ): Promise<LogUploadResponse> {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<LogUploadResponse>("upload_local_combat_log", {
       client,
       logPath,
       title: title?.trim() || null,
+      visibility,
+      guildId: guildId ?? null,
       archiveAfterUpload,
     });
   },

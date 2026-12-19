@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import type { ChangeEvent, ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BarChartIcon,
   CheckIcon,
@@ -19,6 +20,7 @@ import { isTauriDesktop, sharedClient } from "./client";
 import type {
   DesktopClientLoggingStatus,
   DesktopLocalCombatLogPreview,
+  LiteForgeGuild,
   LogAbilityBreakdownRow,
   LogCharacterProfile,
   LogFightDetailPayload,
@@ -27,6 +29,7 @@ import type {
   LogRawEventsPage,
   LogReportListItem,
   LogReportOverview,
+  ShareVisibility,
 } from "./types";
 import {
   parseBracketColor,
@@ -56,6 +59,8 @@ export interface LogsRouteState {
 
 export interface LogsViewProps {
   defaultFlavor?: string;
+  initialReports?: LogReportListItem[];
+  initialOverview?: LogReportOverview | null;
   activeDesktopClient?: unknown | null;
   knownCharacters?: { name: string; realm: string; className?: string }[];
   loggedInUserId?: number | null;
@@ -64,7 +69,9 @@ export interface LogsViewProps {
   onRouteChange?: (next: LogsRouteState) => void;
   onJumpToMarket?: (searchQuery: string) => void;
   /** Optional header slot so Desktop `ParsesView` can render its `[LiteForge Logs | External WCL Import]` switcher seamlessly. */
-  headerRightExtra?: preact.ComponentChildren;
+  headerRightExtra?: ReactNode;
+  /** Optional callback to open the Guilds manager modal. */
+  onOpenGuildsModal?: () => void;
   showToast?: (msg: string, isErr?: boolean) => void;
 }
 
@@ -148,27 +155,27 @@ function RaidTimelineChart(props: {
   const dpsArea = `${dpsLine} L${(w - padX).toFixed(1)},${h - padY} L${padX},${h - padY} Z`;
 
   return (
-    <div class="lf-timeline-card">
-      <div class="lf-timeline-legend">
+    <div className="lf-timeline-card">
+      <div className="lf-timeline-legend">
         <span>
-          <i class="dot dps" /> Raid DPS (Peak {fmtCompact( Math.max(...props.dps) )}/s)
+          <i className="dot dps" /> Raid DPS (Peak {fmtCompact( Math.max(...props.dps) )}/s)
         </span>
         <span>
-          <i class="dot hps" /> Raid HPS (Peak {fmtCompact( Math.max(...props.hps) )}/s)
+          <i className="dot hps" /> Raid HPS (Peak {fmtCompact( Math.max(...props.hps) )}/s)
         </span>
         {props.deathsMs.length > 0 && (
-          <span class="death-tag">☠ {props.deathsMs.length} Deaths</span>
+          <span className="death-tag">☠ {props.deathsMs.length} Deaths</span>
         )}
       </div>
       <svg
         viewBox={`0 0 ${w} ${h}`}
-        class="lf-timeline-svg"
+        className="lf-timeline-svg"
         preserveAspectRatio="none"
       >
         <defs>
           <linearGradient id="lfDpsFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.32" />
-            <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01" />
+            <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.32" />
+            <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.01" />
           </linearGradient>
         </defs>
         <path d={dpsArea} fill="url(#lfDpsFill)" />
@@ -176,10 +183,10 @@ function RaidTimelineChart(props: {
           d={hpsLine}
           fill="none"
           stroke="#34d399"
-          stroke-width="1.6"
-          stroke-opacity="0.85"
+          strokeWidth="1.6"
+          strokeOpacity="0.85"
         />
-        <path d={dpsLine} fill="none" stroke="#f59e0b" stroke-width="2" />
+        <path d={dpsLine} fill="none" stroke="#f59e0b" strokeWidth="2" />
         {props.deathsMs.map((dm, idx) => {
           const x =
             padX +
@@ -192,8 +199,8 @@ function RaidTimelineChart(props: {
               x2={x}
               y2={h - padY}
               stroke="#ef4444"
-              stroke-width="1.4"
-              stroke-dasharray="3 2"
+              strokeWidth="1.4"
+              strokeDasharray="3 2"
             />
           );
         })}
@@ -209,10 +216,10 @@ function AbilityBreakdownTable(props: {
   isDamageTaken?: boolean;
 }) {
   if (props.rows.length === 0) {
-    return <div class="meta" style={{ padding: "8px 0" }}>No abilities recorded.</div>;
+    return <div className="meta" style={{ padding: "8px 0" }}>No abilities recorded.</div>;
   }
   return (
-    <table class="lf-sub-ability-table">
+    <table className="lf-sub-ability-table">
       <thead>
         <tr>
           <th>Ability</th>
@@ -246,7 +253,7 @@ function AbilityBreakdownTable(props: {
               <td style={{ textAlign: "right" }}>{a.hits}</td>
               <td style={{ textAlign: "right" }}>{critPct.toFixed(1)}%</td>
               {!props.isHealing && (
-                <td style={{ textAlign: "right" }} class="meta">
+                <td style={{ textAlign: "right" }} className="meta">
                   {props.isDamageTaken
                     ? a.crushing > 0
                       ? `${a.crushing} crush`
@@ -295,10 +302,30 @@ export function LogsView(props: LogsViewProps) {
   const [selectedLocalPath, setSelectedLocalPath] = useState<string>("");
   const [uploadTitleDraft, setUploadTitleDraft] = useState<string>("");
   const [webRealmDraft, setWebRealmDraft] = useState<string>("Forever");
+  const [uploadVisibility, setUploadVisibility] =
+    useState<ShareVisibility>("public");
+  const [uploadGuildId, setUploadGuildId] = useState<number | null>(null);
+  const [myGuilds, setMyGuilds] = useState<LiteForgeGuild[]>([]);
   const [archiveAfterUpload, setArchiveAfterUpload] = useState<boolean>(true);
   const [showLocalArchives, setShowLocalArchives] = useState<boolean>(false);
   const [archivingLocal, setArchivingLocal] = useState<boolean>(false);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    if (!props.loggedInUserId) {
+      setMyGuilds([]);
+      return;
+    }
+    void sharedClient
+      .listMyGuilds()
+      .then((gs) => {
+        setMyGuilds(gs);
+        if (gs.length > 0 && !uploadGuildId) {
+          setUploadGuildId(gs[0].id);
+        }
+      })
+      .catch(() => {});
+  }, [props.loggedInUserId]);
 
   async function refreshDesktopLogs() {
     if (!isTauriDesktop() || !props.activeDesktopClient) return;
@@ -325,9 +352,14 @@ export function LogsView(props: LogsViewProps) {
   }, [props.activeDesktopClient]);
 
   // Recent Reports Feed
-  const [reports, setReports] = useState<LogReportListItem[]>([]);
+  const [reports, setReports] = useState<LogReportListItem[]>(
+    () => props.initialReports ?? [],
+  );
   const [reportQuery, setReportQuery] = useState("");
-  const [mineOnly, setMineOnly] = useState(false);
+  const [reportScope, setReportScope] = useState<"public" | "guild" | "mine">(
+    "public",
+  );
+  const [filterGuildId, setFilterGuildId] = useState<number | null>(null);
   const [loadingReports, setLoadingReports] = useState(false);
 
   async function refreshReportsList() {
@@ -336,7 +368,8 @@ export function LogsView(props: LogsViewProps) {
       const list = await sharedClient.listLogReports({
         flavor,
         q: reportQuery,
-        mine: mineOnly,
+        scope: reportScope,
+        guildId: reportScope === "guild" ? filterGuildId : null,
         limit: 40,
       });
       setReports(list);
@@ -348,17 +381,36 @@ export function LogsView(props: LogsViewProps) {
   }
 
   useEffect(() => {
+    if (
+      props.initialReports &&
+      reportQuery === "" &&
+      reportScope === "public" &&
+      flavor === normalizeGameFlavor(props.defaultFlavor || "forever")
+    ) {
+      setReports(props.initialReports);
+      return;
+    }
     if (route.mode === "reports" && !route.reportCode) {
       const t = setTimeout(() => void refreshReportsList(), 100);
       return () => clearTimeout(t);
     }
-  }, [flavor, reportQuery, mineOnly, route.mode, route.reportCode]);
+  }, [
+    flavor,
+    reportQuery,
+    reportScope,
+    filterGuildId,
+    route.mode,
+    route.reportCode,
+    props.initialReports,
+  ]);
 
   // Active Report Overview & Selected Fight Detail (Cloud OR Instant Local Preview)
   const [localPreview, setLocalPreview] =
     useState<DesktopLocalCombatLogPreview | null>(null);
   const [previewingLocal, setPreviewingLocal] = useState(false);
-  const [overview, setOverview] = useState<LogReportOverview | null>(null);
+  const [overview, setOverview] = useState<LogReportOverview | null>(
+    () => props.initialOverview ?? null,
+  );
   const [fightDetail, setFightDetail] = useState<LogFightDetailPayload | null>(
     null,
   );
@@ -381,8 +433,15 @@ export function LogsView(props: LogsViewProps) {
       setOverview(localPreview.overview);
       return;
     }
+    if (
+      props.initialOverview &&
+      props.initialOverview.code.toUpperCase() === code.toUpperCase()
+    ) {
+      setOverview(props.initialOverview);
+      setLoadingReport(false);
+      return;
+    }
     let cancelled = false;
-    setLoadingReport(true);
     void sharedClient
       .getLogReportOverview(code)
       .then((ov) => {
@@ -669,6 +728,8 @@ export function LogsView(props: LogsViewProps) {
         targetPath,
         uploadTitleDraft,
         archiveAfterUpload,
+        uploadVisibility,
+        uploadVisibility === "guild" ? (uploadGuildId ?? myGuilds[0]?.id ?? null) : null,
       );
       setUploadTitleDraft("");
       const archiveMsg = res.archivedLocalPath
@@ -731,7 +792,7 @@ export function LogsView(props: LogsViewProps) {
     }
   }
 
-  async function handleBrowserFileUpload(e: Event) {
+  async function handleBrowserFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
@@ -748,6 +809,11 @@ export function LogsView(props: LogsViewProps) {
         flavor,
         realm: webRealmDraft,
         title: uploadTitleDraft,
+        visibility: uploadVisibility,
+        guildId:
+          uploadVisibility === "guild"
+            ? (uploadGuildId ?? myGuilds[0]?.id ?? null)
+            : null,
       });
       setUploadTitleDraft("");
       notify(`Uploaded & indexed report ${res.code}!`);
@@ -813,17 +879,17 @@ export function LogsView(props: LogsViewProps) {
   }, [fightDetail, fightTab]);
 
   return (
-    <div class="lf-codex-wrap">
+    <div className="lf-codex-wrap">
       {/* Header */}
-      <div class="stage-header has-tabs">
-        <div class="stage-title-row">
+      <div className="stage-header has-tabs">
+        <div className="stage-title-row">
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <BarChartIcon />
               <span>LiteForge Logs</span>
-              <span class="lf-codex-chip forever">Native Raid Analytics</span>
+              <span className="lf-codex-chip forever">Native Raid Analytics</span>
             </h2>
-            <p class="stage-sub">
+            <p className="stage-sub">
               Fast WoWCombatLog.txt boss parses, ability breakdowns, 12s death
               recaps, buff uptimes, rankings &amp; automated Raid Coach.
             </p>
@@ -836,32 +902,32 @@ export function LogsView(props: LogsViewProps) {
               flexWrap: "wrap",
             }}
           >
-            <span class="lf-codex-chip forever">
+            <span className="lf-codex-chip forever">
               {getFlavorInfo(flavor).label}
             </span>
             {props.headerRightExtra}
           </div>
         </div>
 
-        <div class="lf-codex-toolbar">
-          <div class="lf-kind-pills">
+        <div className="lf-codex-toolbar">
+          <div className="lf-kind-pills">
             <button
               type="button"
-              class={route.mode === "reports" ? "active" : ""}
+              className={route.mode === "reports" ? "active" : ""}
               onClick={() => setRoute({ mode: "reports", reportCode: null })}
             >
               Reports &amp; Upload
             </button>
             <button
               type="button"
-              class={route.mode === "rankings" ? "active" : ""}
+              className={route.mode === "rankings" ? "active" : ""}
               onClick={() => setRoute({ mode: "rankings" })}
             >
               Boss Rankings
             </button>
             <button
               type="button"
-              class={route.mode === "character" ? "active" : ""}
+              className={route.mode === "character" ? "active" : ""}
               onClick={() =>
                 setRoute({
                   mode: "character",
@@ -875,13 +941,13 @@ export function LogsView(props: LogsViewProps) {
           </div>
 
           {route.mode === "reports" && !route.reportCode && (
-            <div class="search-box" style={{ flex: 1, minWidth: "220px" }}>
+            <div className="search-box" style={{ flex: 1, minWidth: "220px" }}>
               <SearchIcon />
               <input
                 type="text"
                 placeholder="Search reports or paste a report code (e.g. Hyjal Summit, Barrow Deeps, LF8A9C...)..."
                 value={reportQuery}
-                onInput={(e) => {
+                onChange={(e) => {
                   const val = e.currentTarget.value;
                   setReportQuery(val);
                   const trimmed = val.trim();
@@ -898,14 +964,14 @@ export function LogsView(props: LogsViewProps) {
         </div>
       </div>
 
-      <div class="stage-body lf-codex-body">
+      <div className="stage-body lf-codex-body">
         {/* ===================================================================
             MODE 1A: REPORT EXPLORER & UPLOADER (when no reportCode is open)
            =================================================================== */}
         {route.mode === "reports" && !route.reportCode ? (
           <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
             {/* Upload Box: Desktop Local Logs Scanner + Universal File Upload */}
-            <div class="lf-section-card lf-upload-banner">
+            <div className="lf-section-card lf-upload-banner">
               <div
                 style={{
                   display: "flex",
@@ -919,7 +985,7 @@ export function LogsView(props: LogsViewProps) {
                   <h3 style={{ margin: "0 0 4px" }}>
                     Cloud Combat Log Upload &amp; Local Archiving
                   </h3>
-                  <div class="meta">
+                  <div className="meta">
                     Type <code>/combatlog</code> in-game before pulling bosses.
                     Uploading sends the compressed raw{" "}
                     <code>WoWCombatLog.txt</code> to LiteForge Cloud for full
@@ -927,11 +993,62 @@ export function LogsView(props: LogsViewProps) {
                     local <code>.txt.gz</code> rotation.
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                    <span className="meta" style={{ fontWeight: 600 }}>Sharing:</span>
+                    <select
+                      className="lf-select"
+                      value={uploadVisibility}
+                      onChange={(e) => {
+                        const next = e.currentTarget.value as ShareVisibility;
+                        if (next !== "public" && !props.loggedInUserId) {
+                          notify("Sign in with Battle.net first to upload Private or Guild logs.", true);
+                          return;
+                        }
+                        setUploadVisibility(next);
+                        if (next === "guild" && myGuilds.length > 0 && !uploadGuildId) {
+                          setUploadGuildId(myGuilds[0].id);
+                        }
+                      }}
+                    >
+                      <option value="public">Public (Listed &amp; Ranked)</option>
+                      <option value="guild">Guild Only</option>
+                      <option value="private">Private (Only Me)</option>
+                    </select>
+                  </label>
+
+                  {uploadVisibility === "guild" && (
+                    myGuilds.length > 0 ? (
+                      <select
+                        className="lf-select"
+                        value={String(uploadGuildId ?? myGuilds[0].id)}
+                        onChange={(e) => setUploadGuildId(Number(e.currentTarget.value))}
+                      >
+                        {myGuilds.map((g) => (
+                          <option key={g.id} value={String(g.id)}>
+                            &lt;{g.name}&gt; ({g.realm})
+                          </option>
+                        ))}
+                      </select>
+                    ) : props.onOpenGuildsModal ? (
+                      <button
+                        type="button"
+                        className="lf-mini-btn"
+                        onClick={props.onOpenGuildsModal}
+                      >
+                        <ShieldIcon />
+                        <span>Create or Join Guild</span>
+                      </button>
+                    ) : (
+                      <span className="meta" style={{ color: "var(--warn)" }}>
+                        Join a guild on LiteForge Web first
+                      </span>
+                    )
+                  )}
                   {isTauriDesktop() && desktopLogs && (
                     <button
                       type="button"
-                      class="lf-mini-btn"
+                      className="lf-mini-btn"
                       onClick={() => setShowLocalArchives((v) => !v)}
                     >
                       <FolderIcon />
@@ -945,7 +1062,7 @@ export function LogsView(props: LogsViewProps) {
                     !desktopLogs.advancedLoggingEnabled && (
                       <button
                         type="button"
-                        class="lf-mini-btn"
+                        className="lf-mini-btn"
                         onClick={() => void handleEnableAdvLogging()}
                       >
                         <CheckIcon />
@@ -955,13 +1072,13 @@ export function LogsView(props: LogsViewProps) {
                 </div>
               </div>
 
-              <div class="lf-upload-controls">
+              <div className="lf-upload-controls">
                 {isTauriDesktop() &&
                 desktopLogs &&
                 desktopLogs.files.length > 0 ? (
                   <>
                     <select
-                      class="lf-select"
+                      className="lf-select"
                       style={{ flex: 2, minWidth: "240px" }}
                       value={selectedLocalPath}
                       onChange={(e) =>
@@ -977,17 +1094,17 @@ export function LogsView(props: LogsViewProps) {
                     </select>
                     <input
                       type="text"
-                      class="lf-text-input"
+                      className="lf-text-input"
                       style={{ flex: 1, minWidth: "180px" }}
                       placeholder="Optional report title (e.g. Guild Hyjal Clear)"
                       value={uploadTitleDraft}
-                      onInput={(e) =>
+                      onChange={(e) =>
                         setUploadTitleDraft(e.currentTarget.value)
                       }
                     />
                     <button
                       type="button"
-                      class="lf-mini-btn"
+                      className="lf-mini-btn"
                       disabled={uploading || archivingLocal || previewingLocal}
                       title="Parse locally in <50ms using the shared Rust combat-log crate without uploading"
                       onClick={() => void handleDesktopLocalPreview()}
@@ -999,7 +1116,7 @@ export function LogsView(props: LogsViewProps) {
                     </button>
                     <button
                       type="button"
-                      class="primary"
+                      className="primary"
                       disabled={uploading || archivingLocal || previewingLocal}
                       title={
                         props.loggedInUserId
@@ -1019,7 +1136,7 @@ export function LogsView(props: LogsViewProps) {
                     </button>
                     <button
                       type="button"
-                      class="lf-mini-btn"
+                      className="lf-mini-btn"
                       disabled={uploading || archivingLocal}
                       title="Compress WoWCombatLog.txt into Logs/LiteForgeArchive/*.txt.gz and rotate the active file locally without uploading"
                       onClick={() => void handleArchiveLocalOnly()}
@@ -1036,24 +1153,24 @@ export function LogsView(props: LogsViewProps) {
                   <>
                     <input
                       type="text"
-                      class="lf-text-input"
+                      className="lf-text-input"
                       style={{ width: "150px" }}
                       placeholder="Realm (e.g. Forever)"
                       value={webRealmDraft}
-                      onInput={(e) => setWebRealmDraft(e.currentTarget.value)}
+                      onChange={(e) => setWebRealmDraft(e.currentTarget.value)}
                     />
                     <input
                       type="text"
-                      class="lf-text-input"
+                      className="lf-text-input"
                       style={{ flex: 1, minWidth: "190px" }}
                       placeholder="Optional report title (e.g. Barrow Deeps 10m)"
                       value={uploadTitleDraft}
-                      onInput={(e) =>
+                      onChange={(e) =>
                         setUploadTitleDraft(e.currentTarget.value)
                       }
                     />
                     {props.loggedInUserId ? (
-                      <label class="lf-file-upload-btn primary">
+                      <label className="lf-file-upload-btn primary">
                         <UploadIcon />
                         <span>
                           {uploading
@@ -1071,12 +1188,24 @@ export function LogsView(props: LogsViewProps) {
                     ) : (
                       <button
                         type="button"
-                        class="primary"
+                        className="primary"
                         onClick={() => {
-                          notify(
-                            "Sign in with Battle.net to upload combat logs to LiteForge Cloud.",
-                          );
-                          props.onRequestLogin?.();
+                          if (props.onRequestLogin) {
+                            props.onRequestLogin();
+                          } else if (
+                            !isTauriDesktop() &&
+                            typeof window !== "undefined"
+                          ) {
+                            window.location.href =
+                              sharedClient.getWebServerLoginUrl(
+                                window.location.pathname +
+                                  window.location.search,
+                              );
+                          } else {
+                            notify(
+                              "Sign in with Battle.net to upload combat logs to LiteForge Cloud.",
+                            );
+                          }
                         }}
                       >
                         <UserIcon />
@@ -1099,7 +1228,7 @@ export function LogsView(props: LogsViewProps) {
                   }}
                 >
                   <label
-                    class="meta"
+                    className="meta"
                     style={{
                       display: "inline-flex",
                       alignItems: "center",
@@ -1123,7 +1252,7 @@ export function LogsView(props: LogsViewProps) {
                   </label>
                   <button
                     type="button"
-                    class="lf-mini-btn"
+                    className="lf-mini-btn"
                     onClick={() =>
                       void sharedClient.revealDesktopPath(desktopLogs.logsDir)
                     }
@@ -1139,19 +1268,19 @@ export function LogsView(props: LogsViewProps) {
                 (showLocalArchives ||
                   (desktopLogs.files.length === 0 &&
                     desktopLogs.archives.length > 0)) && (
-                  <div class="lf-archive-drawer">
-                    <div class="lf-archive-drawer-head">
+                  <div className="lf-archive-drawer">
+                    <div className="lf-archive-drawer-head">
                       <div>
                         <strong>
                           Local Compressed Archives (
                           {desktopLogs.archives.length})
                         </strong>{" "}
-                        <span class="meta">{desktopLogs.archiveDir}</span>
+                        <span className="meta">{desktopLogs.archiveDir}</span>
                       </div>
                       <div style={{ display: "flex", gap: "6px" }}>
                         <button
                           type="button"
-                          class="lf-mini-btn"
+                          className="lf-mini-btn"
                           onClick={() =>
                             void sharedClient.revealDesktopPath(
                               desktopLogs.archiveDir,
@@ -1163,7 +1292,7 @@ export function LogsView(props: LogsViewProps) {
                         </button>
                         <button
                           type="button"
-                          class="lf-mini-btn"
+                          className="lf-mini-btn"
                           onClick={() => void refreshDesktopLogs()}
                         >
                           <RefreshIcon />
@@ -1173,13 +1302,13 @@ export function LogsView(props: LogsViewProps) {
                     </div>
 
                     {desktopLogs.archives.length === 0 ? (
-                      <div class="meta" style={{ padding: "8px 0" }}>
+                      <div className="meta" style={{ padding: "8px 0" }}>
                         No archived <code>.txt.gz</code> logs yet. Upload or
                         archive an active <code>WoWCombatLog.txt</code> above to
                         rotate and compress it automatically.
                       </div>
                     ) : (
-                      <table class="lf-sub-ability-table">
+                      <table className="lf-sub-ability-table">
                         <thead>
                           <tr>
                             <th>Archived File</th>
@@ -1200,7 +1329,7 @@ export function LogsView(props: LogsViewProps) {
                                 {arc.reportCode ? (
                                   <button
                                     type="button"
-                                    class="lf-mini-btn"
+                                    className="lf-mini-btn"
                                     onClick={() =>
                                       setRoute({
                                         mode: "reports",
@@ -1212,10 +1341,10 @@ export function LogsView(props: LogsViewProps) {
                                     <span>#{arc.reportCode}</span>
                                   </button>
                                 ) : (
-                                  <span class="meta">Local only</span>
+                                  <span className="meta">Local only</span>
                                 )}
                               </td>
-                              <td class="meta">
+                              <td className="meta">
                                 {fmtDateShort(arc.modifiedUnix)}
                               </td>
                               <td style={{ textAlign: "right" }}>
@@ -1228,7 +1357,7 @@ export function LogsView(props: LogsViewProps) {
                                 >
                                   <button
                                     type="button"
-                                    class="lf-mini-btn"
+                                    className="lf-mini-btn"
                                     disabled={previewingLocal || uploading}
                                     onClick={() =>
                                       void handleDesktopLocalPreview(arc.path)
@@ -1239,7 +1368,7 @@ export function LogsView(props: LogsViewProps) {
                                   </button>
                                   <button
                                     type="button"
-                                    class="lf-mini-btn"
+                                    className="lf-mini-btn"
                                     disabled={uploading}
                                     onClick={() =>
                                       void handleDesktopUpload(arc.path)
@@ -1260,7 +1389,7 @@ export function LogsView(props: LogsViewProps) {
                                   </button>
                                   <button
                                     type="button"
-                                    class="lf-mini-btn"
+                                    className="lf-mini-btn"
                                     title="Delete local .txt.gz archive"
                                     onClick={() =>
                                       void handleDeleteArchivedLog(
@@ -1283,7 +1412,7 @@ export function LogsView(props: LogsViewProps) {
             </div>
 
             {/* Recent Reports List */}
-            <div class="lf-section-card">
+            <div className="lf-section-card">
               <div
                 style={{
                   display: "flex",
@@ -1294,29 +1423,76 @@ export function LogsView(props: LogsViewProps) {
                   gap: "8px",
                 }}
               >
-                <h3 style={{ margin: 0 }}>Recent Raid &amp; Dungeon Reports</h3>
-                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                  {props.loggedInUserId && (
-                    <label
-                      class="meta"
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                        cursor: "pointer",
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                  <h3 style={{ margin: 0 }}>Raid &amp; Dungeon Reports</h3>
+                  <div className="lf-kind-pills">
+                    <button
+                      type="button"
+                      className={reportScope === "public" ? "active" : ""}
+                      onClick={() => setReportScope("public")}
+                    >
+                      Public
+                    </button>
+                    <button
+                      type="button"
+                      className={reportScope === "guild" ? "active" : ""}
+                      onClick={() => {
+                        if (!props.loggedInUserId) {
+                          notify("Sign in with Battle.net to view Guild reports.", true);
+                          return;
+                        }
+                        setReportScope("guild");
                       }}
                     >
-                      <input
-                        type="checkbox"
-                        checked={mineOnly}
-                        onChange={(e) => setMineOnly(e.currentTarget.checked)}
-                      />
-                      <span>My Uploads</span>
-                    </label>
+                      Guild
+                    </button>
+                    <button
+                      type="button"
+                      className={reportScope === "mine" ? "active" : ""}
+                      onClick={() => {
+                        if (!props.loggedInUserId) {
+                          notify("Sign in with Battle.net to view your reports.", true);
+                          return;
+                        }
+                        setReportScope("mine");
+                      }}
+                    >
+                      My Reports
+                    </button>
+                  </div>
+                  {reportScope === "guild" && myGuilds.length > 1 && (
+                    <select
+                      className="lf-select"
+                      value={filterGuildId ? String(filterGuildId) : ""}
+                      onChange={(e) =>
+                        setFilterGuildId(
+                          e.currentTarget.value ? Number(e.currentTarget.value) : null,
+                        )
+                      }
+                    >
+                      <option value="">All My Guilds</option>
+                      {myGuilds.map((g) => (
+                        <option key={g.id} value={String(g.id)}>
+                          &lt;{g.name}&gt;
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                  {props.onOpenGuildsModal && (
+                    <button
+                      type="button"
+                      className="lf-mini-btn"
+                      onClick={props.onOpenGuildsModal}
+                    >
+                      <ShieldIcon />
+                      <span>Guilds</span>
+                    </button>
                   )}
                   <button
                     type="button"
-                    class="lf-mini-btn"
+                    className="lf-mini-btn"
                     onClick={() => void refreshReportsList()}
                   >
                     <RefreshIcon />
@@ -1326,21 +1502,21 @@ export function LogsView(props: LogsViewProps) {
               </div>
 
               {loadingReports ? (
-                <div class="empty-state">
+                <div className="empty-state">
                   <RefreshIcon />
                   <p>Loading combat reports...</p>
                 </div>
               ) : reports.length === 0 ? (
-                <div class="empty-state">
+                <div className="empty-state">
                   <BarChartIcon />
                   <p>No combat reports uploaded for this filter yet.</p>
-                  <p class="meta">
+                  <p className="meta">
                     Upload a <code>WoWCombatLog.txt</code> above to publish the
                     first raid report &amp; boss rankings!
                   </p>
                 </div>
               ) : (
-                <table class="lf-data-table">
+                <table className="lf-data-table">
                   <thead>
                     <tr>
                       <th>Report</th>
@@ -1355,7 +1531,7 @@ export function LogsView(props: LogsViewProps) {
                     {reports.map((r) => (
                       <tr
                         key={r.code}
-                        class="clickable"
+                        className="clickable"
                         onClick={() =>
                           setRoute({
                             mode: "reports",
@@ -1365,10 +1541,20 @@ export function LogsView(props: LogsViewProps) {
                       >
                         <td>
                           <strong>{r.title}</strong>{" "}
-                          <span class="meta">#{r.code}</span>{" "}
+                          <span className="meta">#{r.code}</span>{" "}
+                          {r.visibility === "private" && (
+                            <span className="lf-codex-chip" style={{ color: "#fbbf24" }}>
+                              Private
+                            </span>
+                          )}{" "}
+                          {r.visibility === "guild" && (
+                            <span className="lf-codex-chip" style={{ color: "#60a5fa" }}>
+                              Guild{r.guildName ? `: <${r.guildName}>` : ""}
+                            </span>
+                          )}{" "}
                           {r.hasRawLog && (
                             <span
-                              class="lf-codex-chip live"
+                              className="lf-codex-chip live"
                               title={
                                 r.rawGzBytes
                                   ? `Archived raw log stored in Cloud (${fmtFileSize(r.rawGzBytes)} .gz)`
@@ -1380,20 +1566,20 @@ export function LogsView(props: LogsViewProps) {
                           )}
                         </td>
                         <td>
-                          <span class="lf-codex-chip forever">{r.zoneName}</span>{" "}
-                          <span class="meta">{r.realm}</span>
+                          <span className="lf-codex-chip forever">{r.zoneName}</span>{" "}
+                          <span className="meta">{r.realm}</span>
                         </td>
                         <td>
                           <span style={{ color: "#4ade80", fontWeight: 600 }}>
                             {r.bossKills} Kills
                           </span>
                           {r.wipes > 0 && (
-                            <span class="meta"> · {r.wipes} Wipes</span>
+                            <span className="meta"> · {r.wipes} Wipes</span>
                           )}
                         </td>
                         <td>{r.playerCount}</td>
-                        <td class="meta">{r.authorName}</td>
-                        <td style={{ textAlign: "right" }} class="meta">
+                        <td className="meta">{r.authorName}</td>
+                        <td style={{ textAlign: "right" }} className="meta">
                           {fmtDateShort(r.createdAt)}
                         </td>
                       </tr>
@@ -1408,10 +1594,10 @@ export function LogsView(props: LogsViewProps) {
              MODE 1B: FULL REPORT & FIGHT ANALYZER (Cloned WCL IA!)
              ================================================================= */
           <div>
-            <div class="lf-codex-breadcrumb">
+            <div className="lf-codex-breadcrumb">
               <button
                 type="button"
-                class="lf-mini-btn"
+                className="lf-mini-btn"
                 onClick={() => setRoute({ mode: "reports", reportCode: null })}
               >
                 ← All Reports
@@ -1427,12 +1613,12 @@ export function LogsView(props: LogsViewProps) {
                 >
                   {overview.code === "LOCAL" && localPreview ? (
                     <>
-                      <span class="lf-codex-chip forever">
+                      <span className="lf-codex-chip forever">
                         Local Offline Preview
                       </span>
                       <button
                         type="button"
-                        class="primary"
+                        className="primary"
                         disabled={uploading}
                         onClick={() =>
                           void handleDesktopUpload(localPreview.sourcePath)
@@ -1450,9 +1636,75 @@ export function LogsView(props: LogsViewProps) {
                     </>
                   ) : (
                     <>
-                      <span class="meta">Code: {overview.code}</span>
+                      <span className="meta">Code: {overview.code}</span>
+                      <span
+                        className="lf-codex-chip"
+                        style={{
+                          color:
+                            overview.visibility === "private"
+                              ? "#fbbf24"
+                              : overview.visibility === "guild"
+                                ? "#60a5fa"
+                                : "#34d399",
+                        }}
+                      >
+                        {overview.visibility === "private"
+                          ? "Private"
+                          : overview.visibility === "guild"
+                            ? `Guild${overview.guildName ? `: <${overview.guildName}>` : ""}`
+                            : "Public"}
+                      </span>
+                      {props.loggedInUserId &&
+                        overview.authorUserId === props.loggedInUserId && (
+                          <select
+                            className="lf-select"
+                            style={{ padding: "3px 8px", fontSize: "12px" }}
+                            value={
+                              overview.visibility === "guild" && overview.guildId
+                                ? `guild:${overview.guildId}`
+                                : overview.visibility || "public"
+                            }
+                            onChange={(e) => {
+                              const raw = e.currentTarget.value;
+                              let vis: ShareVisibility = "public";
+                              let gid: number | null = null;
+                              if (raw === "private") {
+                                vis = "private";
+                              } else if (raw.startsWith("guild:")) {
+                                vis = "guild";
+                                gid = Number(raw.slice(6));
+                              }
+                              void sharedClient
+                                .updateLogReportVisibility({
+                                  code: overview.code,
+                                  visibility: vis,
+                                  guildId: gid,
+                                })
+                                .then((res) => {
+                                  setOverview({
+                                    ...overview,
+                                    visibility: res.visibility,
+                                    guildId: res.guildId ?? null,
+                                    guildName: res.guildName ?? null,
+                                  });
+                                  notify(
+                                    `Updated report visibility to ${res.visibility}${res.guildName ? ` (<${res.guildName}>)` : ""}.`,
+                                  );
+                                })
+                                .catch((err) => notify(String(err), true));
+                            }}
+                          >
+                            <option value="public">Share: Public</option>
+                            {myGuilds.map((g) => (
+                              <option key={g.id} value={`guild:${g.id}`}>
+                                Share: Guild &lt;{g.name}&gt;
+                              </option>
+                            ))}
+                            <option value="private">Share: Private</option>
+                          </select>
+                        )}
                       {overview.hasRawLog && (
-                        <span class="lf-codex-chip live">
+                        <span className="lf-codex-chip live">
                           Cloud Raw Log
                           {overview.rawGzBytes
                             ? ` (${fmtFileSize(overview.rawGzBytes)})`
@@ -1462,7 +1714,7 @@ export function LogsView(props: LogsViewProps) {
                       {isTauriDesktop() && (
                         <button
                           type="button"
-                          class="lf-mini-btn"
+                          className="lf-mini-btn"
                           onClick={() =>
                             void sharedClient.openExternalUrl(
                               sharedClient.getWebReportUrl(
@@ -1479,7 +1731,7 @@ export function LogsView(props: LogsViewProps) {
                       {overview.hasRawLog && (
                         <button
                           type="button"
-                          class="lf-mini-btn"
+                          className="lf-mini-btn"
                           onClick={() =>
                             void sharedClient.openExternalUrl(
                               sharedClient.getRawLogDownloadUrl(overview.code),
@@ -1492,7 +1744,7 @@ export function LogsView(props: LogsViewProps) {
                       )}
                       <button
                         type="button"
-                        class="lf-mini-btn"
+                        className="lf-mini-btn"
                         onClick={() =>
                           copyReportPermalink(overview.code, activeFightId)
                         }
@@ -1506,7 +1758,7 @@ export function LogsView(props: LogsViewProps) {
                     overview.authorUserId === props.loggedInUserId && (
                       <button
                         type="button"
-                        class="lf-mini-btn"
+                        className="lf-mini-btn"
                         onClick={async () => {
                           try {
                             await sharedClient.deleteLogReport(overview.code);
@@ -1526,7 +1778,7 @@ export function LogsView(props: LogsViewProps) {
             </div>
 
             {loadingReport || !overview ? (
-              <div class="empty-state">
+              <div className="empty-state">
                 <RefreshIcon />
                 <p>Loading report {route.reportCode}...</p>
               </div>
@@ -1539,7 +1791,7 @@ export function LogsView(props: LogsViewProps) {
                 }}
               >
                 {/* Report Banner & Fight Selector Pills */}
-                <div class="lf-section-card">
+                <div className="lf-section-card">
                   <div
                     style={{
                       display: "flex",
@@ -1559,15 +1811,15 @@ export function LogsView(props: LogsViewProps) {
                         }}
                       >
                         <h2 style={{ margin: 0 }}>{overview.title}</h2>
-                        <span class="lf-codex-chip forever">
+                        <span className="lf-codex-chip forever">
                           {overview.zoneName}
                         </span>
-                        <span class="meta">
+                        <span className="meta">
                           {overview.realm} • Uploaded by{" "}
                           <strong>{overview.authorName}</strong>
                         </span>
                       </div>
-                      <div class="meta" style={{ marginTop: "4px" }}>
+                      <div className="meta" style={{ marginTop: "4px" }}>
                         {overview.bossKills} Boss Kills • {overview.wipes} Wipes
                         • {overview.participants.length} Raiders • Duration{" "}
                         {fmtDur(overview.durationMs)}
@@ -1577,7 +1829,7 @@ export function LogsView(props: LogsViewProps) {
                     {overview.fights.some((f) => !f.isBoss) &&
                       overview.fights.some((f) => f.isBoss) && (
                         <label
-                          class="meta"
+                          className="meta"
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
@@ -1598,14 +1850,14 @@ export function LogsView(props: LogsViewProps) {
                   </div>
 
                   {/* Fight Selector Strip */}
-                  <div class="lf-fight-pills-row">
+                  <div className="lf-fight-pills-row">
                     {visibleFights.map((f) => {
                       const active = f.fightId === activeFightId;
                       return (
                         <button
                           type="button"
                           key={f.fightId}
-                          class={`lf-fight-pill ${active ? "active" : ""} ${f.isBoss ? (f.kill ? "kill" : "wipe") : "trash"}`}
+                          className={`lf-fight-pill ${active ? "active" : ""} ${f.isBoss ? (f.kill ? "kill" : "wipe") : "trash"}`}
                           onClick={() =>
                             setRoute({
                               ...route,
@@ -1613,11 +1865,11 @@ export function LogsView(props: LogsViewProps) {
                             })
                           }
                         >
-                          <span class="status-dot">
+                          <span className="status-dot">
                             {f.isBoss ? (f.kill ? "✓" : "✕") : "•"}
                           </span>
                           <strong>{f.name}</strong>
-                          <span class="dur">{fmtDur(f.durationMs)}</span>
+                          <span className="dur">{fmtDur(f.durationMs)}</span>
                         </button>
                       );
                     })}
@@ -1626,7 +1878,7 @@ export function LogsView(props: LogsViewProps) {
 
                 {/* Active Fight View */}
                 {loadingFight || !fightDetail ? (
-                  <div class="empty-state">
+                  <div className="empty-state">
                     <RefreshIcon />
                     <p>Loading fight breakdown...</p>
                   </div>
@@ -1641,7 +1893,7 @@ export function LogsView(props: LogsViewProps) {
                     />
 
                     {/* WCL Fight Analysis Sub-Tabs */}
-                    <div class="lf-fight-subtabs">
+                    <div className="lf-fight-subtabs">
                       {(
                         [
                           ["summary", "Summary"],
@@ -1664,7 +1916,7 @@ export function LogsView(props: LogsViewProps) {
                         <button
                           type="button"
                           key={tid}
-                          class={fightTab === tid ? "active" : ""}
+                          className={fightTab === tid ? "active" : ""}
                           onClick={() => setFightTab(tid)}
                         >
                           {label}
@@ -1674,33 +1926,33 @@ export function LogsView(props: LogsViewProps) {
 
                     {/* TAB: SUMMARY */}
                     {fightTab === "summary" && (
-                      <div class="lf-summary-columns">
-                        <div class="lf-section-card">
+                      <div className="lf-summary-columns">
+                        <div className="lf-section-card">
                           <h4>
                             Encounter Overview — {fightDetail.summary.name} (
                             {fmtDur(fightDetail.summary.durationMs)})
                           </h4>
-                          <div class="lf-kpi-row">
-                            <div class="lf-kpi-box">
-                              <span class="meta">Raid DPS</span>
+                          <div className="lf-kpi-row">
+                            <div className="lf-kpi-box">
+                              <span className="meta">Raid DPS</span>
                               <strong>
                                 {fmtCompact(fightDetail.summary.raidDps)}/s
                               </strong>
                             </div>
-                            <div class="lf-kpi-box">
-                              <span class="meta">Raid HPS</span>
+                            <div className="lf-kpi-box">
+                              <span className="meta">Raid HPS</span>
                               <strong>
                                 {fmtCompact(fightDetail.summary.raidHps)}/s
                               </strong>
                             </div>
-                            <div class="lf-kpi-box">
-                              <span class="meta">Total Damage</span>
+                            <div className="lf-kpi-box">
+                              <span className="meta">Total Damage</span>
                               <strong>
                                 {fmtCompact(fightDetail.summary.totalDamage)}
                               </strong>
                             </div>
-                            <div class="lf-kpi-box">
-                              <span class="meta">Deaths</span>
+                            <div className="lf-kpi-box">
+                              <span className="meta">Deaths</span>
                               <strong
                                 style={{
                                   color:
@@ -1715,9 +1967,9 @@ export function LogsView(props: LogsViewProps) {
                           </div>
 
                           <h4 style={{ marginTop: "14px" }}>Top Damage Done</h4>
-                          <div class="lf-mini-bars">
+                          <div className="lf-mini-bars">
                             {fightDetail.players.slice(0, 6).map((p) => (
-                              <div key={p.guid} class="lf-mini-bar-row">
+                              <div key={p.guid} className="lf-mini-bar-row">
                                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                   {p.parsePct != null && (
                                     <ParsePercentileBadge pct={p.parsePct} />
@@ -1727,7 +1979,7 @@ export function LogsView(props: LogsViewProps) {
                                   >
                                     {p.name}
                                   </strong>
-                                  <span class="meta">{p.specName}</span>
+                                  <span className="meta">{p.specName}</span>
                                 </div>
                                 <span>
                                   <strong>{p.dps.toFixed(1)}</strong> DPS (
@@ -1738,16 +1990,16 @@ export function LogsView(props: LogsViewProps) {
                           </div>
                         </div>
 
-                        <div class="lf-section-card">
+                        <div className="lf-section-card">
                           <h4>Raid Coach Highlights</h4>
-                          <div class="lf-coach-stack">
+                          <div className="lf-coach-stack">
                             {fightDetail.coachTips.slice(0, 4).map((tip, i) => (
                               <div
                                 key={i}
-                                class={`lf-coach-card ${tip.severity}`}
+                                className={`lf-coach-card ${tip.severity}`}
                               >
-                                <div class="lf-coach-title">
-                                  <span class="lf-codex-chip">
+                                <div className="lf-coach-title">
+                                  <span className="lf-codex-chip">
                                     {tip.category}
                                   </span>
                                   <strong>{tip.title}</strong>
@@ -1756,7 +2008,7 @@ export function LogsView(props: LogsViewProps) {
                                 {tip.marketQuery && props.onJumpToMarket && (
                                   <button
                                     type="button"
-                                    class="lf-mini-btn"
+                                    className="lf-mini-btn"
                                     onClick={() =>
                                       props.onJumpToMarket?.(tip.marketQuery!)
                                     }
@@ -1778,12 +2030,12 @@ export function LogsView(props: LogsViewProps) {
                     {(fightTab === "damage" ||
                       fightTab === "healing" ||
                       fightTab === "taken") && (
-                      <div class="lf-section-card">
-                        <div class="meta" style={{ marginBottom: "8px" }}>
+                      <div className="lf-section-card">
+                        <div className="meta" style={{ marginBottom: "8px" }}>
                           Click any player row to expand ability hits, crit %,
                           glancing/crushing blows &amp; pet attribution.
                         </div>
-                        <table class="lf-data-table lf-meter-table">
+                        <table className="lf-data-table lf-meter-table">
                           <thead>
                             <tr>
                               {fightTab !== "taken" && (
@@ -1844,7 +2096,7 @@ export function LogsView(props: LogsViewProps) {
                                   <>
                                     <tr
                                       key={p.guid}
-                                      class={`clickable ${isOpen ? "selected-row" : ""}`}
+                                      className={`clickable ${isOpen ? "selected-row" : ""}`}
                                       onClick={() =>
                                         setExpandedPlayer(
                                           isOpen ? null : p.guid,
@@ -1858,7 +2110,7 @@ export function LogsView(props: LogsViewProps) {
                                               pct={p.parsePct}
                                             />
                                           ) : (
-                                            <span class="meta">—</span>
+                                            <span className="meta">—</span>
                                           )}
                                         </td>
                                       )}
@@ -1874,15 +2126,15 @@ export function LogsView(props: LogsViewProps) {
                                           <strong style={{ color: cCol }}>
                                             {p.name}
                                           </strong>
-                                          <span class="meta">{p.specName}</span>
+                                          <span className="meta">{p.specName}</span>
                                           {p.deaths > 0 && (
-                                            <span class="death-inline">
+                                            <span className="death-inline">
                                               ☠ {p.deaths}
                                             </span>
                                           )}
                                           <button
                                             type="button"
-                                            class="lf-inline-profile-btn"
+                                            className="lf-inline-profile-btn"
                                             title="Open Character Parse Profile"
                                             onClick={(ev) => {
                                               ev.stopPropagation();
@@ -1898,16 +2150,16 @@ export function LogsView(props: LogsViewProps) {
                                         </div>
                                       </td>
                                       <td>
-                                        <div class="lf-meter-bar-cell">
+                                        <div className="lf-meter-bar-cell">
                                           <div
-                                            class="lf-meter-bar-fill"
+                                            className="lf-meter-bar-fill"
                                             style={{
                                               width: `${barW}%`,
                                               background: `${cCol}44`,
                                               borderLeft: `3px solid ${cCol}`,
                                             }}
                                           />
-                                          <span class="lf-meter-bar-label">
+                                          <span className="lf-meter-bar-label">
                                             {fmtCompact(val)}
                                             {fightTab === "damage"
                                               ? ` (${p.damagePct.toFixed(1)}%)`
@@ -1917,7 +2169,7 @@ export function LogsView(props: LogsViewProps) {
                                       </td>
                                       <td
                                         style={{ textAlign: "right" }}
-                                        class="meta"
+                                        className="meta"
                                       >
                                         {fightTab === "healing"
                                           ? `${p.overhealPct.toFixed(1)}%`
@@ -1931,7 +2183,7 @@ export function LogsView(props: LogsViewProps) {
                                       <tr key={`${p.guid}:abilities`}>
                                         <td
                                           colSpan={fightTab !== "taken" ? 5 : 4}
-                                          class="lf-ability-drawer-td"
+                                          className="lf-ability-drawer-td"
                                         >
                                           <AbilityBreakdownTable
                                             rows={
@@ -1959,29 +2211,29 @@ export function LogsView(props: LogsViewProps) {
 
                     {/* TAB: DEATHS & 12-SECOND EVENT RECAPS */}
                     {fightTab === "deaths" && (
-                      <div class="lf-section-card">
+                      <div className="lf-section-card">
                         <h3>
                           Player Deaths &amp; Event-by-Event Recaps (
                           {fightDetail.deaths.length})
                         </h3>
                         {fightDetail.deaths.length === 0 ? (
-                          <p class="meta">
+                          <p className="meta">
                             Zero player deaths occurred during this pull!
                           </p>
                         ) : (
-                          <div class="lf-deaths-list">
+                          <div className="lf-deaths-list">
                             {fightDetail.deaths.map((d, idx) => {
                               const open = expandedDeathIdx === idx;
                               return (
-                                <div key={idx} class="lf-death-card">
+                                <div key={idx} className="lf-death-card">
                                   <div
-                                    class="lf-death-header"
+                                    className="lf-death-header"
                                     onClick={() =>
                                       setExpandedDeathIdx(open ? null : idx)
                                     }
                                   >
                                     <div>
-                                      <span class="lf-death-time">
+                                      <span className="lf-death-time">
                                         {fmtOffsetSec(d.offsetMs)}
                                       </span>
                                       <strong
@@ -1991,7 +2243,7 @@ export function LogsView(props: LogsViewProps) {
                                       >
                                         {d.playerName}
                                       </strong>{" "}
-                                      <span class="meta">
+                                      <span className="meta">
                                         killed by{" "}
                                         <strong>{d.killingAbility}</strong> (
                                         {d.killingSource}
@@ -2001,12 +2253,12 @@ export function LogsView(props: LogsViewProps) {
                                         )
                                       </span>
                                     </div>
-                                    <span class="meta">
+                                    <span className="meta">
                                       {open ? "Hide Recap ▲" : "View 12s Recap ▼"}
                                     </span>
                                   </div>
                                   {open && d.events.length > 0 && (
-                                    <table class="lf-sub-ability-table">
+                                    <table className="lf-sub-ability-table">
                                       <thead>
                                         <tr>
                                           <th>Time</th>
@@ -2021,7 +2273,7 @@ export function LogsView(props: LogsViewProps) {
                                       <tbody>
                                         {d.events.map((ev, ei) => (
                                           <tr key={ei}>
-                                            <td class="meta">
+                                            <td className="meta">
                                               {fmtOffsetSec(ev.offsetMs)}
                                             </td>
                                             <td>
@@ -2042,17 +2294,17 @@ export function LogsView(props: LogsViewProps) {
                                             <td>
                                               <strong>{ev.abilityName}</strong>
                                               {ev.crit && (
-                                                <span class="lf-codex-chip elite">
+                                                <span className="lf-codex-chip elite">
                                                   Crit
                                                 </span>
                                               )}
                                               {ev.crushing && (
-                                                <span class="lf-codex-chip boss">
+                                                <span className="lf-codex-chip boss">
                                                   Crushing
                                                 </span>
                                               )}
                                             </td>
-                                            <td class="meta">
+                                            <td className="meta">
                                               {ev.sourceName}
                                             </td>
                                             <td
@@ -2085,9 +2337,9 @@ export function LogsView(props: LogsViewProps) {
 
                     {/* TAB: BUFFS, WORLD BUFFS & CONSUMABLES */}
                     {fightTab === "buffs" && (
-                      <div class="lf-section-card">
+                      <div className="lf-section-card">
                         <h3>Buffs, World Buffs &amp; Consumables</h3>
-                        <table class="lf-data-table">
+                        <table className="lf-data-table">
                           <thead>
                             <tr>
                               <th>Player</th>
@@ -2105,41 +2357,41 @@ export function LogsView(props: LogsViewProps) {
                                   >
                                     {p.name}
                                   </strong>
-                                  <div class="meta">{p.specName}</div>
+                                  <div className="meta">{p.specName}</div>
                                 </td>
                                 <td>
                                   {p.worldBuffs.length > 0 ? (
-                                    <div class="lf-badge-wrap">
+                                    <div className="lf-badge-wrap">
                                       {p.worldBuffs.map((wb) => (
                                         <span
                                           key={wb}
-                                          class="lf-codex-chip forever"
+                                          className="lf-codex-chip forever"
                                         >
                                           {wb}
                                         </span>
                                       ))}
                                     </div>
                                   ) : (
-                                    <span class="meta">—</span>
+                                    <span className="meta">—</span>
                                   )}
                                 </td>
                                 <td>
                                   {p.consumables.length > 0 ? (
-                                    <div class="lf-badge-wrap">
+                                    <div className="lf-badge-wrap">
                                       {p.consumables.map((c) => (
                                         <span
                                           key={c}
-                                          class="lf-codex-chip live"
+                                          className="lf-codex-chip live"
                                         >
                                           {c}
                                         </span>
                                       ))}
                                     </div>
                                   ) : (
-                                    <span class="meta">None recorded</span>
+                                    <span className="meta">None recorded</span>
                                   )}
                                 </td>
-                                <td class="meta">
+                                <td className="meta">
                                   {p.buffs
                                     .slice(0, 4)
                                     .map(
@@ -2157,10 +2409,10 @@ export function LogsView(props: LogsViewProps) {
 
                     {/* TAB: CASTS, INTERRUPTS & DISPELS */}
                     {fightTab === "casts" && (
-                      <div class="lf-summary-columns">
-                        <div class="lf-section-card">
+                      <div className="lf-summary-columns">
+                        <div className="lf-section-card">
                           <h3>Casts &amp; Activity (CPM)</h3>
-                          <table class="lf-data-table">
+                          <table className="lf-data-table">
                             <thead>
                               <tr>
                                 <th>Player</th>
@@ -2183,7 +2435,7 @@ export function LogsView(props: LogsViewProps) {
                                     >
                                       {p.name}
                                     </strong>{" "}
-                                    <span class="meta">{p.specName}</span>
+                                    <span className="meta">{p.specName}</span>
                                   </td>
                                   <td style={{ textAlign: "right" }}>
                                     {p.casts}
@@ -2203,17 +2455,17 @@ export function LogsView(props: LogsViewProps) {
                           </table>
                         </div>
 
-                        <div class="lf-section-card">
+                        <div className="lf-section-card">
                           <h3>
                             Interrupts &amp; Dispels Log (
                             {fightDetail.mechanics.length})
                           </h3>
                           {fightDetail.mechanics.length === 0 ? (
-                            <p class="meta">
+                            <p className="meta">
                               No interrupts or dispels recorded on this pull.
                             </p>
                           ) : (
-                            <table class="lf-data-table">
+                            <table className="lf-data-table">
                               <thead>
                                 <tr>
                                   <th>Time</th>
@@ -2225,7 +2477,7 @@ export function LogsView(props: LogsViewProps) {
                               <tbody>
                                 {fightDetail.mechanics.map((m, idx) => (
                                   <tr key={idx}>
-                                    <td class="meta">
+                                    <td className="meta">
                                       {fmtOffsetSec(m.offsetMs)}
                                     </td>
                                     <td>
@@ -2238,13 +2490,13 @@ export function LogsView(props: LogsViewProps) {
                                       </strong>
                                     </td>
                                     <td>
-                                      <span class="lf-codex-chip">
+                                      <span className="lf-codex-chip">
                                         {m.kind.toUpperCase()}
                                       </span>
                                     </td>
                                     <td>
                                       <strong>{m.extraSpellName}</strong>{" "}
-                                      <span class="meta">
+                                      <span className="meta">
                                         on {m.targetName}
                                       </span>
                                     </td>
@@ -2259,7 +2511,7 @@ export function LogsView(props: LogsViewProps) {
 
                     {/* TAB: CLOUD RAW EVENTS EXPLORER */}
                     {fightTab === "events" && (
-                      <div class="lf-section-card">
+                      <div className="lf-section-card">
                         <div
                           style={{
                             display: "flex",
@@ -2274,7 +2526,7 @@ export function LogsView(props: LogsViewProps) {
                             <h3 style={{ margin: 0 }}>
                               Cloud Raw Combat Log Events Explorer
                             </h3>
-                            <div class="meta">
+                            <div className="meta">
                               Streamed directly from Cloud{" "}
                               <code>raw.log.gz</code>{" "}
                               {!rawEntireReport &&
@@ -2286,7 +2538,7 @@ export function LogsView(props: LogsViewProps) {
                           {overview.hasRawLog && (
                             <button
                               type="button"
-                              class="lf-mini-btn"
+                              className="lf-mini-btn"
                               onClick={() =>
                                 void sharedClient.openExternalUrl(
                                   sharedClient.getRawLogDownloadUrl(
@@ -2301,8 +2553,8 @@ export function LogsView(props: LogsViewProps) {
                           )}
                         </div>
 
-                        <div class="lf-raw-events-toolbar">
-                          <div class="lf-kind-pills">
+                        <div className="lf-raw-events-toolbar">
+                          <div className="lf-kind-pills">
                             {(
                               [
                                 ["all", "All"],
@@ -2317,7 +2569,7 @@ export function LogsView(props: LogsViewProps) {
                               <button
                                 key={id}
                                 type="button"
-                                class={rawEventType === id ? "active" : ""}
+                                className={rawEventType === id ? "active" : ""}
                                 onClick={() => setRawEventType(id)}
                               >
                                 {lbl}
@@ -2326,7 +2578,7 @@ export function LogsView(props: LogsViewProps) {
                           </div>
 
                           <select
-                            class="lf-select"
+                            className="lf-select"
                             value={rawActorFilter}
                             onChange={(e) =>
                               setRawActorFilter(e.currentTarget.value)
@@ -2342,17 +2594,17 @@ export function LogsView(props: LogsViewProps) {
 
                           <input
                             type="text"
-                            class="lf-text-input"
+                            className="lf-text-input"
                             style={{ flex: 1, minWidth: "180px" }}
                             placeholder="Filter spell, actor, or CLEU text (e.g. Stormstrike, Crushing)..."
                             value={rawTextQuery}
-                            onInput={(e) =>
+                            onChange={(e) =>
                               setRawTextQuery(e.currentTarget.value)
                             }
                           />
 
                           <label
-                            class="meta"
+                            className="meta"
                             style={{
                               display: "inline-flex",
                               alignItems: "center",
@@ -2371,7 +2623,7 @@ export function LogsView(props: LogsViewProps) {
                           </label>
 
                           <label
-                            class="meta"
+                            className="meta"
                             style={{
                               display: "inline-flex",
                               alignItems: "center",
@@ -2391,25 +2643,25 @@ export function LogsView(props: LogsViewProps) {
                         </div>
 
                         {loadingRawEvents ? (
-                          <div class="empty-state">
+                          <div className="empty-state">
                             <RefreshIcon />
                             <p>Streaming raw CLEU lines from Cloud archive...</p>
                           </div>
                         ) : !rawEventsPage || !rawEventsPage.hasRawLog ? (
-                          <div class="empty-state">
+                          <div className="empty-state">
                             <BarChartIcon />
                             <p>
                               This report was uploaded as a summary-only log
                               without a Cloud <code>raw.log.gz</code> archive.
                             </p>
-                            <p class="meta">
+                            <p className="meta">
                               All new Desktop &amp; Web uploads automatically
                               include the compressed raw combat log for full
                               Cloud Raw Events viewing!
                             </p>
                           </div>
                         ) : rawEventsPage.events.length === 0 ? (
-                          <div class="empty-state">
+                          <div className="empty-state">
                             <SearchIcon />
                             <p>
                               No raw combat log events matched your current
@@ -2428,7 +2680,7 @@ export function LogsView(props: LogsViewProps) {
                                 gap: "8px",
                               }}
                             >
-                              <span class="meta">
+                              <span className="meta">
                                 Showing{" "}
                                 <strong>
                                   {(rawEventsPage.offset + 1).toLocaleString()}–
@@ -2452,7 +2704,7 @@ export function LogsView(props: LogsViewProps) {
                               <div style={{ display: "flex", gap: "6px" }}>
                                 <button
                                   type="button"
-                                  class="lf-mini-btn"
+                                  className="lf-mini-btn"
                                   disabled={rawOffset === 0}
                                   onClick={() =>
                                     setRawOffset((o) =>
@@ -2464,7 +2716,7 @@ export function LogsView(props: LogsViewProps) {
                                 </button>
                                 <button
                                   type="button"
-                                  class="lf-mini-btn"
+                                  className="lf-mini-btn"
                                   disabled={
                                     rawEventsPage.offset +
                                       rawEventsPage.events.length >=
@@ -2479,7 +2731,7 @@ export function LogsView(props: LogsViewProps) {
                               </div>
                             </div>
 
-                            <table class="lf-sub-ability-table lf-raw-events-table">
+                            <table className="lf-sub-ability-table lf-raw-events-table">
                               <thead>
                                 <tr>
                                   <th style={{ width: "68px" }}>Line</th>
@@ -2496,14 +2748,14 @@ export function LogsView(props: LogsViewProps) {
                                 {rawEventsPage.events.map((ev) => (
                                   <>
                                     <tr key={ev.lineNo}>
-                                      <td class="meta">
+                                      <td className="meta">
                                         #{ev.lineNo.toLocaleString()}
                                       </td>
-                                      <td class="lf-mono-cell">
+                                      <td className="lf-mono-cell">
                                         {ev.timestamp}
                                       </td>
                                       <td>
-                                        <span class="lf-event-badge">
+                                        <span className="lf-event-badge">
                                           {ev.subevent}
                                         </span>
                                       </td>
@@ -2514,7 +2766,7 @@ export function LogsView(props: LogsViewProps) {
                                         {ev.destName ? (
                                           <>
                                             {" "}
-                                            <span class="meta">→</span>{" "}
+                                            <span className="meta">→</span>{" "}
                                             <span>{ev.destName}</span>
                                           </>
                                         ) : null}
@@ -2524,25 +2776,25 @@ export function LogsView(props: LogsViewProps) {
                                           <>
                                             <strong>{ev.spellName}</strong>{" "}
                                             {ev.spellId > 1 && (
-                                              <span class="meta">
+                                              <span className="meta">
                                                 #{ev.spellId}
                                               </span>
                                             )}
                                           </>
                                         ) : (
-                                          <span class="meta">—</span>
+                                          <span className="meta">—</span>
                                         )}
                                       </td>
                                       <td
                                         style={{ textAlign: "right" }}
-                                        class="lf-mono-cell"
+                                        className="lf-mono-cell"
                                       >
                                         {ev.detail || "—"}
                                       </td>
                                     </tr>
                                     {showRawCleuLines && (
                                       <tr key={`${ev.lineNo}:raw`}>
-                                        <td colSpan={6} class="lf-raw-cleu-td">
+                                        <td colSpan={6} className="lf-raw-cleu-td">
                                           <code>{ev.rawLine}</code>
                                         </td>
                                       </tr>
@@ -2558,7 +2810,7 @@ export function LogsView(props: LogsViewProps) {
 
                     {/* TAB: RAID COACH */}
                     {fightTab === "coach" && (
-                      <div class="lf-section-card">
+                      <div className="lf-section-card">
                         <h3
                           style={{
                             display: "flex",
@@ -2569,21 +2821,21 @@ export function LogsView(props: LogsViewProps) {
                           <ShieldIcon />
                           <span>Automated Raid Coach Analysis</span>
                         </h3>
-                        <div class="lf-coach-stack">
+                        <div className="lf-coach-stack">
                           {fightDetail.coachTips.map((tip, idx) => (
                             <div
                               key={idx}
-                              class={`lf-coach-card ${tip.severity}`}
+                              className={`lf-coach-card ${tip.severity}`}
                             >
-                              <div class="lf-coach-title">
-                                <span class="lf-codex-chip">{tip.category}</span>
+                              <div className="lf-coach-title">
+                                <span className="lf-codex-chip">{tip.category}</span>
                                 <strong>{tip.title}</strong>
                               </div>
                               <p>{tip.detail}</p>
                               {tip.marketQuery && props.onJumpToMarket && (
                                 <button
                                   type="button"
-                                  class="lf-mini-btn"
+                                  className="lf-mini-btn"
                                   onClick={() =>
                                     props.onJumpToMarket?.(tip.marketQuery!)
                                   }
@@ -2608,7 +2860,7 @@ export function LogsView(props: LogsViewProps) {
           /* =================================================================
              MODE 2: BOSS RANKINGS LEADERBOARD
              ================================================================= */
-          <div class="lf-section-card">
+          <div className="lf-section-card">
             <div
               style={{
                 display: "flex",
@@ -2626,7 +2878,7 @@ export function LogsView(props: LogsViewProps) {
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                 {rankingsData && rankingsData.encounters.length > 0 && (
                   <select
-                    class="lf-select"
+                    className="lf-select"
                     value={String(
                       rankEncounterId ?? rankingsData.activeEncounterId ?? "",
                     )}
@@ -2643,7 +2895,7 @@ export function LogsView(props: LogsViewProps) {
                 )}
 
                 <select
-                  class="lf-select"
+                  className="lf-select"
                   value={rankClass}
                   onChange={(e) => setRankClass(e.currentTarget.value)}
                 >
@@ -2655,17 +2907,17 @@ export function LogsView(props: LogsViewProps) {
                   ))}
                 </select>
 
-                <div class="lf-kind-pills">
+                <div className="lf-kind-pills">
                   <button
                     type="button"
-                    class={rankMetric === "dps" ? "active" : ""}
+                    className={rankMetric === "dps" ? "active" : ""}
                     onClick={() => setRankMetric("dps")}
                   >
                     DPS
                   </button>
                   <button
                     type="button"
-                    class={rankMetric === "hps" ? "active" : ""}
+                    className={rankMetric === "hps" ? "active" : ""}
                     onClick={() => setRankMetric("hps")}
                   >
                     HPS
@@ -2675,21 +2927,21 @@ export function LogsView(props: LogsViewProps) {
             </div>
 
             {loadingRankings ? (
-              <div class="empty-state">
+              <div className="empty-state">
                 <RefreshIcon />
                 <p>Loading boss rankings...</p>
               </div>
             ) : !rankingsData || rankingsData.rankings.length === 0 ? (
-              <div class="empty-state">
+              <div className="empty-state">
                 <FlameIcon />
                 <p>No boss kills indexed for this filter yet.</p>
-                <p class="meta">
+                <p className="meta">
                   Upload a raid or dungeon combat log to populate boss
                   leaderboards!
                 </p>
               </div>
             ) : (
-              <table class="lf-data-table">
+              <table className="lf-data-table">
                 <thead>
                   <tr>
                     <th style={{ width: "54px" }}>Rank</th>
@@ -2707,7 +2959,7 @@ export function LogsView(props: LogsViewProps) {
                   {rankingsData.rankings.map((row) => (
                     <tr
                       key={`${row.reportCode}:${row.fightId}:${row.charName}`}
-                      class="clickable"
+                      className="clickable"
                       onClick={() =>
                         setRoute({
                           mode: "reports",
@@ -2736,18 +2988,18 @@ export function LogsView(props: LogsViewProps) {
                         >
                           {row.charName}
                         </strong>{" "}
-                        <span class="meta">{row.realm}</span>
+                        <span className="meta">{row.realm}</span>
                       </td>
-                      <td class="meta">
+                      <td className="meta">
                         {row.specName} {row.className}
                       </td>
-                      <td class="meta">{fmtDur(row.durationMs)}</td>
+                      <td className="meta">{fmtDur(row.durationMs)}</td>
                       <td style={{ textAlign: "right" }}>
                         <strong>
                           {(rankMetric === "hps" ? row.hps : row.dps).toFixed(1)}
                         </strong>
                       </td>
-                      <td style={{ textAlign: "right" }} class="meta">
+                      <td style={{ textAlign: "right" }} className="meta">
                         {row.reportCode}
                       </td>
                     </tr>
@@ -2761,7 +3013,7 @@ export function LogsView(props: LogsViewProps) {
              MODE 3: CHARACTER PARSE PROFILE
              ================================================================= */
           <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-            <div class="lf-section-card">
+            <div className="lf-section-card">
               <form
                 style={{
                   display: "flex",
@@ -2781,21 +3033,21 @@ export function LogsView(props: LogsViewProps) {
               >
                 <input
                   type="text"
-                  class="lf-text-input"
+                  className="lf-text-input"
                   style={{ flex: 2, minWidth: "180px" }}
                   placeholder="Character Name (e.g. Thrall)"
                   value={charSearchName}
-                  onInput={(e) => setCharSearchName(e.currentTarget.value)}
+                  onChange={(e) => setCharSearchName(e.currentTarget.value)}
                 />
                 <input
                   type="text"
-                  class="lf-text-input"
+                  className="lf-text-input"
                   style={{ flex: 1, minWidth: "140px" }}
                   placeholder="Realm (optional)"
                   value={charSearchRealm}
-                  onInput={(e) => setCharSearchRealm(e.currentTarget.value)}
+                  onChange={(e) => setCharSearchRealm(e.currentTarget.value)}
                 />
-                <button type="submit" class="primary" disabled={loadingChar}>
+                <button type="submit" className="primary" disabled={loadingChar}>
                   <SearchIcon />
                   <span>Lookup Character</span>
                 </button>
@@ -2811,12 +3063,12 @@ export function LogsView(props: LogsViewProps) {
                     alignItems: "center",
                   }}
                 >
-                  <span class="meta">Your Characters:</span>
+                  <span className="meta">Your Characters:</span>
                   {props.knownCharacters.slice(0, 8).map((c) => (
                     <button
                       type="button"
                       key={`${c.realm}:${c.name}`}
-                      class="lf-zone-pill"
+                      className="lf-zone-pill"
                       onClick={() => {
                         setCharSearchName(c.name);
                         setCharSearchRealm(c.realm);
@@ -2830,7 +3082,7 @@ export function LogsView(props: LogsViewProps) {
                       <span style={{ color: wowClassColor(c.className) }}>
                         {c.name}
                       </span>
-                      <span class="lf-zone-pill-lvl">{c.realm}</span>
+                      <span className="lf-zone-pill-lvl">{c.realm}</span>
                     </button>
                   ))}
                 </div>
@@ -2838,12 +3090,12 @@ export function LogsView(props: LogsViewProps) {
             </div>
 
             {loadingChar ? (
-              <div class="empty-state">
+              <div className="empty-state">
                 <RefreshIcon />
                 <p>Loading character parses...</p>
               </div>
             ) : charProfile ? (
-              <div class="lf-section-card">
+              <div className="lf-section-card">
                 <div
                   style={{
                     display: "flex",
@@ -2862,16 +3114,16 @@ export function LogsView(props: LogsViewProps) {
                       }}
                     >
                       {charProfile.name}{" "}
-                      <span class="meta" style={{ fontSize: "14px" }}>
+                      <span className="meta" style={{ fontSize: "14px" }}>
                         {charProfile.realm} • {charProfile.specName}{" "}
                         {charProfile.className}
                       </span>
                     </h2>
                   </div>
 
-                  <div class="lf-kpi-row">
-                    <div class="lf-kpi-box">
-                      <span class="meta">Best Perf. Avg</span>
+                  <div className="lf-kpi-row">
+                    <div className="lf-kpi-box">
+                      <span className="meta">Best Perf. Avg</span>
                       <strong
                         style={{
                           color: parseBracketColor(charProfile.bestAvgParse),
@@ -2880,8 +3132,8 @@ export function LogsView(props: LogsViewProps) {
                         {charProfile.bestAvgParse.toFixed(1)}
                       </strong>
                     </div>
-                    <div class="lf-kpi-box">
-                      <span class="meta">Median %</span>
+                    <div className="lf-kpi-box">
+                      <span className="meta">Median %</span>
                       <strong
                         style={{
                           color: parseBracketColor(charProfile.medianParse),
@@ -2890,14 +3142,14 @@ export function LogsView(props: LogsViewProps) {
                         {charProfile.medianParse.toFixed(0)}
                       </strong>
                     </div>
-                    <div class="lf-kpi-box">
-                      <span class="meta">Total Kills</span>
+                    <div className="lf-kpi-box">
+                      <span className="meta">Total Kills</span>
                       <strong>{charProfile.totalKills}</strong>
                     </div>
                   </div>
                 </div>
 
-                <table class="lf-data-table">
+                <table className="lf-data-table">
                   <thead>
                     <tr>
                       <th>Boss</th>
@@ -2912,7 +3164,7 @@ export function LogsView(props: LogsViewProps) {
                     {charProfile.bosses.map((b) => (
                       <tr
                         key={b.encounterId}
-                        class="clickable"
+                        className="clickable"
                         onClick={() =>
                           setRoute({
                             mode: "reports",
@@ -2924,7 +3176,7 @@ export function LogsView(props: LogsViewProps) {
                         <td>
                           <strong>{b.bossName}</strong>
                         </td>
-                        <td class="meta">{b.zoneName}</td>
+                        <td className="meta">{b.zoneName}</td>
                         <td>
                           <ParsePercentileBadge pct={b.bestParsePct} />
                         </td>
@@ -2934,7 +3186,7 @@ export function LogsView(props: LogsViewProps) {
                           </strong>
                         </td>
                         <td style={{ textAlign: "right" }}>{b.kills}</td>
-                        <td style={{ textAlign: "right" }} class="meta">
+                        <td style={{ textAlign: "right" }} className="meta">
                           {fmtDur(b.fastestMs)}
                         </td>
                       </tr>
@@ -2943,7 +3195,7 @@ export function LogsView(props: LogsViewProps) {
                 </table>
               </div>
             ) : (
-              <div class="empty-state">
+              <div className="empty-state">
                 <UserIcon />
                 <p>
                   Enter a character name above to inspect their best boss parses

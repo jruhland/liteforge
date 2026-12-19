@@ -5,6 +5,8 @@ export interface GameFlavorInfo {
   slug: string;
   /** Unified display name matching LiteForge Desktop's `WowFlavor::display_name()`. */
   label: string;
+  /** Compact label for pills, search placeholders, and compact navigation. */
+  shortLabel: string;
   /** Short badge text. */
   patchTag: string;
 }
@@ -14,30 +16,35 @@ export const GAME_FLAVORS: readonly GameFlavorInfo[] = [
     id: "forever",
     slug: "forever",
     label: "WoW Forever",
+    shortLabel: "WoW Forever",
     patchTag: "1.60",
   },
   {
     id: "classic_era",
     slug: "classic",
     label: "Classic Era",
+    shortLabel: "Classic Era",
     patchTag: "1.15",
   },
   {
     id: "classic_anniversary",
     slug: "tbc",
     label: "Classic: Burning Crusade",
+    shortLabel: "Burning Crusade",
     patchTag: "2.5",
   },
   {
     id: "classic",
     slug: "mop",
     label: "Classic: Mists of Pandaria",
+    shortLabel: "Mists of Pandaria",
     patchTag: "5.5",
   },
   {
     id: "retail",
     slug: "retail",
     label: "Retail",
+    shortLabel: "Retail",
     patchTag: "12.0",
   },
 ] as const;

@@ -109,6 +109,55 @@ pub struct BnetPollResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GuildSummary {
+    pub id: i64,
+    pub name: String,
+    pub slug: String,
+    pub realm: String,
+    pub flavor: String,
+    pub faction: String,
+    pub role: String,
+    pub member_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite_code: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateGuildRequest {
+    pub name: String,
+    pub realm: String,
+    #[serde(default = "default_forever_flavor")]
+    pub flavor: String,
+    #[serde(default = "default_faction")]
+    pub faction: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinGuildRequest {
+    pub invite_code: String,
+}
+
+fn default_forever_flavor() -> String {
+    "forever".to_string()
+}
+
+fn default_public_visibility() -> String {
+    "public".to_string()
+}
+
+pub fn normalize_visibility(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("private") => "private",
+        Some("guild") => "guild",
+        _ => "public",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommunityPackSummary {
     pub id: String,
     pub kind: String,
@@ -127,6 +176,12 @@ pub struct CommunityPackSummary {
     pub created_at: i64,
     pub updated_at: i64,
     pub is_owner: bool,
+    #[serde(default = "default_public_visibility")]
+    pub visibility: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -152,6 +207,8 @@ pub struct ListPacksQuery {
     pub q: Option<String>,
     pub author: Option<String>,
     pub mine: Option<bool>,
+    pub scope: Option<String>,
+    pub guild_id: Option<i64>,
     pub sort: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -179,6 +236,10 @@ pub struct PublishPackRequest {
     pub version: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub guild_id: Option<i64>,
     pub payload: Value,
 }
 
@@ -255,12 +316,39 @@ pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Err
 
         CREATE INDEX IF NOT EXISTS idx_community_packs_lookup
             ON community_packs (kind, flavor, downloads DESC, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS guilds (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            name          TEXT NOT NULL,
+            slug          TEXT NOT NULL,
+            realm         TEXT NOT NULL,
+            flavor        TEXT NOT NULL DEFAULT 'forever',
+            faction       TEXT NOT NULL DEFAULT 'all',
+            owner_user_id INTEGER NOT NULL,
+            invite_code   TEXT NOT NULL UNIQUE,
+            created_at    INTEGER NOT NULL,
+            UNIQUE(flavor, slug)
+        );
+
+        CREATE TABLE IF NOT EXISTS guild_members (
+            guild_id   INTEGER NOT NULL,
+            user_id    INTEGER NOT NULL,
+            role       TEXT NOT NULL DEFAULT 'member',
+            joined_at  INTEGER NOT NULL,
+            PRIMARY KEY (guild_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_guild_members_user ON guild_members (user_id);
         ",
     )?;
     // Safe migrations for existing SQLite DBs on Fly.io volume
     let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_callback TEXT", []);
     let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_state TEXT", []);
     let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN return_to TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE community_packs ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE community_packs ADD COLUMN guild_id INTEGER", []);
     Ok(())
 }
 
@@ -1364,6 +1452,11 @@ pub async fn create_web_handoff_code(
         .and_then(|web_tok| issue_one_time_exchange_code(&db, &web_tok, now));
     match res {
         Ok(code) => (StatusCode::OK, Json(serde_json::json!({ "code": code }))).into_response(),
+        Err(e) if e.starts_with("FORBIDDEN:") => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": e.trim_start_matches("FORBIDDEN:") })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -1603,6 +1696,9 @@ fn row_to_summary(
 ) -> rusqlite::Result<CommunityPackSummary> {
     let author_uid: i64 = r.get(3)?;
     let tags_csv: String = r.get(11)?;
+    let vis: String = r.get::<_, Option<String>>(16).ok().flatten().unwrap_or_else(|| "public".to_string());
+    let gid: Option<i64> = r.get::<_, Option<i64>>(17).ok().flatten();
+    let gname: Option<String> = r.get::<_, Option<String>>(18).ok().flatten();
     Ok(CommunityPackSummary {
         id: r.get(0)?,
         kind: r.get(1)?,
@@ -1621,7 +1717,338 @@ fn row_to_summary(
         created_at: r.get(14)?,
         updated_at: r.get(15)?,
         is_owner: viewer_user_id == Some(author_uid),
+        visibility: vis,
+        guild_id: gid,
+        guild_name: gname,
     })
+}
+
+// ============================================================================
+// LiteForge Guilds & Shared Visibility Helpers
+// ============================================================================
+
+pub fn is_guild_member(conn: &Connection, guild_id: i64, user_id: i64) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM guild_members WHERE guild_id = ?1 AND user_id = ?2)",
+        params![guild_id, user_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|v| v > 0)
+    .unwrap_or(false)
+}
+
+pub fn user_guild_ids(conn: &Connection, user_id: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT guild_id FROM guild_members WHERE user_id = ?1 ORDER BY joined_at ASC")
+    {
+        if let Ok(rows) = stmt.query_map(params![user_id], |r| r.get::<_, i64>(0)) {
+            out.extend(rows.flatten());
+        }
+    }
+    out
+}
+
+pub fn guild_name_by_id(conn: &Connection, guild_id: i64) -> Option<String> {
+    conn.query_row(
+        "SELECT name FROM guilds WHERE id = ?1",
+        params![guild_id],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+pub fn can_access_shared_item(
+    conn: &Connection,
+    visibility: &str,
+    owner_uid: Option<i64>,
+    guild_id: Option<i64>,
+    viewer_uid: Option<i64>,
+) -> bool {
+    match visibility {
+        "public" | "" => true,
+        "private" => viewer_uid.is_some() && viewer_uid == owner_uid,
+        "guild" => {
+            let Some(vuid) = viewer_uid else {
+                return false;
+            };
+            if Some(vuid) == owner_uid {
+                return true;
+            }
+            match guild_id {
+                Some(gid) => is_guild_member(conn, gid, vuid),
+                None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+pub fn create_guild_in_db(
+    conn: &Connection,
+    user: &AuthUser,
+    req: CreateGuildRequest,
+    now: u64,
+) -> Result<GuildSummary, String> {
+    let name: String = req.name.trim().chars().take(48).collect();
+    if name.len() < 2 {
+        return Err("Guild name must be at least 2 characters.".to_string());
+    }
+    let realm: String = {
+        let r: String = req.realm.trim().chars().take(40).collect();
+        if r.is_empty() {
+            "Forever".to_string()
+        } else {
+            r
+        }
+    };
+    let flavor = sanitize_part(&req.flavor, 24);
+    let faction = {
+        let f = sanitize_part(&req.faction, 16);
+        if matches!(f.as_str(), "horde" | "alliance" | "all") {
+            f
+        } else {
+            "all".to_string()
+        }
+    };
+    let slug = format!("{}-{}", slugify(&realm), slugify(&name));
+    let invite_code = format!("lfg_{}", random_hex(8));
+
+    conn.execute(
+        "INSERT INTO guilds (name, slug, realm, flavor, faction, owner_user_id, invite_code, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![name, slug, realm, flavor, faction, user.id, invite_code, now as i64],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("UNIQUE") {
+            format!("Guild <{}> on {} already exists. Ask an officer for its invite code.", name, realm)
+        } else {
+            format!("Failed creating guild: {}", e)
+        }
+    })?;
+
+    let gid = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO guild_members (guild_id, user_id, role, joined_at)
+         VALUES (?1, ?2, 'owner', ?3)",
+        params![gid, user.id, now as i64],
+    )
+    .map_err(|e| format!("Failed adding guild owner: {}", e))?;
+
+    Ok(GuildSummary {
+        id: gid,
+        name,
+        slug,
+        realm,
+        flavor,
+        faction,
+        role: "owner".to_string(),
+        member_count: 1,
+        invite_code: Some(invite_code),
+        created_at: now as i64,
+    })
+}
+
+pub fn list_user_guilds_in_db(conn: &Connection, user_id: i64) -> Vec<GuildSummary> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT g.id, g.name, g.slug, g.realm, g.flavor, g.faction, m.role,
+                (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id),
+                g.invite_code, g.created_at
+         FROM guild_members m
+         JOIN guilds g ON g.id = m.guild_id
+         WHERE m.user_id = ?1
+         ORDER BY (m.role = 'owner') DESC, g.name ASC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![user_id], |r| {
+            let role: String = r.get(6)?;
+            let inv: String = r.get(8)?;
+            let can_see_invite = role == "owner" || role == "officer" || role == "member";
+            Ok(GuildSummary {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                slug: r.get(2)?,
+                realm: r.get(3)?,
+                flavor: r.get(4)?,
+                faction: r.get(5)?,
+                role,
+                member_count: r.get(7)?,
+                invite_code: if can_see_invite { Some(inv) } else { None },
+                created_at: r.get(9)?,
+            })
+        }) {
+            out.extend(rows.flatten());
+        }
+    }
+    out
+}
+
+pub fn join_guild_by_invite_in_db(
+    conn: &Connection,
+    user: &AuthUser,
+    raw_code: &str,
+    now: u64,
+) -> Result<GuildSummary, String> {
+    let clean = raw_code.trim();
+    if clean.is_empty() {
+        return Err("Guild invite code is required.".to_string());
+    }
+    let gid: i64 = conn
+        .query_row(
+            "SELECT id FROM guilds WHERE invite_code = ?1",
+            params![clean],
+            |r| r.get(0),
+        )
+        .map_err(|_| "Invalid or expired guild invite code.".to_string())?;
+
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO guild_members (guild_id, user_id, role, joined_at)
+         VALUES (?1, ?2, 'member', ?3)",
+        params![gid, user.id, now as i64],
+    );
+
+    list_user_guilds_in_db(conn, user.id)
+        .into_iter()
+        .find(|g| g.id == gid)
+        .ok_or_else(|| "Failed loading joined guild.".to_string())
+}
+
+pub async fn list_guilds(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (StatusCode::OK, Json(serde_json::json!({ "guilds": [] }))).into_response();
+    };
+    let guilds = list_user_guilds_in_db(&db, user.id);
+    (StatusCode::OK, Json(serde_json::json!({ "guilds": guilds }))).into_response()
+}
+
+pub async fn create_guild(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateGuildRequest>,
+) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net to create a guild." })),
+        )
+            .into_response();
+    };
+    match create_guild_in_db(&db, &user, req, now_secs()) {
+        Ok(g) => (StatusCode::OK, Json(serde_json::to_value(g).unwrap())).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn join_guild(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<JoinGuildRequest>,
+) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net to join a guild." })),
+        )
+            .into_response();
+    };
+    match join_guild_by_invite_in_db(&db, &user, &req.invite_code, now_secs()) {
+        Ok(g) => (StatusCode::OK, Json(serde_json::to_value(g).unwrap())).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn rotate_guild_invite(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(guild_id): AxumPath<i64>,
+) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    let role: Option<String> = db
+        .query_row(
+            "SELECT role FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
+            params![guild_id, user.id],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or(None);
+    if !matches!(role.as_deref(), Some("owner") | Some("officer")) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Only the Guild Master or Officers can rotate the invite code." })),
+        )
+            .into_response();
+    }
+    let next_code = format!("lfg_{}", random_hex(8));
+    let _ = db.execute(
+        "UPDATE guilds SET invite_code = ?1 WHERE id = ?2",
+        params![next_code, guild_id],
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "inviteCode": next_code })),
+    )
+        .into_response()
+}
+
+pub async fn leave_guild(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(guild_id): AxumPath<i64>,
+) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    let owner_uid: Option<i64> = db
+        .query_row(
+            "SELECT owner_user_id FROM guilds WHERE id = ?1",
+            params![guild_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or(None);
+    let Some(owner) = owner_uid else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Guild not found." })),
+        )
+            .into_response();
+    };
+    if owner == user.id {
+        let _ = db.execute("DELETE FROM guild_members WHERE guild_id = ?1", params![guild_id]);
+        let _ = db.execute("DELETE FROM guilds WHERE id = ?1", params![guild_id]);
+    } else {
+        let _ = db.execute(
+            "DELETE FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
+            params![guild_id, user.id],
+        );
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
 pub fn publish_pack_in_db(
@@ -1676,6 +2103,18 @@ pub fn publish_pack_in_db(
     let norm_tags = normalize_tags(&req.tags);
     let tags_csv = norm_tags.join(",");
     let slug = slugify(&name);
+    let visibility = normalize_visibility(req.visibility.as_deref());
+    let guild_id = if visibility == "guild" {
+        let gid = req
+            .guild_id
+            .ok_or_else(|| "Select a guild when publishing with Guild visibility.".to_string())?;
+        if !is_guild_member(conn, gid, user.id) {
+            return Err("You are not a member of the selected guild.".to_string());
+        }
+        Some(gid)
+    } else {
+        None
+    };
 
     let json_bytes = serde_json::to_vec(&req.payload)
         .map_err(|e| format!("Failed serializing pack payload: {}", e))?;
@@ -1731,8 +2170,8 @@ pub fn publish_pack_in_db(
             "UPDATE community_packs
              SET slug = ?1, author_name = ?2, name = ?3, tagline = ?4, description = ?5,
                  flavor = ?6, faction = ?7, version = ?8, tags = ?9, item_count = ?10,
-                 payload_gz = ?11, updated_at = ?12
-             WHERE id = ?13 AND author_user_id = ?14",
+                 payload_gz = ?11, updated_at = ?12, visibility = ?13, guild_id = ?14
+             WHERE id = ?15 AND author_user_id = ?16",
             params![
                 effective_slug,
                 user.battletag,
@@ -1746,6 +2185,8 @@ pub fn publish_pack_in_db(
                 item_count as i64,
                 gz,
                 now as i64,
+                visibility,
+                guild_id,
                 eid,
                 user.id
             ],
@@ -1763,8 +2204,8 @@ pub fn publish_pack_in_db(
             "INSERT INTO community_packs (
                 id, kind, slug, author_user_id, author_name, name, tagline, description,
                 flavor, faction, version, tags, item_count, downloads, payload_gz,
-                created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?15)",
+                created_at, updated_at, visibility, guild_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?15, ?16, ?17)",
             params![
                 new_id,
                 kind,
@@ -1780,7 +2221,9 @@ pub fn publish_pack_in_db(
                 tags_csv,
                 item_count as i64,
                 gz,
-                now as i64
+                now as i64,
+                visibility,
+                guild_id
             ],
         )
         .map_err(|e| format!("Failed inserting pack: {}", e))?;
@@ -1788,9 +2231,12 @@ pub fn publish_pack_in_db(
     };
 
     conn.query_row(
-        "SELECT id, kind, slug, author_user_id, author_name, name, tagline, description,
-                flavor, faction, version, tags, item_count, downloads, created_at, updated_at
-         FROM community_packs WHERE id = ?1",
+        "SELECT p.id, p.kind, p.slug, p.author_user_id, p.author_name, p.name, p.tagline, p.description,
+                p.flavor, p.faction, p.version, p.tags, p.item_count, p.downloads, p.created_at, p.updated_at,
+                p.visibility, p.guild_id, g.name
+         FROM community_packs p
+         LEFT JOIN guilds g ON g.id = p.guild_id
+         WHERE p.id = ?1",
         params![pack_id],
         |r| row_to_summary(r, Some(user.id)),
     )
@@ -1806,39 +2252,87 @@ pub fn query_packs_in_db(
     let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
 
     if let Some(kind) = q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
-        where_clauses.push("kind = ?".to_string());
+        where_clauses.push("p.kind = ?".to_string());
         bind_vals.push(rusqlite::types::Value::Text(kind.to_ascii_lowercase()));
     }
     if let Some(fl) = q.flavor.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
-        where_clauses.push("flavor = ?".to_string());
+        where_clauses.push("p.flavor = ?".to_string());
         bind_vals.push(rusqlite::types::Value::Text(sanitize_part(fl, 32)));
     }
     if let Some(fac) = q.faction.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
-        where_clauses.push("(faction = ? OR faction = 'all')".to_string());
+        where_clauses.push("(p.faction = ? OR p.faction = 'all')".to_string());
         bind_vals.push(rusqlite::types::Value::Text(sanitize_part(fac, 16)));
     }
-    if q.mine == Some(true) {
-        if let Some(u) = viewer {
-            where_clauses.push("author_user_id = ?".to_string());
-            bind_vals.push(rusqlite::types::Value::Integer(u.id));
-        } else {
-            return CommunityPackListResponse {
-                total: 0,
-                packs: Vec::new(),
-            };
+
+    let scope = if q.mine == Some(true) {
+        "mine"
+    } else {
+        q.scope.as_deref().map(str::trim).unwrap_or("public")
+    };
+
+    match scope {
+        "mine" => {
+            if let Some(u) = viewer {
+                where_clauses.push("p.author_user_id = ?".to_string());
+                bind_vals.push(rusqlite::types::Value::Integer(u.id));
+            } else {
+                return CommunityPackListResponse {
+                    total: 0,
+                    packs: Vec::new(),
+                };
+            }
         }
-    } else if let Some(author) = q.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        where_clauses.push("LOWER(author_name) LIKE ?".to_string());
-        bind_vals.push(rusqlite::types::Value::Text(format!(
-            "%{}%",
-            author.to_ascii_lowercase()
-        )));
+        "guild" => {
+            let Some(u) = viewer else {
+                return CommunityPackListResponse {
+                    total: 0,
+                    packs: Vec::new(),
+                };
+            };
+            let gids = user_guild_ids(conn, u.id);
+            if gids.is_empty() {
+                return CommunityPackListResponse {
+                    total: 0,
+                    packs: Vec::new(),
+                };
+            }
+            if let Some(req_gid) = q.guild_id {
+                if !gids.contains(&req_gid) {
+                    return CommunityPackListResponse {
+                        total: 0,
+                        packs: Vec::new(),
+                    };
+                }
+                where_clauses.push("p.visibility = 'guild' AND p.guild_id = ?".to_string());
+                bind_vals.push(rusqlite::types::Value::Integer(req_gid));
+            } else {
+                let placeholders = vec!["?"; gids.len()].join(",");
+                where_clauses.push(format!(
+                    "p.visibility = 'guild' AND p.guild_id IN ({})",
+                    placeholders
+                ));
+                for gid in gids {
+                    bind_vals.push(rusqlite::types::Value::Integer(gid));
+                }
+            }
+        }
+        _ => {
+            where_clauses.push("p.visibility = 'public'".to_string());
+            if let Some(author) = q.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                where_clauses.push("LOWER(p.author_name) LIKE ?".to_string());
+                bind_vals.push(rusqlite::types::Value::Text(format!(
+                    "%{}%",
+                    author.to_ascii_lowercase()
+                )));
+            }
+        }
     }
+
     if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         for term in search.split_whitespace().take(6) {
             let pat = format!("%{}%", term.to_ascii_lowercase());
             where_clauses.push(
-                "(LOWER(name) LIKE ? OR LOWER(tagline) LIKE ? OR LOWER(description) LIKE ? OR LOWER(author_name) LIKE ? OR LOWER(tags) LIKE ?)"
+                "(LOWER(p.name) LIKE ? OR LOWER(p.tagline) LIKE ? OR LOWER(p.description) LIKE ? OR LOWER(p.author_name) LIKE ? OR LOWER(p.tags) LIKE ?)"
                     .to_string(),
             );
             for _ in 0..5 {
@@ -1854,12 +2348,12 @@ pub fn query_packs_in_db(
     };
 
     let order_sql = match q.sort.as_deref().unwrap_or("popular") {
-        "recent" | "new" => "ORDER BY updated_at DESC, downloads DESC",
-        "name" => "ORDER BY LOWER(name) ASC",
-        _ => "ORDER BY downloads DESC, updated_at DESC",
+        "recent" | "new" => "ORDER BY p.updated_at DESC, p.downloads DESC",
+        "name" => "ORDER BY LOWER(p.name) ASC",
+        _ => "ORDER BY p.downloads DESC, p.updated_at DESC",
     };
 
-    let count_sql = format!("SELECT COUNT(*) FROM community_packs {}", where_sql);
+    let count_sql = format!("SELECT COUNT(*) FROM community_packs p {}", where_sql);
     let total: i64 = conn
         .query_row(
             &count_sql,
@@ -1874,9 +2368,11 @@ pub fn query_packs_in_db(
     bind_vals.push(rusqlite::types::Value::Integer(offset));
 
     let list_sql = format!(
-        "SELECT id, kind, slug, author_user_id, author_name, name, tagline, description,
-                flavor, faction, version, tags, item_count, downloads, created_at, updated_at
-         FROM community_packs
+        "SELECT p.id, p.kind, p.slug, p.author_user_id, p.author_name, p.name, p.tagline, p.description,
+                p.flavor, p.faction, p.version, p.tags, p.item_count, p.downloads, p.created_at, p.updated_at,
+                p.visibility, p.guild_id, g.name
+         FROM community_packs p
+         LEFT JOIN guilds g ON g.id = p.guild_id
          {}
          {}
          LIMIT ? OFFSET ?",
@@ -1902,32 +2398,46 @@ pub fn get_pack_detail_in_db(
     increment_downloads: bool,
     viewer_uid: Option<i64>,
 ) -> Result<Option<CommunityPackDetail>, String> {
-    if increment_downloads {
-        let _ = conn.execute(
-            "UPDATE community_packs SET downloads = downloads + 1 WHERE id = ?1",
-            params![pack_id],
-        );
-    }
-
     let row: Option<(CommunityPackSummary, Vec<u8>)> = conn
         .query_row(
-            "SELECT id, kind, slug, author_user_id, author_name, name, tagline, description,
-                    flavor, faction, version, tags, item_count, downloads, created_at, updated_at,
-                    payload_gz
-             FROM community_packs WHERE id = ?1",
+            "SELECT p.id, p.kind, p.slug, p.author_user_id, p.author_name, p.name, p.tagline, p.description,
+                    p.flavor, p.faction, p.version, p.tags, p.item_count, p.downloads, p.created_at, p.updated_at,
+                    p.visibility, p.guild_id, g.name, p.payload_gz
+             FROM community_packs p
+             LEFT JOIN guilds g ON g.id = p.guild_id
+             WHERE p.id = ?1",
             params![pack_id],
             |r| {
                 let summary = row_to_summary(r, viewer_uid)?;
-                let gz: Vec<u8> = r.get(16)?;
+                let gz: Vec<u8> = r.get(19)?;
                 Ok((summary, gz))
             },
         )
         .optional()
         .map_err(|e| format!("DB query failed: {}", e))?;
 
-    let Some((summary, gz)) = row else {
+    let Some((mut summary, gz)) = row else {
         return Ok(None);
     };
+
+    if !can_access_shared_item(
+        conn,
+        &summary.visibility,
+        Some(summary.author_user_id),
+        summary.guild_id,
+        viewer_uid,
+    ) {
+        return Err("FORBIDDEN:This pack is restricted to its author or guild members.".to_string());
+    }
+
+    if increment_downloads {
+        let _ = conn.execute(
+            "UPDATE community_packs SET downloads = downloads + 1 WHERE id = ?1",
+            params![pack_id],
+        );
+        summary.downloads += 1;
+    }
+
     let raw = gunzip_bytes(&gz)?;
     let payload: Value = serde_json::from_slice(&raw)
         .map_err(|e| format!("Corrupt pack payload JSON: {}", e))?;
@@ -1961,6 +2471,11 @@ pub async fn get_community_pack(
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Community pack not found." })),
+        )
+            .into_response(),
+        Err(e) if e.starts_with("FORBIDDEN:") => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": e.trim_start_matches("FORBIDDEN:") })),
         )
             .into_response(),
         Err(e) => (
@@ -2078,6 +2593,8 @@ mod tests {
                 faction: "all".into(),
                 version: "1.0.0".into(),
                 tags: vec!["Forever".into(), "Raiding".into()],
+                visibility: None,
+                guild_id: None,
                 payload: serde_json::json!({
                     "version": 1,
                     "flavor": "forever",
@@ -2108,6 +2625,8 @@ mod tests {
                 faction: "horde".into(),
                 version: "1.2.0".into(),
                 tags: vec!["horde".into(), "hyjal".into(), "speedrun".into()],
+                visibility: None,
+                guild_id: None,
                 payload: serde_json::json!({
                     "format": "liteforge-leveling-pack",
                     "dataset": {
@@ -2152,6 +2671,8 @@ mod tests {
                 faction: "horde".into(),
                 version: "1.3.0".into(),
                 tags: vec!["hyjal".into()],
+                visibility: None,
+                guild_id: None,
                 payload: detail.payload.clone(),
             },
             1_700_000_500,
@@ -2175,6 +2696,8 @@ mod tests {
                 faction: "horde".into(),
                 version: "1.0.0".into(),
                 tags: vec!["undead".into()],
+                visibility: None,
+                guild_id: None,
                 payload: detail.payload,
             },
             1_700_000_600,
@@ -2246,5 +2769,73 @@ mod tests {
         let cookie_user = authenticate_headers(&conn, &cookie_headers)
             .expect("Cookie lf_session authenticates Web user");
         assert_eq!(cookie_user.battletag, u1.battletag);
+
+        // Verify Guild creation, invite join, and Public/Guild/Private pack access enforcement
+        let (u3, _) =
+            upsert_bnet_user_and_session(&conn, "bnet-3003", "Jaina#3333", 1_700_000_800).unwrap();
+        let guild = create_guild_in_db(
+            &conn,
+            &u1,
+            CreateGuildRequest {
+                name: "Warsong Vanguard".into(),
+                realm: "Forever".into(),
+                flavor: "forever".into(),
+                faction: "horde".into(),
+            },
+            1_700_000_810,
+        )
+        .unwrap();
+        let invite_code = guild.invite_code.clone().unwrap();
+
+        // u2 joins u1's guild via invite code; u3 is an outsider
+        let joined =
+            join_guild_by_invite_in_db(&conn, &u2, &invite_code, 1_700_000_820).unwrap();
+        assert_eq!(joined.id, guild.id);
+        assert_eq!(joined.member_count, 2);
+
+        let guild_pack = publish_pack_in_db(
+            &conn,
+            &u1,
+            PublishPackRequest {
+                id: None,
+                kind: "addon".into(),
+                name: "Warsong Mandatory Raid Addons".into(),
+                tagline: "Guild raid core".into(),
+                description: "".into(),
+                flavor: "forever".into(),
+                faction: "horde".into(),
+                version: "1.0.0".into(),
+                tags: vec![],
+                visibility: Some("guild".into()),
+                guild_id: Some(guild.id),
+                payload: serde_json::json!({
+                    "version": 1,
+                    "flavor": "forever",
+                    "addons": [{ "provider": "git_hub", "externalId": "Questie/Questie", "name": "Questie" }]
+                }),
+            },
+            1_700_000_830,
+        )
+        .unwrap();
+        assert_eq!(guild_pack.visibility, "guild");
+        assert_eq!(guild_pack.guild_name.as_deref(), Some("Warsong Vanguard"));
+
+        // Guild pack NEVER leaks into public directory
+        let pub_list = query_packs_in_db(&conn, &ListPacksQuery::default(), None);
+        assert!(!pub_list.packs.iter().any(|p| p.id == guild_pack.id));
+
+        // Guild member u2 CAN list and download guild pack; outsider u3 gets FORBIDDEN
+        let g_list = query_packs_in_db(
+            &conn,
+            &ListPacksQuery {
+                scope: Some("guild".into()),
+                ..Default::default()
+            },
+            Some(&u2),
+        );
+        assert_eq!(g_list.total, 1);
+        assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, Some(u2.id)).is_ok());
+        assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, Some(u3.id)).is_err());
+        assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, None).is_err());
     }
 }

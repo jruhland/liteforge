@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useState } from "react";
 import { CopyIcon, MapIcon, PinIcon } from "../icons";
 import { CopperPrice } from "../marketHelpers";
 import type { CodexSpawnPin } from "./types";
@@ -140,7 +140,7 @@ export function ParsePercentileBadge({ pct }: { pct: number }) {
   const col = parseBracketColor(rounded);
   return (
     <span
-      class="lf-parse-badge"
+      className="lf-parse-badge"
       style={{
         color: col,
         borderColor: `${col}55`,
@@ -153,11 +153,11 @@ export function ParsePercentileBadge({ pct }: { pct: number }) {
 }
 
 export function ForeverCustomBadge() {
-  return <span class="lf-codex-chip forever">WoW Forever</span>;
+  return <span className="lf-codex-chip forever">WoW Forever</span>;
 }
 
 export function CrowdsourcedBadge({ label = "Live Verified" }: { label?: string }) {
-  return <span class="lf-codex-chip live">{label}</span>;
+  return <span className="lf-codex-chip live">{label}</span>;
 }
 
 export function FactionBadge({ faction }: { faction?: string }) {
@@ -168,7 +168,7 @@ export function FactionBadge({ faction }: { faction?: string }) {
     : low.includes("alliance")
       ? "alliance"
       : "neutral";
-  return <span class={`lf-codex-chip ${cls}`}>{faction}</span>;
+  return <span className={`lf-codex-chip ${cls}`}>{faction}</span>;
 }
 
 export function WowTooltipCard(props: {
@@ -190,19 +190,19 @@ export function WowTooltipCard(props: {
 
   return (
     <div
-      class="lf-wow-tooltip"
+      className="lf-wow-tooltip"
       style={{
         borderColor: `${qCol}66`,
         boxShadow: `0 12px 32px rgba(0, 0, 0, 0.45), inset 0 0 0 1px ${qCol}22`,
       }}
     >
-      <div class="lf-wow-tooltip-head">
-        <div class="lf-wow-tooltip-title" style={{ color: qCol }}>
+      <div className="lf-wow-tooltip-head">
+        <div className="lf-wow-tooltip-title" style={{ color: qCol }}>
           {props.name}
         </div>
-        <div class="lf-wow-tooltip-badges">
+        <div className="lf-wow-tooltip-badges">
           {props.itemLevel > 0 && (
-            <span class="lf-wow-ilvl">Item Level {props.itemLevel}</span>
+            <span className="lf-wow-ilvl">Item Level {props.itemLevel}</span>
           )}
           {props.isCustomForever && <ForeverCustomBadge />}
           {props.crowdsourced && <CrowdsourcedBadge />}
@@ -210,7 +210,7 @@ export function WowTooltipCard(props: {
       </div>
 
       {lines.length > 0 ? (
-        <div class="lf-wow-tooltip-lines">
+        <div className="lf-wow-tooltip-lines">
           {lines.map((ln, idx) => {
             const isEffect =
               ln.startsWith("Equip:") ||
@@ -222,7 +222,7 @@ export function WowTooltipCard(props: {
             return (
               <div
                 key={idx}
-                class={`lf-wow-line ${isEffect ? "effect" : ""} ${isGoldQuote ? "flavor" : ""}`}
+                className={`lf-wow-line ${isEffect ? "effect" : ""} ${isGoldQuote ? "flavor" : ""}`}
               >
                 {parts.length === 2 ? (
                   <>
@@ -237,9 +237,9 @@ export function WowTooltipCard(props: {
           })}
         </div>
       ) : (
-        <div class="lf-wow-tooltip-lines">
+        <div className="lf-wow-tooltip-lines">
           {(slot || props.subtypeLabel || props.typeLabel) && (
-            <div class="lf-wow-line">
+            <div className="lf-wow-line">
               <span>{slot || props.typeLabel}</span>
               {props.subtypeLabel && props.subtypeLabel !== (slot || props.typeLabel) && (
                 <span>{props.subtypeLabel}</span>
@@ -247,11 +247,11 @@ export function WowTooltipCard(props: {
             </div>
           )}
           {props.reqLevel > 0 && (
-            <div class="lf-wow-line">
+            <div className="lf-wow-line">
               <span>Requires Level {props.reqLevel}</span>
             </div>
           )}
-          <div class="lf-wow-line muted">
+          <div className="lf-wow-line muted">
             <span>
               Hover or loot this item with LiteForge Companion installed to
               crowdsource live stats &amp; tooltip lines.
@@ -261,7 +261,7 @@ export function WowTooltipCard(props: {
       )}
 
       {(props.sellCopper ?? 0) > 0 && (
-        <div class="lf-wow-sell-row">
+        <div className="lf-wow-sell-row">
           <span>Sell Price:</span>
           <CopperPrice copper={props.sellCopper!} />
         </div>
@@ -287,28 +287,28 @@ export function SpellTooltipCard(props: {
   const lines = props.tooltipLines ?? [];
   return (
     <div
-      class="lf-wow-tooltip"
+      className="lf-wow-tooltip"
       style={{
         borderColor: `${clsCol}66`,
         boxShadow: `0 12px 32px rgba(0, 0, 0, 0.45), inset 0 0 0 1px ${clsCol}22`,
       }}
     >
-      <div class="lf-wow-tooltip-head">
-        <div class="lf-wow-tooltip-title" style={{ color: "#eef2f9" }}>
+      <div className="lf-wow-tooltip-head">
+        <div className="lf-wow-tooltip-title" style={{ color: "#eef2f9" }}>
           {props.name}
           {props.rankText && (
             <span
-              class="meta"
+              className="meta"
               style={{ marginLeft: "8px", fontSize: "13px", fontWeight: 500 }}
             >
               {props.rankText}
             </span>
           )}
         </div>
-        <div class="lf-wow-tooltip-badges">
+        <div className="lf-wow-tooltip-badges">
           {props.className && (
             <span
-              class="lf-codex-chip"
+              className="lf-codex-chip"
               style={{
                 color: clsCol,
                 borderColor: `${clsCol}55`,
@@ -319,39 +319,39 @@ export function SpellTooltipCard(props: {
             </span>
           )}
           {props.school && (
-            <span class="lf-codex-chip neutral">{props.school}</span>
+            <span className="lf-codex-chip neutral">{props.school}</span>
           )}
           {props.isCustomForever && <ForeverCustomBadge />}
           <CrowdsourcedBadge />
         </div>
       </div>
 
-      <div class="lf-wow-tooltip-lines">
+      <div className="lf-wow-tooltip-lines">
         {(props.costText || props.rangeText) && (
-          <div class="lf-wow-line">
+          <div className="lf-wow-line">
             <span>{props.costText || ""}</span>
             {props.rangeText && <span>{props.rangeText}</span>}
           </div>
         )}
         {(props.castTimeText || props.cooldownText) && (
-          <div class="lf-wow-line">
+          <div className="lf-wow-line">
             <span>{props.castTimeText || "Instant"}</span>
             {props.cooldownText && <span>{props.cooldownText}</span>}
           </div>
         )}
         {(props.reqLevel ?? 0) > 0 && (
-          <div class="lf-wow-line">
+          <div className="lf-wow-line">
             <span>Requires Level {props.reqLevel}</span>
           </div>
         )}
         {lines.length > 0 ? (
           lines.map((ln, idx) => (
-            <div key={idx} class="lf-wow-line effect">
+            <div key={idx} className="lf-wow-line effect">
               <span>{ln}</span>
             </div>
           ))
         ) : (
-          <div class="lf-wow-line muted">
+          <div className="lf-wow-line muted">
             <span>Spell observed passively by LiteForge Companion.</span>
           </div>
         )}
@@ -402,8 +402,8 @@ export function ZoneMapPinCard(props: {
     : "";
 
   return (
-    <div class="lf-zone-radar-card">
-      <div class="lf-zone-radar-header">
+    <div className="lf-zone-radar-card">
+      <div className="lf-zone-radar-header">
         <div
           style={{
             display: "flex",
@@ -415,7 +415,7 @@ export function ZoneMapPinCard(props: {
           <MapIcon />
           <strong>{currentZone}</strong>
           {primaryPin && (
-            <span class="lf-zone-coords">
+            <span className="lf-zone-coords">
               ({primaryPin.x.toFixed(1)}, {primaryPin.y.toFixed(1)})
               {zonePins.length > 1 ? ` · ${zonePins.length} spawn pins` : ""}
             </span>
@@ -424,7 +424,7 @@ export function ZoneMapPinCard(props: {
         {hasCoords && (
           <button
             type="button"
-            class="lf-mini-btn"
+            className="lf-mini-btn"
             onClick={() => {
               if (typeof navigator !== "undefined" && navigator.clipboard) {
                 void navigator.clipboard.writeText(wayCmd);
@@ -447,14 +447,14 @@ export function ZoneMapPinCard(props: {
 
       {zones.length > 1 && (
         <div
-          class="lf-zone-pills-row"
+          className="lf-zone-pills-row"
           style={{ padding: "0 0 8px", border: "none" }}
         >
           {zones.map((z) => (
             <button
               type="button"
               key={z}
-              class={`lf-zone-pill ${z === currentZone ? "active" : ""}`}
+              className={`lf-zone-pill ${z === currentZone ? "active" : ""}`}
               onClick={() => setActiveZone(z)}
             >
               {z} (
@@ -465,17 +465,17 @@ export function ZoneMapPinCard(props: {
       )}
 
       {hasCoords && (
-        <div class="lf-zone-radar-canvas">
-          <div class="lf-zone-grid-h" style={{ top: "25%" }} />
-          <div class="lf-zone-grid-h" style={{ top: "50%" }} />
-          <div class="lf-zone-grid-h" style={{ top: "75%" }} />
-          <div class="lf-zone-grid-v" style={{ left: "25%" }} />
-          <div class="lf-zone-grid-v" style={{ left: "50%" }} />
-          <div class="lf-zone-grid-v" style={{ left: "75%" }} />
+        <div className="lf-zone-radar-canvas">
+          <div className="lf-zone-grid-h" style={{ top: "25%" }} />
+          <div className="lf-zone-grid-h" style={{ top: "50%" }} />
+          <div className="lf-zone-grid-h" style={{ top: "75%" }} />
+          <div className="lf-zone-grid-v" style={{ left: "25%" }} />
+          <div className="lf-zone-grid-v" style={{ left: "50%" }} />
+          <div className="lf-zone-grid-v" style={{ left: "75%" }} />
           {(zonePins.length > 0 ? zonePins : [primaryPin!]).map((pin, idx) => (
             <div
               key={`${pin.x}:${pin.y}:${idx}`}
-              class="lf-zone-pin"
+              className="lf-zone-pin"
               style={{
                 left: `${Math.max(4, Math.min(96, pin.x))}%`,
                 top: `${Math.max(6, Math.min(94, pin.y))}%`,
@@ -485,7 +485,7 @@ export function ZoneMapPinCard(props: {
             >
               <PinIcon />
               {idx === 0 && (
-                <span class="lf-zone-pin-tag">{props.label}</span>
+                <span className="lf-zone-pin-tag">{props.label}</span>
               )}
             </div>
           ))}
