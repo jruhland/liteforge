@@ -27,6 +27,7 @@ import {
   BarChartIcon,
   BrandMark,
   CheckIcon,
+  CloudIcon,
   CompassIcon,
   CopyIcon,
   DownloadIcon,
@@ -40,6 +41,7 @@ import {
   HelpCircleIcon,
   ListIcon,
   MapIcon,
+  MonitorIcon,
   PackageIcon,
   PinIcon,
   PlayIcon,
@@ -70,6 +72,7 @@ const LazyParsesView = lazy(preloadParsesView);
 const LazyCodexView = lazy(preloadCodexView);
 const LazyArmoryView = lazy(preloadArmoryView);
 import { setSharedServerBase, sharedClient } from "./shared/client";
+import { getFlavorInfo } from "./shared/flavors";
 import type { CodexSyncSummary } from "./shared/types";
 import type {
   AddonDetails,
@@ -79,6 +82,7 @@ import type {
   ApiKeyStatus,
   AppConfig,
   BackupInfo,
+  CloudWtfBackupSummary,
   CommunityPackSummary,
   CustomAddonPack,
   CustomMarketList,
@@ -86,6 +90,7 @@ import type {
   InstalledAddonView,
   ItemCandlesResponse,
   LiteForgeAuthStatus,
+  MachineInfo,
   MarketListItem,
   MarketSnapshot,
   ProviderKind,
@@ -362,6 +367,17 @@ export function App() {
   const [searching, setSearching] = useState(false);
 
   const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [machineInfo, setMachineInfo] = useState<MachineInfo | null>(null);
+  const [cloudBackups, setCloudBackups] = useState<CloudWtfBackupSummary[]>([]);
+  const [cloudBackupsTotalBytes, setCloudBackupsTotalBytes] = useState(0);
+  const [loadingCloudBackups, setLoadingCloudBackups] = useState(false);
+  const [uploadingBackupId, setUploadingBackupId] = useState<string | null>(
+    null,
+  );
+  const [syncingAllCloudBackups, setSyncingAllCloudBackups] = useState(false);
+  const [cloudBackupScope, setCloudBackupScope] = useState<"client" | "all">(
+    "client",
+  );
   const [backupsTab, setBackupsTab] = useState<"snapshots" | "savedvars">(
     "snapshots",
   );
@@ -374,7 +390,8 @@ export function App() {
   const [busyBackup, setBusyBackup] = useState(false);
   const [backupConfirmAction, setBackupConfirmAction] = useState<{
     kind: "restore" | "delete";
-    backup: BackupInfo;
+    localBackup: BackupInfo | null;
+    cloudBackup: CloudWtfBackupSummary | null;
   } | null>(null);
   const [packSkipped, setPackSkipped] = useState<Record<string, boolean>>({});
   const [installingPackId, setInstallingPackId] = useState<string | null>(null);
@@ -479,6 +496,7 @@ export function App() {
   const [preferredDraft, setPreferredDraft] =
     useState<ProviderKind>("curse_forge");
   const [autoBackupDraft, setAutoBackupDraft] = useState(false);
+  const [cloudSyncWtfDraft, setCloudSyncWtfDraft] = useState(true);
   const [bgAutoUpdateDraft, setBgAutoUpdateDraft] = useState(false);
   const [marketServerUrlDraft, setMarketServerUrlDraft] = useState("");
   const [marketRegionDraft, setMarketRegionDraft] = useState("us");
@@ -598,6 +616,8 @@ export function App() {
   clientsRef.current = clients;
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
+  const authStatusRef = useRef<LiteForgeAuthStatus | null>(null);
+  authStatusRef.current = authStatus;
   const pendingDeeplinksRef = useRef<DeepLinkInstall[]>([]);
   const searchSeqRef = useRef(0);
   const toolbarControlsRef = useRef<HTMLDivElement | null>(null);
@@ -957,13 +977,15 @@ export function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [cfg, keyStat, found, ver, catalog] = await Promise.all([
+        const [cfg, keyStat, found, ver, catalog, mach] = await Promise.all([
           api.getConfig(),
           api.getApiKeyStatus(),
           api.discoverClients(),
           api.getAppVersion(),
           api.getMarketCatalog().catch(() => [] as MarketListItem[]),
+          api.getMachineInfo().catch(() => null),
         ]);
+        if (mach) setMachineInfo(mach);
         setAppVersion(ver);
         setMarketCatalog(catalog);
         setConfig(cfg);
@@ -973,6 +995,7 @@ export function App() {
         setCloseToTrayDraft(cfg.closeToTray);
         setPreferredDraft(cfg.preferredProvider);
         setAutoBackupDraft(cfg.autoBackupWtf);
+        setCloudSyncWtfDraft(cfg.cloudSyncWtfBackups ?? true);
         setBgAutoUpdateDraft(cfg.autoUpdateInBackground);
         setMarketServerUrlDraft(cfg.marketServerUrl ?? "");
         setMarketRegionDraft(cfg.marketRegion ?? "us");
@@ -981,7 +1004,12 @@ export function App() {
         setApiKeyStatus(keyStat);
         void api
           .getLiteForgeAuthStatus(true)
-          .then((st) => setAuthStatus(st))
+          .then((st) => {
+            setAuthStatus(st);
+            if (st.loggedIn) {
+              void refreshCloudBackups(true);
+            }
+          })
           .catch(() => {});
         const ordered = orderClients(found, cfg.clientOrder ?? []);
         setClients(ordered);
@@ -1391,12 +1419,41 @@ export function App() {
     }
   }
 
+  async function refreshCloudBackups(loggedInOverride?: boolean) {
+    const isLogged = loggedInOverride ?? Boolean(authStatusRef.current?.loggedIn);
+    if (!isLogged) {
+      setCloudBackups([]);
+      setCloudBackupsTotalBytes(0);
+      return;
+    }
+    setLoadingCloudBackups(true);
+    try {
+      const res = await api.listCloudWtfBackups(null);
+      setCloudBackups(res.backups);
+      setCloudBackupsTotalBytes(res.totalBytes);
+      const curClient = activeClientRef.current;
+      if (curClient) {
+        const refreshedLocal = await api.listWtfBackups(curClient).catch(() => null);
+        if (refreshedLocal && activeClientRef.current?.id === curClient.id) {
+          setBackups(refreshedLocal);
+        }
+      }
+    } catch {
+      // ignore transient network errors so local backups continue working offline
+    } finally {
+      setLoadingCloudBackups(false);
+    }
+  }
+
   async function refreshBackups(client: WowClient) {
     try {
       const list = await api.listWtfBackups(client);
       setBackups(list);
     } catch {
       setBackups([]);
+    }
+    if (authStatusRef.current?.loggedIn) {
+      void refreshCloudBackups(true);
     }
   }
 
@@ -1972,6 +2029,7 @@ export function App() {
             })
             .catch(() => {});
         }
+        void refreshCloudBackups(true);
       })
       .catch(() => {});
     setStatusMsg(
@@ -2052,6 +2110,8 @@ export function App() {
       const st = await api.logoutLiteForgeAccount();
       setAuthStatus(st);
       setBnetOAuthPending(null);
+      setCloudBackups([]);
+      setCloudBackupsTotalBytes(0);
       const freshCfg = await api.getConfig().catch(() => null);
       if (freshCfg) setConfig(freshCfg);
       setStatusMsg("Signed out of Battle.net account");
@@ -2717,8 +2777,13 @@ export function App() {
       );
       setBackupLabel("");
       await refreshBackups(activeClient);
+      const syncedCloud = Boolean(
+        info.cloudId && authStatus?.loggedIn && (config?.cloudSyncWtfBackups ?? true),
+      );
       setStatusMsg(
-        `Saved settings backup (${formatBytes(info.sizeBytes)}) for ${activeClient.name}`,
+        syncedCloud
+          ? `Saved WTF snapshot (${formatBytes(info.sizeBytes)}) locally & to LiteForge Cloud`
+          : `Saved WTF snapshot (${formatBytes(info.sizeBytes)}) for ${activeClient.name}`,
       );
     } catch (e) {
       setError(friendlyError(e));
@@ -2727,14 +2792,99 @@ export function App() {
     }
   }
 
-  async function handleRestoreBackup(backupId: string) {
+  async function handleUploadBackupToCloud(localBackup: BackupInfo) {
+    if (!activeClient) return;
+    if (!authStatus?.loggedIn) {
+      setStatusMsg("Sign in with Battle.net to save WTF backups to LiteForge Cloud");
+      requestBattleNetLogin(() => {
+        void handleUploadBackupToCloud(localBackup);
+      });
+      return;
+    }
+    setUploadingBackupId(localBackup.id);
+    setError(null);
+    try {
+      const summary = await api.uploadWtfBackupToCloud(
+        activeClient,
+        localBackup.id,
+      );
+      await refreshBackups(activeClient);
+      setStatusMsg(
+        summary.deduplicated
+          ? `Snapshot "${localBackup.label}" is already up to date in LiteForge Cloud`
+          : `Saved "${localBackup.label}" (${formatBytes(summary.sizeBytes)}) to LiteForge Cloud`,
+      );
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setUploadingBackupId(null);
+    }
+  }
+
+  async function handleSyncAllLocalBackupsToCloud(unsynced: BackupInfo[]) {
+    if (!activeClient || unsynced.length === 0) return;
+    if (!authStatus?.loggedIn) {
+      requestBattleNetLogin(() => {
+        void handleSyncAllLocalBackupsToCloud(unsynced);
+      });
+      return;
+    }
+    setSyncingAllCloudBackups(true);
+    setError(null);
+    try {
+      let uploaded = 0;
+      for (const b of unsynced) {
+        await api.uploadWtfBackupToCloud(activeClient, b.id);
+        uploaded += 1;
+      }
+      await refreshBackups(activeClient);
+      setStatusMsg(
+        `Synced ${plural(uploaded, "WTF snapshot")} to LiteForge Cloud`,
+      );
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setSyncingAllCloudBackups(false);
+    }
+  }
+
+  async function handleToggleCloudSyncInline(enabled: boolean) {
+    setCloudSyncWtfDraft(enabled);
+    if (!config) return;
+    const next: AppConfig = {
+      ...config,
+      cloudSyncWtfBackups: enabled,
+    };
+    setConfig(next);
+    configRef.current = next;
+    await api.saveConfig(next).catch(() => {});
+    setStatusMsg(
+      enabled
+        ? "Enabled automatic Cloud WTF backup sync"
+        : "Paused automatic Cloud WTF backup sync (manual uploads still available)",
+    );
+  }
+
+  async function handleRestoreBackupAction(
+    localBackup: BackupInfo | null,
+    cloudBackup: CloudWtfBackupSummary | null,
+  ) {
     if (!activeClient) return;
     setBusyBackup(true);
     setError(null);
     try {
-      await api.restoreWtfBackup(activeClient, backupId);
-      setBackupConfirmAction(null);
-      setStatusMsg(`Restored settings backup for ${activeClient.name}`);
+      if (localBackup) {
+        await api.restoreWtfBackup(activeClient, localBackup.id);
+        setBackupConfirmAction(null);
+        setStatusMsg(`Restored WTF snapshot "${localBackup.label}" for ${activeClient.name}`);
+      } else if (cloudBackup) {
+        await api.restoreCloudWtfBackup(activeClient, cloudBackup, true);
+        setBackupConfirmAction(null);
+        await refreshBackups(activeClient);
+        setStatusMsg(
+          `Downloaded & restored Cloud WTF snapshot "${cloudBackup.label}" (from ${cloudBackup.machineName || "Cloud"})`,
+        );
+      }
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -2742,15 +2892,34 @@ export function App() {
     }
   }
 
-  async function handleDeleteBackup(backupId: string) {
+  async function handleDeleteBackupAction(
+    localBackup: BackupInfo | null,
+    cloudBackup: CloudWtfBackupSummary | null,
+    target: "local" | "cloud" | "both",
+  ) {
     if (!activeClient) return;
+    setBusyBackup(true);
+    setError(null);
     try {
-      await api.deleteWtfBackup(backupId);
+      if ((target === "local" || target === "both") && localBackup) {
+        await api.deleteWtfBackup(localBackup.id);
+      }
+      if ((target === "cloud" || target === "both") && cloudBackup) {
+        await api.deleteCloudWtfBackup(cloudBackup.id);
+      }
       setBackupConfirmAction(null);
       await refreshBackups(activeClient);
-      setStatusMsg("Deleted settings backup");
+      setStatusMsg(
+        target === "both"
+          ? "Deleted WTF snapshot from disk and LiteForge Cloud"
+          : target === "cloud"
+            ? "Removed WTF snapshot from LiteForge Cloud"
+            : "Deleted local WTF snapshot from disk",
+      );
     } catch (e) {
       setError(friendlyError(e));
+    } finally {
+      setBusyBackup(false);
     }
   }
 
@@ -2801,6 +2970,7 @@ export function App() {
       closeToTray: closeToTrayDraft,
       preferredProvider: preferredDraft,
       autoBackupWtf: autoBackupDraft,
+      cloudSyncWtfBackups: cloudSyncWtfDraft,
       backgroundCheckMinutes: 0,
       autoUpdateInBackground: bgAutoUpdateDraft,
       marketServerUrl: marketServerUrlDraft.trim() || null,
@@ -2860,6 +3030,82 @@ export function App() {
   const updatesCount = installed.filter(
     (a) => a.status === "update_available" && !a.pinned,
   ).length;
+
+  const clientCloudBackups = useMemo(() => {
+    if (!activeClient) return [];
+    const curDir = activeClient.flavorDir.toLowerCase();
+    return cloudBackups.filter(
+      (c) =>
+        c.flavor === activeClient.flavor ||
+        c.flavorDir.toLowerCase() === curDir,
+    );
+  }, [cloudBackups, activeClient]);
+
+  const mergedBackupRows = useMemo(() => {
+    interface MergedBackupRow {
+      key: string;
+      local: BackupInfo | null;
+      cloud: CloudWtfBackupSummary | null;
+      createdAt: number;
+    }
+    const cloudById = new Map<string, CloudWtfBackupSummary>();
+    const cloudByFlavorSha = new Map<string, CloudWtfBackupSummary>();
+    const cloudByShaAny = new Map<string, CloudWtfBackupSummary>();
+    for (const c of cloudBackups) {
+      cloudById.set(c.id, c);
+      if (c.sha256) {
+        cloudByFlavorSha.set(`${c.flavor}:${c.sha256}`, c);
+        if (!cloudByShaAny.has(c.sha256)) {
+          cloudByShaAny.set(c.sha256, c);
+        }
+      }
+    }
+
+    const pairedCloudIds = new Set<string>();
+    const rows: MergedBackupRow[] = [];
+
+    for (const b of backups) {
+      const matched =
+        (b.cloudId ? cloudById.get(b.cloudId) : undefined) ??
+        (b.sha256 && activeClient
+          ? cloudByFlavorSha.get(`${activeClient.flavor}:${b.sha256}`)
+          : undefined) ??
+        (b.sha256 ? cloudByShaAny.get(b.sha256) : undefined) ??
+        null;
+      if (matched) {
+        pairedCloudIds.add(matched.id);
+      }
+      rows.push({
+        key: `local:${b.id}`,
+        local: b,
+        cloud: matched,
+        createdAt: b.createdAt || matched?.originalTs || 0,
+      });
+    }
+
+    const visibleCloud =
+      cloudBackupScope === "all" ? cloudBackups : clientCloudBackups;
+    for (const c of visibleCloud) {
+      if (pairedCloudIds.has(c.id)) continue;
+      rows.push({
+        key: `cloud:${c.id}`,
+        local: null,
+        cloud: c,
+        createdAt: c.originalTs || c.uploadedAt || 0,
+      });
+    }
+
+    rows.sort((a, b) => b.createdAt - a.createdAt);
+    return rows;
+  }, [backups, cloudBackups, clientCloudBackups, cloudBackupScope, activeClient]);
+
+  const unsyncedLocalBackups = useMemo(
+    () =>
+      mergedBackupRows
+        .filter((r) => r.local && !r.cloud)
+        .map((r) => r.local!),
+    [mergedBackupRows],
+  );
 
   const companionAddon = useMemo(
     () =>
@@ -3484,8 +3730,8 @@ export function App() {
           >
             <ShieldIcon />
             <span>WTF Backups</span>
-            {backups.length > 0 && (
-              <span className="nav-badge">{backups.length}</span>
+            {mergedBackupRows.length > 0 && (
+              <span className="nav-badge">{mergedBackupRows.length}</span>
             )}
           </button>
           <button
@@ -3715,6 +3961,20 @@ export function App() {
                       />
                       <span>
                         Auto-backup <code>WTF/</code> before Update All
+                      </span>
+                    </label>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={cloudSyncWtfDraft}
+                        onChange={(e) =>
+                          setCloudSyncWtfDraft(e.currentTarget.checked)
+                        }
+                      />
+                      <span>
+                        Sync <code>WTF/</code> snapshots to LiteForge Cloud when
+                        signed into Battle.net (tagged with this computer&apos;s
+                        info)
                       </span>
                     </label>
                     <div className="meta">
@@ -5510,7 +5770,9 @@ export function App() {
                 onClick={() => setBackupsTab("snapshots")}
               >
                 <span>Snapshots</span>
-                <span className="stage-tab-count">{backups.length}</span>
+                <span className="stage-tab-count">
+                  {mergedBackupRows.length}
+                </span>
               </button>
               <button
                 className={`stage-tab ${backupsTab === "savedvars" ? "active" : ""}`}
@@ -5659,74 +5921,379 @@ export function App() {
                     })()}
                   </>
                 )
-              ) : backups.length === 0 ? (
-                <div className="empty-card">
-                  <ShieldIcon />
-                  <h4>No WTF backups yet</h4>
-                  <p>
-                    Create a 1-click snapshot of your <code>WTF/</code> folder
-                    to safeguard ElvUI profiles, WeakAuras, and addon settings.
-                  </p>
-                  <button
-                    className="primary"
-                    disabled={busyBackup}
-                    onClick={handleCreateBackup}
-                  >
-                    Create First Snapshot
-                  </button>
-                </div>
               ) : (
-                <div className="addon-list">
-                  {backups.map((b) => (
-                    <div className="addon-row" key={b.id}>
-                      <div className="thumb-placeholder">WTF</div>
-                      <div className="info">
-                        <div className="title-line">
-                          <span className="addon-name">{b.label}</span>
-                          <span className="pill">{formatBytes(b.sizeBytes)}</span>
-                        </div>
-                        <div className="meta">
-                          {new Date(b.createdAt * 1000).toLocaleString()}
-                        </div>
+                <>
+                  {/* Cloud WTF Backup Storage & Computer Tagging Banner */}
+                  <div className="wtf-cloud-banner">
+                    <div className="wtf-cloud-banner-main">
+                      <div className="title-line" style={{ gap: "8px", flexWrap: "wrap" }}>
+                        <h4 style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          <CloudIcon />
+                          <span>LiteForge Cloud WTF Storage</span>
+                        </h4>
+                        {authStatus?.loggedIn ? (
+                          <span
+                            className={`pill ${(config?.cloudSyncWtfBackups ?? true) ? "ok" : ""}`}
+                          >
+                            {(config?.cloudSyncWtfBackups ?? true)
+                              ? "Auto-Sync On"
+                              : "Manual Cloud Sync"}
+                          </span>
+                        ) : (
+                          <span className="pill">Local Disk Only</span>
+                        )}
+                        {machineInfo && (
+                          <span
+                            className="wtf-machine-pill current"
+                            title={`Machine ID: ${machineInfo.machineId}`}
+                          >
+                            <MonitorIcon />
+                            <span>
+                              This computer: {machineInfo.machineName} ·{" "}
+                              {machineInfo.machineOs}
+                              {machineInfo.machineArch
+                                ? ` (${machineInfo.machineArch})`
+                                : ""}
+                            </span>
+                          </span>
+                        )}
                       </div>
-                      <div className="actions">
-                        <button
-                          className="ghost"
-                          onClick={() => void api.revealInFileManager(b.path)}
-                          title="Show backup .zip in Explorer / Finder"
-                        >
-                          <FolderIcon />
-                        </button>
-                        <button
-                          className="ghost"
-                          disabled={busyBackup}
-                          onClick={() =>
-                            setBackupConfirmAction({
-                              kind: "restore",
-                              backup: b,
-                            })
-                          }
-                          title="Restore WTF snapshot"
-                        >
-                          <UndoIcon />
-                        </button>
-                        <button
-                          className="ghost"
-                          disabled={busyBackup}
-                          onClick={() =>
-                            setBackupConfirmAction({
-                              kind: "delete",
-                              backup: b,
-                            })
-                          }
-                          title="Delete WTF snapshot"
-                        >
-                          <TrashIcon />
-                        </button>
+                      <div className="meta" style={{ marginTop: "5px" }}>
+                        {authStatus?.loggedIn && authStatus.user ? (
+                          <>
+                            Private to{" "}
+                            <strong>{authStatus.user.battletag}</strong> •{" "}
+                            <strong>{clientCloudBackups.length}</strong> cloud
+                            snapshot
+                            {clientCloudBackups.length === 1 ? "" : "s"} for{" "}
+                            <strong>{activeClient.name}</strong>
+                            {cloudBackups.length > clientCloudBackups.length
+                              ? ` (${cloudBackups.length} across all WoW editions)`
+                              : ""}{" "}
+                            • {formatBytes(cloudBackupsTotalBytes)} stored. Each
+                            backup keeps the computer name &amp; OS where it was
+                            originally created.
+                          </>
+                        ) : (
+                          <>
+                            Sign in with Battle.net to back up your{" "}
+                            <code>WTF/</code> snapshots to LiteForge Cloud so
+                            your ElvUI profiles, WeakAuras, and keybinds are
+                            never lost across PCs or OS reinstalls.
+                          </>
+                        )}
                       </div>
+                      {authStatus?.loggedIn && (
+                        <div className="wtf-cloud-banner-controls">
+                          <label className="checkbox-row" style={{ margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={config?.cloudSyncWtfBackups ?? true}
+                              onChange={(e) =>
+                                void handleToggleCloudSyncInline(
+                                  e.currentTarget.checked,
+                                )
+                              }
+                            />
+                            <span>
+                              Automatically save new snapshots to LiteForge
+                              Cloud
+                            </span>
+                          </label>
+                          {cloudBackups.length > clientCloudBackups.length && (
+                            <div className="wtf-scope-toggle">
+                              <button
+                                type="button"
+                                className={
+                                  cloudBackupScope === "client" ? "active" : ""
+                                }
+                                onClick={() => setCloudBackupScope("client")}
+                              >
+                                {activeClient.name} ({clientCloudBackups.length})
+                              </button>
+                              <button
+                                type="button"
+                                className={
+                                  cloudBackupScope === "all" ? "active" : ""
+                                }
+                                onClick={() => setCloudBackupScope("all")}
+                              >
+                                All Cloud ({cloudBackups.length})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  ))}
-                </div>
+
+                    <div className="wtf-cloud-banner-actions">
+                      {!authStatus?.loggedIn ? (
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => requestBattleNetLogin()}
+                        >
+                          <UserIcon />
+                          <span>Sign in for Cloud Backups</span>
+                        </button>
+                      ) : (
+                        <>
+                          {unsyncedLocalBackups.length > 0 && (
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={
+                                syncingAllCloudBackups ||
+                                busyBackup ||
+                                Boolean(uploadingBackupId)
+                              }
+                              onClick={() =>
+                                void handleSyncAllLocalBackupsToCloud(
+                                  unsyncedLocalBackups,
+                                )
+                              }
+                              title="Upload all local snapshots not yet saved in LiteForge Cloud"
+                            >
+                              <UploadIcon />
+                              <span>
+                                {syncingAllCloudBackups
+                                  ? "Uploading..."
+                                  : `Upload Unsynced (${unsyncedLocalBackups.length})`}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={loadingCloudBackups}
+                            onClick={() => void refreshBackups(activeClient)}
+                            title="Refresh local and Cloud WTF snapshots"
+                          >
+                            <RefreshIcon />
+                            <span>
+                              {loadingCloudBackups ? "Syncing..." : "Refresh"}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {mergedBackupRows.length === 0 ? (
+                    <div className="empty-card">
+                      <ShieldIcon />
+                      <h4>No WTF backups yet</h4>
+                      <p>
+                        Create a 1-click snapshot of your <code>WTF/</code>{" "}
+                        folder to safeguard ElvUI profiles, WeakAuras, and addon
+                        settings
+                        {authStatus?.loggedIn
+                          ? " — automatically backed up to LiteForge Cloud under your Battle.net login."
+                          : "."}
+                      </p>
+                      <button
+                        className="primary"
+                        disabled={busyBackup}
+                        onClick={handleCreateBackup}
+                      >
+                        Create First Snapshot
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="addon-list">
+                      {mergedBackupRows.map((row) => {
+                        const { local: b, cloud: c } = row;
+                        const label = b?.label ?? c?.label ?? "snapshot";
+                        const sizeBytes = b?.sizeBytes ?? c?.sizeBytes ?? 0;
+                        const ts = row.createdAt;
+                        const mName =
+                          c?.machineName ||
+                          b?.machineName ||
+                          (b ? machineInfo?.machineName : "") ||
+                          "";
+                        const mOs =
+                          c?.machineOs ||
+                          b?.machineOs ||
+                          (b ? machineInfo?.machineOs : "") ||
+                          "";
+                        const mArch = c?.machineArch || b?.machineArch || "";
+                        const mId = c?.machineId || b?.machineId || "";
+                        const isThisComputer = Boolean(
+                          mId &&
+                            machineInfo?.machineId &&
+                            mId === machineInfo.machineId,
+                        );
+                        const sha = c?.sha256 || b?.sha256 || "";
+                        const isForeignFlavor = Boolean(
+                          c &&
+                            !b &&
+                            c.flavor !== activeClient.flavor &&
+                            c.flavorDir.toLowerCase() !==
+                              activeClient.flavorDir.toLowerCase(),
+                        );
+
+                        return (
+                          <div className="addon-row" key={row.key}>
+                            <div
+                              className={`thumb-placeholder ${c && !b ? "cloud" : ""}`}
+                            >
+                              {c && !b ? <CloudIcon /> : "WTF"}
+                            </div>
+                            <div className="info">
+                              <div
+                                className="title-line"
+                                style={{ flexWrap: "wrap", gap: "6px" }}
+                              >
+                                <span className="addon-name">{label}</span>
+                                <span className="pill">
+                                  {formatBytes(sizeBytes)}
+                                </span>
+                                {b && c ? (
+                                  <>
+                                    <span className="pill">Local</span>
+                                    <span
+                                      className="pill ok wtf-cloud-pill"
+                                      title={
+                                        c.uploadedAt
+                                          ? `Synced to LiteForge Cloud ${new Date(c.uploadedAt * 1000).toLocaleString()}`
+                                          : "Stored in LiteForge Cloud"
+                                      }
+                                    >
+                                      <CloudIcon />
+                                      <span>Cloud Saved</span>
+                                    </span>
+                                  </>
+                                ) : b ? (
+                                  <span className="pill">Local Only</span>
+                                ) : (
+                                  <span
+                                    className="pill wtf-cloud-only-pill"
+                                    title="Stored in LiteForge Cloud — click Restore to download and apply to this computer"
+                                  >
+                                    <CloudIcon />
+                                    <span>Cloud</span>
+                                  </span>
+                                )}
+                                {isForeignFlavor && c && (
+                                  <span className="pill gold">
+                                    {c.clientName ||
+                                      getFlavorInfo(c.flavor).shortLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className="meta"
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "8px",
+                                  flexWrap: "wrap",
+                                  marginTop: "3px",
+                                }}
+                              >
+                                <span>
+                                  {ts > 0
+                                    ? new Date(ts * 1000).toLocaleString()
+                                    : "Unknown date"}
+                                </span>
+                                {(mName || mOs) && (
+                                  <span
+                                    className={`wtf-machine-pill ${isThisComputer ? "current" : "remote"}`}
+                                    title={
+                                      sha
+                                        ? `Originally created on ${mName || "Computer"}${mOs ? ` (${mOs}${mArch ? ` · ${mArch}` : ""})` : ""} • SHA-256 ${sha.slice(0, 12)}…`
+                                        : `Originally created on ${mName || "Computer"}`
+                                    }
+                                  >
+                                    <MonitorIcon />
+                                    <span>
+                                      {mName || "Computer"}
+                                      {mOs ? ` · ${mOs}` : ""}
+                                      {mArch ? ` (${mArch})` : ""}
+                                      {isThisComputer ? " · This Computer" : ""}
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="actions">
+                              {b && !c && (
+                                <button
+                                  type="button"
+                                  className="ghost"
+                                  disabled={
+                                    busyBackup || uploadingBackupId === b.id
+                                  }
+                                  onClick={() =>
+                                    void handleUploadBackupToCloud(b)
+                                  }
+                                  title={
+                                    authStatus?.loggedIn
+                                      ? "Upload this WTF snapshot to LiteForge Cloud"
+                                      : "Sign in with Battle.net to save this snapshot to LiteForge Cloud"
+                                  }
+                                >
+                                  <CloudIcon />
+                                  <span>
+                                    {uploadingBackupId === b.id
+                                      ? "Saving..."
+                                      : "Save to Cloud"}
+                                  </span>
+                                </button>
+                              )}
+                              {b && (
+                                <button
+                                  type="button"
+                                  className="ghost"
+                                  onClick={() =>
+                                    void api.revealInFileManager(b.path)
+                                  }
+                                  title="Show backup .zip in Explorer / Finder"
+                                >
+                                  <FolderIcon />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={!b && c ? "" : "ghost"}
+                                disabled={busyBackup}
+                                onClick={() =>
+                                  setBackupConfirmAction({
+                                    kind: "restore",
+                                    localBackup: b,
+                                    cloudBackup: c,
+                                  })
+                                }
+                                title={
+                                  !b && c
+                                    ? "Download from LiteForge Cloud and restore WTF snapshot"
+                                    : "Restore WTF snapshot"
+                                }
+                              >
+                                {!b && c ? <DownloadIcon /> : <UndoIcon />}
+                                {!b && c && <span>Restore</span>}
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost"
+                                disabled={busyBackup}
+                                onClick={() =>
+                                  setBackupConfirmAction({
+                                    kind: "delete",
+                                    localBackup: b,
+                                    cloudBackup: c,
+                                  })
+                                }
+                                title="Delete WTF snapshot"
+                              >
+                                <TrashIcon />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </>
@@ -7515,79 +8082,184 @@ export function App() {
       )}
 
       {/* Addon Detail Modal (CurseForge-style Tabbed View) */}
-      {backupConfirmAction && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setBackupConfirmAction(null)}
-        >
-          <div
-            className="modal"
-            style={{ maxWidth: "440px" }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-head">
-              <h3>
-                {backupConfirmAction.kind === "restore"
-                  ? "Restore WTF Snapshot?"
-                  : "Delete WTF Snapshot?"}
-              </h3>
-              <button
-                className="modal-close"
-                onClick={() => setBackupConfirmAction(null)}
+      {backupConfirmAction &&
+        (() => {
+          const lb = backupConfirmAction.localBackup;
+          const cb = backupConfirmAction.cloudBackup;
+          const snapLabel = lb?.label ?? cb?.label ?? "snapshot";
+          const snapSize = lb?.sizeBytes ?? cb?.sizeBytes ?? 0;
+          const mName = cb?.machineName || lb?.machineName || "";
+          const mOs = cb?.machineOs || lb?.machineOs || "";
+          const mArch = cb?.machineArch || lb?.machineArch || "";
+          const crossFlavorWarning = Boolean(
+            backupConfirmAction.kind === "restore" &&
+              cb &&
+              !lb &&
+              activeClient &&
+              cb.flavor !== activeClient.flavor &&
+              cb.flavorDir.toLowerCase() !==
+                activeClient.flavorDir.toLowerCase(),
+          );
+          return (
+            <div
+              className="modal-backdrop"
+              onClick={() => setBackupConfirmAction(null)}
+            >
+              <div
+                className="modal"
+                style={{ maxWidth: "480px", width: "92vw" }}
+                onClick={(e) => e.stopPropagation()}
               >
-                ✕
-              </button>
+                <div className="modal-head">
+                  <h3>
+                    {backupConfirmAction.kind === "restore"
+                      ? lb
+                        ? "Restore WTF Snapshot?"
+                        : "Download & Restore Cloud WTF Snapshot?"
+                      : "Delete WTF Snapshot?"}
+                  </h3>
+                  <button
+                    className="modal-close"
+                    onClick={() => setBackupConfirmAction(null)}
+                  >
+                    ✕
+                  </button>
+                </div>
+                <p
+                  className="meta"
+                  style={{ margin: "0 0 12px", lineHeight: 1.5 }}
+                >
+                  {backupConfirmAction.kind === "restore" ? (
+                    <>
+                      This will overwrite your current <code>WTF/</code> folder
+                      for <strong>{activeClient?.name}</strong> with snapshot{" "}
+                      <strong>{snapLabel}</strong> ({formatBytes(snapSize)})
+                      {!lb && cb ? " downloaded from LiteForge Cloud" : ""}.
+                    </>
+                  ) : lb && cb ? (
+                    <>
+                      Snapshot <strong>{snapLabel}</strong> (
+                      {formatBytes(snapSize)}) is stored both on local disk and
+                      in LiteForge Cloud. Choose where to remove it:
+                    </>
+                  ) : cb ? (
+                    <>
+                      Permanently delete snapshot <strong>{snapLabel}</strong> (
+                      {formatBytes(snapSize)}) from LiteForge Cloud?
+                    </>
+                  ) : (
+                    <>
+                      Permanently delete snapshot <strong>{snapLabel}</strong> (
+                      {formatBytes(snapSize)}) from local disk? This cannot be
+                      undone.
+                    </>
+                  )}
+                </p>
+                {(mName || mOs) && (
+                  <div style={{ marginBottom: "12px" }}>
+                    <span className="wtf-machine-pill remote">
+                      <MonitorIcon />
+                      <span>
+                        Originally saved on {mName || "Computer"}
+                        {mOs ? ` · ${mOs}` : ""}
+                        {mArch ? ` (${mArch})` : ""}
+                      </span>
+                    </span>
+                  </div>
+                )}
+                {crossFlavorWarning && cb && (
+                  <div className="banner error" style={{ marginBottom: "12px" }}>
+                    <span>
+                      Note: This Cloud backup was captured from{" "}
+                      <strong>
+                        {cb.clientName || getFlavorInfo(cb.flavor).shortLabel}
+                      </strong>{" "}
+                      (<code>{cb.flavorDir}</code>), which differs from{" "}
+                      <strong>{activeClient?.name}</strong>.
+                    </span>
+                  </div>
+                )}
+                <div className="modal-footer" style={{ flexWrap: "wrap" }}>
+                  <div className="spacer" />
+                  <button
+                    type="button"
+                    onClick={() => setBackupConfirmAction(null)}
+                  >
+                    Cancel
+                  </button>
+                  {backupConfirmAction.kind === "restore" ? (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busyBackup}
+                      onClick={() =>
+                        void handleRestoreBackupAction(lb, cb)
+                      }
+                    >
+                      {busyBackup
+                        ? "Restoring..."
+                        : lb
+                          ? "Restore Snapshot"
+                          : "Download & Restore"}
+                    </button>
+                  ) : lb && cb ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyBackup}
+                        onClick={() =>
+                          void handleDeleteBackupAction(lb, cb, "local")
+                        }
+                        title="Delete local .zip file while keeping the Cloud backup"
+                      >
+                        Remove Local Copy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyBackup}
+                        onClick={() =>
+                          void handleDeleteBackupAction(lb, cb, "cloud")
+                        }
+                        title="Remove from LiteForge Cloud while keeping the local .zip file"
+                      >
+                        Remove from Cloud
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busyBackup}
+                        onClick={() =>
+                          void handleDeleteBackupAction(lb, cb, "both")
+                        }
+                      >
+                        {busyBackup ? "Deleting..." : "Delete Everywhere"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={busyBackup}
+                      onClick={() =>
+                        void handleDeleteBackupAction(
+                          lb,
+                          cb,
+                          cb ? "cloud" : "local",
+                        )
+                      }
+                    >
+                      {busyBackup
+                        ? "Deleting..."
+                        : cb
+                          ? "Delete from Cloud"
+                          : "Delete Snapshot"}
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
-            <p className="meta" style={{ margin: "0 0 14px", lineHeight: 1.5 }}>
-              {backupConfirmAction.kind === "restore" ? (
-                <>
-                  This will overwrite your current <code>WTF/</code> folder for{" "}
-                  <strong>{activeClient?.name}</strong> with snapshot{" "}
-                  <strong>{backupConfirmAction.backup.label}</strong> (
-                  {formatBytes(backupConfirmAction.backup.sizeBytes)}).
-                </>
-              ) : (
-                <>
-                  Permanently delete snapshot{" "}
-                  <strong>{backupConfirmAction.backup.label}</strong> (
-                  {formatBytes(backupConfirmAction.backup.sizeBytes)}) from
-                  disk? This cannot be undone.
-                </>
-              )}
-            </p>
-            <div className="modal-footer">
-              <div className="spacer" />
-              <button
-                type="button"
-                onClick={() => setBackupConfirmAction(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className={
-                  backupConfirmAction.kind === "delete" ? "danger" : "primary"
-                }
-                disabled={busyBackup}
-                onClick={() => {
-                  const id = backupConfirmAction.backup.id;
-                  if (backupConfirmAction.kind === "restore") {
-                    void handleRestoreBackup(id);
-                  } else {
-                    void handleDeleteBackup(id);
-                  }
-                }}
-              >
-                {busyBackup
-                  ? "Working..."
-                  : backupConfirmAction.kind === "restore"
-                    ? "Restore Snapshot"
-                    : "Delete Snapshot"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       {candleItem && (
         <div
@@ -8191,10 +8863,11 @@ export function App() {
                   <span className="pill ok">Verified BattleTag</span>
                 </div>
                 <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
-                  Your synced Character Armory profiles, Leveling Packs, Addon
-                  Packs, Combat Logs, and Auction House market uploads are
-                  linked to <strong>{authStatus.user.battletag}</strong> across
-                  Desktop and Web.
+                  Your synced Character Armory profiles, private Cloud WTF
+                  Backups, Leveling Packs, Addon Packs, Combat Logs, and Auction
+                  House market uploads are linked to{" "}
+                  <strong>{authStatus.user.battletag}</strong> across Desktop
+                  and Web.
                 </p>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   <button
@@ -8217,6 +8890,18 @@ export function App() {
                     }}
                   >
                     <span>Gear &amp; Talent Planner</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBnetLoginModal(false);
+                      setBackupsTab("snapshots");
+                      setPageView("backups");
+                      if (activeClient) void refreshBackups(activeClient);
+                    }}
+                  >
+                    <CloudIcon />
+                    <span>Cloud WTF Backups</span>
                   </button>
                 </div>
                 <div className="modal-footer">

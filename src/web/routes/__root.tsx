@@ -18,6 +18,7 @@ import {
 } from "react";
 import {
   BrandMark,
+  CloudIcon,
   DownloadIcon,
   ExternalLinkIcon,
   SearchIcon,
@@ -37,6 +38,7 @@ import {
   normalizeGameFlavor,
   slugToFlavor,
 } from "../../shared/flavors";
+import { CloudWtfBackupsModal } from "../../shared/CloudWtfBackupsModal";
 import { GuildsModal } from "../../shared/GuildsModal";
 import type { PlannerDraftSeed } from "../../shared/ArmoryView";
 import type {
@@ -236,6 +238,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const [openUserMenu, setOpenUserMenu] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [guildsOpen, setGuildsOpen] = useState(false);
+  const [wtfBackupsOpen, setWtfBackupsOpen] = useState(false);
   const flavorMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const omniRef = useRef<HTMLDivElement>(null);
@@ -312,6 +315,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
       typeof window !== "undefined" && window.innerWidth <= 900;
     const lockScroll =
       guildsOpen ||
+      wtfBackupsOpen ||
       mobileSearchOpen ||
       (isMobileViewport && (openFlavorMenu || openUserMenu));
     if (!lockScroll) return;
@@ -320,7 +324,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [guildsOpen, mobileSearchOpen, openFlavorMenu, openUserMenu]);
+  }, [guildsOpen, wtfBackupsOpen, mobileSearchOpen, openFlavorMenu, openUserMenu]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -969,6 +973,17 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         className="lf-top-dropdown-item"
                         onClick={() => {
                           setOpenUserMenu(false);
+                          setWtfBackupsOpen(true);
+                        }}
+                      >
+                        <CloudIcon />
+                        <span>Cloud WTF Backups</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="lf-top-dropdown-item"
+                        onClick={() => {
+                          setOpenUserMenu(false);
                           setGuildsOpen(true);
                         }}
                       >
@@ -1275,6 +1290,17 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 >
                   <span>Gear &amp; Talent Planner</span>
                 </Link>
+                <button
+                  type="button"
+                  className="lf-top-dropdown-item"
+                  onClick={() => {
+                    setOpenUserMenu(false);
+                    setWtfBackupsOpen(true);
+                  }}
+                >
+                  <CloudIcon />
+                  <span>Cloud WTF Backups</span>
+                </button>
                 <button
                   type="button"
                   className="lf-top-dropdown-item"
@@ -1603,6 +1629,14 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         <GuildsModal
           open={guildsOpen}
           onClose={() => setGuildsOpen(false)}
+          activeFlavor={activeFlavor}
+          authUser={webSession?.user ?? null}
+          loginUrl={loginUrl}
+          showToast={showToast}
+        />
+        <CloudWtfBackupsModal
+          open={wtfBackupsOpen}
+          onClose={() => setWtfBackupsOpen(false)}
           activeFlavor={activeFlavor}
           authUser={webSession?.user ?? null}
           loginUrl={loginUrl}

@@ -287,6 +287,10 @@ fn default_market_ruleset() -> String {
     "default".to_string()
 }
 
+fn default_cloud_sync_wtf_backups() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -300,6 +304,8 @@ pub struct AppConfig {
     pub preferred_provider: ProviderKind,
     #[serde(default)]
     pub auto_backup_wtf: bool,
+    #[serde(default = "default_cloud_sync_wtf_backups")]
+    pub cloud_sync_wtf_backups: bool,
     #[serde(default)]
     pub background_check_minutes: u32,
     #[serde(default)]
@@ -346,6 +352,7 @@ impl Default for AppConfig {
             close_to_tray: default_close_to_tray(),
             preferred_provider: default_preferred_provider(),
             auto_backup_wtf: false,
+            cloud_sync_wtf_backups: true,
             background_check_minutes: 0,
             auto_update_in_background: false,
             client_order: Vec::new(),

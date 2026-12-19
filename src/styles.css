@@ -9498,3 +9498,124 @@ a.lf-dropdown-sync-btn {
     font-size: 11.5px;
   }
 }
+
+/* ============================================================================
+   Cloud WTF Backups & Original Computer Tagging (Desktop & Web)
+   ============================================================================ */
+
+.wtf-cloud-banner {
+  background: var(--surface, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+  padding: 13px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.wtf-cloud-banner-main {
+  flex: 1 1 360px;
+  min-width: 240px;
+}
+
+.wtf-cloud-banner-controls {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.wtf-cloud-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wtf-scope-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.wtf-scope-toggle button {
+  border: none;
+  background: transparent;
+  color: var(--muted, #9ca3af);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 5px;
+  height: auto;
+  cursor: pointer;
+}
+
+.wtf-scope-toggle button.active {
+  background: rgba(212, 168, 83, 0.18);
+  color: #f5d78e;
+}
+
+.wtf-machine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary, #cbd5e1);
+}
+
+.wtf-machine-pill.current {
+  border-color: rgba(56, 189, 248, 0.32);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+}
+
+.wtf-machine-pill.remote {
+  border-color: rgba(212, 168, 83, 0.28);
+  background: rgba(212, 168, 83, 0.09);
+  color: #f3dfb3;
+}
+
+.wtf-cloud-pill,
+.wtf-cloud-only-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wtf-cloud-only-pill {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+
+.thumb-placeholder.cloud {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.28);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.lf-mini-btn.danger {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.lf-mini-btn.active {
+  border-color: rgba(212, 168, 83, 0.45);
+  background: rgba(212, 168, 83, 0.16);
+  color: #f5d78e;
+}

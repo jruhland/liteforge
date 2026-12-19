@@ -25,6 +25,8 @@ pub const MAX_DECOMPRESSED_INGEST_BYTES: usize = 32 * 1024 * 1024;
 /// Raw combat log upload limit (`WoWCombatLog.txt` / `.gz`): 128 MiB compressed, 512 MiB decompressed stream cap.
 pub const RAW_LOG_UPLOAD_BODY_LIMIT: usize = 128 * 1024 * 1024;
 pub const MAX_DECOMPRESSED_RAW_LOG_BYTES: u64 = 512 * 1024 * 1024;
+/// Private Cloud WTF `.zip` archive upload limit per snapshot: 64 MiB.
+pub const CLOUD_WTF_BACKUP_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 pub const HSTS_HEADER_VALUE: &str = "max-age=63072000; includeSubDomains; preload";
 pub const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";

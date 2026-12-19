@@ -119,6 +119,7 @@ export interface AppConfig {
   closeToTray: boolean;
   preferredProvider: ProviderKind;
   autoBackupWtf: boolean;
+  cloudSyncWtfBackups?: boolean;
   backgroundCheckMinutes: number;
   autoUpdateInBackground: boolean;
   clientOrder: string[];
@@ -164,6 +165,13 @@ export interface CustomAddonPack {
   updatedAt?: number | null;
 }
 
+export interface MachineInfo {
+  machineName: string;
+  machineOs: string;
+  machineArch: string;
+  machineId: string;
+}
+
 export interface BackupInfo {
   id: string;
   label: string;
@@ -171,6 +179,37 @@ export interface BackupInfo {
   createdAt: number;
   sizeBytes: number;
   path: string;
+  sha256?: string;
+  machineName?: string;
+  machineOs?: string;
+  machineArch?: string;
+  machineId?: string;
+  cloudId?: string | null;
+}
+
+export interface CloudWtfBackupSummary {
+  id: string;
+  flavor: string;
+  flavorDir: string;
+  clientName: string;
+  label: string;
+  sha256: string;
+  sizeBytes: number;
+  machineName: string;
+  machineOs: string;
+  machineArch: string;
+  machineId: string;
+  appVersion: string;
+  originalTs: number;
+  uploadedAt: number;
+  deduplicated?: boolean;
+}
+
+export interface CloudWtfBackupListResponse {
+  backups: CloudWtfBackupSummary[];
+  totalBytes: number;
+  maxBackupsPerFlavor: number;
+  maxBytesPerBackup: number;
 }
 
 export interface AddonProgressEvent {

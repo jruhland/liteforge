@@ -28,6 +28,7 @@ mod media;
 mod news;
 mod packs_auth;
 mod security;
+mod wtf_backups;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
 // Auctionator day 0 epoch = 2020-01-01 00:00:00 UTC (Unix timestamp 1577836800)
@@ -44,6 +45,7 @@ pub(crate) struct AppState {
     pub(crate) db: Mutex<Connection>,
     pub(crate) codex_db: Mutex<Connection>,
     pub(crate) backups_dir: PathBuf,
+    pub(crate) wtf_backups_dir: PathBuf,
     pub(crate) codex_batches_dir: PathBuf,
     pub(crate) logs_dir: PathBuf,
     pub(crate) web_dist_dir: PathBuf,
@@ -407,6 +409,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     armory::init_armory_tables(&conn)?;
     logs_server::init_logs_tables(&conn)?;
     news::init_news_tables(&conn)?;
+    wtf_backups::init_wtf_backups_tables(&conn)?;
     Ok(conn)
 }
 
@@ -1403,9 +1406,11 @@ async fn main() {
     let db_path = data_dir.join("market.db");
     let codex_db_path = data_dir.join("codex.db");
     let backups_dir = data_dir.join("backups");
+    let wtf_backups_dir = data_dir.join("wtf_backups");
     let codex_batches_dir = data_dir.join("codex_batches");
     let logs_dir = data_dir.join("logs");
     fs::create_dir_all(&backups_dir).expect("failed to create backups directory");
+    fs::create_dir_all(&wtf_backups_dir).expect("failed to create wtf_backups directory");
     fs::create_dir_all(&codex_batches_dir).expect("failed to create codex_batches directory");
     fs::create_dir_all(&logs_dir).expect("failed to create logs directory");
 
@@ -1431,6 +1436,7 @@ async fn main() {
         db: Mutex::new(conn),
         codex_db: Mutex::new(codex_conn),
         backups_dir,
+        wtf_backups_dir,
         codex_batches_dir,
         logs_dir,
         web_dist_dir: web_dist_dir.clone(),
@@ -1620,6 +1626,23 @@ async fn main() {
         .route(
             "/api/v1/armory/builds/{code}",
             get(armory::get_public_armory_build).delete(armory::delete_armory_build),
+        )
+        .route(
+            "/api/v1/wtf-backups",
+            get(wtf_backups::list_cloud_wtf_backups),
+        )
+        .route(
+            "/api/v1/wtf-backups/upload",
+            post(wtf_backups::upload_cloud_wtf_backup)
+                .layer(DefaultBodyLimit::max(security::CLOUD_WTF_BACKUP_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/wtf-backups/{backup_id}/download",
+            get(wtf_backups::download_cloud_wtf_backup),
+        )
+        .route(
+            "/api/v1/wtf-backups/{backup_id}",
+            delete(wtf_backups::delete_cloud_wtf_backup_handler),
         )
         .fallback(spa_or_api_fallback)
         .layer(DefaultBodyLimit::max(security::DEFAULT_JSON_BODY_LIMIT))
@@ -1926,9 +1949,11 @@ mod tests {
             now_secs()
         ));
         let backups_dir = tmp_dir.join("backups");
+        let wtf_backups_dir = tmp_dir.join("wtf_backups");
         let codex_batches_dir = tmp_dir.join("codex_batches");
         let logs_dir = tmp_dir.join("logs");
         fs::create_dir_all(&backups_dir).unwrap();
+        fs::create_dir_all(&wtf_backups_dir).unwrap();
         fs::create_dir_all(&codex_batches_dir).unwrap();
         fs::create_dir_all(&logs_dir).unwrap();
 
@@ -1939,6 +1964,7 @@ mod tests {
             db: Mutex::new(db),
             codex_db: Mutex::new(cdb),
             backups_dir: backups_dir.clone(),
+            wtf_backups_dir: wtf_backups_dir.clone(),
             codex_batches_dir: codex_batches_dir.clone(),
             logs_dir: logs_dir.clone(),
             web_dist_dir: tmp_dir.join("web"),
@@ -1979,7 +2005,7 @@ mod tests {
 
         let raw_log_resp = logs_server::upload_raw_combat_log(
             State(state.clone()),
-            empty_headers,
+            empty_headers.clone(),
             Query(logs_server::RawLogUploadQuery {
                 flavor: "forever".to_string(),
                 realm: "PvP-Horde".to_string(),
@@ -1993,8 +2019,30 @@ mod tests {
         .into_response();
         assert_eq!(raw_log_resp.status(), StatusCode::UNAUTHORIZED);
 
+        let wtf_resp = wtf_backups::upload_cloud_wtf_backup(
+            State(state.clone()),
+            empty_headers,
+            Query(wtf_backups::UploadCloudBackupQuery {
+                flavor: "forever".to_string(),
+                flavor_dir: "_forever_".to_string(),
+                client_name: "WoW Forever".to_string(),
+                label: "snapshot".to_string(),
+                original_ts: Some(1_797_700_000),
+                machine_name: "MacBook Pro".to_string(),
+                machine_os: "macOS".to_string(),
+                machine_arch: "aarch64".to_string(),
+                machine_id: "mac_1".to_string(),
+                app_version: "0.44.0".to_string(),
+            }),
+            Bytes::from_static(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00test"),
+        )
+        .await
+        .into_response();
+        assert_eq!(wtf_resp.status(), StatusCode::UNAUTHORIZED);
+
         // Verify zero archive/report files were written to disk before auth rejection
         assert_eq!(fs::read_dir(&backups_dir).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&wtf_backups_dir).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&codex_batches_dir).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&logs_dir).unwrap().count(), 0);
 

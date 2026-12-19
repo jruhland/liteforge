@@ -33,6 +33,8 @@ import type {
   SaveArmoryBuildInput,
   SharedAuthSession,
   SharedAuthUser,
+  SharedCloudWtfBackup,
+  SharedCloudWtfBackupListResponse,
   ShareVisibility,
   WebAddonCatalogResponse,
   WebCommunityPackListResponse,
@@ -1137,6 +1139,78 @@ export const sharedClient = {
         body: null,
       });
     }
+    const resp = await fetch(`${resolveApiBase()}${rel}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...webAuthHeaders() },
+    });
+    if (!resp.ok) {
+      let errMsg = `Delete failed (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return (await resp.json().catch(() => ({ ok: true }))) as { ok: boolean };
+  },
+
+  // ==========================================================================
+  // Private Cloud WTF Backups (Web Account Inspector & Download)
+  // ==========================================================================
+
+  listCloudWtfBackups(flavor?: string): Promise<SharedCloudWtfBackupListResponse> {
+    const qs = flavor ? `?flavor=${encodeURIComponent(flavor)}` : "";
+    return getJson<SharedCloudWtfBackupListResponse>(
+      `/api/v1/wtf-backups${qs}`,
+    );
+  },
+
+  getCloudWtfBackupDownloadUrl(backupId: string): string {
+    return `${resolveApiBase()}/api/v1/wtf-backups/${encodeURIComponent(backupId)}/download`;
+  },
+
+  async downloadCloudWtfBackup(backup: SharedCloudWtfBackup): Promise<void> {
+    const url = `${resolveApiBase()}/api/v1/wtf-backups/${encodeURIComponent(backup.id)}/download`;
+    const resp = await fetch(url, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { ...webAuthHeaders() },
+    });
+    if (!resp.ok) {
+      let errMsg = `Download failed (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    const blob = await resp.blob();
+    const safeFlavor = (backup.flavorDir || backup.flavor || "wtf").replace(
+      /[^a-zA-Z0-9_-]/g,
+      "_",
+    );
+    const safeLabel = (backup.label || "snapshot").replace(
+      /[^a-zA-Z0-9_-]/g,
+      "_",
+    );
+    const filename = `${safeFlavor}__${backup.originalTs}__${safeLabel}.zip`;
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+  },
+
+  async deleteCloudWtfBackup(backupId: string): Promise<{ ok: boolean }> {
+    const rel = `/api/v1/wtf-backups/${encodeURIComponent(backupId)}`;
     const resp = await fetch(`${resolveApiBase()}${rel}`, {
       method: "DELETE",
       credentials: "same-origin",

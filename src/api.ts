@@ -26,6 +26,8 @@ import type {
   AvailableAppUpdate,
   BackupInfo,
   BnetPollPayload,
+  CloudWtfBackupListResponse,
+  CloudWtfBackupSummary,
   CommunityPackDetailPayload,
   CommunityPackListPayload,
   CommunityPackSummary,
@@ -40,6 +42,7 @@ import type {
   LevelingPackSummary,
   LevelingPacksState,
   LiteForgeAuthStatus,
+  MachineInfo,
   MarketAutoSyncResult,
   MarketListItem,
   MarketSnapshot,
@@ -174,12 +177,34 @@ export const api = {
     invoke<string[]>("rollback_addon", { client, provider, externalId }),
   createWtfBackup: (client: WowClient, label: string | null) =>
     invoke<BackupInfo>("create_wtf_backup", { client, label }),
+  getMachineInfo: () => invoke<MachineInfo>("get_machine_info"),
   listWtfBackups: (client: WowClient) =>
     invoke<BackupInfo[]>("list_wtf_backups", { client }),
   restoreWtfBackup: (client: WowClient, backupId: string) =>
     invoke<void>("restore_wtf_backup", { client, backupId }),
   deleteWtfBackup: (backupId: string) =>
     invoke<void>("delete_wtf_backup", { backupId }),
+  listCloudWtfBackups: (flavor?: string | null) =>
+    invoke<CloudWtfBackupListResponse>("list_cloud_wtf_backups", {
+      flavor: flavor ?? null,
+    }),
+  uploadWtfBackupToCloud: (client: WowClient, backupId: string) =>
+    invoke<CloudWtfBackupSummary>("upload_wtf_backup_to_cloud", {
+      client,
+      backupId,
+    }),
+  restoreCloudWtfBackup: (
+    client: WowClient,
+    cloudBackup: CloudWtfBackupSummary,
+    restoreNow = true,
+  ) =>
+    invoke<BackupInfo>("restore_cloud_wtf_backup", {
+      client,
+      cloudBackup,
+      restoreNow,
+    }),
+  deleteCloudWtfBackup: (cloudBackupId: string) =>
+    invoke<void>("delete_cloud_wtf_backup", { cloudBackupId }),
   scanSavedVariables: (client: WowClient) =>
     invoke<SavedVarItem[]>("scan_saved_variables", { client }),
   resetSavedVariable: (

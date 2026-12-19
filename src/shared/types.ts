@@ -1010,6 +1010,30 @@ export interface ArmoryBuildDetail {
   stats: ArmoryStatsPayload;
 }
 
+export interface SharedCloudWtfBackup {
+  id: string;
+  flavor: string;
+  flavorDir: string;
+  clientName: string;
+  label: string;
+  sha256: string;
+  sizeBytes: number;
+  machineName: string;
+  machineOs: string;
+  machineArch: string;
+  machineId: string;
+  appVersion: string;
+  originalTs: number;
+  uploadedAt: number;
+}
+
+export interface SharedCloudWtfBackupListResponse {
+  backups: SharedCloudWtfBackup[];
+  totalBytes: number;
+  maxBackupsPerFlavor: number;
+  maxBytesPerBackup: number;
+}
+
 export interface SaveArmoryBuildInput {
   code?: string | null;
   flavor: string;
@@ -1022,4 +1046,28 @@ export interface SaveArmoryBuildInput {
   equipment: ArmoryEquippedItem[];
   talents: ArmoryTalentsPayload;
   stats: ArmoryStatsPayload;
+}
+
+export interface SharedCloudWtfBackup {
+  id: string;
+  flavor: string;
+  flavorDir: string;
+  clientName: string;
+  label: string;
+  sha256: string;
+  sizeBytes: number;
+  machineName: string;
+  machineOs: string;
+  machineArch: string;
+  machineId: string;
+  appVersion: string;
+  originalTs: number;
+  uploadedAt: number;
+}
+
+export interface SharedCloudWtfBackupListResponse {
+  backups: SharedCloudWtfBackup[];
+  totalBytes: number;
+  maxBackupsPerFlavor: number;
+  maxBytesPerBackup: number;
 }

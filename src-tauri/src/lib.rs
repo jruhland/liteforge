@@ -2241,12 +2241,83 @@ async fn rollback_addon(
 
 #[tauri::command]
 async fn create_wtf_backup(
+    state: State<'_, AppState>,
     client: WowClient,
     label: Option<String>,
 ) -> Result<backup::BackupInfo, String> {
-    tokio::task::spawn_blocking(move || backup::create_wtf_backup(&client, label))
-        .await
-        .map_err(|_| "Could not finish creating the WTF backup.".to_string())?
+    let client_for_zip = client.clone();
+    let mut info =
+        tokio::task::spawn_blocking(move || backup::create_wtf_backup(&client_for_zip, label))
+            .await
+            .map_err(|_| "Could not finish creating the WTF backup.".to_string())??;
+
+    // Automatically store new snapshots in LiteForge Cloud when signed into Battle.net
+    let cfg = state.store.load_config();
+    let signed_in = cfg
+        .auth_session
+        .as_ref()
+        .map(|s| !s.token.trim().is_empty())
+        .unwrap_or(false);
+    if signed_in && cfg.cloud_sync_wtf_backups {
+        if let Ok(cloud) =
+            backup::upload_wtf_backup_to_cloud(&state.http, &state.store, &client, &info.id).await
+        {
+            info.cloud_id = Some(cloud.id);
+        }
+    }
+
+    Ok(info)
+}
+
+#[tauri::command]
+fn get_machine_info() -> backup::MachineInfo {
+    backup::detect_machine_info()
+}
+
+#[tauri::command]
+async fn list_cloud_wtf_backups(
+    state: State<'_, AppState>,
+    flavor: Option<String>,
+) -> Result<backup::CloudWtfBackupListResponse, String> {
+    backup::list_cloud_wtf_backups(&state.http, &state.store, flavor.as_deref()).await
+}
+
+#[tauri::command]
+async fn upload_wtf_backup_to_cloud(
+    state: State<'_, AppState>,
+    client: WowClient,
+    backup_id: String,
+) -> Result<backup::CloudWtfBackupSummary, String> {
+    backup::upload_wtf_backup_to_cloud(&state.http, &state.store, &client, &backup_id).await
+}
+
+#[tauri::command]
+async fn restore_cloud_wtf_backup(
+    state: State<'_, AppState>,
+    client: WowClient,
+    cloud_backup: backup::CloudWtfBackupSummary,
+    restore_now: Option<bool>,
+) -> Result<backup::BackupInfo, String> {
+    let should_restore = restore_now.unwrap_or(true);
+    if should_restore && is_wow_running() {
+        return Err("Close World of Warcraft before restoring a WTF backup.".to_string());
+    }
+    backup::download_and_restore_cloud_wtf_backup(
+        &state.http,
+        &state.store,
+        &client,
+        &cloud_backup,
+        should_restore,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn delete_cloud_wtf_backup(
+    state: State<'_, AppState>,
+    cloud_backup_id: String,
+) -> Result<(), String> {
+    backup::delete_cloud_wtf_backup(&state.http, &state.store, &cloud_backup_id).await
 }
 
 #[tauri::command]
@@ -3805,9 +3876,14 @@ pub fn run() {
             toggle_pin_addon,
             rollback_addon,
             create_wtf_backup,
+            get_machine_info,
             list_wtf_backups,
             restore_wtf_backup,
             delete_wtf_backup,
+            list_cloud_wtf_backups,
+            upload_wtf_backup_to_cloud,
+            restore_cloud_wtf_backup,
+            delete_cloud_wtf_backup,
             scan_saved_variables,
             reset_saved_variable,
             reveal_in_file_manager,
