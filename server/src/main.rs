@@ -161,6 +161,26 @@ struct ServerMarketItem {
     c: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     q: Option<u32>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_level: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    req_level: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    type_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    subtype_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    equip_loc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sell_copper: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    in_codex: bool,
     /// Daily [day_ymd, low_copper, high_copper, close_copper]
     candles: Vec<(String, u64, u64, u64)>,
 }
@@ -695,15 +715,18 @@ async fn upload_scan(
     payload.uploader = Some(authed.battletag);
     let mut db = state.db.lock().expect("db mutex poisoned");
     match upsert_payload(&mut db, &payload, &backup_rel, ts) {
-        Ok((accepted, day)) => (
-            StatusCode::OK,
-            Json(UploadResponse {
-                ok: true,
-                accepted,
-                day,
-            }),
-        )
-            .into_response(),
+        Ok((accepted, day)) => {
+            codex_db::notify_market_codex_bridge();
+            (
+                StatusCode::OK,
+                Json(UploadResponse {
+                    ok: true,
+                    accepted,
+                    day,
+                }),
+            )
+                .into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e })),
@@ -878,6 +901,16 @@ fn query_realm_market(
                         id: item_id,
                         c: close,
                         q: qty,
+                        name: String::new(),
+                        quality: None,
+                        icon: String::new(),
+                        item_level: None,
+                        req_level: None,
+                        type_label: String::new(),
+                        subtype_label: String::new(),
+                        equip_loc: String::new(),
+                        sell_copper: None,
+                        in_codex: false,
                         candles: vec![(day, low, high, close)],
                     });
                 }
@@ -905,8 +938,31 @@ async fn get_realm_market(
     let realm = q.realm.trim().to_string();
     let days = q.days.unwrap_or(30).clamp(7, 180);
 
-    let db = state.db.lock().unwrap();
-    Json(query_realm_market(&db, &flavor, &region, &ruleset, &realm, days))
+    let mut resp = {
+        let db = state.db.lock().unwrap();
+        query_realm_market(&db, &flavor, &region, &ruleset, &realm, days)
+    };
+    if !resp.items.is_empty() {
+        let codex_metas = {
+            let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+            codex_db::lookup_codex_market_metas(&codex_db, &flavor)
+        };
+        for it in resp.items.iter_mut() {
+            if let Some(m) = codex_metas.get(&it.id) {
+                it.name = m.name.clone();
+                it.quality = Some(m.quality);
+                it.icon = m.icon.clone();
+                it.item_level = (m.item_level > 0).then_some(m.item_level);
+                it.req_level = (m.req_level > 0).then_some(m.req_level);
+                it.type_label = m.type_label.clone();
+                it.subtype_label = m.subtype_label.clone();
+                it.equip_loc = m.equip_loc.clone();
+                it.sell_copper = (m.sell_copper > 0).then_some(m.sell_copper);
+                it.in_codex = true;
+            }
+        }
+    }
+    Json(resp)
 }
 
 async fn get_batch_candles(
@@ -1381,6 +1437,7 @@ async fn main() {
     });
 
     news::spawn_background_news_poller(state.clone());
+    codex_db::spawn_market_codex_bridge_worker(state.clone());
 
     let cors = security::build_cors_layer();
     let security_state = security::SecurityState::default();
@@ -1433,6 +1490,7 @@ async fn main() {
         .route("/api/v1/realms", get(list_realms))
         .route("/api/v1/db/stats", get(codex_db::get_codex_stats))
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
+        .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))
         .route("/api/v1/db/search", get(codex_db::search_codex))
         .route("/api/v1/db/item/{item_id}", get(codex_db::get_codex_item))
         .route("/api/v1/db/quest/{quest_id}", get(codex_db::get_codex_quest))

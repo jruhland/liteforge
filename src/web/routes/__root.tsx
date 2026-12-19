@@ -40,6 +40,7 @@ import {
 import { GuildsModal } from "../../shared/GuildsModal";
 import type { CodexSearchHit, SharedAuthSession } from "../../shared/types";
 import { qualityHex } from "../../shared/ui";
+import { WowIcon } from "../../shared/WowTooltip";
 import appCss from "../../styles.css?url";
 import { getServerSessionUser, WebShellContext } from "../shellContext";
 
@@ -628,9 +629,18 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         }}
                       >
                         <div className="lf-omnibar-hit-left">
-                          <span className={`lf-kind-tag ${hit.kind}`}>
-                            {hit.kind.toUpperCase()}
-                          </span>
+                          {hit.kind === "item" || hit.kind === "spell" ? (
+                            <WowIcon
+                              icon={hit.icon}
+                              quality={hit.quality}
+                              isSpell={hit.kind === "spell"}
+                              size={24}
+                            />
+                          ) : (
+                            <span className={`lf-kind-tag ${hit.kind}`}>
+                              {hit.kind.toUpperCase()}
+                            </span>
+                          )}
                           <div style={{ minWidth: 0 }}>
                             <div
                               className="lf-omnibar-hit-name"

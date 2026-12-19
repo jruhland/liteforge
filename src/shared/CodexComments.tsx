@@ -15,6 +15,7 @@ import {
 } from "./client";
 import { getFlavorInfo } from "./flavors";
 import type { CodexComment, SharedAuthUser } from "./types";
+import { WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
 
 export type CommentEntityKind =
   | "item"
@@ -62,6 +63,7 @@ const INLINE_TOKEN_RE =
 
 function renderInlineRichTokens(
   line: string,
+  flavor: string,
   onSelectEntity?: (ent: {
     kind: "item" | "spell" | "quest" | "npc" | "object";
     id: number;
@@ -93,6 +95,26 @@ function renderInlineRichTokens(
       const customLabel = colonIdx >= 0 ? rest.slice(colonIdx + 1).trim() : "";
       const numId = Number(idStr);
       const display = customLabel || `${kind} #${numId}`;
+      const innerChip =
+        kind === "item" && Number.isFinite(numId) && numId > 0 ? (
+          <WowItemTrigger
+            itemId={numId}
+            flavor={flavor}
+            showIcon
+            iconSize={16}
+            seed={customLabel ? { name: customLabel } : undefined}
+          />
+        ) : kind === "spell" && Number.isFinite(numId) && numId > 0 ? (
+          <WowSpellTrigger
+            spellId={numId}
+            flavor={flavor}
+            showIcon
+            iconSize={16}
+            seedName={customLabel || undefined}
+          />
+        ) : (
+          <span>[{display}]</span>
+        );
       if (onSelectEntity && Number.isFinite(numId) && numId > 0) {
         out.push(
           <button
@@ -101,13 +123,13 @@ function renderInlineRichTokens(
             className="lf-cmt-entity-chip"
             onClick={() => onSelectEntity({ kind, id: numId })}
           >
-            [{display}]
+            {innerChip}
           </button>,
         );
       } else {
         out.push(
           <span key={`ref-${keySeq++}`} className="lf-cmt-entity-chip">
-            [{display}]
+            {innerChip}
           </span>,
         );
       }
@@ -153,6 +175,7 @@ function renderInlineRichTokens(
 
 function renderCodexCommentBody(
   body: string,
+  flavor: string,
   isDeleted?: boolean,
   onSelectEntity?: (ent: {
     kind: "item" | "spell" | "quest" | "npc" | "object";
@@ -171,13 +194,17 @@ function renderCodexCommentBody(
     if (trimmed.startsWith(">")) {
       return (
         <blockquote key={idx} className="lf-cmt-quote">
-          {renderInlineRichTokens(trimmed.replace(/^>\s?/, ""), onSelectEntity)}
+          {renderInlineRichTokens(
+            trimmed.replace(/^>\s?/, ""),
+            flavor,
+            onSelectEntity,
+          )}
         </blockquote>
       );
     }
     return (
       <p key={idx} className="lf-cmt-p">
-        {renderInlineRichTokens(line, onSelectEntity)}
+        {renderInlineRichTokens(line, flavor, onSelectEntity)}
       </p>
     );
   });
@@ -600,6 +627,7 @@ export function CodexCommentsSection(props: {
                   <div className="lf-cmt-body">
                     {renderCodexCommentBody(
                       c.body,
+                      props.flavor,
                       c.isDeleted,
                       props.onSelectEntity,
                     )}

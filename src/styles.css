@@ -7791,3 +7791,373 @@ body.lf-web-body .lf-blue-prose table {
     max-width: none;
   }
 }
+
+
+/* ============================================================================
+   WoW Icon Frames, Floating In-Game Hover Tooltips & Interactive Zone Minimaps
+   ============================================================================ */
+
+.lf-wow-icon-frame {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: radial-gradient(circle at 35% 30%, #26231d 0%, #0d0d10 100%);
+  border: 1.5px solid rgba(212, 168, 83, 0.45);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.72),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+  vertical-align: middle;
+}
+
+.lf-wow-icon-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transform: scale(1.06);
+}
+
+.lf-wow-icon-fallback {
+  font-size: 11px;
+  color: #d4a853;
+  opacity: 0.78;
+  line-height: 1;
+}
+
+.lf-wow-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.lf-cmt-entity-chip .lf-wow-trigger {
+  gap: 4px;
+}
+
+.lf-wow-trigger-name {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-wow-detail-dock {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lf-wow-detail-icon {
+  margin-top: 2px;
+}
+
+.lf-wow-float-portal {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  max-width: min(368px, calc(100vw - 24px));
+}
+
+.lf-wow-float-dock {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.lf-wow-float-box {
+  background: rgba(9, 11, 16, 0.97) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  min-width: 240px;
+  max-width: 316px;
+  padding: 11px 13px !important;
+}
+
+.lf-wow-price-footer {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lf-wow-price-footer .lf-wow-sell-row {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.lf-wow-sell-row.ah-row span:first-child {
+  color: #d4a853;
+  font-weight: 600;
+}
+
+.lf-row-codex-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(212, 168, 83, 0.35);
+  background: rgba(212, 168, 83, 0.09);
+  color: #e6c06e;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.lf-row-codex-link:hover {
+  background: rgba(212, 168, 83, 0.2);
+  border-color: rgba(212, 168, 83, 0.65);
+  color: #fff;
+}
+
+.lf-inline-zone-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #d4a853;
+  font-weight: 600;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.lf-inline-zone-link:hover {
+  color: #f6d58e;
+}
+
+/* ----------------------------------------------------------------------------
+   Interactive Zone Minimap (3:2 WoW Zone Artwork + Multi-Pin Plotting)
+   ---------------------------------------------------------------------------- */
+
+.lf-minimap-card {
+  border: 1px solid var(--web-border, rgba(255, 255, 255, 0.1));
+  border-radius: 6px;
+  background: var(--web-surface, #111113);
+  overflow: hidden;
+}
+
+.lf-minimap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--web-border, rgba(255, 255, 255, 0.08));
+}
+
+.lf-minimap-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+
+.lf-minimap-pin-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(212, 168, 83, 0.13);
+  border: 1px solid rgba(212, 168, 83, 0.3);
+  color: #e6c06e;
+}
+
+.lf-minimap-filters {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--web-border, rgba(255, 255, 255, 0.07));
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.lf-minimap-filter-btn {
+  padding: 3px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--web-border, rgba(255, 255, 255, 0.1));
+  background: transparent;
+  color: var(--web-ink-secondary, #a1a3ab);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lf-minimap-filter-btn:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.lf-minimap-filter-btn.active {
+  background: rgba(212, 168, 83, 0.16);
+  border-color: rgba(212, 168, 83, 0.55);
+  color: #f6d58e;
+}
+
+.lf-minimap-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1002 / 668;
+  max-height: 460px;
+  background: #0c0e13;
+  overflow: hidden;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.lf-minimap-art {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  display: block;
+  filter: saturate(0.95) contrast(1.03);
+}
+
+.lf-minimap-topo-bg {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(circle at 50% 45%, #1c1914 0%, #0d0d10 85%);
+  display: grid;
+  place-items: center;
+}
+
+.lf-minimap-topo-bg svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.lf-minimap-zone-watermark {
+  position: relative;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(212, 168, 83, 0.22);
+  pointer-events: none;
+}
+
+.lf-minimap-coord-hud {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 5;
+  padding: 3px 8px;
+  border-radius: 3px;
+  background: rgba(9, 10, 14, 0.88);
+  border: 1px solid rgba(212, 168, 83, 0.42);
+  color: #f5d78e;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.lf-minimap-pin {
+  position: absolute;
+  z-index: 4;
+  transform: translate(-50%, -50%);
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-weight: 900;
+  line-height: 1;
+  border: 1.5px solid #0b0b0c;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.lf-minimap-pin:hover {
+  z-index: 8;
+  transform: translate(-50%, -50%) scale(1.28);
+}
+
+.lf-minimap-pin.is-quest {
+  background: #facc15;
+  color: #0b0b0c;
+}
+
+.lf-minimap-pin.is-boss {
+  width: 21px;
+  height: 21px;
+  background: #ef4444;
+  color: #fff;
+  border-color: #fef08a;
+}
+
+.lf-minimap-pin.is-rare {
+  width: 19px;
+  height: 19px;
+  background: #c084fc;
+  color: #0b0b0c;
+}
+
+.lf-minimap-pin.is-vendor {
+  background: #4ade80;
+  color: #0b0b0c;
+}
+
+.lf-minimap-pin.is-object {
+  background: #38bdf8;
+  color: #0b0b0c;
+}
+
+.lf-minimap-pin.is-npc {
+  width: 14px;
+  height: 14px;
+  font-size: 8px;
+  background: #f59e0b;
+  color: #0b0b0c;
+}
+
+.lf-minimap-callout {
+  position: absolute;
+  z-index: 10;
+  max-width: 230px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  background: rgba(10, 11, 15, 0.95);
+  border: 1px solid rgba(212, 168, 83, 0.55);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+
+.lf-minimap-callout-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f2f1ed;
+  line-height: 1.25;
+}
+
+.lf-minimap-callout-sub {
+  font-size: 11px;
+  color: #d4a853;
+}
+
+.lf-minimap-callout-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #a1a3ab;
+  font-variant-numeric: tabular-nums;
+}

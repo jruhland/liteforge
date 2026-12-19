@@ -45,6 +45,7 @@ export interface CodexSearchHit {
   faction: string;
   icon?: string;
   matchedLine?: string;
+  marketCopper?: number;
   isCustomForever: boolean;
   crowdsourced: boolean;
 }
@@ -136,6 +137,8 @@ export interface CodexNpcLootRow {
   reqLevel: number;
   typeLabel: string;
   subtypeLabel: string;
+  icon?: string;
+  marketCopper?: number;
   dropCount: number;
   killSamples: number;
   dropPct: number | null;
@@ -159,7 +162,19 @@ export interface CodexVendorInventoryRow {
   itemLevel: number;
   reqLevel: number;
   typeLabel: string;
+  icon?: string;
+  marketCopper?: number;
   priceCopper: number;
+}
+
+export interface CodexRealmPriceRow {
+  realm: string;
+  ruleset: string;
+  latestCopper: number;
+  lowCopper: number;
+  highCopper: number;
+  day: string;
+  qty: number | null;
 }
 
 export interface CodexMarketPriceSummary {
@@ -169,6 +184,37 @@ export interface CodexMarketPriceSummary {
   highCopper: number;
   day: string;
   qty: number | null;
+  candles?: [string, number, number, number][];
+  realms?: CodexRealmPriceRow[];
+}
+
+export interface CodexZoneMapPin {
+  kind: "npc" | "object";
+  id: number;
+  name: string;
+  subName: string;
+  category: "quest" | "boss" | "rare" | "vendor" | "object" | "npc" | string;
+  rank: number;
+  faction: string;
+  minLevel: number;
+  maxLevel: number;
+  x: number;
+  y: number;
+  seenCount: number;
+}
+
+export interface CodexZoneOverview {
+  flavor: string;
+  zoneName: string;
+  minLevel: number;
+  maxLevel: number;
+  isCustomForever: boolean;
+  pins: CodexZoneMapPin[];
+  quests: CodexQuestRef[];
+  npcs: CodexNpcRef[];
+  objects: CodexObjectRef[];
+  notableDrops: CodexItemRef[];
+  comments: CodexComment[];
 }
 
 export interface CodexObjectRef {
@@ -349,6 +395,16 @@ export interface WebRealmMarketItem {
   id: number;
   c: number;
   q?: number;
+  name?: string;
+  quality?: number;
+  icon?: string;
+  itemLevel?: number;
+  reqLevel?: number;
+  typeLabel?: string;
+  subtypeLabel?: string;
+  equipLoc?: string;
+  sellCopper?: number;
+  inCodex?: boolean;
   candles: [string, number, number, number][];
 }
 

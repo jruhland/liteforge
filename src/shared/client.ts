@@ -9,6 +9,7 @@ import type {
   CodexSpellDetail,
   CodexStats,
   CodexSyncSummary,
+  CodexZoneOverview,
   CodexZoneSummary,
   DesktopArchivedCombatLogFile,
   DesktopClientLoggingStatus,
@@ -204,6 +205,17 @@ export const sharedClient = {
     return getJson<CodexZoneSummary[]>(
       `/api/v1/db/zones?flavor=${encodeURIComponent(flavor)}`,
     );
+  },
+
+  getCodexZoneOverview(
+    zoneName: string,
+    flavor = "forever",
+  ): Promise<CodexZoneOverview> {
+    const qs = new URLSearchParams({
+      flavor: flavor || "forever",
+      name: zoneName.trim(),
+    });
+    return getJson<CodexZoneOverview>(`/api/v1/db/zone?${qs.toString()}`);
   },
 
   searchCodex(params: {

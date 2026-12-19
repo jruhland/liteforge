@@ -9,7 +9,8 @@ import {
   UploadIcon,
   UserIcon,
 } from "../icons";
-import { CopperPrice } from "../marketHelpers";
+import { CandlestickChart, CopperPrice } from "../marketHelpers";
+import type { OhlcCandle } from "../types";
 import { CodexCommentsSection, hashZoneEntityId } from "./CodexComments";
 import {
   DEFAULT_SERVER_BASE,
@@ -32,6 +33,7 @@ import type {
   CodexSpellDetail,
   CodexStats,
   CodexSyncSummary,
+  CodexZoneOverview,
   CodexZoneSummary,
   SharedAuthUser,
 } from "./types";
@@ -44,6 +46,12 @@ import {
   WowTooltipCard,
   ZoneMapPinCard,
 } from "./ui";
+import {
+  primeCachedCodexItem,
+  WowItemTrigger,
+  WowSpellTrigger,
+} from "./WowTooltip";
+import { ZoneMinimap } from "./ZoneMinimap";
 
 export interface SelectedCodexEntity {
   kind: "item" | "spell" | "quest" | "npc" | "object";
@@ -95,6 +103,9 @@ export function CodexView(props: CodexViewProps) {
   }, [props.initialQuery]);
   const [kindFilter, setKindFilter] = useState<CodexEntityKind>("all");
   const [zoneFilter, setZoneFilter] = useState("");
+  const [zoneOverview, setZoneOverview] = useState<CodexZoneOverview | null>(
+    null,
+  );
   const [stats, setStats] = useState<CodexStats | null>(
     () => props.initialData?.stats ?? null,
   );
@@ -313,6 +324,7 @@ export function CodexView(props: CodexViewProps) {
       try {
         if (selected.kind === "item") {
           const d = await sharedClient.getCodexItem(selected.id, targetFlavor);
+          primeCachedCodexItem(d);
           if (!cancelled) setItemDetail(d);
         } else if (selected.kind === "spell") {
           const d = await sharedClient.getCodexSpell(selected.id, targetFlavor);
@@ -338,6 +350,49 @@ export function CodexView(props: CodexViewProps) {
       cancelled = true;
     };
   }, [selected?.kind, selected?.id, flavor]);
+
+  useEffect(() => {
+    if (!zoneFilter.trim() || selected) {
+      setZoneOverview(null);
+      return;
+    }
+    let cancelled = false;
+    const targetFlavor = flavor === "all" ? "forever" : flavor;
+    void sharedClient
+      .getCodexZoneOverview(zoneFilter, targetFlavor)
+      .then((ov) => {
+        if (!cancelled) setZoneOverview(ov);
+      })
+      .catch(() => {
+        if (!cancelled) setZoneOverview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [zoneFilter, flavor, Boolean(selected)]);
+
+  function openZoneMinimap(zoneName: string) {
+    if (!zoneName.trim()) return;
+    if (kindFilter === "item" || kindFilter === "spell") {
+      setKindFilter("all");
+    }
+    setZoneFilter(zoneName.trim());
+    selectEntity(null);
+  }
+
+  const itemMarketCandles: OhlcCandle[] = useMemo(() => {
+    const raw = itemDetail?.market?.candles ?? [];
+    return raw.map(([day, low, high, close], idx, arr) => ({
+      day,
+      open: idx > 0 ? arr[idx - 1][3] : close,
+      high,
+      low,
+      close,
+      qty:
+        idx === arr.length - 1 ? (itemDetail?.market?.qty ?? null) : null,
+      samples: 1,
+    }));
+  }, [itemDetail?.market]);
 
   async function handleManualDesktopSync() {
     if (!props.activeDesktopClient) return;
@@ -671,6 +726,7 @@ export function CodexView(props: CodexViewProps) {
                     typeLabel={itemDetail.typeLabel}
                     subtypeLabel={itemDetail.subtypeLabel}
                     equipLoc={itemDetail.equipLoc}
+                    icon={itemDetail.icon}
                     sellCopper={itemDetail.sellCopper}
                     tooltipLines={itemDetail.tooltipLines}
                     isCustomForever={itemDetail.isCustomForever}
@@ -886,17 +942,55 @@ export function CodexView(props: CodexViewProps) {
                         <div className="meta">
                           Realm: <strong>{itemDetail.market.realm}</strong> •{" "}
                           {itemDetail.market.day}
+                          {itemDetail.market.qty != null
+                            ? ` • ${itemDetail.market.qty.toLocaleString()} listed`
+                            : ""}
                         </div>
                         <div className="meta" style={{ marginTop: "4px" }}>
-                          Range:{" "}
+                          30d Range:{" "}
                           <CopperPrice copper={itemDetail.market.lowCopper} /> –{" "}
                           <CopperPrice copper={itemDetail.market.highCopper} />
                         </div>
+                        {itemMarketCandles.length >= 2 && (
+                          <div style={{ marginTop: "10px" }}>
+                            <CandlestickChart candles={itemMarketCandles} />
+                          </div>
+                        )}
+                        {(itemDetail.market.realms?.length ?? 0) > 1 && (
+                          <div
+                            style={{
+                              marginTop: "10px",
+                              borderTop: "1px solid var(--web-border, rgba(255,255,255,0.08))",
+                              paddingTop: "8px",
+                            }}
+                          >
+                            <div
+                              className="meta"
+                              style={{ fontWeight: 700, marginBottom: "4px" }}
+                            >
+                              Realm Breakdown
+                            </div>
+                            {itemDetail.market.realms!.slice(0, 6).map((rm) => (
+                              <div
+                                key={`${rm.realm}:${rm.ruleset}`}
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  fontSize: "12px",
+                                  padding: "2px 0",
+                                }}
+                              >
+                                <span className="meta">{rm.realm}</span>
+                                <CopperPrice copper={rm.latestCopper} />
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         {props.onJumpToMarket && (
                           <button
                             type="button"
                             className="lf-mini-btn"
-                            style={{ marginTop: "10px", width: "100%" }}
+                            style={{ marginTop: "10px", width: "100%", justifyContent: "center" }}
                             onClick={() =>
                               props.onJumpToMarket?.(
                                 itemDetail.name,
@@ -905,7 +999,7 @@ export function CodexView(props: CodexViewProps) {
                             }
                           >
                             <TrendingUpIcon />
-                            <span>Open OHLC Chart in Market</span>
+                            <span>Open Full Market Terminal →</span>
                           </button>
                         )}
                       </div>
@@ -995,6 +1089,7 @@ export function CodexView(props: CodexViewProps) {
                     rankText={spellDetail.rankText}
                     school={spellDetail.school}
                     className={spellDetail.className}
+                    icon={spellDetail.icon}
                     reqLevel={spellDetail.reqLevel}
                     costText={spellDetail.costText}
                     rangeText={spellDetail.rangeText}
@@ -1088,7 +1183,16 @@ export function CodexView(props: CodexViewProps) {
                       )}
                       {questDetail.zoneName && (
                         <span>
-                          Zone: <strong>{questDetail.zoneName}</strong>
+                          Zone:{" "}
+                          <button
+                            type="button"
+                            className="lf-inline-zone-link"
+                            onClick={() =>
+                              openZoneMinimap(questDetail.zoneName)
+                            }
+                          >
+                            {questDetail.zoneName}
+                          </button>
                         </span>
                       )}
                       {questDetail.classNames.length > 0 && (
@@ -1142,20 +1246,30 @@ export function CodexView(props: CodexViewProps) {
                                     selectEntity({ kind: "item", id: it.id })
                                   }
                                 >
-                                  <span
-                                    style={{
-                                      color: qualityHex(it.quality),
-                                      fontWeight: 600,
-                                    }}
+                                  <WowItemTrigger
+                                    itemId={it.id}
+                                    flavor={questDetail.flavor}
+                                    showIcon
+                                    iconSize={32}
+                                    seed={it}
                                   >
-                                    {it.name}
-                                  </span>
-                                  <span className="meta">
-                                    {it.subtypeLabel || it.typeLabel}
-                                    {it.itemLevel > 0
-                                      ? ` · iLvl ${it.itemLevel}`
-                                      : ""}
-                                  </span>
+                                    <div style={{ textAlign: "left", minWidth: 0 }}>
+                                      <div
+                                        style={{
+                                          color: qualityHex(it.quality),
+                                          fontWeight: 600,
+                                        }}
+                                      >
+                                        {it.name}
+                                      </div>
+                                      <div className="meta">
+                                        {it.subtypeLabel || it.typeLabel}
+                                        {it.itemLevel > 0
+                                          ? ` · iLvl ${it.itemLevel}`
+                                          : ""}
+                                      </div>
+                                    </div>
+                                  </WowItemTrigger>
                                 </button>
                               ))}
                             </div>
@@ -1174,20 +1288,30 @@ export function CodexView(props: CodexViewProps) {
                                     selectEntity({ kind: "item", id: it.id })
                                   }
                                 >
-                                  <span
-                                    style={{
-                                      color: qualityHex(it.quality),
-                                      fontWeight: 600,
-                                    }}
+                                  <WowItemTrigger
+                                    itemId={it.id}
+                                    flavor={questDetail.flavor}
+                                    showIcon
+                                    iconSize={32}
+                                    seed={it}
                                   >
-                                    {it.name}
-                                  </span>
-                                  <span className="meta">
-                                    {it.subtypeLabel || it.typeLabel}
-                                    {it.itemLevel > 0
-                                      ? ` · iLvl ${it.itemLevel}`
-                                      : ""}
-                                  </span>
+                                    <div style={{ textAlign: "left", minWidth: 0 }}>
+                                      <div
+                                        style={{
+                                          color: qualityHex(it.quality),
+                                          fontWeight: 600,
+                                        }}
+                                      >
+                                        {it.name}
+                                      </div>
+                                      <div className="meta">
+                                        {it.subtypeLabel || it.typeLabel}
+                                        {it.itemLevel > 0
+                                          ? ` · iLvl ${it.itemLevel}`
+                                          : ""}
+                                      </div>
+                                    </div>
+                                  </WowItemTrigger>
                                 </button>
                               ))}
                             </div>
@@ -1378,7 +1502,14 @@ export function CodexView(props: CodexViewProps) {
                       )}
                       {npcDetail.zoneName && (
                         <span>
-                          Zone: <strong>{npcDetail.zoneName}</strong>
+                          Zone:{" "}
+                          <button
+                            type="button"
+                            className="lf-inline-zone-link"
+                            onClick={() => openZoneMinimap(npcDetail.zoneName)}
+                          >
+                            {npcDetail.zoneName}
+                          </button>
                         </span>
                       )}
                       {npcDetail.killSamples > 0 && (
@@ -1410,6 +1541,7 @@ export function CodexView(props: CodexViewProps) {
                             <th>Item</th>
                             <th>Type</th>
                             <th>iLvl</th>
+                            <th style={{ textAlign: "right" }}>AH Value</th>
                             <th style={{ textAlign: "right" }}>Drop Rate</th>
                           </tr>
                         </thead>
@@ -1423,16 +1555,40 @@ export function CodexView(props: CodexViewProps) {
                               }
                             >
                               <td>
-                                <strong
-                                  style={{ color: qualityHex(l.quality) }}
+                                <WowItemTrigger
+                                  itemId={l.itemId}
+                                  flavor={npcDetail.flavor}
+                                  showIcon
+                                  iconSize={26}
+                                  seed={{
+                                    name: l.itemName,
+                                    quality: l.quality,
+                                    icon: l.icon,
+                                    itemLevel: l.itemLevel,
+                                    reqLevel: l.reqLevel,
+                                    typeLabel: l.typeLabel,
+                                    subtypeLabel: l.subtypeLabel,
+                                    marketCopper: l.marketCopper,
+                                  }}
                                 >
-                                  {l.itemName}
-                                </strong>
+                                  <strong
+                                    style={{ color: qualityHex(l.quality) }}
+                                  >
+                                    {l.itemName}
+                                  </strong>
+                                </WowItemTrigger>
                               </td>
                               <td className="meta">
                                 {l.subtypeLabel || l.typeLabel}
                               </td>
                               <td>{l.itemLevel || "—"}</td>
+                              <td style={{ textAlign: "right" }}>
+                                {l.marketCopper ? (
+                                  <CopperPrice copper={l.marketCopper} />
+                                ) : (
+                                  <span className="meta">—</span>
+                                )}
+                              </td>
                               <td style={{ textAlign: "right" }}>
                                 {l.dropPct != null ? (
                                   <span className="gold-accent">
@@ -1460,7 +1616,8 @@ export function CodexView(props: CodexViewProps) {
                           <tr>
                             <th>Item</th>
                             <th>Type</th>
-                            <th style={{ textAlign: "right" }}>Price</th>
+                            <th style={{ textAlign: "right" }}>AH Value</th>
+                            <th style={{ textAlign: "right" }}>Vendor Price</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1473,13 +1630,36 @@ export function CodexView(props: CodexViewProps) {
                               }
                             >
                               <td>
-                                <strong
-                                  style={{ color: qualityHex(v.quality) }}
+                                <WowItemTrigger
+                                  itemId={v.itemId}
+                                  flavor={npcDetail.flavor}
+                                  showIcon
+                                  iconSize={26}
+                                  seed={{
+                                    name: v.itemName,
+                                    quality: v.quality,
+                                    icon: v.icon,
+                                    itemLevel: v.itemLevel,
+                                    reqLevel: v.reqLevel,
+                                    typeLabel: v.typeLabel,
+                                    marketCopper: v.marketCopper,
+                                  }}
                                 >
-                                  {v.itemName}
-                                </strong>
+                                  <strong
+                                    style={{ color: qualityHex(v.quality) }}
+                                  >
+                                    {v.itemName}
+                                  </strong>
+                                </WowItemTrigger>
                               </td>
                               <td className="meta">{v.typeLabel}</td>
+                              <td style={{ textAlign: "right" }}>
+                                {v.marketCopper ? (
+                                  <CopperPrice copper={v.marketCopper} />
+                                ) : (
+                                  <span className="meta">—</span>
+                                )}
+                              </td>
                               <td style={{ textAlign: "right" }}>
                                 {v.priceCopper > 0 ? (
                                   <CopperPrice copper={v.priceCopper} />
@@ -1611,6 +1791,7 @@ export function CodexView(props: CodexViewProps) {
                           <tr>
                             <th>Item</th>
                             <th>Type</th>
+                            <th style={{ textAlign: "right" }}>AH Value</th>
                             <th style={{ textAlign: "right" }}>Drop Rate</th>
                           </tr>
                         </thead>
@@ -1624,14 +1805,38 @@ export function CodexView(props: CodexViewProps) {
                               }
                             >
                               <td>
-                                <strong
-                                  style={{ color: qualityHex(l.quality) }}
+                                <WowItemTrigger
+                                  itemId={l.itemId}
+                                  flavor={objectDetail.flavor}
+                                  showIcon
+                                  iconSize={26}
+                                  seed={{
+                                    name: l.itemName,
+                                    quality: l.quality,
+                                    icon: l.icon,
+                                    itemLevel: l.itemLevel,
+                                    reqLevel: l.reqLevel,
+                                    typeLabel: l.typeLabel,
+                                    subtypeLabel: l.subtypeLabel,
+                                    marketCopper: l.marketCopper,
+                                  }}
                                 >
-                                  {l.itemName}
-                                </strong>
+                                  <strong
+                                    style={{ color: qualityHex(l.quality) }}
+                                  >
+                                    {l.itemName}
+                                  </strong>
+                                </WowItemTrigger>
                               </td>
                               <td className="meta">
                                 {l.subtypeLabel || l.typeLabel}
+                              </td>
+                              <td style={{ textAlign: "right" }}>
+                                {l.marketCopper ? (
+                                  <CopperPrice copper={l.marketCopper} />
+                                ) : (
+                                  <span className="meta">—</span>
+                                )}
                               </td>
                               <td style={{ textAlign: "right" }}>
                                 {l.dropPct != null ? (
@@ -1740,6 +1945,66 @@ export function CodexView(props: CodexViewProps) {
           </div>
         ) : (
           <div className="lf-codex-results-wrap">
+            {zoneFilter && (
+              <div style={{ marginBottom: "18px" }}>
+                <ZoneMinimap
+                  zoneName={zoneOverview?.zoneName || zoneFilter}
+                  pins={zoneOverview?.pins ?? []}
+                  showFilterBar
+                  onSelectEntity={(ent) => selectEntity(ent)}
+                  onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
+                />
+
+                {(zoneOverview?.notableDrops?.length ?? 0) > 0 && (
+                  <div
+                    className="lf-section-card"
+                    style={{ marginTop: "12px" }}
+                  >
+                    <h4 style={{ margin: "0 0 10px" }}>
+                      Notable Drops in {zoneOverview!.zoneName}
+                    </h4>
+                    <div className="lf-item-pill-grid">
+                      {zoneOverview!.notableDrops.slice(0, 12).map((it) => (
+                        <button
+                          key={it.id}
+                          type="button"
+                          className="lf-item-pill"
+                          onClick={() =>
+                            selectEntity({ kind: "item", id: it.id })
+                          }
+                        >
+                          <WowItemTrigger
+                            itemId={it.id}
+                            flavor={flavor}
+                            showIcon
+                            iconSize={28}
+                            seed={it}
+                          >
+                            <div style={{ textAlign: "left", minWidth: 0 }}>
+                              <div
+                                style={{
+                                  color: qualityHex(it.quality),
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {it.name}
+                              </div>
+                              <div className="meta">
+                                {it.subtypeLabel || it.typeLabel}
+                                {it.itemLevel > 0
+                                  ? ` · iLvl ${it.itemLevel}`
+                                  : ""}
+                              </div>
+                            </div>
+                          </WowItemTrigger>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="lf-results-caption">
               <span>
                 {query.trim() || zoneFilter
@@ -1753,7 +2018,9 @@ export function CodexView(props: CodexViewProps) {
                   <th style={{ width: "84px" }}>Type</th>
                   <th>Name</th>
                   <th>Category / Zone</th>
-                  <th style={{ width: "90px", textAlign: "right" }}>Level</th>
+                  <th style={{ width: "130px", textAlign: "right" }}>
+                    AH / Level
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -1779,16 +2046,44 @@ export function CodexView(props: CodexViewProps) {
                           flexWrap: "wrap",
                         }}
                       >
-                        <strong
-                          style={{
-                            color:
-                              hit.kind === "item"
-                                ? qualityHex(hit.quality)
-                                : "#eef2f9",
-                          }}
-                        >
-                          {hit.name}
-                        </strong>
+                        {hit.kind === "item" ? (
+                          <WowItemTrigger
+                            itemId={hit.id}
+                            flavor={hit.flavor || flavor}
+                            showIcon
+                            iconSize={26}
+                            seed={{
+                              name: hit.name,
+                              quality: hit.quality,
+                              icon: hit.icon,
+                              itemLevel: hit.level,
+                              reqLevel: hit.reqLevel,
+                              typeLabel: hit.subtitle,
+                              marketCopper: hit.marketCopper,
+                            }}
+                          >
+                            <strong style={{ color: qualityHex(hit.quality) }}>
+                              {hit.name}
+                            </strong>
+                          </WowItemTrigger>
+                        ) : hit.kind === "spell" ? (
+                          <WowSpellTrigger
+                            spellId={hit.id}
+                            flavor={hit.flavor || flavor}
+                            showIcon
+                            iconSize={26}
+                            seedName={hit.name}
+                            seedIcon={hit.icon}
+                          >
+                            <strong style={{ color: "#7ccdff" }}>
+                              {hit.name}
+                            </strong>
+                          </WowSpellTrigger>
+                        ) : (
+                          <strong style={{ color: "#eef2f9" }}>
+                            {hit.name}
+                          </strong>
+                        )}
                         <span className="meta">#{hit.id}</span>
                         {hit.isCustomForever && <ForeverCustomBadge />}
                         {hit.crowdsourced && <CrowdsourcedBadge />}
@@ -1809,18 +2104,54 @@ export function CodexView(props: CodexViewProps) {
                     </td>
                     <td className="meta">
                       {hit.subtitle}
-                      {hit.zone && !hit.subtitle.includes(hit.zone)
-                        ? ` · ${hit.zone}`
-                        : ""}
+                      {hit.zone && !hit.subtitle.includes(hit.zone) ? (
+                        <>
+                          {" · "}
+                          <button
+                            type="button"
+                            className="lf-inline-zone-link"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openZoneMinimap(hit.zone);
+                            }}
+                          >
+                            {hit.zone}
+                          </button>
+                        </>
+                      ) : null}
                     </td>
                     <td style={{ textAlign: "right" }}>
-                      {hit.level > 0 ? (
-                        <span>
-                          {hit.kind === "item" ? `iLvl ${hit.level}` : `Lv ${hit.level}`}
-                        </span>
-                      ) : (
-                        <span className="meta">—</span>
-                      )}
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "flex-end",
+                          gap: "2px",
+                        }}
+                      >
+                        {hit.marketCopper ? (
+                          <span
+                            title="Latest Auction House Buyout — click to open in Market"
+                            onClick={(e) => {
+                              if (props.onJumpToMarket) {
+                                e.stopPropagation();
+                                props.onJumpToMarket(hit.name, hit.id);
+                              }
+                            }}
+                          >
+                            <CopperPrice copper={hit.marketCopper} />
+                          </span>
+                        ) : null}
+                        {hit.level > 0 ? (
+                          <span className="meta">
+                            {hit.kind === "item"
+                              ? `iLvl ${hit.level}`
+                              : `Lv ${hit.level}`}
+                          </span>
+                        ) : !hit.marketCopper ? (
+                          <span className="meta">—</span>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 ))}

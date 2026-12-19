@@ -20,6 +20,8 @@ import {
   RAID_ROLE_PRESETS,
   Sparkline,
 } from "./marketHelpers";
+import type { SelectedCodexEntity } from "./shared/CodexView";
+import { WowItemTrigger } from "./shared/WowTooltip";
 import {
   BarChartIcon,
   BrandMark,
@@ -297,6 +299,8 @@ export function App() {
   const [resolvedItemNames, setResolvedItemNames] = useState<
     Record<number, string>
   >({});
+  const [desktopCodexEntity, setDesktopCodexEntity] =
+    useState<SelectedCodexEntity | null>(null);
   const [syncingMarket, setSyncingMarket] = useState(false);
   const [candleItem, setCandleItem] = useState<{
     itemId: number;
@@ -4325,6 +4329,8 @@ export function App() {
               onOpenCompanionHub={() => setPageView("companion")}
               authUser={authStatus?.user ?? null}
               onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
+              selectedEntity={desktopCodexEntity}
+              onSelectEntity={(ent) => setDesktopCodexEntity(ent)}
               onJumpToMarket={(q) => {
                 setMarketTab("trends");
                 setActiveMarketListId("all_ah");
@@ -4897,17 +4903,56 @@ export function App() {
                                   <StarIcon filled={starred} />
                                 </button>
                                 <div className="market-item-title">
-                                  <span className="market-item-name">
-                                    {row.name}
-                                  </span>
-                                  <span className="market-item-sub">
-                                    {row.category}
-                                    {item?.availableQty != null
-                                      ? ` • ${item.availableQty} posted`
-                                      : !item
-                                        ? " • Not in recent AH scan"
-                                        : ""}
-                                  </span>
+                                  <WowItemTrigger
+                                    itemId={row.itemId}
+                                    flavor={activeClient?.flavor ?? "forever"}
+                                    showIcon
+                                    iconSize={26}
+                                    seed={{
+                                      name: row.name,
+                                      marketCopper: item?.currentCopper,
+                                    }}
+                                    onResolved={(d) => {
+                                      if (row.name.startsWith("Item #") && d.name) {
+                                        setResolvedItemNames((prev) =>
+                                          prev[d.id] ? prev : { ...prev, [d.id]: d.name },
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    <div>
+                                      <span className="market-item-name">
+                                        {resolvedItemNames[row.itemId] || row.name}
+                                      </span>
+                                      <span
+                                        className="market-item-sub"
+                                        style={{ display: "block" }}
+                                      >
+                                        {row.category}
+                                        {item?.availableQty != null
+                                          ? ` • ${item.availableQty} posted`
+                                          : !item
+                                            ? " • Not in recent AH scan"
+                                            : ""}
+                                        {" • "}
+                                        <span
+                                          role="button"
+                                          tabIndex={0}
+                                          className="lf-row-codex-link"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setDesktopCodexEntity({
+                                              kind: "item",
+                                              id: row.itemId,
+                                            });
+                                            setPageView("codex");
+                                          }}
+                                        >
+                                          Codex →
+                                        </span>
+                                      </span>
+                                    </div>
+                                  </WowItemTrigger>
                                 </div>
                                 <div>
                                   {item ? (
@@ -5153,14 +5198,45 @@ export function App() {
                         {rows.map((r) => (
                           <div className="raid-row" key={r.item.itemId}>
                             <div className="market-item-title">
-                              <span className="market-item-name">
-                                {r.item.name}
-                              </span>
-                              <span className="market-item-sub">
-                                {r.trend
-                                  ? `30d avg: ${formatCopperText(r.trend.avg30dCopper)}`
-                                  : "Not in recent scan"}
-                              </span>
+                              <WowItemTrigger
+                                itemId={r.item.itemId}
+                                flavor={activeClient?.flavor ?? "forever"}
+                                showIcon
+                                iconSize={24}
+                                seed={{
+                                  name: r.item.name,
+                                  marketCopper: r.unitCopper,
+                                }}
+                              >
+                                <div>
+                                  <span className="market-item-name">
+                                    {r.item.name}
+                                  </span>
+                                  <span
+                                    className="market-item-sub"
+                                    style={{ display: "block" }}
+                                  >
+                                    {r.trend
+                                      ? `30d avg: ${formatCopperText(r.trend.avg30dCopper)}`
+                                      : "Not in recent scan"}
+                                    {" • "}
+                                    <span
+                                      role="button"
+                                      tabIndex={0}
+                                      className="lf-row-codex-link"
+                                      onClick={() => {
+                                        setDesktopCodexEntity({
+                                          kind: "item",
+                                          id: r.item.itemId,
+                                        });
+                                        setPageView("codex");
+                                      }}
+                                    >
+                                      Codex →
+                                    </span>
+                                  </span>
+                                </div>
+                              </WowItemTrigger>
                             </div>
                             <div>
                               {r.unitCopper > 0 ? (

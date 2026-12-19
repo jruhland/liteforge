@@ -630,6 +630,37 @@ local function scanCodexPassivePlayerState()
       end
     end
   end
+
+  -- 4. Auctionator Price Database passive bridge (budgeted up to 24 uncached AH items per sweep)
+  if itemBudget > 0 and type(_G.AUCTIONATOR_PRICE_DATABASE) == "table" then
+    for realmKey, realmTbl in pairs(_G.AUCTIONATOR_PRICE_DATABASE) do
+      if itemBudget <= 0 then break end
+      if realmKey ~= "__dbversion" and type(realmTbl) == "table" then
+        for rawKey, _ in pairs(realmTbl) do
+          if itemBudget <= 0 then break end
+          local iid = tonumber(rawKey) or (type(rawKey) == "string" and tonumber(string.match(rawKey, "^(%d+)")))
+          if iid and iid > 0 and not cx.items[tostring(iid)] then
+            local recorded = recordCodexItem(iid)
+            if recorded and cx.items[tostring(iid)] then
+              itemBudget = itemBudget - 1
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function scanCodexAuctionList()
+  if not GetNumAuctionItems or not GetAuctionItemLink or (InCombatLockdown and InCombatLockdown()) then return end
+  local okN, batchCount = pcall(GetNumAuctionItems, "list")
+  local count = (okN and tonumber(batchCount)) or 0
+  for i = 1, math.min(50, count) do
+    local okL, link = pcall(GetAuctionItemLink, "list", i)
+    if okL and link then
+      recordCodexItem(link)
+    end
+  end
 end
 
 local function scheduleCodexPassiveSweep(delay)
@@ -680,6 +711,7 @@ for _, ev in ipairs({
   "PLAYER_ENTERING_WORLD",
   "BAG_UPDATE_DELAYED",
   "MERCHANT_SHOW",
+  "AUCTION_ITEM_LIST_UPDATE",
   "LOOT_READY",
   "LOOT_OPENED",
   "QUEST_DETAIL",
@@ -698,6 +730,8 @@ codexFrame:SetScript("OnEvent", function(_, event)
     scheduleCodexPassiveSweep(4.0)
   elseif event == "MERCHANT_SHOW" then
     pcall(scanCodexMerchant)
+  elseif event == "AUCTION_ITEM_LIST_UPDATE" then
+    pcall(scanCodexAuctionList)
   elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
     pcall(scanCodexLoot)
   elseif event == "QUEST_DETAIL" then

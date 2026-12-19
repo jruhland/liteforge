@@ -10,6 +10,7 @@ import type {
   WebCommunityPackSummary,
 } from "./types";
 import { qualityHex } from "./ui";
+import { WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
 
 export interface WebNewsHomeInitialData {
   flavor: string;
@@ -458,7 +459,40 @@ export function WebNewsHomeView(props: {
                             : "var(--web-ink)",
                       }}
                     >
-                      {hit.name}
+                      {hit.kind === "item" ? (
+                        <WowItemTrigger
+                          itemId={hit.id}
+                          flavor={hit.flavor || flavor}
+                          showIcon
+                          iconSize={22}
+                          seed={{
+                            name: hit.name,
+                            quality: hit.quality,
+                            icon: hit.icon,
+                            itemLevel: hit.level,
+                            reqLevel: hit.reqLevel,
+                            typeLabel: hit.subtitle,
+                            marketCopper: hit.marketCopper,
+                          }}
+                        >
+                          <span style={{ color: qualityHex(hit.quality) }}>
+                            {hit.name}
+                          </span>
+                        </WowItemTrigger>
+                      ) : hit.kind === "spell" ? (
+                        <WowSpellTrigger
+                          spellId={hit.id}
+                          flavor={hit.flavor || flavor}
+                          showIcon
+                          iconSize={22}
+                          seedName={hit.name}
+                          seedIcon={hit.icon}
+                        >
+                          <span>{hit.name}</span>
+                        </WowSpellTrigger>
+                      ) : (
+                        hit.name
+                      )}
                     </div>
                     <span className="lf-rail-row-meta">
                       {hit.kind.toUpperCase()} #{hit.id}

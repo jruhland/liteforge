@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { CopyIcon, MapIcon, PinIcon } from "../icons";
 import { CopperPrice } from "../marketHelpers";
 import type { CodexSpawnPin } from "./types";
+import { WowIcon } from "./WowTooltip";
+import { ZoneMinimap } from "./ZoneMinimap";
 
 export function qualityHex(quality?: number | null): string {
   switch (quality ?? 1) {
@@ -179,6 +179,7 @@ export function WowTooltipCard(props: {
   typeLabel: string;
   subtypeLabel: string;
   equipLoc?: string;
+  icon?: string;
   sellCopper?: number;
   tooltipLines?: string[];
   isCustomForever?: boolean;
@@ -189,13 +190,23 @@ export function WowTooltipCard(props: {
   const lines = props.tooltipLines ?? [];
 
   return (
-    <div
-      className="lf-wow-tooltip"
-      style={{
-        borderColor: `${qCol}66`,
-        boxShadow: `0 12px 32px rgba(0, 0, 0, 0.45), inset 0 0 0 1px ${qCol}22`,
-      }}
-    >
+    <div className="lf-wow-detail-dock">
+      <WowIcon
+        icon={props.icon}
+        quality={props.quality}
+        size={52}
+        alt={props.name}
+        className="lf-wow-detail-icon"
+      />
+      <div
+        className="lf-wow-tooltip"
+        style={{
+          flex: 1,
+          minWidth: 0,
+          borderColor: `${qCol}66`,
+          boxShadow: `0 12px 32px rgba(0, 0, 0, 0.45), inset 0 0 0 1px ${qCol}22`,
+        }}
+      >
       <div className="lf-wow-tooltip-head">
         <div className="lf-wow-tooltip-title" style={{ color: qCol }}>
           {props.name}
@@ -266,6 +277,7 @@ export function WowTooltipCard(props: {
           <CopperPrice copper={props.sellCopper!} />
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -275,6 +287,7 @@ export function SpellTooltipCard(props: {
   rankText?: string;
   school?: string;
   className?: string;
+  icon?: string;
   reqLevel?: number;
   costText?: string;
   rangeText?: string;
@@ -286,13 +299,23 @@ export function SpellTooltipCard(props: {
   const clsCol = props.className ? wowClassColor(props.className) : "#3fc7eb";
   const lines = props.tooltipLines ?? [];
   return (
-    <div
-      className="lf-wow-tooltip"
-      style={{
-        borderColor: `${clsCol}66`,
-        boxShadow: `0 12px 32px rgba(0, 0, 0, 0.45), inset 0 0 0 1px ${clsCol}22`,
-      }}
-    >
+    <div className="lf-wow-detail-dock">
+      <WowIcon
+        icon={props.icon}
+        isSpell
+        size={52}
+        alt={props.name}
+        className="lf-wow-detail-icon"
+      />
+      <div
+        className="lf-wow-tooltip"
+        style={{
+          flex: 1,
+          minWidth: 0,
+          borderColor: `${clsCol}66`,
+          boxShadow: `0 12px 32px rgba(0, 0, 0, 0.45), inset 0 0 0 1px ${clsCol}22`,
+        }}
+      >
       <div className="lf-wow-tooltip-head">
         <div className="lf-wow-tooltip-title" style={{ color: "#eef2f9" }}>
           {props.name}
@@ -355,6 +378,7 @@ export function SpellTooltipCard(props: {
             <span>Spell observed passively by LiteForge Companion.</span>
           </div>
         )}
+        </div>
       </div>
     </div>
   );
@@ -368,129 +392,16 @@ export function ZoneMapPinCard(props: {
   label: string;
   onCopyWay?: (cmd: string) => void;
 }) {
-  const allSpawns =
-    props.spawns && props.spawns.length > 0
-      ? props.spawns
-      : props.zoneName && props.x > 0 && props.y > 0
-        ? [{ zoneName: props.zoneName, x: props.x, y: props.y, seenCount: 1 }]
-        : [];
-  const zones = Array.from(
-    new Set(
-      [props.zoneName, ...allSpawns.map((s) => s.zoneName)].filter(Boolean),
-    ),
-  );
-  const [activeZone, setActiveZone] = useState(zones[0] || props.zoneName);
-  const currentZone = zones.includes(activeZone)
-    ? activeZone
-    : zones[0] || props.zoneName;
-  if (!currentZone) return null;
-
-  const zonePins = allSpawns.filter((s) => s.zoneName === currentZone);
-  const primaryPin =
-    zonePins[0] ||
-    (props.x > 0 && props.y > 0
-      ? { zoneName: currentZone, x: props.x, y: props.y, seenCount: 1 }
-      : null);
-  const hasCoords = Boolean(primaryPin && primaryPin.x > 0 && primaryPin.y > 0);
-  const wayCmd = hasCoords
-    ? (zonePins.length > 0 ? zonePins.slice(0, 8) : [primaryPin!])
-        .map(
-          (p) =>
-            `/way ${currentZone} ${p.x.toFixed(1)} ${p.y.toFixed(1)} ${props.label}`,
-        )
-        .join("\n")
-    : "";
-
+  if (!props.zoneName) return null;
   return (
-    <div className="lf-zone-radar-card">
-      <div className="lf-zone-radar-header">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "6px",
-            flexWrap: "wrap",
-          }}
-        >
-          <MapIcon />
-          <strong>{currentZone}</strong>
-          {primaryPin && (
-            <span className="lf-zone-coords">
-              ({primaryPin.x.toFixed(1)}, {primaryPin.y.toFixed(1)})
-              {zonePins.length > 1 ? ` · ${zonePins.length} spawn pins` : ""}
-            </span>
-          )}
-        </div>
-        {hasCoords && (
-          <button
-            type="button"
-            className="lf-mini-btn"
-            onClick={() => {
-              if (typeof navigator !== "undefined" && navigator.clipboard) {
-                void navigator.clipboard.writeText(wayCmd);
-              }
-              props.onCopyWay?.(
-                zonePins.length > 1
-                  ? `${Math.min(8, zonePins.length)} /way pins for ${currentZone}`
-                  : wayCmd,
-              );
-            }}
-            title={wayCmd}
-          >
-            <CopyIcon />
-            <span>
-              {zonePins.length > 1 ? "Copy All /way" : "Copy /way"}
-            </span>
-          </button>
-        )}
-      </div>
-
-      {zones.length > 1 && (
-        <div
-          className="lf-zone-pills-row"
-          style={{ padding: "0 0 8px", border: "none" }}
-        >
-          {zones.map((z) => (
-            <button
-              type="button"
-              key={z}
-              className={`lf-zone-pill ${z === currentZone ? "active" : ""}`}
-              onClick={() => setActiveZone(z)}
-            >
-              {z} (
-              {allSpawns.filter((s) => s.zoneName === z).length || 1})
-            </button>
-          ))}
-        </div>
-      )}
-
-      {hasCoords && (
-        <div className="lf-zone-radar-canvas">
-          <div className="lf-zone-grid-h" style={{ top: "25%" }} />
-          <div className="lf-zone-grid-h" style={{ top: "50%" }} />
-          <div className="lf-zone-grid-h" style={{ top: "75%" }} />
-          <div className="lf-zone-grid-v" style={{ left: "25%" }} />
-          <div className="lf-zone-grid-v" style={{ left: "50%" }} />
-          <div className="lf-zone-grid-v" style={{ left: "75%" }} />
-          {(zonePins.length > 0 ? zonePins : [primaryPin!]).map((pin, idx) => (
-            <div
-              key={`${pin.x}:${pin.y}:${idx}`}
-              className="lf-zone-pin"
-              style={{
-                left: `${Math.max(4, Math.min(96, pin.x))}%`,
-                top: `${Math.max(6, Math.min(94, pin.y))}%`,
-                opacity: idx === 0 ? 1 : 0.85,
-              }}
-              title={`${props.label} (${pin.x.toFixed(1)}, ${pin.y.toFixed(1)}) — ${pin.seenCount} sighting${pin.seenCount === 1 ? "" : "s"}`}
-            >
-              <PinIcon />
-              {idx === 0 && (
-                <span className="lf-zone-pin-tag">{props.label}</span>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    <ZoneMinimap
+      zoneName={props.zoneName}
+      pins={[]}
+      singleLabel={props.label}
+      spawns={props.spawns}
+      fallbackX={props.x}
+      fallbackY={props.y}
+      onCopyWay={props.onCopyWay}
+    />
   );
 }

@@ -11,14 +11,20 @@ import { useWebShell } from "../../shellContext";
 export const Route = createFileRoute("/{-$flavor}/market")({
   validateSearch: (
     search: Record<string, unknown>,
-  ): { q?: string; realm?: string } => ({
-    ...(typeof search.q === "string" && search.q.trim()
-      ? { q: search.q.trim() }
-      : {}),
-    ...(typeof search.realm === "string" && search.realm.trim()
-      ? { realm: search.realm.trim() }
-      : {}),
-  }),
+  ): { q?: string; realm?: string; item?: number } => {
+    const rawItem = Number(search.item);
+    return {
+      ...(typeof search.q === "string" && search.q.trim()
+        ? { q: search.q.trim() }
+        : {}),
+      ...(typeof search.realm === "string" && search.realm.trim()
+        ? { realm: search.realm.trim() }
+        : {}),
+      ...(!Number.isNaN(rawItem) && rawItem > 0
+        ? { item: Math.floor(rawItem) }
+        : {}),
+    };
+  },
   loaderDeps: ({ search }) => ({
     realm: search.realm,
   }),
@@ -57,7 +63,18 @@ function MarketRouteComponent() {
       activeFlavor={effectiveFlavor}
       initialQuery={search.q}
       initialRealm={search.realm}
+      initialItemId={search.item}
       initialData={loaderData}
+      onOpenCodexEntity={(kind, id, fl) => {
+        void navigate({
+          to: "/{-$flavor}/codex/$kind/$id",
+          params: {
+            flavor: flavorToSlug(fl || effectiveFlavor),
+            kind,
+            id: String(id),
+          },
+        });
+      }}
       onOpenCodexItem={(itemId, fl) => {
         void navigate({
           to: "/{-$flavor}/codex/$kind/$id",

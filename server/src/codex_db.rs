@@ -71,6 +71,8 @@ pub struct CodexSearchHit {
     pub icon: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_copper: Option<i64>,
     pub is_custom_forever: bool,
     pub crowdsourced: bool,
 }
@@ -241,6 +243,10 @@ pub struct CodexNpcLootRow {
     pub req_level: i64,
     pub type_label: String,
     pub subtype_label: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_copper: Option<i64>,
     pub drop_count: i64,
     pub kill_samples: i64,
     pub drop_pct: Option<f64>,
@@ -268,7 +274,23 @@ pub struct CodexVendorInventoryRow {
     pub item_level: i64,
     pub req_level: i64,
     pub type_label: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_copper: Option<i64>,
     pub price_copper: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexRealmPriceRow {
+    pub realm: String,
+    pub ruleset: String,
+    pub latest_copper: i64,
+    pub low_copper: i64,
+    pub high_copper: i64,
+    pub day: String,
+    pub qty: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -280,6 +302,64 @@ pub struct CodexMarketPriceSummary {
     pub high_copper: i64,
     pub day: String,
     pub qty: Option<i64>,
+    #[serde(default)]
+    pub candles: Vec<(String, u64, u64, u64)>,
+    #[serde(default)]
+    pub realms: Vec<CodexRealmPriceRow>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexZoneQuery {
+    #[serde(default = "default_forever_flavor")]
+    pub flavor: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexZoneMapPin {
+    pub kind: String,
+    pub id: i64,
+    pub name: String,
+    pub sub_name: String,
+    pub category: String,
+    pub rank: i64,
+    pub faction: String,
+    pub min_level: i64,
+    pub max_level: i64,
+    pub x: f64,
+    pub y: f64,
+    pub seen_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexZoneOverview {
+    pub flavor: String,
+    pub zone_name: String,
+    pub min_level: i64,
+    pub max_level: i64,
+    pub is_custom_forever: bool,
+    pub pins: Vec<CodexZoneMapPin>,
+    pub quests: Vec<CodexQuestRef>,
+    pub npcs: Vec<CodexNpcRef>,
+    pub objects: Vec<CodexObjectRef>,
+    pub notable_drops: Vec<CodexItemRef>,
+    pub comments: Vec<CodexComment>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CodexMarketItemMeta {
+    pub name: String,
+    pub quality: i64,
+    pub icon: String,
+    pub item_level: i64,
+    pub req_level: i64,
+    pub type_label: String,
+    pub subtype_label: String,
+    pub equip_loc: String,
+    pub sell_copper: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -1684,7 +1764,8 @@ pub fn ingest_codex_payload_with_hash(
         let ilvl = item.ilvl.unwrap_or(0).max(0);
         let rlvl = item.rlvl.unwrap_or(0).max(0);
         let equip = item.equip_loc.as_deref().unwrap_or("");
-        let icon = item.icon.as_deref().unwrap_or("");
+        let icon_norm = normalize_wow_icon_slug(item.icon.as_deref().unwrap_or(""));
+        let icon = icon_norm.as_str();
         let sell = item.sell_copper.unwrap_or(0).max(0);
         let start_q = item.starts_quest_id.unwrap_or(0).max(0);
         let lines: Vec<String> = item
@@ -1716,7 +1797,11 @@ pub fn ingest_codex_payload_with_hash(
                 type_label = CASE WHEN excluded.type_label != '' THEN excluded.type_label ELSE codex_items.type_label END,
                 subtype_label = CASE WHEN excluded.subtype_label != '' THEN excluded.subtype_label ELSE codex_items.subtype_label END,
                 equip_loc = CASE WHEN excluded.equip_loc != '' THEN excluded.equip_loc ELSE codex_items.equip_loc END,
-                icon = CASE WHEN excluded.icon != '' THEN excluded.icon ELSE codex_items.icon END,
+                icon = CASE
+                    WHEN excluded.icon != '' AND (codex_items.icon = '' OR excluded.icon GLOB '*[a-zA-Z_]*')
+                    THEN excluded.icon
+                    ELSE codex_items.icon
+                END,
                 sell_copper = CASE WHEN excluded.sell_copper > 0 THEN excluded.sell_copper ELSE codex_items.sell_copper END,
                 start_quest_id = CASE WHEN excluded.start_quest_id > 0 THEN excluded.start_quest_id ELSE codex_items.start_quest_id END,
                 tooltip_json = CASE WHEN ?19 THEN excluded.tooltip_json ELSE codex_items.tooltip_json END,
@@ -2068,7 +2153,8 @@ pub fn ingest_codex_payload_with_hash(
         let lower = clean_name.to_lowercase();
         let rank_text = sp.rank_text.as_deref().unwrap_or("").trim();
         let school = sp.school.as_deref().unwrap_or("").trim();
-        let icon = sp.icon.as_deref().unwrap_or("").trim();
+        let icon_norm = normalize_wow_icon_slug(sp.icon.as_deref().unwrap_or(""));
+        let icon = icon_norm.as_str();
         let cast_time = sp.cast_time_text.as_deref().unwrap_or("").trim();
         let range = sp.range_text.as_deref().unwrap_or("").trim();
         let cost = sp.cost_text.as_deref().unwrap_or("").trim();
@@ -2323,8 +2409,9 @@ pub fn query_codex_search(
                     req_level: rlvl,
                     quality,
                     faction: String::new(),
-                    icon,
+                    icon: normalize_wow_icon_slug(&icon),
                     matched_line,
+                    market_copper: None,
                     crowdsourced: crowd != 0,
                 })
             };
@@ -2420,8 +2507,9 @@ pub fn query_codex_search(
                     req_level: rlvl,
                     quality: 3,
                     faction: String::new(),
-                    icon,
+                    icon: normalize_wow_icon_slug(&icon),
                     matched_line,
+                    market_copper: None,
                     crowdsourced: true,
                 })
             };
@@ -2519,6 +2607,7 @@ pub fn query_codex_search(
                     faction,
                     icon: String::new(),
                     matched_line,
+                    market_copper: None,
                     crowdsourced: crowd != 0,
                 })
             };
@@ -2628,6 +2717,7 @@ pub fn query_codex_search(
                     faction: npc_faction_label(&fac_raw),
                     icon: String::new(),
                     matched_line: None,
+                    market_copper: None,
                     crowdsourced: crowd != 0,
                 })
             };
@@ -2717,6 +2807,7 @@ pub fn query_codex_search(
                     faction: String::new(),
                     icon: String::new(),
                     matched_line: None,
+                    market_copper: None,
                     crowdsourced: true,
                 })
             };
@@ -2912,7 +3003,7 @@ fn load_item_ref(conn: &Connection, flavor: &str, iid: i64) -> Option<CodexItemR
                 req_level: r.get(4)?,
                 type_label: r.get(5)?,
                 subtype_label: r.get(6)?,
-                icon: r.get(7)?,
+                icon: normalize_wow_icon_slug(&r.get::<_, String>(7)?),
             })
         },
     )
@@ -3085,29 +3176,8 @@ pub fn query_item_detail(
         .filter_map(|qid| load_quest_ref(conn, flavor, qid))
         .collect();
 
-    // Join latest Market AH candle from persistent market.db if available
-    let market = market_conn.and_then(|mconn| {
-        mconn
-            .query_row(
-                "SELECT realm, close_copper, low_copper, high_copper, day, volume_qty
-                 FROM candles
-                 WHERE flavor = ?1 AND item_id = ?2
-                 ORDER BY last_seen_ts DESC, day DESC
-                 LIMIT 1",
-                params![flavor, item_id],
-                |r| {
-                    Ok(CodexMarketPriceSummary {
-                        realm: r.get(0)?,
-                        latest_copper: r.get(1)?,
-                        low_copper: r.get(2)?,
-                        high_copper: r.get(3)?,
-                        day: r.get(4)?,
-                        qty: r.get(5)?,
-                    })
-                },
-            )
-            .ok()
-    });
+    // Join latest Market AH candles & multi-realm prices from persistent market.db if available
+    let market = market_conn.and_then(|mconn| query_codex_item_market_summary(mconn, flavor, item_id));
 
     let mut dropped_by = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
@@ -3233,7 +3303,7 @@ pub fn query_item_detail(
         type_label: row.6,
         subtype_label: row.7,
         equip_loc: row.8,
-        icon: row.9,
+        icon: normalize_wow_icon_slug(&row.9),
         sell_copper: row.10,
         tooltip_lines,
         is_custom_forever: flavor == "forever" && item_id >= 50_000,
@@ -3428,7 +3498,7 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
     if let Ok(mut stmt) = conn.prepare(
         "SELECT d.item_id, COALESCE(i.name, 'Item #' || d.item_id), COALESCE(i.quality, 1),
                 COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                COALESCE(i.subtype_label, ''), d.drop_count
+                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count
          FROM codex_npc_drops d
          LEFT JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
          WHERE d.flavor = ?1 AND d.npc_id = ?2
@@ -3436,7 +3506,8 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
          LIMIT 60",
     ) {
         if let Ok(rows) = stmt.query_map(params![flavor, npc_id], |r| {
-            let drop_count: i64 = r.get(7)?;
+            let raw_icon: String = r.get(7)?;
+            let drop_count: i64 = r.get(8)?;
             let drop_pct = if drop_count > 0 && kill_samples > 0 {
                 Some(
                     ((drop_count as f64 / kill_samples as f64) * 1000.0)
@@ -3455,6 +3526,8 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
                 req_level: r.get(4)?,
                 type_label: r.get(5)?,
                 subtype_label: r.get(6)?,
+                icon: normalize_wow_icon_slug(&raw_icon),
+                market_copper: None,
                 drop_count,
                 kill_samples,
                 drop_pct,
@@ -3468,7 +3541,7 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
     if let Ok(mut stmt) = conn.prepare(
         "SELECT v.item_id, COALESCE(i.name, 'Item #' || v.item_id), COALESCE(i.quality, 1),
                 COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                v.price_copper
+                COALESCE(i.icon, ''), v.price_copper
          FROM codex_vendor_items v
          LEFT JOIN codex_items i ON i.flavor = v.flavor AND i.item_id = v.item_id
          WHERE v.flavor = ?1 AND v.npc_id = ?2
@@ -3476,6 +3549,7 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
          LIMIT 100",
     ) {
         if let Ok(rows) = stmt.query_map(params![flavor, npc_id], |r| {
+            let raw_icon: String = r.get(6)?;
             Ok(CodexVendorInventoryRow {
                 item_id: r.get(0)?,
                 item_name: r.get(1)?,
@@ -3483,7 +3557,9 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
                 item_level: r.get(3)?,
                 req_level: r.get(4)?,
                 type_label: r.get(5)?,
-                price_copper: r.get(6)?,
+                icon: normalize_wow_icon_slug(&raw_icon),
+                market_copper: None,
+                price_copper: r.get(7)?,
             })
         }) {
             vendor_items = rows.flatten().collect();
@@ -3593,7 +3669,7 @@ pub fn query_object_detail(
     if let Ok(mut stmt) = conn.prepare(
         "SELECT d.item_id, COALESCE(i.name, 'Item #' || d.item_id), COALESCE(i.quality, 1),
                 COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                COALESCE(i.subtype_label, ''), d.drop_count
+                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count
          FROM codex_object_drops d
          LEFT JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
          WHERE d.flavor = ?1 AND d.object_id = ?2
@@ -3601,7 +3677,8 @@ pub fn query_object_detail(
          LIMIT 50",
     ) {
         if let Ok(rows) = stmt.query_map(params![flavor, object_id], |r| {
-            let drop_count: i64 = r.get(7)?;
+            let raw_icon: String = r.get(7)?;
+            let drop_count: i64 = r.get(8)?;
             let drop_pct = if drop_count > 0 && open_samples > 0 {
                 Some(
                     ((drop_count as f64 / open_samples as f64) * 1000.0)
@@ -3620,6 +3697,8 @@ pub fn query_object_detail(
                 req_level: r.get(4)?,
                 type_label: r.get(5)?,
                 subtype_label: r.get(6)?,
+                icon: normalize_wow_icon_slug(&raw_icon),
+                market_copper: None,
                 drop_count,
                 kill_samples: open_samples,
                 drop_pct,
@@ -3714,7 +3793,7 @@ pub fn query_spell_detail(
         name: row.0,
         rank_text: row.1,
         school: row.2,
-        icon: row.3,
+        icon: normalize_wow_icon_slug(&row.3),
         cast_time_text: row.4,
         range_text: row.5,
         cost_text: row.6,
@@ -3897,14 +3976,54 @@ pub async fn search_codex(
     let flavor = sanitize_part(&q.flavor, 24);
     let kind = q.kind.trim().to_ascii_lowercase();
     let limit = q.limit.unwrap_or(48).clamp(1, 100);
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let results = query_codex_search(&db, &flavor, &q.q, &kind, &q.zone, limit);
+    let mut results = {
+        let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+        query_codex_search(&db, &flavor, &q.q, &kind, &q.zone, limit)
+    };
+    let item_ids: Vec<i64> = results
+        .iter()
+        .filter(|h| h.kind == "item")
+        .map(|h| h.id)
+        .collect();
+    if !item_ids.is_empty() {
+        let market_db = state.db.lock().expect("market db mutex poisoned");
+        let price_map = lookup_latest_market_prices(&market_db, &flavor, &item_ids);
+        for h in results.iter_mut() {
+            if h.kind == "item" {
+                h.market_copper = price_map.get(&h.id).copied();
+            }
+        }
+    }
     Json(CodexSearchResponse {
         flavor,
         query: q.q,
         kind,
         results,
     })
+}
+
+pub async fn get_codex_zone_overview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<CodexZoneQuery>,
+) -> impl IntoResponse {
+    let flavor = sanitize_part(&q.flavor, 24);
+    let zone_name = q.name.trim();
+    if zone_name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Zone name is required" })),
+        )
+            .into_response();
+    }
+    let viewer_uid = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    };
+    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let mut overview = query_zone_overview(&db, &flavor, zone_name);
+    populate_viewer_votes(&db, &mut overview.comments, viewer_uid);
+    (StatusCode::OK, Json(serde_json::to_value(overview).unwrap())).into_response()
 }
 
 pub async fn get_codex_item(
@@ -3914,8 +4033,25 @@ pub async fn get_codex_item(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
+    let viewer_uid = {
+        let market_db = state.db.lock().expect("market db mutex poisoned");
+        packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id)
+    };
+    {
+        let market_db = state.db.lock().expect("market db mutex poisoned");
+        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+        if let Some(mut detail) = query_item_detail(&codex_db, Some(&market_db), &flavor, item_id) {
+            if !detail.icon.is_empty() || detail.crowdsourced || (flavor == "forever" && item_id >= 50_000) {
+                populate_viewer_votes(&codex_db, &mut detail.comments, viewer_uid);
+                return (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response();
+            }
+        }
+    }
+
+    // Lazy on-demand hydration when an item has not yet been swept into codex_items
+    let _ = hydrate_single_item_into_codex(&state, &flavor, item_id).await;
+
     let market_db = state.db.lock().expect("market db mutex poisoned");
-    let viewer_uid = packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id);
     let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_item_detail(&codex_db, Some(&market_db), &flavor, item_id) {
         Some(mut detail) => {
@@ -3962,14 +4098,29 @@ pub async fn get_codex_npc(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let viewer_uid = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    let (viewer_uid, market_prices, detail_opt) = {
+        let market_db = state.db.lock().expect("market db mutex poisoned");
+        let viewer = packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id);
+        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+        let mut d_opt = query_npc_detail(&codex_db, &flavor, npc_id);
+        let mut ids: Vec<i64> = Vec::new();
+        if let Some(ref mut d) = d_opt {
+            populate_viewer_votes(&codex_db, &mut d.comments, viewer);
+            ids.extend(d.loot.iter().map(|l| l.item_id));
+            ids.extend(d.vendor_items.iter().map(|v| v.item_id));
+        }
+        let prices = lookup_latest_market_prices(&market_db, &flavor, &ids);
+        (viewer, prices, d_opt)
     };
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    match query_npc_detail(&db, &flavor, npc_id) {
+    let _ = viewer_uid;
+    match detail_opt {
         Some(mut detail) => {
-            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
+            for l in detail.loot.iter_mut() {
+                l.market_copper = market_prices.get(&l.item_id).copied();
+            }
+            for v in detail.vendor_items.iter_mut() {
+                v.market_copper = market_prices.get(&v.item_id).copied();
+            }
             (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
         }
         None => (
@@ -3987,14 +4138,17 @@ pub async fn get_codex_object(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let viewer_uid = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
-    };
+    let market_db = state.db.lock().expect("market db mutex poisoned");
+    let viewer_uid = packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id);
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_object_detail(&db, &flavor, object_id) {
         Some(mut detail) => {
             populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
+            let ids: Vec<i64> = detail.loot.iter().map(|l| l.item_id).collect();
+            let prices = lookup_latest_market_prices(&market_db, &flavor, &ids);
+            for l in detail.loot.iter_mut() {
+                l.market_copper = prices.get(&l.item_id).copied();
+            }
             (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
         }
         None => (
@@ -4016,6 +4170,18 @@ pub async fn get_codex_spell(
         let auth_db = state.db.lock().expect("auth db mutex poisoned");
         packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
     };
+    {
+        let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+        if let Some(mut detail) = query_spell_detail(&db, &flavor, spell_id) {
+            if !detail.icon.is_empty() || (flavor == "forever" && spell_id >= 50_000) {
+                populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
+                return (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response();
+            }
+        }
+    }
+
+    let _ = hydrate_single_spell_into_codex(&state, &flavor, spell_id).await;
+
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_spell_detail(&db, &flavor, spell_id) {
         Some(mut detail) => {
@@ -4458,13 +4624,1254 @@ pub async fn ingest_codex_batch(
         &batch_sha,
         ts as i64,
     ) {
-        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())).into_response(),
+        Ok(res) => {
+            notify_market_codex_bridge();
+            (StatusCode::OK, Json(serde_json::to_value(res).unwrap())).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": format!("Ingest failed: {}", e) })),
         )
             .into_response(),
     }
+}
+
+// ============================================================================
+// Market <-> Codex Bidirectional Bridge, Icon Normalizer, Zone Minimap & Hydrator
+// ============================================================================
+
+static BRIDGE_WAKE_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn notify_market_codex_bridge() {
+    BRIDGE_WAKE_FLAG.store(true, Ordering::Relaxed);
+}
+
+/// Normalizes WoW icon texture paths (`Interface\Icons\INV_Sword_39`, `inv_sword_39.blp`, etc.)
+/// into lowercase canonical icon slugs (`inv_sword_39`).
+pub fn normalize_wow_icon_slug(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    if s.is_empty() {
+        return String::new();
+    }
+    if let Some(idx) = s.rfind('/') {
+        s = s[idx + 1..].to_string();
+    }
+    for ext in [".blp", ".BLP", ".tga", ".TGA", ".jpg", ".JPG", ".png", ".PNG"] {
+        if let Some(stripped) = s.strip_suffix(ext) {
+            s = stripped.to_string();
+            break;
+        }
+    }
+    let clean: String = s
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect();
+    clean
+}
+
+pub fn hash_zone_entity_id(zone_name: &str) -> i64 {
+    let mut hash: u32 = 0x811c_9dc5;
+    let clean = zone_name.trim().to_lowercase();
+    for ch in clean.encode_utf16() {
+        hash ^= ch as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    let shifted = hash >> 1;
+    (if shifted == 0 { 1 } else { shifted }) as i64
+}
+
+/// Batch O(N) lookup of Codex item metadata for `/api/v1/market` enrichment.
+/// Prefers exact `flavor` rows, falling back to any other flavor in `codex_items`
+/// when an item ID shares classic/cross-flavor item identity.
+pub fn lookup_codex_market_metas(
+    codex_conn: &Connection,
+    flavor: &str,
+) -> HashMap<u32, CodexMarketItemMeta> {
+    let mut out: HashMap<u32, CodexMarketItemMeta> = HashMap::new();
+    if let Ok(mut stmt) = codex_conn.prepare(
+        "SELECT flavor, item_id, name, quality, icon, item_level, req_level,
+                type_label, subtype_label, equip_loc, sell_copper
+         FROM codex_items
+         WHERE item_id > 0
+         ORDER BY CASE WHEN flavor = ?1 THEN 0 ELSE 1 END DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![flavor], |r| {
+            let fl: String = r.get(0)?;
+            let iid: i64 = r.get(1)?;
+            let raw_icon: String = r.get(4)?;
+            Ok((
+                fl,
+                iid,
+                CodexMarketItemMeta {
+                    name: r.get(2)?,
+                    quality: r.get(3)?,
+                    icon: normalize_wow_icon_slug(&raw_icon),
+                    item_level: r.get(5)?,
+                    req_level: r.get(6)?,
+                    type_label: r.get(7)?,
+                    subtype_label: r.get(8)?,
+                    equip_loc: r.get(9)?,
+                    sell_copper: r.get(10)?,
+                },
+            ))
+        }) {
+            for (fl, iid, meta) in rows.flatten() {
+                if let Ok(id_u32) = u32::try_from(iid) {
+                    // Prevent custom Forever IDs (>= 50_000) from leaking into non-forever flavors
+                    if fl == "forever" && flavor != "forever" && id_u32 >= 50_000 {
+                        continue;
+                    }
+                    out.insert(id_u32, meta);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Batch lookup of latest AH buyout price in copper for a slice of item IDs.
+pub fn lookup_latest_market_prices(
+    market_conn: &Connection,
+    flavor: &str,
+    item_ids: &[i64],
+) -> HashMap<i64, i64> {
+    let mut out = HashMap::new();
+    if item_ids.is_empty() {
+        return out;
+    }
+    let all_fl = (flavor.is_empty() || flavor == "all") as i64;
+    if let Ok(mut stmt) = market_conn.prepare_cached(
+        "SELECT close_copper FROM candles
+         WHERE (?1 = 1 OR flavor = ?2) AND item_id = ?3
+         ORDER BY last_seen_ts DESC, day DESC
+         LIMIT 1",
+    ) {
+        for &iid in item_ids.iter().take(150) {
+            if iid <= 0 || out.contains_key(&iid) {
+                continue;
+            }
+            if let Ok(c) = stmt.query_row(params![all_fl, flavor, iid], |r| r.get::<_, i64>(0)) {
+                if c > 0 {
+                    out.insert(iid, c);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn query_codex_item_market_summary(
+    mconn: &Connection,
+    flavor: &str,
+    item_id: i64,
+) -> Option<CodexMarketPriceSummary> {
+    let primary: (String, String, String, i64, i64, i64, String, Option<i64>) = mconn
+        .query_row(
+            "SELECT region, ruleset, realm, close_copper, low_copper, high_copper, day, volume_qty
+             FROM candles
+             WHERE flavor = ?1 AND item_id = ?2
+             ORDER BY last_seen_ts DESC, day DESC
+             LIMIT 1",
+            params![flavor, item_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .ok()?;
+
+    let mut candles: Vec<(String, u64, u64, u64)> = Vec::new();
+    if let Ok(mut stmt) = mconn.prepare(
+        "SELECT day, low_copper, high_copper, close_copper
+         FROM candles
+         WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND realm = ?4 AND item_id = ?5
+         ORDER BY day DESC
+         LIMIT 30",
+    ) {
+        if let Ok(rows) = stmt.query_map(
+            params![flavor, &primary.0, &primary.1, &primary.2, item_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?.max(0) as u64,
+                    r.get::<_, i64>(2)?.max(0) as u64,
+                    r.get::<_, i64>(3)?.max(0) as u64,
+                ))
+            },
+        ) {
+            candles = rows.flatten().collect();
+            candles.reverse();
+        }
+    }
+
+    let (min_30d, max_30d) = if !candles.is_empty() {
+        let lo = candles.iter().map(|c| c.1).min().unwrap_or(primary.4 as u64) as i64;
+        let hi = candles.iter().map(|c| c.2).max().unwrap_or(primary.5 as u64) as i64;
+        (lo, hi)
+    } else {
+        (primary.4, primary.5)
+    };
+
+    let mut realms: Vec<CodexRealmPriceRow> = Vec::new();
+    if let Ok(mut stmt) = mconn.prepare(
+        "SELECT c.realm, c.ruleset, c.close_copper, c.low_copper, c.high_copper, c.day, c.volume_qty
+         FROM candles c
+         INNER JOIN (
+             SELECT region, ruleset, realm, MAX(day) AS max_day
+             FROM candles
+             WHERE flavor = ?1 AND item_id = ?2
+             GROUP BY region, ruleset, realm
+         ) latest
+           ON c.region = latest.region
+          AND c.ruleset = latest.ruleset
+          AND c.realm = latest.realm
+          AND c.day = latest.max_day
+         WHERE c.flavor = ?1 AND c.item_id = ?2
+         ORDER BY c.last_seen_ts DESC
+         LIMIT 16",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
+            Ok(CodexRealmPriceRow {
+                realm: r.get(0)?,
+                ruleset: r.get(1)?,
+                latest_copper: r.get(2)?,
+                low_copper: r.get(3)?,
+                high_copper: r.get(4)?,
+                day: r.get(5)?,
+                qty: r.get(6)?,
+            })
+        }) {
+            realms = rows.flatten().collect();
+        }
+    }
+
+    Some(CodexMarketPriceSummary {
+        realm: primary.2,
+        latest_copper: primary.3,
+        low_copper: min_30d,
+        high_copper: max_30d,
+        day: primary.6,
+        qty: primary.7,
+        candles,
+        realms,
+    })
+}
+
+pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> CodexZoneOverview {
+    let zone_trim = raw_zone.trim();
+    let all_fl = (flavor.is_empty() || flavor == "all") as i64;
+
+    // Resolve canonical casing from DB if present
+    let canonical_zone: String = conn
+        .query_row(
+            "SELECT zone_name FROM (
+                SELECT zone_name FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
+                UNION
+                SELECT zone_name FROM codex_quests WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
+                UNION
+                SELECT zone_name FROM codex_objects WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
+             ) LIMIT 1",
+            params![all_fl, flavor, zone_trim],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| zone_trim.to_string());
+
+    let mut quest_giver_npcs = std::collections::HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT npc_id FROM codex_quest_npcs WHERE (?1 = 1 OR flavor = ?2)",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, i64>(0)) {
+            quest_giver_npcs.extend(rows.flatten());
+        }
+    }
+
+    let mut vendor_npcs = std::collections::HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT npc_id FROM codex_vendor_items WHERE (?1 = 1 OR flavor = ?2)",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, i64>(0)) {
+            vendor_npcs.extend(rows.flatten());
+        }
+    }
+
+    let mut min_level: i64 = 0;
+    let mut max_level: i64 = 0;
+    let mut update_bounds = |lo: i64, hi: i64| {
+        if lo > 0 && (min_level == 0 || lo < min_level) {
+            min_level = lo;
+        }
+        if hi > max_level {
+            max_level = hi;
+        }
+    };
+
+    let mut npcs: Vec<CodexNpcRef> = Vec::new();
+    let mut pins: Vec<CodexZoneMapPin> = Vec::new();
+    let mut npc_meta_map: HashMap<i64, (String, String, i64, String, i64, i64)> = HashMap::new();
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT npc_id, name, sub_name, zone_name, min_level, max_level, rank, faction, x, y
+         FROM codex_npcs
+         WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
+         ORDER BY rank DESC, kill_samples DESC, max_level DESC
+         LIMIT 120",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
+            let fac: String = r.get(7)?;
+            Ok(CodexNpcRef {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                sub_name: r.get(2)?,
+                zone_name: r.get(3)?,
+                min_level: r.get(4)?,
+                max_level: r.get(5)?,
+                rank: r.get(6)?,
+                faction: npc_faction_label(&fac),
+                x: r.get(8)?,
+                y: r.get(9)?,
+            })
+        }) {
+            for n in rows.flatten() {
+                update_bounds(n.min_level, n.max_level);
+                npc_meta_map.insert(
+                    n.id,
+                    (
+                        n.name.clone(),
+                        n.sub_name.clone(),
+                        n.rank,
+                        n.faction.clone(),
+                        n.min_level,
+                        n.max_level,
+                    ),
+                );
+                npcs.push(n);
+            }
+        }
+    }
+
+    // Gather multi-spawn NPC pins in this zone
+    let mut pinned_npc_ids = std::collections::HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT s.npc_id, COALESCE(n.name, 'NPC #' || s.npc_id), COALESCE(n.sub_name, ''),
+                COALESCE(n.rank, 0), COALESCE(n.faction, ''), COALESCE(n.min_level, 0),
+                COALESCE(n.max_level, 0), s.x, s.y, s.seen_count
+         FROM codex_npc_spawns s
+         LEFT JOIN codex_npcs n ON n.flavor = s.flavor AND n.npc_id = s.npc_id
+         WHERE (?1 = 1 OR s.flavor = ?2) AND LOWER(s.zone_name) = LOWER(?3) AND s.x > 0 AND s.y > 0
+         ORDER BY COALESCE(n.rank, 0) DESC, s.seen_count DESC
+         LIMIT 180",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
+            let nid: i64 = r.get(0)?;
+            let rank: i64 = r.get(3)?;
+            let fac: String = r.get(4)?;
+            let cat = if quest_giver_npcs.contains(&nid) {
+                "quest"
+            } else if rank >= 3 {
+                "boss"
+            } else if rank == 2 || rank == 4 {
+                "rare"
+            } else if vendor_npcs.contains(&nid) {
+                "vendor"
+            } else {
+                "npc"
+            };
+            Ok(CodexZoneMapPin {
+                kind: "npc".to_string(),
+                id: nid,
+                name: r.get(1)?,
+                sub_name: r.get(2)?,
+                category: cat.to_string(),
+                rank,
+                faction: npc_faction_label(&fac),
+                min_level: r.get(5)?,
+                max_level: r.get(6)?,
+                x: r.get(7)?,
+                y: r.get(8)?,
+                seen_count: r.get(9)?,
+            })
+        }) {
+            for p in rows.flatten() {
+                pinned_npc_ids.insert(p.id);
+                pins.push(p);
+            }
+        }
+    }
+
+    // Fallback to primary (x, y) on codex_npcs if no spawn-cell rows exist yet
+    for n in &npcs {
+        if !pinned_npc_ids.contains(&n.id) && n.x > 0.0 && n.y > 0.0 {
+            let cat = if quest_giver_npcs.contains(&n.id) {
+                "quest"
+            } else if n.rank >= 3 {
+                "boss"
+            } else if n.rank == 2 || n.rank == 4 {
+                "rare"
+            } else if vendor_npcs.contains(&n.id) {
+                "vendor"
+            } else {
+                "npc"
+            };
+            pins.push(CodexZoneMapPin {
+                kind: "npc".to_string(),
+                id: n.id,
+                name: n.name.clone(),
+                sub_name: n.sub_name.clone(),
+                category: cat.to_string(),
+                rank: n.rank,
+                faction: n.faction.clone(),
+                min_level: n.min_level,
+                max_level: n.max_level,
+                x: n.x,
+                y: n.y,
+                seen_count: 1,
+            });
+        }
+    }
+    let _ = npc_meta_map;
+
+    let mut objects: Vec<CodexObjectRef> = Vec::new();
+    let mut pinned_obj_ids = std::collections::HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT object_id, name, object_type, zone_name, x, y
+         FROM codex_objects
+         WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
+         ORDER BY open_samples DESC
+         LIMIT 80",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
+            Ok(CodexObjectRef {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                object_type: r.get(2)?,
+                zone_name: r.get(3)?,
+                x: r.get(4)?,
+                y: r.get(5)?,
+            })
+        }) {
+            objects = rows.flatten().collect();
+        }
+    }
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT s.object_id, COALESCE(o.name, 'Object #' || s.object_id), COALESCE(o.object_type, 'object'),
+                s.x, s.y, s.seen_count
+         FROM codex_object_spawns s
+         LEFT JOIN codex_objects o ON o.flavor = s.flavor AND o.object_id = s.object_id
+         WHERE (?1 = 1 OR s.flavor = ?2) AND LOWER(s.zone_name) = LOWER(?3) AND s.x > 0 AND s.y > 0
+         ORDER BY s.seen_count DESC
+         LIMIT 100",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
+            Ok(CodexZoneMapPin {
+                kind: "object".to_string(),
+                id: r.get(0)?,
+                name: r.get(1)?,
+                sub_name: r.get(2)?,
+                category: "object".to_string(),
+                rank: 0,
+                faction: String::new(),
+                min_level: 0,
+                max_level: 0,
+                x: r.get(3)?,
+                y: r.get(4)?,
+                seen_count: r.get(5)?,
+            })
+        }) {
+            for p in rows.flatten() {
+                pinned_obj_ids.insert(p.id);
+                pins.push(p);
+            }
+        }
+    }
+    for o in &objects {
+        if !pinned_obj_ids.contains(&o.id) && o.x > 0.0 && o.y > 0.0 {
+            pins.push(CodexZoneMapPin {
+                kind: "object".to_string(),
+                id: o.id,
+                name: o.name.clone(),
+                sub_name: o.object_type.clone(),
+                category: "object".to_string(),
+                rank: 0,
+                faction: String::new(),
+                min_level: 0,
+                max_level: 0,
+                x: o.x,
+                y: o.y,
+                seen_count: 1,
+            });
+        }
+    }
+
+    let mut quests: Vec<CodexQuestRef> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT quest_id, name, req_level, quest_level, zone_name, races, faction
+         FROM codex_quests
+         WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
+         ORDER BY quest_level ASC, req_level ASC
+         LIMIT 120",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
+            let races: f64 = r.get(5)?;
+            let fac: String = r.get(6)?;
+            Ok(CodexQuestRef {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                req_level: r.get(2)?,
+                quest_level: r.get(3)?,
+                zone_name: r.get(4)?,
+                faction: quest_faction_from_races_or_str(races, &fac),
+            })
+        }) {
+            for q in rows.flatten() {
+                update_bounds(q.req_level, q.quest_level);
+                quests.push(q);
+            }
+        }
+    }
+
+    // Notable drops observed in this zone
+    let mut notable_drops: Vec<CodexItemRef> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT i.item_id, i.name, i.quality, i.item_level, i.req_level,
+                         i.type_label, i.subtype_label, i.icon
+         FROM codex_npc_drops d
+         INNER JOIN codex_npcs n ON n.flavor = d.flavor AND n.npc_id = d.npc_id
+         INNER JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
+         WHERE (?1 = 1 OR d.flavor = ?2) AND LOWER(n.zone_name) = LOWER(?3)
+         ORDER BY i.quality DESC, i.item_level DESC, d.drop_count DESC
+         LIMIT 24",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
+            let raw_icon: String = r.get(7)?;
+            Ok(CodexItemRef {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                quality: r.get(2)?,
+                item_level: r.get(3)?,
+                req_level: r.get(4)?,
+                type_label: r.get(5)?,
+                subtype_label: r.get(6)?,
+                icon: normalize_wow_icon_slug(&raw_icon),
+            })
+        }) {
+            notable_drops = rows.flatten().collect();
+        }
+    }
+
+    let comments_flavor = if flavor.is_empty() || flavor == "all" {
+        "forever"
+    } else {
+        flavor
+    };
+    let comments = query_entity_comments(
+        conn,
+        comments_flavor,
+        "zone",
+        hash_zone_entity_id(&canonical_zone),
+    );
+
+    CodexZoneOverview {
+        flavor: comments_flavor.to_string(),
+        is_custom_forever: is_custom_forever_zone(&canonical_zone),
+        zone_name: canonical_zone,
+        min_level,
+        max_level,
+        pins,
+        quests,
+        npcs,
+        objects,
+        notable_drops,
+        comments,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HydratedTooltipItem {
+    pub id: i64,
+    pub name: String,
+    pub quality: i64,
+    pub icon: String,
+    pub item_level: i64,
+    pub req_level: i64,
+    pub item_class: i64,
+    pub item_subclass: i64,
+    pub type_label: String,
+    pub subtype_label: String,
+    pub equip_loc: String,
+    pub sell_copper: i64,
+    pub tooltip_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HydratedTooltipSpell {
+    pub id: i64,
+    pub name: String,
+    pub icon: String,
+    pub req_level: i64,
+    pub cost_text: String,
+    pub range_text: String,
+    pub cast_time_text: String,
+    pub cooldown_text: String,
+    pub tooltip_lines: Vec<String>,
+}
+
+fn extract_comment_number(html: &str, marker: &str) -> Option<i64> {
+    let idx = html.find(marker)?;
+    let rest = &html[idx + marker.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<i64>().ok()
+}
+
+fn extract_span_class_number(html: &str, cls: &str) -> i64 {
+    let pat1 = format!("class=\"{}\">", cls);
+    let pat2 = format!("class='{}'>", cls);
+    let start = html
+        .find(&pat1)
+        .map(|i| i + pat1.len())
+        .or_else(|| html.find(&pat2).map(|i| i + pat2.len()));
+    let Some(s) = start else { return 0 };
+    let digits: String = html[s..]
+        .chars()
+        .filter(|c| *c != ',')
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<i64>().unwrap_or(0)
+}
+
+fn extract_scstart_pair(html: &str) -> Option<(i64, i64)> {
+    let idx = html.find("<!--scstart")?;
+    let rest = &html[idx + "<!--scstart".len()..];
+    let end = rest.find("-->")?;
+    let inner = &rest[..end];
+    let mut sp = inner.split(':');
+    let c = sp.next()?.parse::<i64>().ok()?;
+    let sc = sp.next()?.parse::<i64>().ok()?;
+    Some((c, sc))
+}
+
+fn decode_html_entities(raw: &str) -> String {
+    raw.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn strip_tags_and_comments(raw: &str) -> String {
+    let mut no_comments = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(s) = rest.find("<!--") {
+        no_comments.push_str(&rest[..s]);
+        if let Some(e) = rest[s + 4..].find("-->") {
+            rest = &rest[s + 4 + e + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    no_comments.push_str(rest);
+
+    let mut out = String::with_capacity(no_comments.len());
+    let mut in_tag = false;
+    for ch in no_comments.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    decode_html_entities(&out)
+}
+
+fn tooltip_html_to_lines(html: &str, skip_title: &str) -> Vec<String> {
+    // Strip whtt-sellprice div first because sell_copper is rendered in a dedicated row
+    let mut working = html.to_string();
+    if let Some(sp_idx) = working.find("<div class=\"whtt-sellprice\">") {
+        if let Some(end_div) = working[sp_idx..].find("</div>") {
+            working.replace_range(sp_idx..sp_idx + end_div + 6, "");
+        }
+    }
+
+    // Preserve two-column <td>Left</td><th>Right</th> pairs with 3-space separator
+    let mut normalized = String::with_capacity(working.len());
+    let mut cursor = working.as_str();
+    while let Some(th_open) = cursor.find("<th") {
+        normalized.push_str(&cursor[..th_open]);
+        if let Some(gt) = cursor[th_open..].find('>') {
+            normalized.push_str("   ");
+            cursor = &cursor[th_open + gt + 1..];
+        } else {
+            break;
+        }
+    }
+    normalized.push_str(cursor);
+
+    normalized = normalized
+        .replace("<table", "\n<table")
+        .replace("<div", "\n<div");
+    for br in [
+        "</table>",
+        "</th>",
+        "</tr>",
+        "<br>",
+        "<br/>",
+        "<br />",
+        "</div>",
+        "</p>",
+    ] {
+        normalized = normalized.replace(br, "\n");
+    }
+
+    let plain = strip_tags_and_comments(&normalized);
+    let mut lines: Vec<String> = Vec::new();
+    let title_low = skip_title.trim().to_lowercase();
+
+    for raw_line in plain.lines() {
+        // Collapse excessive spaces inside left or right column while preserving `   ` column split
+        let cols: Vec<String> = raw_line
+            .split("   ")
+            .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|c| !c.is_empty())
+            .collect();
+        if cols.is_empty() {
+            continue;
+        }
+        let line = if cols.len() >= 2 {
+            format!("{}   {}", cols[0], cols[1..].join(" "))
+        } else {
+            cols[0].clone()
+        };
+        let low = line.to_lowercase();
+        if lines.is_empty() && low == title_low {
+            continue;
+        }
+        if low.starts_with("item level ") || low.starts_with("sell price:") {
+            continue;
+        }
+        if lines.last().map(|prev| prev == &line).unwrap_or(false) {
+            continue;
+        }
+        lines.push(line);
+        if lines.len() >= 28 {
+            break;
+        }
+    }
+    lines
+}
+
+fn infer_equip_loc_from_lines(lines: &[String]) -> &'static str {
+    for ln in lines.iter().take(6) {
+        let left = ln.split("   ").next().unwrap_or(ln).trim();
+        match left {
+            "Head" => return "INVTYPE_HEAD",
+            "Neck" => return "INVTYPE_NECK",
+            "Shoulder" => return "INVTYPE_SHOULDER",
+            "Back" => return "INVTYPE_CLOAK",
+            "Chest" => return "INVTYPE_CHEST",
+            "Wrist" => return "INVTYPE_WRIST",
+            "Hands" => return "INVTYPE_HAND",
+            "Waist" => return "INVTYPE_WAIST",
+            "Legs" => return "INVTYPE_LEGS",
+            "Feet" => return "INVTYPE_FEET",
+            "Finger" => return "INVTYPE_FINGER",
+            "Trinket" => return "INVTYPE_TRINKET",
+            "One-Hand" => return "INVTYPE_WEAPON",
+            "Two-Hand" => return "INVTYPE_2HWEAPON",
+            "Main Hand" => return "INVTYPE_WEAPONMAINHAND",
+            "Off Hand" | "Held In Off-hand" => return "INVTYPE_WEAPONOFFHAND",
+            "Ranged" | "Thrown" => return "INVTYPE_RANGED",
+            "Bag" => return "INVTYPE_BAG",
+            _ => {}
+        }
+    }
+    ""
+}
+
+pub fn parse_hydrated_item_tooltip(
+    item_id: i64,
+    json: &serde_json::Value,
+) -> Option<HydratedTooltipItem> {
+    let name = json.get("name")?.as_str()?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let quality = json
+        .get("quality")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1)
+        .clamp(0, 7);
+    let icon = normalize_wow_icon_slug(json.get("icon").and_then(|v| v.as_str()).unwrap_or(""));
+    let html = json.get("tooltip").and_then(|v| v.as_str()).unwrap_or("");
+
+    let item_level = extract_comment_number(html, "<!--ilvl-->").unwrap_or(0);
+    let req_level = extract_comment_number(html, "<!--rlvl-->").unwrap_or(0);
+    let gold = extract_span_class_number(html, "moneygold");
+    let silver = extract_span_class_number(html, "moneysilver");
+    let copper = extract_span_class_number(html, "moneycopper");
+    let sell_copper = gold * 10_000 + silver * 100 + copper;
+
+    let tooltip_lines = tooltip_html_to_lines(html, &name);
+    let equip_loc = infer_equip_loc_from_lines(&tooltip_lines).to_string();
+
+    let (item_class, item_subclass, type_label, subtype_label) =
+        if let Some((cls, sub)) = extract_scstart_pair(html) {
+            let (t, st) = item_class_labels(cls, sub);
+            (cls, sub, t.to_string(), st.to_string())
+        } else if !equip_loc.is_empty() {
+            let slot_lbl = tooltip_lines
+                .iter()
+                .take(4)
+                .find_map(|l| {
+                    let parts: Vec<&str> = l.split("   ").collect();
+                    if parts.len() == 2 {
+                        Some((parts[0].to_string(), parts[1].to_string()))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| ("Equipment".to_string(), String::new()));
+            (4, 0, slot_lbl.0, slot_lbl.1)
+        } else {
+            let joined = tooltip_lines.join("\n");
+            let low_name = name.to_lowercase();
+            if low_name.starts_with("recipe:")
+                || low_name.starts_with("pattern:")
+                || low_name.starts_with("plans:")
+                || low_name.starts_with("formula:")
+                || low_name.starts_with("schematic:")
+                || low_name.starts_with("manual:")
+            {
+                (9, 0, "Recipe".to_string(), "Schematic".to_string())
+            } else if joined.contains("Quest Item") {
+                (12, 0, "Quest".to_string(), "Quest Item".to_string())
+            } else if joined.contains("Use: Restores")
+                || joined.contains("Use: Increases")
+                || joined.contains("Use: Absorbs")
+                || joined.contains("Use: Heals")
+            {
+                (0, 0, "Consumable".to_string(), "Consumable".to_string())
+            } else if joined.contains("Max Stack:") || joined.contains("Crafting Reagent") {
+                (7, 0, "Trade Goods".to_string(), "Materials".to_string())
+            } else {
+                (15, 0, "Miscellaneous".to_string(), String::new())
+            }
+        };
+
+    Some(HydratedTooltipItem {
+        id: item_id,
+        name,
+        quality,
+        icon,
+        item_level,
+        req_level,
+        item_class,
+        item_subclass,
+        type_label,
+        subtype_label,
+        equip_loc,
+        sell_copper,
+        tooltip_lines,
+    })
+}
+
+pub fn parse_hydrated_spell_tooltip(
+    spell_id: i64,
+    json: &serde_json::Value,
+) -> Option<HydratedTooltipSpell> {
+    let name = json.get("name")?.as_str()?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let icon = normalize_wow_icon_slug(json.get("icon").and_then(|v| v.as_str()).unwrap_or(""));
+    let html = json.get("tooltip").and_then(|v| v.as_str()).unwrap_or("");
+    let req_level = extract_comment_number(html, "Requires Level ")
+        .or_else(|| extract_comment_number(html, "<!--lvl-->"))
+        .unwrap_or(0);
+    let raw_lines = tooltip_html_to_lines(html, &name);
+
+    let mut cost_text = String::new();
+    let mut range_text = String::new();
+    let mut cast_time_text = String::new();
+    let mut cooldown_text = String::new();
+    let mut desc_lines = Vec::new();
+
+    for ln in raw_lines {
+        if ln.starts_with("Level ") && ln.len() <= 14 {
+            continue;
+        }
+        let cols: Vec<&str> = ln.split("   ").collect();
+        let mut matched_header = false;
+        for c in &cols {
+            let cl = c.to_lowercase();
+            if cost_text.is_empty()
+                && (cl.contains("mana")
+                    || cl.contains("rage")
+                    || cl.contains("energy")
+                    || cl.contains("focus")
+                    || cl.contains("runic"))
+                && c.len() <= 32
+            {
+                cost_text = (*c).to_string();
+                matched_header = true;
+            } else if range_text.is_empty() && (cl.contains("yd range") || cl == "melee range") {
+                range_text = (*c).to_string();
+                matched_header = true;
+            } else if cast_time_text.is_empty()
+                && (cl.contains("sec cast") || cl == "instant" || cl == "instant cast" || cl == "channeled")
+            {
+                cast_time_text = (*c).to_string();
+                matched_header = true;
+            } else if cooldown_text.is_empty() && cl.contains("cooldown") && c.len() <= 36 {
+                cooldown_text = (*c).to_string();
+                matched_header = true;
+            }
+        }
+        if !matched_header && !ln.starts_with("Requires Level ") {
+            desc_lines.push(ln);
+        }
+    }
+
+    Some(HydratedTooltipSpell {
+        id: spell_id,
+        name,
+        icon,
+        req_level,
+        cost_text,
+        range_text,
+        cast_time_text,
+        cooldown_text,
+        tooltip_lines: desc_lines,
+    })
+}
+
+fn data_envs_for_flavor(flavor: &str) -> &'static [u8] {
+    match flavor {
+        "forever" | "classic_era" => &[4, 1],
+        "classic_anniversary" => &[5, 4, 1],
+        "classic" => &[8, 1],
+        "retail" => &[1, 4],
+        _ => &[4, 1],
+    }
+}
+
+async fn fetch_upstream_item_tooltip(
+    http: &reqwest::Client,
+    flavor: &str,
+    item_id: i64,
+) -> Option<HydratedTooltipItem> {
+    if item_id <= 0 || (flavor == "forever" && item_id >= 50_000) {
+        return None;
+    }
+    for &env in data_envs_for_flavor(flavor) {
+        let url = format!(
+            "https://nether.wowhead.com/tooltip/item/{}?dataEnv={}&locale=0",
+            item_id, env
+        );
+        let Ok(resp) = http.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        if let Some(parsed) = parse_hydrated_item_tooltip(item_id, &json) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+async fn fetch_upstream_spell_tooltip(
+    http: &reqwest::Client,
+    flavor: &str,
+    spell_id: i64,
+) -> Option<HydratedTooltipSpell> {
+    if spell_id <= 0 || (flavor == "forever" && spell_id >= 50_000) {
+        return None;
+    }
+    for &env in data_envs_for_flavor(flavor) {
+        let url = format!(
+            "https://nether.wowhead.com/tooltip/spell/{}?dataEnv={}&locale=0",
+            spell_id, env
+        );
+        let Ok(resp) = http.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        if let Some(parsed) = parse_hydrated_spell_tooltip(spell_id, &json) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn upsert_hydrated_items_batch(
+    conn: &mut Connection,
+    flavor: &str,
+    items: &[HydratedTooltipItem],
+    now: i64,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let Ok(tx) = conn.transaction() else { return };
+    for it in items {
+        let lower = it.name.to_lowercase();
+        let tt_json = serde_json::to_string(&it.tooltip_lines).unwrap_or_else(|_| "[]".into());
+        let tt_lower = it.tooltip_lines.join(" \n ").to_lowercase();
+        let _ = tx.execute(
+            "INSERT INTO codex_items (
+                flavor, item_id, name, name_lower, quality, item_level, req_level,
+                item_class, item_subclass, type_label, subtype_label, equip_loc,
+                icon, sell_copper, start_quest_id, tooltip_json, tooltip_lower,
+                crowdsourced, sample_count, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, 0, 1, ?17)
+             ON CONFLICT(flavor, item_id) DO UPDATE SET
+                name = CASE WHEN codex_items.crowdsourced = 0 THEN excluded.name ELSE codex_items.name END,
+                name_lower = CASE WHEN codex_items.crowdsourced = 0 THEN excluded.name_lower ELSE codex_items.name_lower END,
+                quality = CASE WHEN codex_items.crowdsourced = 0 AND excluded.quality > 0 THEN excluded.quality ELSE codex_items.quality END,
+                item_level = CASE WHEN codex_items.item_level = 0 THEN excluded.item_level ELSE codex_items.item_level END,
+                req_level = CASE WHEN codex_items.req_level = 0 THEN excluded.req_level ELSE codex_items.req_level END,
+                item_class = CASE WHEN codex_items.item_class = 0 THEN excluded.item_class ELSE codex_items.item_class END,
+                item_subclass = CASE WHEN codex_items.item_subclass = 0 THEN excluded.item_subclass ELSE codex_items.item_subclass END,
+                type_label = CASE WHEN codex_items.type_label = '' THEN excluded.type_label ELSE codex_items.type_label END,
+                subtype_label = CASE WHEN codex_items.subtype_label = '' THEN excluded.subtype_label ELSE codex_items.subtype_label END,
+                equip_loc = CASE WHEN codex_items.equip_loc = '' THEN excluded.equip_loc ELSE codex_items.equip_loc END,
+                icon = CASE WHEN codex_items.icon = '' OR NOT (codex_items.icon GLOB '*[a-zA-Z_]*') THEN excluded.icon ELSE codex_items.icon END,
+                sell_copper = CASE WHEN codex_items.sell_copper = 0 THEN excluded.sell_copper ELSE codex_items.sell_copper END,
+                tooltip_json = CASE WHEN codex_items.tooltip_json = '[]' OR codex_items.tooltip_json = '' THEN excluded.tooltip_json ELSE codex_items.tooltip_json END,
+                tooltip_lower = CASE WHEN codex_items.tooltip_lower = '' THEN excluded.tooltip_lower ELSE codex_items.tooltip_lower END,
+                updated_at = excluded.updated_at",
+            params![
+                flavor,
+                it.id,
+                it.name,
+                lower,
+                it.quality,
+                it.item_level,
+                it.req_level,
+                it.item_class,
+                it.item_subclass,
+                it.type_label,
+                it.subtype_label,
+                it.equip_loc,
+                it.icon,
+                it.sell_copper,
+                tt_json,
+                tt_lower,
+                now
+            ],
+        );
+    }
+    let _ = tx.commit();
+}
+
+async fn hydrate_single_item_into_codex(
+    state: &Arc<AppState>,
+    flavor: &str,
+    item_id: i64,
+) -> Option<()> {
+    let parsed = fetch_upstream_item_tooltip(&state.http, flavor, item_id).await?;
+    let mut codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    upsert_hydrated_items_batch(&mut codex_db, flavor, &[parsed], now_secs() as i64);
+    Some(())
+}
+
+async fn hydrate_single_spell_into_codex(
+    state: &Arc<AppState>,
+    flavor: &str,
+    spell_id: i64,
+) -> Option<()> {
+    let sp = fetch_upstream_spell_tooltip(&state.http, flavor, spell_id).await?;
+    let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let lower = sp.name.to_lowercase();
+    let tt_json = serde_json::to_string(&sp.tooltip_lines).unwrap_or_else(|_| "[]".into());
+    let tt_lower = sp.tooltip_lines.join(" \n ").to_lowercase();
+    let _ = codex_db.execute(
+        "INSERT INTO codex_spells (
+            flavor, spell_id, name, name_lower, rank_text, school, icon,
+            cast_time_text, range_text, cost_text, cooldown_text, req_level,
+            class_name, tooltip_json, tooltip_lower, sample_count, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, '', '', ?5, ?6, ?7, ?8, ?9, ?10, '', ?11, ?12, 1, ?13)
+         ON CONFLICT(flavor, spell_id) DO UPDATE SET
+            icon = CASE WHEN codex_spells.icon = '' OR NOT (codex_spells.icon GLOB '*[a-zA-Z_]*') THEN excluded.icon ELSE codex_spells.icon END,
+            cast_time_text = CASE WHEN codex_spells.cast_time_text = '' THEN excluded.cast_time_text ELSE codex_spells.cast_time_text END,
+            range_text = CASE WHEN codex_spells.range_text = '' THEN excluded.range_text ELSE codex_spells.range_text END,
+            cost_text = CASE WHEN codex_spells.cost_text = '' THEN excluded.cost_text ELSE codex_spells.cost_text END,
+            cooldown_text = CASE WHEN codex_spells.cooldown_text = '' THEN excluded.cooldown_text ELSE codex_spells.cooldown_text END,
+            tooltip_json = CASE WHEN codex_spells.tooltip_json = '[]' OR codex_spells.tooltip_json = '' THEN excluded.tooltip_json ELSE codex_spells.tooltip_json END,
+            tooltip_lower = CASE WHEN codex_spells.tooltip_lower = '' THEN excluded.tooltip_lower ELSE codex_spells.tooltip_lower END",
+        params![
+            flavor,
+            sp.id,
+            sp.name,
+            lower,
+            sp.icon,
+            sp.cast_time_text,
+            sp.range_text,
+            sp.cost_text,
+            sp.cooldown_text,
+            sp.req_level,
+            tt_json,
+            tt_lower,
+            now_secs() as i64
+        ],
+    );
+    Some(())
+}
+
+fn collect_unhydrated_market_and_codex_items(
+    market_conn: &Connection,
+    codex_conn: &Connection,
+    failed_cache: &std::collections::HashSet<(String, i64)>,
+    batch_limit: usize,
+) -> Vec<(String, i64)> {
+    // 1. Snapshot already-hydrated (flavor, item_id) pairs in codex_items
+    let mut existing: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+    if let Ok(mut stmt) = codex_conn.prepare(
+        "SELECT flavor, item_id FROM codex_items WHERE icon != '' AND (icon GLOB '*[a-zA-Z_]*')",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+            existing.extend(rows.flatten());
+        }
+    }
+
+    let mut missing: Vec<(String, i64)> = Vec::new();
+    let mut queued: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+
+    let mut try_push = |fl: String, iid: i64| -> bool {
+        if iid <= 0 || (fl == "forever" && iid >= 50_000) {
+            return missing.len() >= batch_limit;
+        }
+        let key = (fl, iid);
+        if !existing.contains(&key) && !failed_cache.contains(&key) && queued.insert(key.clone()) {
+            missing.push(key);
+        }
+        missing.len() >= batch_limit
+    };
+
+    // 2. Priority 1: Market `candles` items (ordered by highest recent scan activity)
+    if let Ok(mut stmt) = market_conn.prepare(
+        "SELECT flavor, item_id FROM candles
+         GROUP BY flavor, item_id
+         ORDER BY COUNT(*) DESC, MAX(last_seen_ts) DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+            for (fl, iid) in rows.flatten() {
+                if try_push(fl, iid) {
+                    return missing;
+                }
+            }
+        }
+    }
+
+    // 3. Priority 2: Referenced NPC drops, object drops, vendor items, and quest rewards
+    for sql in [
+        "SELECT DISTINCT flavor, item_id FROM codex_npc_drops",
+        "SELECT DISTINCT flavor, item_id FROM codex_vendor_items",
+        "SELECT DISTINCT flavor, item_id FROM codex_quest_items",
+        "SELECT DISTINCT flavor, item_id FROM codex_object_drops",
+        "SELECT flavor, item_id FROM codex_items WHERE icon = ''",
+    ] {
+        if let Ok(mut stmt) = codex_conn.prepare(sql) {
+            if let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            {
+                for (fl, iid) in rows.flatten() {
+                    if try_push(fl, iid) {
+                        return missing;
+                    }
+                }
+            }
+        }
+    }
+
+    missing
+}
+
+/// Supervised background worker that bridges Market <-> Codex so every Auction House item
+/// and drop reference gets hydrated with full name, quality, WoW icon slug, stats, and tooltip lines.
+pub fn spawn_market_codex_bridge_worker(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut failed_cache: std::collections::HashSet<(String, i64)> =
+            std::collections::HashSet::new();
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+
+        loop {
+            let candidates = {
+                let market_db = state.db.lock().expect("market db mutex poisoned");
+                let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+                collect_unhydrated_market_and_codex_items(&market_db, &codex_db, &failed_cache, 64)
+            };
+
+            if candidates.is_empty() {
+                BRIDGE_WAKE_FLAG.store(false, Ordering::Relaxed);
+                for _ in 0..30 {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if BRIDGE_WAKE_FLAG.swap(false, Ordering::Relaxed) {
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            // Process up to 16 concurrent tooltip hydrations per sub-batch without holding DB locks
+            for chunk in candidates.chunks(16) {
+                let mut set = tokio::task::JoinSet::new();
+                for (fl, iid) in chunk.iter().cloned() {
+                    let http = state.http.clone();
+                    set.spawn(async move {
+                        let res = fetch_upstream_item_tooltip(&http, &fl, iid).await;
+                        (fl, iid, res)
+                    });
+                }
+
+                let mut by_flavor: HashMap<String, Vec<HydratedTooltipItem>> = HashMap::new();
+                while let Some(joined) = set.join_next().await {
+                    if let Ok((fl, iid, maybe_item)) = joined {
+                        if let Some(parsed) = maybe_item {
+                            by_flavor.entry(fl).or_default().push(parsed);
+                        } else if failed_cache.len() < 25_000 {
+                            failed_cache.insert((fl, iid));
+                        }
+                    }
+                }
+
+                if !by_flavor.is_empty() {
+                    let now = now_secs() as i64;
+                    let mut codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+                    for (fl, items) in &by_flavor {
+                        upsert_hydrated_items_batch(&mut codex_db, fl, items, now);
+                    }
+                }
+
+                tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -4766,5 +6173,49 @@ mod tests {
         assert_eq!(thread[1].author_name, "Thrall");
         assert!(!thread[1].author_battletag.contains('#'));
         assert_eq!(thread[1].viewer_vote, 0);
+    }
+
+    #[test]
+    fn parses_hydrated_wow_tooltips_and_builds_zone_minimap_overview() {
+        assert_eq!(
+            normalize_wow_icon_slug(r"Interface\Icons\INV_Sword_39.blp"),
+            "inv_sword_39"
+        );
+        let tf_json = serde_json::json!({
+            "name": "Thunderfury, Blessed Blade of the Windseeker",
+            "quality": 5,
+            "icon": "inv_sword_39",
+            "tooltip": "<table><tr><td><!--nstart--><b class=\"q5\">Thunderfury, Blessed Blade of the Windseeker</b><!--nend--><span class=\"q\"><br>Item Level <!--ilvl-->80</span><br>Binds when picked up<br>Unique<table width=\"100%\"><tr><td>One-Hand</td><th><!--scstart2:7--><span class=\"q1\">Sword</span><!--scend--></th></tr></table><table width=\"100%\"><tr><td><span>44 - 115 Damage</span></td><th>Speed 1.90</th></tr></table><br><span>+5 Agility</span></td></tr></table><table><tr><td>Requires Level <!--rlvl-->60<br><div class=\"whtt-sellprice\">Sell Price: <span class=\"moneygold\">25</span> <span class=\"moneysilver\">60</span></div></td></tr></table>"
+        });
+        let parsed = parse_hydrated_item_tooltip(19019, &tf_json).unwrap();
+        assert_eq!(parsed.name, "Thunderfury, Blessed Blade of the Windseeker");
+        assert_eq!(parsed.quality, 5);
+        assert_eq!(parsed.icon, "inv_sword_39");
+        assert_eq!(parsed.item_level, 80);
+        assert_eq!(parsed.req_level, 60);
+        assert_eq!(parsed.equip_loc, "INVTYPE_WEAPON");
+        assert_eq!(parsed.sell_copper, 256_000);
+        assert!(parsed.tooltip_lines.iter().any(|l| l == "One-Hand   Sword"));
+        assert!(parsed
+            .tooltip_lines
+            .iter()
+            .any(|l| l == "44 - 115 Damage   Speed 1.90"));
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_codex_tables(&mut conn).unwrap();
+        upsert_hydrated_items_batch(&mut conn, "forever", &[parsed], 1000);
+
+        // Verify zone overview plots multi-category map pins
+        conn.execute(
+            "INSERT INTO codex_npcs (flavor, npc_id, name, name_lower, rank, zone_name, x, y, min_level, max_level, updated_at)
+             VALUES ('forever', 10184, 'Onyxia', 'onyxia', 3, 'Dustwallow Marsh', 52.4, 76.1, 63, 63, 1000)",
+            [],
+        )
+        .unwrap();
+        let zov = query_zone_overview(&conn, "forever", "dustwallow marsh");
+        assert_eq!(zov.zone_name, "Dustwallow Marsh");
+        assert_eq!(zov.pins.len(), 1);
+        assert_eq!(zov.pins[0].category, "boss");
+        assert!((zov.pins[0].x - 52.4).abs() < 0.01);
     }
 }

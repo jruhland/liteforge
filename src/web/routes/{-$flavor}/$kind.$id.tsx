@@ -53,11 +53,14 @@ function ShortCodexEntityRouteComponent() {
           });
         }
       }}
-      onJumpToMarket={(itemName) => {
+      onJumpToMarket={(itemName, itemId) => {
         void navigate({
           to: "/{-$flavor}/market",
           params: { flavor: flSlug },
-          search: { q: itemName },
+          search: {
+            q: itemName,
+            ...(itemId ? { item: itemId } : {}),
+          },
         });
       }}
       showToast={showToast}
