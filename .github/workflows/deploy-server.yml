@@ -5,6 +5,7 @@ on:
     branches:
       - main
     paths:
+      - "crates/**"
       - "server/**"
       - "src/shared/**"
       - "src/webEntry.tsx"

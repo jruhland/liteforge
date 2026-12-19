@@ -382,7 +382,7 @@ export function App() {
     null,
   );
   const [showBnetLoginModal, setShowBnetLoginModal] = useState(false);
-  const [bnetRegion, setBnetRegion] = useState<"us" | "cn">("us");
+  // Battle.net OAuth state (hosted server login + local callback)
   const [bnetOAuthPending, setBnetOAuthPending] = useState<{
     pollToken: string;
     authorizeUrl: string;
@@ -999,6 +999,8 @@ export function App() {
             }
           }
         }
+        // Passive background Codex sync from LiteForgeCompanionDB
+        void sharedClient.syncPassiveCodexFromClient(c).catch(() => {});
       } catch {
         // Silent background poll; ignore transient network errors
       } finally {
@@ -1033,6 +1035,15 @@ export function App() {
       clearInterval(appTimer);
     };
   }, []);
+
+  // Passively sync LiteForgeCompanionDB Codex observations in background when active client loads
+  useEffect(() => {
+    if (!activeClient) return;
+    const t = setTimeout(() => {
+      void sharedClient.syncPassiveCodexFromClient(activeClient).catch(() => {});
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [activeClient?.id]);
 
   // Live cached search across ALL Auctionator AH items when "All AH" list is selected
   useEffect(() => {
@@ -1803,9 +1814,7 @@ export function App() {
     setBnetStarting(true);
     setBnetError(null);
     try {
-      const started = await api.startBnetOAuthLogin({
-        region: bnetRegion,
-      });
+      const started = await api.startBnetOAuthLogin();
       setBnetOAuthPending({
         pollToken: started.pollToken,
         authorizeUrl: started.authorizeUrl,
@@ -3779,6 +3788,8 @@ export function App() {
           <CodexView
             defaultFlavor={activeClient?.flavor ?? "forever"}
             activeDesktopClient={activeClient}
+            authUser={authStatus?.user ?? null}
+            onRequestLogin={() => requestBattleNetLogin()}
             onJumpToMarket={(q) => {
               setMarketTab("trends");
               setActiveMarketListId("all_ah");
@@ -7396,20 +7407,6 @@ export function App() {
                     <span>{bnetError}</span>
                   </div>
                 )}
-
-                <div class="field">
-                  <label>Battle.net Region</label>
-                  <select
-                    value={bnetRegion}
-                    disabled={!!bnetOAuthPending}
-                    onChange={(e) =>
-                      setBnetRegion(e.currentTarget.value as "us" | "cn")
-                    }
-                  >
-                    <option value="us">Global (Americas / Europe / Korea / Taiwan)</option>
-                    <option value="cn">China (oauth.battlenet.com.cn)</option>
-                  </select>
-                </div>
 
                 {bnetOAuthPending ? (
                   <div class="bnet-pending-box">

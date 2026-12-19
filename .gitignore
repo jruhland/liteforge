@@ -6,6 +6,8 @@ src-tauri/target/
 src-tauri/gen/
 server/target/
 server/data/
+crates/*/target/
+crates/*/Cargo.lock
 .DS_Store
 *.log
 .env

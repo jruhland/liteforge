@@ -45,14 +45,11 @@ pub struct ServerLoginPageQuery {
     pub state: Option<String>,
     #[serde(default, alias = "return_to")]
     pub return_to: Option<String>,
-    #[serde(default)]
-    pub region: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct StartBnetOAuthRequest {
-    pub region: Option<String>,
     #[serde(default, alias = "app_callback")]
     pub app_callback: Option<String>,
     #[serde(default)]
@@ -357,13 +354,7 @@ fn resolve_public_base_url(headers: &HeaderMap) -> String {
     "https://liteforge-market.fly.dev".to_string()
 }
 
-fn bnet_oauth_base(region: &str) -> &'static str {
-    if region.trim().eq_ignore_ascii_case("cn") {
-        "https://oauth.battlenet.com.cn"
-    } else {
-        "https://oauth.battle.net"
-    }
-}
+const BNET_OAUTH_BASE: &str = "https://oauth.battle.net";
 
 /// Strict allowlist for Desktop App callback URLs so our server never acts as an open redirector:
 /// - `liteforge://auth/callback` (custom desktop URI scheme)
@@ -585,11 +576,9 @@ pub async fn get_auth_config(headers: HeaderMap) -> impl IntoResponse {
 /// (passing `?return_to=/packs`) send users here to sign in using the server's single global
 /// Battle.net Client ID & Secret.
 pub async fn serve_bnet_login_page(
-    headers: HeaderMap,
+    _headers: HeaderMap,
     Query(q): Query<ServerLoginPageQuery>,
 ) -> impl IntoResponse {
-    let base = resolve_public_base_url(&headers);
-    let server_callback = format!("{}/api/v1/auth/bnet/callback", base);
     let configured = server_bnet_credentials().is_some();
     let app_cb = q
         .app_callback
@@ -606,15 +595,6 @@ pub async fn serve_bnet_login_page(
         .take(96)
         .collect::<String>();
     let return_to = validate_web_return_to(q.return_to.as_deref());
-    let default_region = if q
-        .region
-        .as_deref()
-        .is_some_and(|r| r.eq_ignore_ascii_case("cn"))
-    {
-        "cn"
-    } else {
-        "us"
-    };
 
     let esc = |s: &str| -> String {
         s.replace('&', "&amp;")
@@ -623,112 +603,126 @@ pub async fn serve_bnet_login_page(
             .replace('"', "&quot;")
     };
 
-    let target_desc = if !app_cb.is_empty() {
-        "After approving on Blizzard Battle.net, your browser will return directly to the LiteForge desktop app."
-    } else {
-        "Sign in with your verified BattleTag to publish and manage Leveling Packs, Addon Packs, and Combat Logs."
-    };
-
-    let body_section = if configured {
+    let action_block = if configured {
         format!(
-            r#"<form method="GET" action="/api/v1/auth/bnet/authorize">
+            r##"<form method="GET" action="/api/v1/auth/bnet/authorize">
         <input type="hidden" name="app_callback" value="{app_cb}" />
         <input type="hidden" name="state" value="{app_state}" />
         <input type="hidden" name="return_to" value="{return_to}" />
-        <label class="lbl" for="region">Battle.net Region</label>
-        <select id="region" name="region" class="sel">
-          <option value="us" {us_sel}>Global (Americas / Europe / Korea / Taiwan)</option>
-          <option value="cn" {cn_sel}>China (oauth.battlenet.com.cn)</option>
-        </select>
-        <button type="submit" class="btn-bnet">Continue with Blizzard Battle.net</button>
-      </form>"#,
+        <button type="submit" class="btn-bnet">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M3.6 9h16.8M3.6 15h16.8"/>
+            <path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18z"/>
+          </svg>
+          <span>Continue with Battle.net</span>
+        </button>
+      </form>"##,
             app_cb = esc(&app_cb),
             app_state = esc(&app_state),
             return_to = esc(&return_to),
-            us_sel = if default_region == "us" { "selected" } else { "" },
-            cn_sel = if default_region == "cn" { "selected" } else { "" },
         )
     } else {
-        format!(
-            r#"<div class="notice">
-        <strong>Battle.net OAuth Server Setup Pending</strong>
-        <p>The server administrator has not configured global Battle.net OAuth secrets on this instance yet.</p>
-        <p style="margin-top:8px;font-size:12px;">Set <code>LITEFORGE_BNET_CLIENT_ID</code> and <code>LITEFORGE_BNET_CLIENT_SECRET</code> on the server with Redirect URI:<br/><code>{cb}</code></p>
-      </div>"#,
-            cb = esc(&server_callback),
-        )
+        r#"<button type="button" class="btn-bnet" disabled style="opacity:0.5;cursor:not-allowed;">Battle.net Unavailable</button>"#.to_string()
     };
 
     Html(format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Sign in to LiteForge — Battle.net</title>
+  <title>LiteForge — Sign In</title>
   <style>
+    * {{ box-sizing: border-box; }}
     body {{
-      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at 50% 0%, #1b1726 0%, #09090b 65%); color: #f4f4f5;
+      background: radial-gradient(circle at 50% 25%, #1c1713 0%, #090a0f 62%);
+      color: #f4f4f5;
     }}
     .card {{
-      width: min(430px, 90vw); padding: 32px 28px; border-radius: 16px;
-      background: #111218; border: 1px solid rgba(255,255,255,0.1);
-      box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+      width: min(360px, 90vw);
+      padding: 36px 28px;
+      border-radius: 18px;
+      background: linear-gradient(180deg, #14161f 0%, #0e1017 100%);
+      border: 1px solid rgba(212, 168, 83, 0.24);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
     }}
     .brand {{
-      display: flex; align-items: center; gap: 10px; margin-bottom: 18px;
-      font-weight: 700; font-size: 18px; color: #f5d78e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
     }}
-    .chip {{
-      font-size: 11px; padding: 2px 8px; border-radius: 999px;
-      background: rgba(245, 215, 142, 0.14); border: 1px solid rgba(245, 215, 142, 0.35);
-      color: #f5d78e;
+    .brand-name {{
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(180deg, #fef3c7 0%, #d4a853 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
     }}
-    h1 {{ margin: 0 0 8px; font-size: 22px; }}
-    p {{ margin: 0 0 18px; color: #a1a1aa; font-size: 13.5px; line-height: 1.55; }}
-    .lbl {{ display: block; font-size: 12px; color: #d4d4d8; margin-bottom: 6px; font-weight: 600; }}
-    .sel {{
-      width: 100%; padding: 10px 12px; border-radius: 9px; margin-bottom: 16px;
-      background: #181a24; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.14);
-      font-size: 13.5px;
-    }}
+    form {{ width: 100%; margin: 0; }}
     .btn-bnet {{
-      width: 100%; padding: 12px 16px; border-radius: 10px; border: none;
+      width: 100%;
+      padding: 13px 18px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
       background: linear-gradient(180deg, #009dff 0%, #0074e0 100%);
-      color: #fff; font-weight: 700; font-size: 14.5px; cursor: pointer;
-      box-shadow: 0 6px 20px rgba(0, 116, 224, 0.35);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 14.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      box-shadow: 0 8px 24px rgba(0, 116, 224, 0.38);
+      transition: transform 0.12s ease, filter 0.12s ease;
     }}
-    .btn-bnet:hover {{ filter: brightness(1.08); }}
-    .notice {{
-      padding: 14px; border-radius: 10px; background: rgba(245, 158, 11, 0.1);
-      border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; font-size: 13px;
+    .btn-bnet:hover {{
+      filter: brightness(1.08);
+      transform: translateY(-1px);
     }}
-    .notice p {{ color: #fef3c7; margin: 6px 0 0; }}
-    code {{
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
-      word-break: break-all; color: #e4e4e7;
+    .btn-bnet:active {{
+      transform: translateY(0);
     }}
-    .foot {{ margin-top: 16px; font-size: 11.5px; color: #71717a; text-align: center; }}
   </style>
 </head>
 <body>
   <div class="card">
     <div class="brand">
-      <span>LiteForge</span>
-      <span class="chip">{mode_label}</span>
+      <svg width="52" height="52" viewBox="0 0 32 32" fill="none" aria-label="LiteForge">
+        <rect width="32" height="32" rx="8" fill="url(#lf_bg)" stroke="#d4a853" stroke-opacity="0.55" />
+        <path d="M8 20.5h16l-2 4.5H10l-2-4.5z" fill="#b4a796" />
+        <path d="M16 5.5c3.2 3.8 5.6 6.6 5.6 9.9a5.6 5.6 0 0 1-11.2 0C10.4 12.1 12.8 9.3 16 5.5z" fill="url(#lf_flame)" />
+        <path d="M16 11c1.4 1.8 2.5 3.1 2.5 4.7a2.5 2.5 0 0 1-5 0c0-1.6 1.1-2.9 2.5-4.7z" fill="#fef3c7" />
+        <defs>
+          <linearGradient id="lf_bg" x1="0" y1="0" x2="32" y2="32">
+            <stop stop-color="#2a211b" />
+            <stop offset="1" stop-color="#120e0c" />
+          </linearGradient>
+          <linearGradient id="lf_flame" x1="16" y1="5.5" x2="16" y2="21">
+            <stop stop-color="#f5d78e" />
+            <stop offset="1" stop-color="#c87d28" />
+          </linearGradient>
+        </defs>
+      </svg>
+      <span class="brand-name">LiteForge</span>
     </div>
-    <h1>Sign in with Battle.net</h1>
-    <p>{desc}</p>
-    {body_section}
-    <div class="foot">LiteForge requests only your public BattleTag (<code>openid</code> scope).</div>
+    {action_block}
   </div>
 </body>
-</html>"#,
-        mode_label = if !app_cb.is_empty() { "Desktop App Link" } else { "Web Sign-In" },
-        desc = esc(target_desc),
-        body_section = body_section,
+</html>"##,
+        action_block = action_block,
     ))
 }
 
@@ -769,12 +763,8 @@ pub async fn authorize_bnet_redirect(
         });
     let return_to = Some(validate_web_return_to(q.return_to.as_deref()));
 
-    let region = q
-        .region
-        .as_deref()
-        .map(|r| sanitize_part(r, 8))
-        .unwrap_or_else(|| "us".to_string());
-    let oauth_base = bnet_oauth_base(&region);
+    let region = "us".to_string();
+    let oauth_base = BNET_OAUTH_BASE;
 
     let oauth_state = random_hex(24);
     let poll_token = random_hex(32);
@@ -860,12 +850,8 @@ pub async fn start_bnet_oauth(
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(96).collect::<String>());
 
-    let region = req
-        .region
-        .as_deref()
-        .map(|r| sanitize_part(r, 8))
-        .unwrap_or_else(|| "us".to_string());
-    let oauth_base = bnet_oauth_base(&region);
+    let region = "us".to_string();
+    let oauth_base = BNET_OAUTH_BASE;
 
     let oauth_state = random_hex(24);
     let poll_token = random_hex(32);
@@ -950,7 +936,7 @@ fn render_oauth_result_html(
         String::new()
     };
     Html(format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -984,7 +970,7 @@ fn render_oauth_result_html(
     {deep_link_block}
   </div>
 </body>
-</html>"#,
+</html>"##,
         accent = accent,
         badge = badge,
         title = esc(title),
@@ -1035,7 +1021,7 @@ pub async fn bnet_oauth_callback(
         .ok()
     };
 
-    let Some((redirect_uri, bnet_region, app_callback, app_state, return_to)) = pending_row else {
+    let Some((redirect_uri, _bnet_region, app_callback, app_state, return_to)) = pending_row else {
         return render_oauth_result_html(
             false,
             "Sign-In Session Expired",
@@ -1088,7 +1074,7 @@ pub async fn bnet_oauth_callback(
         );
     };
 
-    let oauth_base = bnet_oauth_base(&bnet_region);
+    let oauth_base = BNET_OAUTH_BASE;
     let basic_auth = base64::engine::general_purpose::STANDARD
         .encode(format!("{}:{}", client_id, client_secret));
     let form_body = format!(

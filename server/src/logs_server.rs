@@ -13,7 +13,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::combat_log_parser::{
+use liteforge_combat_log::{
     parse_combat_log_reader, query_raw_log_events, FightDetailPayload, FightSummaryCard,
     ParsedCombatReport, RawEventsPage, ReportParticipantSummary,
 };

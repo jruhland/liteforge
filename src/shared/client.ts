@@ -1,15 +1,18 @@
 import type {
+  CodexComment,
   CodexEntityKind,
   CodexItemDetail,
   CodexNpcDetail,
   CodexObjectDetail,
   CodexQuestDetail,
   CodexSearchResponse,
+  CodexSpellDetail,
   CodexStats,
   CodexSyncSummary,
   CodexZoneSummary,
   DesktopArchivedCombatLogFile,
   DesktopClientLoggingStatus,
+  DesktopLocalCombatLogPreview,
   LogCharacterProfile,
   LogFightDetailPayload,
   LogRankingsResponse,
@@ -172,6 +175,69 @@ export const sharedClient = {
     return getJson<CodexObjectDetail>(
       `/api/v1/db/object/${id}?flavor=${encodeURIComponent(flavor)}`,
     );
+  },
+
+  getCodexSpell(id: number, flavor = "forever"): Promise<CodexSpellDetail> {
+    return getJson<CodexSpellDetail>(
+      `/api/v1/db/spell/${id}?flavor=${encodeURIComponent(flavor)}`,
+    );
+  },
+
+  async postCodexComment(params: {
+    flavor: string;
+    kind: string;
+    id: number;
+    body: string;
+  }): Promise<CodexComment> {
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<CodexComment>("codex_post_comment", params);
+    }
+    const resp = await fetch(`${resolveApiBase()}/api/v1/db/comments`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return (await resp.json()) as CodexComment;
+  },
+
+  async deleteCodexComment(commentId: number): Promise<void> {
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("codex_delete_comment", { commentId });
+      return;
+    }
+    const resp = await fetch(
+      `${resolveApiBase()}/api/v1/db/comments/${commentId}`,
+      {
+        method: "DELETE",
+        headers: { Accept: "application/json", ...webAuthHeaders() },
+      },
+    );
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
   },
 
   async syncPassiveCodexFromClient(client: unknown): Promise<CodexSyncSummary> {
@@ -437,6 +503,42 @@ export const sharedClient = {
       logPath,
       title: title?.trim() || null,
       archiveAfterUpload,
+    });
+  },
+
+  async previewDesktopCombatLog(
+    client: unknown,
+    logPath: string,
+    title?: string,
+  ): Promise<DesktopLocalCombatLogPreview> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<DesktopLocalCombatLogPreview>("preview_local_combat_log", {
+      client,
+      logPath,
+      title: title?.trim() || null,
+    });
+  },
+
+  async queryDesktopLocalRawEvents(params: {
+    logPath: string;
+    startLine?: number | null;
+    endLine?: number | null;
+    eventType?: string;
+    actor?: string;
+    q?: string;
+    offset?: number;
+    limit?: number;
+  }): Promise<LogRawEventsPage> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<LogRawEventsPage>("query_local_combat_log_events", {
+      logPath: params.logPath,
+      startLine: params.startLine ?? null,
+      endLine: params.endLine ?? null,
+      eventType: params.eventType || "all",
+      actor: params.actor?.trim() || "",
+      q: params.q?.trim() || "",
+      offset: params.offset ?? 0,
+      limit: params.limit ?? 150,
     });
   },
 

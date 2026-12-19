@@ -7,15 +7,16 @@ RUN pnpm install --frozen-lockfile && pnpm build:web
 
 FROM rust:1-alpine AS builder
 RUN apk add --no-cache musl-dev
-WORKDIR /app
-COPY server/Cargo.toml server/Cargo.lock ./
-COPY server/seed ./seed
-COPY server/src ./src
+WORKDIR /build
+COPY crates/combat-log ./crates/combat-log
+COPY server/Cargo.toml server/Cargo.lock ./server/
+COPY server/src ./server/src
+WORKDIR /build/server
 RUN cargo build --release
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates && mkdir -p /data/backups /data/logs /app/web-dist
-COPY --from=builder /app/target/release/liteforge-market-server /usr/local/bin/liteforge-market-server
+RUN apk add --no-cache ca-certificates && mkdir -p /data/backups /data/logs /data/codex_batches /app/web-dist
+COPY --from=builder /build/server/target/release/liteforge-market-server /usr/local/bin/liteforge-market-server
 COPY --from=web-builder /web/dist-web /app/web-dist
 ENV LITEFORGE_BIND=0.0.0.0:8080
 ENV LITEFORGE_DATA_DIR=/data

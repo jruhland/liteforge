@@ -18,6 +18,7 @@ import {
 import { isTauriDesktop, sharedClient } from "./client";
 import type {
   DesktopClientLoggingStatus,
+  DesktopLocalCombatLogPreview,
   LogAbilityBreakdownRow,
   LogCharacterProfile,
   LogFightDetailPayload,
@@ -356,7 +357,10 @@ export function LogsView(props: LogsViewProps) {
     }
   }, [flavor, reportQuery, mineOnly, route.mode, route.reportCode]);
 
-  // Active Report Overview & Selected Fight Detail
+  // Active Report Overview & Selected Fight Detail (Cloud OR Instant Local Preview)
+  const [localPreview, setLocalPreview] =
+    useState<DesktopLocalCombatLogPreview | null>(null);
+  const [previewingLocal, setPreviewingLocal] = useState(false);
   const [overview, setOverview] = useState<LogReportOverview | null>(null);
   const [fightDetail, setFightDetail] = useState<LogFightDetailPayload | null>(
     null,
@@ -373,6 +377,11 @@ export function LogsView(props: LogsViewProps) {
     if (!code) {
       setOverview(null);
       setFightDetail(null);
+      setLocalPreview(null);
+      return;
+    }
+    if (code === "LOCAL" && localPreview) {
+      setOverview(localPreview.overview);
       return;
     }
     let cancelled = false;
@@ -381,6 +390,7 @@ export function LogsView(props: LogsViewProps) {
       .getLogReportOverview(code)
       .then((ov) => {
         if (cancelled) return;
+        setLocalPreview(null);
         setOverview(ov);
         const preferredFight =
           (route.fightId &&
@@ -425,6 +435,15 @@ export function LogsView(props: LogsViewProps) {
       setFightDetail(null);
       return;
     }
+    if (overview.code === "LOCAL" && localPreview) {
+      const found =
+        localPreview.fights.find((f) => f.summary.fightId === activeFightId) ??
+        localPreview.fights[0] ??
+        null;
+      setFightDetail(found);
+      setExpandedPlayer(null);
+      return;
+    }
     let cancelled = false;
     setLoadingFight(true);
     setExpandedPlayer(null);
@@ -442,7 +461,7 @@ export function LogsView(props: LogsViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [overview?.code, activeFightId]);
+  }, [overview?.code, activeFightId, localPreview]);
 
   // Cloud Raw Events Explorer State
   const [rawEventsPage, setRawEventsPage] = useState<LogRawEventsPage | null>(
@@ -473,16 +492,34 @@ export function LogsView(props: LogsViewProps) {
     let cancelled = false;
     setLoadingRawEvents(true);
     const t = setTimeout(() => {
-      void sharedClient
-        .getLogRawEvents({
-          code: overview.code,
-          fightId: rawEntireReport ? null : activeFightId,
-          eventType: rawEventType,
-          actor: rawActorFilter,
-          q: rawTextQuery,
-          offset: rawOffset,
-          limit: RAW_PAGE_LIMIT,
-        })
+      const reqPromise =
+        overview.code === "LOCAL" && localPreview
+          ? (() => {
+              const curFight = !rawEntireReport
+                ? overview.fights.find((f) => f.fightId === activeFightId)
+                : null;
+              return sharedClient.queryDesktopLocalRawEvents({
+                logPath: localPreview.sourcePath,
+                startLine: curFight?.rawStartLine ?? null,
+                endLine: curFight?.rawEndLine ?? null,
+                eventType: rawEventType,
+                actor: rawActorFilter,
+                q: rawTextQuery,
+                offset: rawOffset,
+                limit: RAW_PAGE_LIMIT,
+              });
+            })()
+          : sharedClient.getLogRawEvents({
+              code: overview.code,
+              fightId: rawEntireReport ? null : activeFightId,
+              eventType: rawEventType,
+              actor: rawActorFilter,
+              q: rawTextQuery,
+              offset: rawOffset,
+              limit: RAW_PAGE_LIMIT,
+            });
+
+      void reqPromise
         .then((page) => {
           if (!cancelled) setRawEventsPage(page);
         })
@@ -506,6 +543,7 @@ export function LogsView(props: LogsViewProps) {
     rawTextQuery,
     rawEntireReport,
     rawOffset,
+    localPreview,
   ]);
 
   // Boss Rankings Mode
@@ -579,6 +617,38 @@ export function LogsView(props: LogsViewProps) {
       void loadCharacter(route.charName, route.charRealm ?? "");
     }
   }, [route.mode, route.charName, route.charRealm, flavor]);
+
+  async function handleDesktopLocalPreview(overridePath?: string) {
+    const targetPath = overridePath || selectedLocalPath;
+    if (!props.activeDesktopClient || !targetPath) return;
+    setPreviewingLocal(true);
+    try {
+      const prev = await sharedClient.previewDesktopCombatLog(
+        props.activeDesktopClient,
+        targetPath,
+        uploadTitleDraft,
+      );
+      setLocalPreview(prev);
+      setOverview(prev.overview);
+      const preferredFight =
+        prev.overview.fights.find((f) => f.isBoss && f.kill)?.fightId ??
+        prev.overview.fights.find((f) => f.isBoss)?.fightId ??
+        prev.overview.fights[0]?.fightId ??
+        1;
+      setRoute({
+        mode: "reports",
+        reportCode: "LOCAL",
+        fightId: preferredFight,
+      });
+      notify(
+        `Opened instant local preview (${prev.overview.fights.length} pulls parsed offline).`,
+      );
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setPreviewingLocal(false);
+    }
+  }
 
   async function handleDesktopUpload(overridePath?: string) {
     const targetPath = overridePath || selectedLocalPath;
@@ -914,8 +984,20 @@ export function LogsView(props: LogsViewProps) {
                     />
                     <button
                       type="button"
+                      class="lf-mini-btn"
+                      disabled={uploading || archivingLocal || previewingLocal}
+                      title="Parse locally in <50ms using the shared Rust combat-log crate without uploading"
+                      onClick={() => void handleDesktopLocalPreview()}
+                    >
+                      <BarChartIcon />
+                      <span>
+                        {previewingLocal ? "Parsing..." : "Preview Locally"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       class="primary"
-                      disabled={uploading || archivingLocal}
+                      disabled={uploading || archivingLocal || previewingLocal}
                       onClick={() => void handleDesktopUpload()}
                     >
                       <UploadIcon />
@@ -1121,6 +1203,17 @@ export function LogsView(props: LogsViewProps) {
                                   <button
                                     type="button"
                                     class="lf-mini-btn"
+                                    disabled={previewingLocal || uploading}
+                                    onClick={() =>
+                                      void handleDesktopLocalPreview(arc.path)
+                                    }
+                                  >
+                                    <BarChartIcon />
+                                    <span>Preview</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="lf-mini-btn"
                                     disabled={uploading}
                                     onClick={() =>
                                       void handleDesktopUpload(arc.path)
@@ -1300,56 +1393,81 @@ export function LogsView(props: LogsViewProps) {
                     flexWrap: "wrap",
                   }}
                 >
-                  <span class="meta">Code: {overview.code}</span>
-                  {overview.hasRawLog && (
-                    <span class="lf-codex-chip live">
-                      Cloud Raw Log
-                      {overview.rawGzBytes
-                        ? ` (${fmtFileSize(overview.rawGzBytes)})`
-                        : ""}
-                    </span>
+                  {overview.code === "LOCAL" && localPreview ? (
+                    <>
+                      <span class="lf-codex-chip forever">
+                        Local Offline Preview
+                      </span>
+                      <button
+                        type="button"
+                        class="primary"
+                        disabled={uploading}
+                        onClick={() =>
+                          void handleDesktopUpload(localPreview.sourcePath)
+                        }
+                      >
+                        <UploadIcon />
+                        <span>
+                          {uploading
+                            ? "Publishing to Cloud..."
+                            : "Publish to Cloud & Web"}
+                        </span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span class="meta">Code: {overview.code}</span>
+                      {overview.hasRawLog && (
+                        <span class="lf-codex-chip live">
+                          Cloud Raw Log
+                          {overview.rawGzBytes
+                            ? ` (${fmtFileSize(overview.rawGzBytes)})`
+                            : ""}
+                        </span>
+                      )}
+                      {isTauriDesktop() && (
+                        <button
+                          type="button"
+                          class="lf-mini-btn"
+                          onClick={() =>
+                            void sharedClient.openExternalUrl(
+                              sharedClient.getWebReportUrl(
+                                overview.code,
+                                activeFightId,
+                              ),
+                            )
+                          }
+                        >
+                          <ExternalLinkIcon />
+                          <span>Open Web View</span>
+                        </button>
+                      )}
+                      {overview.hasRawLog && (
+                        <button
+                          type="button"
+                          class="lf-mini-btn"
+                          onClick={() =>
+                            void sharedClient.openExternalUrl(
+                              sharedClient.getRawLogDownloadUrl(overview.code),
+                            )
+                          }
+                        >
+                          <DownloadIcon />
+                          <span>Download Raw (.txt.gz)</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="lf-mini-btn"
+                        onClick={() =>
+                          copyReportPermalink(overview.code, activeFightId)
+                        }
+                      >
+                        <ShareIcon />
+                        <span>Share Link</span>
+                      </button>
+                    </>
                   )}
-                  {isTauriDesktop() && (
-                    <button
-                      type="button"
-                      class="lf-mini-btn"
-                      onClick={() =>
-                        void sharedClient.openExternalUrl(
-                          sharedClient.getWebReportUrl(
-                            overview.code,
-                            activeFightId,
-                          ),
-                        )
-                      }
-                    >
-                      <ExternalLinkIcon />
-                      <span>Open Web View</span>
-                    </button>
-                  )}
-                  {overview.hasRawLog && (
-                    <button
-                      type="button"
-                      class="lf-mini-btn"
-                      onClick={() =>
-                        void sharedClient.openExternalUrl(
-                          sharedClient.getRawLogDownloadUrl(overview.code),
-                        )
-                      }
-                    >
-                      <DownloadIcon />
-                      <span>Download Raw (.txt.gz)</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    class="lf-mini-btn"
-                    onClick={() =>
-                      copyReportPermalink(overview.code, activeFightId)
-                    }
-                  >
-                    <ShareIcon />
-                    <span>Share Link</span>
-                  </button>
                   {props.loggedInUserId &&
                     overview.authorUserId === props.loggedInUserId && (
                       <button

@@ -1,10 +1,8 @@
-#[path = "../../server/src/combat_log_parser.rs"]
-pub mod parser;
-
 use crate::community::{effective_server_url, flavor_to_wire};
 use crate::models::WowClient;
 use crate::store::Store;
-use flate2::{write::GzEncoder, Compression};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use liteforge_combat_log as parser;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,6 +40,35 @@ pub struct ClientLoggingStatus {
     pub advanced_logging_enabled: bool,
     pub files: Vec<LocalCombatLogFile>,
     pub archives: Vec<LocalArchivedLogFile>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalPreviewOverview {
+    pub code: String,
+    pub title: String,
+    pub zone_name: String,
+    pub flavor: String,
+    pub realm: String,
+    pub author_name: String,
+    pub author_user_id: Option<i64>,
+    pub started_at: i64,
+    pub duration_ms: u64,
+    pub boss_kills: u32,
+    pub wipes: u32,
+    pub has_raw_log: bool,
+    pub raw_gz_bytes: u64,
+    pub created_at: i64,
+    pub participants: Vec<parser::ReportParticipantSummary>,
+    pub fights: Vec<parser::FightSummaryCard>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCombatLogPreview {
+    pub source_path: String,
+    pub overview: LocalPreviewOverview,
+    pub fights: Vec<parser::FightDetailPayload>,
 }
 
 fn now_unix_secs() -> u64 {
@@ -371,6 +398,122 @@ pub fn delete_local_combat_log_file(client: &WowClient, file_path: &str) -> Resu
     Ok(true)
 }
 
+/// Instant offline/local preview using the shared `liteforge-combat-log` crate without uploading to the server.
+pub async fn preview_local_combat_log(
+    client: &WowClient,
+    log_path: &str,
+    title: Option<&str>,
+) -> Result<LocalCombatLogPreview, String> {
+    let path = PathBuf::from(log_path);
+    if !path.is_file() {
+        return Err(format!("Combat log file not found: {}", log_path));
+    }
+    let file_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let flavor = flavor_to_wire(client.flavor).to_string();
+    let title_owned = title.map(String::from);
+    let path_for_parse = path.clone();
+
+    let parsed = tokio::task::spawn_blocking(move || -> Result<parser::ParsedCombatReport, String> {
+        let file = File::open(&path_for_parse)
+            .map_err(|e| format!("Failed opening combat log: {}", e))?;
+        let is_gz = path_for_parse
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".gz");
+        if is_gz {
+            let dec = GzDecoder::new(file);
+            let reader = BufReader::with_capacity(128 * 1024, dec);
+            parser::parse_combat_log_reader(reader, &flavor, "", title_owned.as_deref())
+        } else {
+            let reader = BufReader::with_capacity(128 * 1024, file);
+            parser::parse_combat_log_reader(reader, &flavor, "", title_owned.as_deref())
+        }
+    })
+    .await
+    .map_err(|e| format!("Local combat log preview task failed: {}", e))??;
+
+    let now = now_unix_secs() as i64;
+    let fight_summaries: Vec<parser::FightSummaryCard> =
+        parsed.fights.iter().map(|f| f.summary.clone()).collect();
+    let overview = LocalPreviewOverview {
+        code: "LOCAL".to_string(),
+        title: parsed.title,
+        zone_name: parsed.zone_name,
+        flavor: parsed.flavor,
+        realm: parsed.realm,
+        author_name: "Local Preview".to_string(),
+        author_user_id: None,
+        started_at: if parsed.started_at_unix > 0 {
+            parsed.started_at_unix
+        } else {
+            now
+        },
+        duration_ms: parsed.duration_ms,
+        boss_kills: parsed.boss_kills,
+        wipes: parsed.wipes,
+        has_raw_log: true,
+        raw_gz_bytes: file_size,
+        created_at: now,
+        participants: parsed.participants,
+        fights: fight_summaries,
+    };
+
+    Ok(LocalCombatLogPreview {
+        source_path: log_path.to_string(),
+        overview,
+        fights: parsed.fights,
+    })
+}
+
+/// Streams raw CLEU events directly from a local `.txt` or `.txt.gz` file for Local Preview mode.
+pub async fn query_local_combat_log_events(
+    log_path: &str,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+    event_type: String,
+    actor: String,
+    q: String,
+    offset: usize,
+    limit: usize,
+) -> Result<parser::RawEventsPage, String> {
+    let path = PathBuf::from(log_path);
+    if !path.is_file() {
+        return Err(format!("Local combat log file not found: {}", log_path));
+    }
+    tokio::task::spawn_blocking(move || -> Result<parser::RawEventsPage, String> {
+        let file = File::open(&path).map_err(|e| format!("Failed opening local log: {}", e))?;
+        let is_gz = path.to_string_lossy().to_ascii_lowercase().ends_with(".gz");
+        if is_gz {
+            let dec = GzDecoder::new(file);
+            let reader = BufReader::with_capacity(64 * 1024, dec);
+            Ok(parser::query_raw_log_events(
+                reader,
+                start_line,
+                end_line,
+                &event_type,
+                &actor,
+                &q,
+                offset,
+                limit,
+            ))
+        } else {
+            let reader = BufReader::with_capacity(64 * 1024, file);
+            Ok(parser::query_raw_log_events(
+                reader,
+                start_line,
+                end_line,
+                &event_type,
+                &actor,
+                &q,
+                offset,
+                limit,
+            ))
+        }
+    })
+    .await
+    .map_err(|e| format!("Local raw events query failed: {}", e))?
+}
+
 pub async fn parse_and_upload_combat_log(
     http: &Client,
     store: &Store,
@@ -578,7 +721,6 @@ pub async fn delete_logs_report(
 mod tests {
     use super::*;
     use crate::models::WowFlavor;
-    use flate2::read::GzDecoder;
 
     #[test]
     fn archives_rotates_and_safely_deletes_local_combat_logs() {

@@ -3121,10 +3121,9 @@ async fn get_liteforge_auth_status(
 async fn start_bnet_oauth_login(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    region: Option<String>,
 ) -> Result<StartBnetOAuthPayload, String> {
     let app_handle = app.clone();
-    community::start_bnet_oauth(&state.oauth, &state.http, &state.store, region, move |status| {
+    community::start_bnet_oauth(&state.oauth, &state.http, &state.store, move |status| {
         show_main_window(&app_handle);
         let _ = app_handle.emit("liteforge-auth-updated", &status);
     })
@@ -3350,6 +3349,25 @@ async fn codex_fetch_json(
 }
 
 #[tauri::command]
+async fn codex_post_comment(
+    state: State<'_, AppState>,
+    flavor: String,
+    kind: String,
+    id: i64,
+    body: String,
+) -> Result<serde_json::Value, String> {
+    codex::post_codex_comment(&state.http, &state.store, &flavor, &kind, id, &body).await
+}
+
+#[tauri::command]
+async fn codex_delete_comment(
+    state: State<'_, AppState>,
+    comment_id: i64,
+) -> Result<serde_json::Value, String> {
+    codex::delete_codex_comment(&state.http, &state.store, comment_id).await
+}
+
+#[tauri::command]
 fn inspect_local_combat_logs(client: WowClient) -> combat_log::ClientLoggingStatus {
     combat_log::inspect_client_combat_logs(&client)
 }
@@ -3390,6 +3408,39 @@ fn archive_local_combat_log(
 #[tauri::command]
 fn delete_local_combat_log_file(client: WowClient, file_path: String) -> Result<bool, String> {
     combat_log::delete_local_combat_log_file(&client, &file_path)
+}
+
+#[tauri::command]
+async fn preview_local_combat_log(
+    client: WowClient,
+    log_path: String,
+    title: Option<String>,
+) -> Result<combat_log::LocalCombatLogPreview, String> {
+    combat_log::preview_local_combat_log(&client, &log_path, title.as_deref()).await
+}
+
+#[tauri::command]
+async fn query_local_combat_log_events(
+    log_path: String,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+    event_type: Option<String>,
+    actor: Option<String>,
+    q: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<liteforge_combat_log::RawEventsPage, String> {
+    combat_log::query_local_combat_log_events(
+        &log_path,
+        start_line,
+        end_line,
+        event_type.unwrap_or_else(|| "all".to_string()),
+        actor.unwrap_or_default(),
+        q.unwrap_or_default(),
+        offset.unwrap_or(0),
+        limit.unwrap_or(150),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3662,9 +3713,13 @@ pub fn run() {
             delete_local_leveling_pack,
             sync_codex_from_client,
             codex_fetch_json,
+            codex_post_comment,
+            codex_delete_comment,
             inspect_local_combat_logs,
             enable_client_advanced_logging,
             upload_local_combat_log,
+            preview_local_combat_log,
+            query_local_combat_log_events,
             archive_local_combat_log,
             delete_local_combat_log_file,
             logs_fetch_json,

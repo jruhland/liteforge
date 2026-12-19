@@ -5,32 +5,43 @@ import {
   RefreshIcon,
   SearchIcon,
   ShareIcon,
+  TrashIcon,
   TrendingUpIcon,
   UploadIcon,
+  UserIcon,
 } from "../icons";
 import { CopperPrice } from "../marketHelpers";
-import { DEFAULT_SERVER_BASE, isTauriDesktop, sharedClient } from "./client";
+import {
+  DEFAULT_SERVER_BASE,
+  isTauriDesktop,
+  loadWebAuthSession,
+  sharedClient,
+} from "./client";
 import type {
+  CodexComment,
   CodexEntityKind,
   CodexItemDetail,
   CodexNpcDetail,
   CodexObjectDetail,
   CodexQuestDetail,
   CodexSearchHit,
+  CodexSpellDetail,
   CodexStats,
   CodexZoneSummary,
+  SharedAuthUser,
 } from "./types";
 import {
   CrowdsourcedBadge,
   FactionBadge,
   ForeverCustomBadge,
   qualityHex,
+  SpellTooltipCard,
   WowTooltipCard,
   ZoneMapPinCard,
 } from "./ui";
 
 export interface SelectedCodexEntity {
-  kind: "item" | "quest" | "npc" | "object";
+  kind: "item" | "spell" | "quest" | "npc" | "object";
   id: number;
 }
 
@@ -39,6 +50,8 @@ export interface CodexViewProps {
   initialQuery?: string;
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
+  authUser?: SharedAuthUser | null;
+  onRequestLogin?: () => void;
   selectedEntity?: SelectedCodexEntity | null;
   onSelectEntity?: (entity: SelectedCodexEntity | null) => void;
   onJumpToMarket?: (itemName: string, itemId?: number) => void;
@@ -51,7 +64,193 @@ const FLAVOR_OPTIONS = [
   { id: "classic_anniversary", label: "TBC / Anniversary" },
   { id: "classic", label: "MoP Classic" },
   { id: "retail", label: "Retail" },
+  { id: "all", label: "All Flavors" },
 ];
+
+function CodexCommentsSection(props: {
+  flavor: string;
+  kind: SelectedCodexEntity["kind"];
+  entityId: number;
+  initialComments?: CodexComment[];
+  authUser?: SharedAuthUser | null;
+  onRequestLogin?: () => void;
+  notify: (msg: string, isErr?: boolean) => void;
+}) {
+  const [comments, setComments] = useState<CodexComment[]>(
+    props.initialComments ?? [],
+  );
+  const [draft, setDraft] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setComments(props.initialComments ?? []);
+  }, [props.flavor, props.kind, props.entityId, props.initialComments]);
+
+  const effectiveUser =
+    props.authUser !== undefined
+      ? props.authUser
+      : loadWebAuthSession()?.user ?? null;
+
+  async function handlePost(e: Event) {
+    e.preventDefault();
+    const body = draft.trim();
+    if (body.length < 3) return;
+    setSubmitting(true);
+    try {
+      const created = await sharedClient.postCodexComment({
+        flavor: props.flavor === "all" ? "forever" : props.flavor,
+        kind: props.kind,
+        id: props.entityId,
+        body,
+      });
+      setComments((prev) => [created, ...prev]);
+      setDraft("");
+      props.notify("Posted comment to LiteForge Codex!");
+    } catch (err) {
+      props.notify(String(err), true);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDelete(commentId: number) {
+    try {
+      await sharedClient.deleteCodexComment(commentId);
+      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      props.notify("Deleted comment.");
+    } catch (err) {
+      props.notify(String(err), true);
+    }
+  }
+
+  return (
+    <div class="lf-section-card" style={{ marginTop: "14px" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "8px",
+          marginBottom: "10px",
+          flexWrap: "wrap",
+        }}
+      >
+        <h3 style={{ margin: 0 }}>
+          Community Tips &amp; Comments ({comments.length})
+        </h3>
+        {!effectiveUser &&
+          (isTauriDesktop() && props.onRequestLogin ? (
+            <button
+              type="button"
+              class="lf-mini-btn"
+              onClick={props.onRequestLogin}
+            >
+              <UserIcon />
+              <span>Sign in with Battle.net to Comment</span>
+            </button>
+          ) : !isTauriDesktop() ? (
+            <a
+              href={sharedClient.getWebServerLoginUrl(
+                typeof window !== "undefined"
+                  ? window.location.pathname + window.location.search
+                  : "/db",
+              )}
+              class="lf-mini-btn"
+              style={{ textDecoration: "none" }}
+            >
+              <UserIcon />
+              <span>Sign in with Battle.net to Comment</span>
+            </a>
+          ) : null)}
+      </div>
+
+      {effectiveUser && (
+        <form onSubmit={(e) => void handlePost(e)} style={{ marginBottom: "12px" }}>
+          <textarea
+            class="lf-input"
+            rows={3}
+            style={{
+              width: "100%",
+              resize: "vertical",
+              padding: "9px 11px",
+              fontFamily: "inherit",
+              marginBottom: "8px",
+            }}
+            placeholder={`Share drop tips, coordinates, or strategies as ${effectiveUser.battletag}...`}
+            value={draft}
+            onInput={(e) => setDraft(e.currentTarget.value)}
+          />
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="submit"
+              class="primary"
+              disabled={submitting || draft.trim().length < 3}
+            >
+              <span>{submitting ? "Posting..." : "Post Comment"}</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {comments.length === 0 ? (
+        <p class="meta" style={{ margin: 0 }}>
+          No community comments yet. Be the first to share tips, drop
+          locations, or quest notes!
+        </p>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+          {comments.map((c) => (
+            <div
+              key={c.id}
+              style={{
+                padding: "10px 12px",
+                borderRadius: "8px",
+                background: "rgba(255,255,255,0.025)",
+                border: "1px solid rgba(255,255,255,0.07)",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "8px",
+                  marginBottom: "5px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <strong class="gold-accent">{c.authorBattletag}</strong>
+                  <span class="meta">
+                    {new Date(c.createdAt * 1000).toLocaleDateString()}
+                  </span>
+                </div>
+                {effectiveUser && effectiveUser.id === c.authorUserId && (
+                  <button
+                    type="button"
+                    class="lf-mini-btn"
+                    onClick={() => void handleDelete(c.id)}
+                    title="Delete your comment"
+                  >
+                    <TrashIcon />
+                  </button>
+                )}
+              </div>
+              <div
+                style={{
+                  whiteSpace: "pre-wrap",
+                  lineHeight: 1.5,
+                  fontSize: "13px",
+                }}
+              >
+                {c.body}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function CodexView(props: CodexViewProps) {
   const [flavor, setFlavor] = useState<string>(props.defaultFlavor || "forever");
@@ -78,6 +277,7 @@ export function CodexView(props: CodexViewProps) {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [itemDetail, setItemDetail] = useState<CodexItemDetail | null>(null);
+  const [spellDetail, setSpellDetail] = useState<CodexSpellDetail | null>(null);
   const [questDetail, setQuestDetail] = useState<CodexQuestDetail | null>(null);
   const [npcDetail, setNpcDetail] = useState<CodexNpcDetail | null>(null);
   const [objectDetail, setObjectDetail] = useState<CodexObjectDetail | null>(null);
@@ -176,6 +376,7 @@ export function CodexView(props: CodexViewProps) {
   useEffect(() => {
     if (!selected) {
       setItemDetail(null);
+      setSpellDetail(null);
       setQuestDetail(null);
       setNpcDetail(null);
       setObjectDetail(null);
@@ -186,23 +387,28 @@ export function CodexView(props: CodexViewProps) {
     setLoadingDetail(true);
     setDetailError(null);
     setItemDetail(null);
+    setSpellDetail(null);
     setQuestDetail(null);
     setNpcDetail(null);
     setObjectDetail(null);
 
+    const targetFlavor = flavor === "all" ? "forever" : flavor;
     const load = async () => {
       try {
         if (selected.kind === "item") {
-          const d = await sharedClient.getCodexItem(selected.id, flavor);
+          const d = await sharedClient.getCodexItem(selected.id, targetFlavor);
           if (!cancelled) setItemDetail(d);
+        } else if (selected.kind === "spell") {
+          const d = await sharedClient.getCodexSpell(selected.id, targetFlavor);
+          if (!cancelled) setSpellDetail(d);
         } else if (selected.kind === "quest") {
-          const d = await sharedClient.getCodexQuest(selected.id, flavor);
+          const d = await sharedClient.getCodexQuest(selected.id, targetFlavor);
           if (!cancelled) setQuestDetail(d);
         } else if (selected.kind === "npc") {
-          const d = await sharedClient.getCodexNpc(selected.id, flavor);
+          const d = await sharedClient.getCodexNpc(selected.id, targetFlavor);
           if (!cancelled) setNpcDetail(d);
         } else if (selected.kind === "object") {
-          const d = await sharedClient.getCodexObject(selected.id, flavor);
+          const d = await sharedClient.getCodexObject(selected.id, targetFlavor);
           if (!cancelled) setObjectDetail(d);
         }
       } catch (err) {
@@ -272,9 +478,9 @@ export function CodexView(props: CodexViewProps) {
               <span class="lf-codex-chip forever">Global Open DB</span>
             </h2>
             <p class="stage-sub">
-              Hybrid QuestieDB baseline + passive global item tooltips, real loot
-              drop rates, vendor inventories &amp; quest rewards from LiteForge
-              Companion.
+              Live persistent server database of items, searchable tooltip
+              stats, spells, quests, multi-pin NPC &amp; node spawn maps, real
+              drop rates, and Battle.net comments.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -316,6 +522,10 @@ export function CodexView(props: CodexViewProps) {
             </span>
             <span>•</span>
             <span>
+              <strong>{(stats.spellCount ?? 0).toLocaleString()}</strong> Spells
+            </span>
+            <span>•</span>
+            <span>
               <strong>{stats.questCount.toLocaleString()}</strong> Quests
             </span>
             <span>•</span>
@@ -328,21 +538,14 @@ export function CodexView(props: CodexViewProps) {
             </span>
             <span>•</span>
             <span class="gold-accent">
-              <strong>
-                {(
-                  stats.crowdsourcedItems +
-                  stats.crowdsourcedQuests +
-                  stats.crowdsourcedNpcs
-                ).toLocaleString()}
-              </strong>{" "}
-              Live Enriched
+              <strong>{stats.dropSamples.toLocaleString()}</strong> Loot Samples
             </span>
-            {stats.dropSamples > 0 && (
+            {(stats.commentCount ?? 0) > 0 && (
               <>
                 <span>•</span>
                 <span>
-                  <strong>{stats.dropSamples.toLocaleString()}</strong> Loot
-                  Samples
+                  <strong>{(stats.commentCount ?? 0).toLocaleString()}</strong>{" "}
+                  Comments
                 </span>
               </>
             )}
@@ -355,7 +558,7 @@ export function CodexView(props: CodexViewProps) {
             <SearchIcon />
             <input
               type="text"
-              placeholder="Search items, quests, NPCs, zones, or exact ID (e.g. Thrash Blade, Mount Hyjal, #93269)..."
+              placeholder="Search item names, tooltip stats (+hit, spell power), spells, quests, NPCs, nodes, or #ID..."
               value={query}
               onInput={(e) => {
                 setQuery(e.currentTarget.value);
@@ -381,6 +584,7 @@ export function CodexView(props: CodexViewProps) {
               [
                 ["all", "All"],
                 ["item", "Items"],
+                ["spell", "Spells"],
                 ["quest", "Quests"],
                 ["npc", "NPCs"],
                 ["object", "Objects"],
@@ -392,7 +596,9 @@ export function CodexView(props: CodexViewProps) {
                 class={kindFilter === k ? "active" : ""}
                 onClick={() => {
                   setKindFilter(k);
-                  if (k === "item" && zoneFilter) setZoneFilter("");
+                  if ((k === "item" || k === "spell") && zoneFilter) {
+                    setZoneFilter("");
+                  }
                   if (selected) selectEntity(null);
                 }}
               >
@@ -403,7 +609,9 @@ export function CodexView(props: CodexViewProps) {
         </div>
 
         {/* Zone Quick-Filter Strip */}
-        {featuredZones.length > 0 && kindFilter !== "item" && (
+        {featuredZones.length > 0 &&
+          kindFilter !== "item" &&
+          kindFilter !== "spell" && (
           <div class="lf-zone-pills-row">
             <span class="lf-zone-pills-label">Zones:</span>
             <button
@@ -565,6 +773,67 @@ export function CodexView(props: CodexViewProps) {
                     </div>
                   )}
 
+                  {/* Contained In Chests / Nodes */}
+                  {(itemDetail.containedIn?.length ?? 0) > 0 && (
+                    <div class="lf-section-card">
+                      <h3>
+                        Contained In Chests &amp; Nodes (
+                        {itemDetail.containedIn!.length})
+                      </h3>
+                      <table class="lf-data-table">
+                        <thead>
+                          <tr>
+                            <th>Object / Node</th>
+                            <th>Zone</th>
+                            <th style={{ textAlign: "right" }}>Drop Rate</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {itemDetail.containedIn!.map((o) => (
+                            <tr
+                              key={o.objectId}
+                              class="clickable"
+                              onClick={() =>
+                                selectEntity({
+                                  kind: "object",
+                                  id: o.objectId,
+                                })
+                              }
+                            >
+                              <td>
+                                <strong>{o.objectName}</strong>{" "}
+                                <span class="lf-codex-chip neutral">
+                                  {o.objectType}
+                                </span>
+                              </td>
+                              <td>
+                                {o.zoneName || "—"}
+                                {o.x > 0 && o.y > 0 && (
+                                  <span class="meta">
+                                    {" "}
+                                    ({o.x.toFixed(1)}, {o.y.toFixed(1)})
+                                  </span>
+                                )}
+                              </td>
+                              <td style={{ textAlign: "right" }}>
+                                {o.dropPct != null ? (
+                                  <span class="gold-accent">
+                                    <strong>{o.dropPct.toFixed(1)}%</strong>{" "}
+                                    <span class="meta">
+                                      ({o.dropCount}/{o.openSamples})
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span class="meta">Observed</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
                   {/* Sold By Vendors */}
                   {itemDetail.soldBy.length > 0 && (
                     <div class="lf-section-card">
@@ -618,6 +887,16 @@ export function CodexView(props: CodexViewProps) {
                       </table>
                     </div>
                   )}
+
+                  <CodexCommentsSection
+                    flavor={itemDetail.flavor}
+                    kind="item"
+                    entityId={itemDetail.id}
+                    initialComments={itemDetail.comments}
+                    authUser={props.authUser}
+                    onRequestLogin={props.onRequestLogin}
+                    notify={notify}
+                  />
                 </div>
 
                 {/* Right Sidebar: Market Price + Quest Links + In-Game Link */}
@@ -729,6 +1008,75 @@ export function CodexView(props: CodexViewProps) {
                     >
                       <CopyIcon />
                       <span>Copy In-Game Item Link</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : spellDetail ? (
+              <div class="lf-entity-grid">
+                <div class="lf-entity-main">
+                  <SpellTooltipCard
+                    name={spellDetail.name}
+                    rankText={spellDetail.rankText}
+                    school={spellDetail.school}
+                    className={spellDetail.className}
+                    reqLevel={spellDetail.reqLevel}
+                    costText={spellDetail.costText}
+                    rangeText={spellDetail.rangeText}
+                    castTimeText={spellDetail.castTimeText}
+                    cooldownText={spellDetail.cooldownText}
+                    tooltipLines={spellDetail.tooltipLines}
+                    isCustomForever={spellDetail.isCustomForever}
+                  />
+                  <CodexCommentsSection
+                    flavor={spellDetail.flavor}
+                    kind="spell"
+                    entityId={spellDetail.id}
+                    initialComments={spellDetail.comments}
+                    authUser={props.authUser}
+                    onRequestLogin={props.onRequestLogin}
+                    notify={notify}
+                  />
+                </div>
+                <div class="lf-entity-side">
+                  <div class="lf-section-card">
+                    <h4>Spell Metadata</h4>
+                    <div class="meta" style={{ lineHeight: 1.6 }}>
+                      <div>
+                        Spell ID: <strong>#{spellDetail.id}</strong>
+                      </div>
+                      {spellDetail.className && (
+                        <div>
+                          Class: <strong>{spellDetail.className}</strong>
+                        </div>
+                      )}
+                      {spellDetail.rankText && (
+                        <div>
+                          Rank: <strong>{spellDetail.rankText}</strong>
+                        </div>
+                      )}
+                      <div>
+                        Observed Samples:{" "}
+                        <strong>{spellDetail.sampleCount}</strong>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="lf-mini-btn"
+                      style={{ width: "100%", marginTop: "10px" }}
+                      onClick={() => {
+                        const macro = `/cast ${spellDetail.name}${spellDetail.rankText ? `(${spellDetail.rankText})` : ""}`;
+                        if (
+                          typeof navigator !== "undefined" &&
+                          navigator.clipboard
+                        ) {
+                          void navigator.clipboard.writeText(macro);
+                        }
+                        notify(`Copied macro: ${macro}`);
+                      }}
+                    >
+                      <CopyIcon />
+                      <span>Copy /cast Macro</span>
                     </button>
                   </div>
                 </div>
@@ -883,6 +1231,16 @@ export function CodexView(props: CodexViewProps) {
                       onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                     />
                   )}
+
+                  <CodexCommentsSection
+                    flavor={questDetail.flavor}
+                    kind="quest"
+                    entityId={questDetail.id}
+                    initialComments={questDetail.comments}
+                    authUser={props.authUser}
+                    onRequestLogin={props.onRequestLogin}
+                    notify={notify}
+                  />
                 </div>
 
                 <div class="lf-entity-side">
@@ -1026,6 +1384,19 @@ export function CodexView(props: CodexViewProps) {
                       <span>
                         Classification: <strong>{npcDetail.classification}</strong>
                       </span>
+                      {npcDetail.creatureType && (
+                        <span>
+                          Type: <strong>{npcDetail.creatureType}</strong>
+                        </span>
+                      )}
+                      {(npcDetail.maxHealth ?? 0) > 0 && (
+                        <span>
+                          Health:{" "}
+                          <strong>
+                            {npcDetail.maxHealth!.toLocaleString()}
+                          </strong>
+                        </span>
+                      )}
                       {npcDetail.zoneName && (
                         <span>
                           Zone: <strong>{npcDetail.zoneName}</strong>
@@ -1046,6 +1417,7 @@ export function CodexView(props: CodexViewProps) {
                     zoneName={npcDetail.zoneName}
                     x={npcDetail.x}
                     y={npcDetail.y}
+                    spawns={npcDetail.spawns}
                     label={npcDetail.name}
                     onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                   />
@@ -1142,6 +1514,16 @@ export function CodexView(props: CodexViewProps) {
                       </table>
                     </div>
                   )}
+
+                  <CodexCommentsSection
+                    flavor={npcDetail.flavor}
+                    kind="npc"
+                    entityId={npcDetail.id}
+                    initialComments={npcDetail.comments}
+                    authUser={props.authUser}
+                    onRequestLogin={props.onRequestLogin}
+                    notify={notify}
+                  />
                 </div>
 
                 <div class="lf-entity-side">
@@ -1201,10 +1583,17 @@ export function CodexView(props: CodexViewProps) {
                         display: "flex",
                         alignItems: "center",
                         gap: "8px",
+                        flexWrap: "wrap",
                       }}
                     >
                       <h2 style={{ margin: 0 }}>{objectDetail.name}</h2>
+                      {objectDetail.objectType && (
+                        <span class="lf-codex-chip neutral">
+                          {objectDetail.objectType.toUpperCase()}
+                        </span>
+                      )}
                       {objectDetail.isCustomForever && <ForeverCustomBadge />}
+                      <CrowdsourcedBadge />
                     </div>
                     <div class="lf-quest-meta-row">
                       <span>World Object #{objectDetail.id}</span>
@@ -1213,14 +1602,82 @@ export function CodexView(props: CodexViewProps) {
                           Zone: <strong>{objectDetail.zoneName}</strong>
                         </span>
                       )}
+                      {(objectDetail.openSamples ?? 0) > 0 && (
+                        <span class="gold-accent">
+                          <strong>
+                            {objectDetail.openSamples!.toLocaleString()}
+                          </strong>{" "}
+                          Loots / Gathers Sampled
+                        </span>
+                      )}
                     </div>
                   </div>
                   <ZoneMapPinCard
                     zoneName={objectDetail.zoneName}
                     x={objectDetail.x}
                     y={objectDetail.y}
+                    spawns={objectDetail.spawns}
                     label={objectDetail.name}
                     onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
+                  />
+                  {(objectDetail.loot?.length ?? 0) > 0 && (
+                    <div class="lf-section-card">
+                      <h3>
+                        Contained Loot ({objectDetail.loot!.length})
+                      </h3>
+                      <table class="lf-data-table">
+                        <thead>
+                          <tr>
+                            <th>Item</th>
+                            <th>Type</th>
+                            <th style={{ textAlign: "right" }}>Drop Rate</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {objectDetail.loot!.map((l) => (
+                            <tr
+                              key={l.itemId}
+                              class="clickable"
+                              onClick={() =>
+                                selectEntity({ kind: "item", id: l.itemId })
+                              }
+                            >
+                              <td>
+                                <strong
+                                  style={{ color: qualityHex(l.quality) }}
+                                >
+                                  {l.itemName}
+                                </strong>
+                              </td>
+                              <td class="meta">
+                                {l.subtypeLabel || l.typeLabel}
+                              </td>
+                              <td style={{ textAlign: "right" }}>
+                                {l.dropPct != null ? (
+                                  <span class="gold-accent">
+                                    <strong>{l.dropPct.toFixed(1)}%</strong>{" "}
+                                    <span class="meta">
+                                      ({l.dropCount}/{l.killSamples})
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span class="meta">Observed</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <CodexCommentsSection
+                    flavor={objectDetail.flavor}
+                    kind="object"
+                    entityId={objectDetail.id}
+                    initialComments={objectDetail.comments}
+                    authUser={props.authUser}
+                    onRequestLogin={props.onRequestLogin}
+                    notify={notify}
                   />
                 </div>
                 <div class="lf-entity-side">
@@ -1277,12 +1734,25 @@ export function CodexView(props: CodexViewProps) {
           <div class="empty-state">
             <GlobeIcon />
             <p>
-              No matching entries found for{" "}
-              <strong>{query || zoneFilter || flavor}</strong>.
+              {query || zoneFilter ? (
+                <>
+                  No matching entries found for{" "}
+                  <strong>{query || zoneFilter}</strong> in{" "}
+                  <strong>{flavor}</strong>.
+                </>
+              ) : (
+                <>
+                  No live Codex discoveries uploaded for{" "}
+                  <strong>{flavor}</strong> yet.
+                </>
+              )}
             </p>
-            <p class="meta">
-              Explore in-game with LiteForge Companion enabled to passively
-              discover new items, quests, and NPCs!
+            <p class="meta" style={{ maxWidth: "520px" }}>
+              LiteForge Codex is 100% live persistent server storage — play with{" "}
+              <strong>LiteForge Companion</strong> installed and LiteForge
+              passively indexes items, full tooltip stats, spells, quests,
+              multi-pin NPC &amp; node spawn maps, and real drop rates as
+              players explore!
             </p>
           </div>
         ) : (
@@ -1291,7 +1761,7 @@ export function CodexView(props: CodexViewProps) {
               <span>
                 {query.trim() || zoneFilter
                   ? `Showing ${results.length} matches`
-                  : `Featured & Custom ${flavor === "forever" ? "WoW Forever" : ""} Entries`}
+                  : `Recently Discovered & Verified Entries (${results.length})`}
               </span>
               {stats && stats.recentContributors.length > 0 && (
                 <span class="meta">
@@ -1347,6 +1817,18 @@ export function CodexView(props: CodexViewProps) {
                         {hit.crowdsourced && <CrowdsourcedBadge />}
                         <FactionBadge faction={hit.faction} />
                       </div>
+                      {hit.matchedLine && (
+                        <div
+                          class="meta"
+                          style={{
+                            marginTop: "3px",
+                            color: "#5eead4",
+                            fontSize: "12px",
+                          }}
+                        >
+                          Matched: &ldquo;{hit.matchedLine}&rdquo;
+                        </div>
+                      )}
                     </td>
                     <td class="meta">
                       {hit.subtitle}

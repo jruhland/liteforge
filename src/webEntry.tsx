@@ -71,7 +71,7 @@ function parseLocationRoute(): ParsedRoute {
     };
   }
 
-  const dbMatch = path.match(/^\/db\/(item|quest|npc|object)\/(\d+)$/i);
+  const dbMatch = path.match(/^\/db\/(item|spell|quest|npc|object)\/(\d+)$/i);
   if (dbMatch) {
     return {
       section: "db",
@@ -499,6 +499,7 @@ function WebApp() {
           <CodexView
             defaultFlavor={route.flavor || "forever"}
             initialQuery={codexJumpQuery}
+            authUser={webSession?.user ?? null}
             selectedEntity={route.codexEntity}
             onSelectEntity={(ent) => {
               if (ent) {

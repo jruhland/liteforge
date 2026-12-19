@@ -292,7 +292,6 @@ pub async fn start_bnet_oauth<F>(
     oauth_svc: &DesktopOAuthService,
     http: &Client,
     store: &Store,
-    region: Option<String>,
     on_complete: F,
 ) -> Result<StartBnetOAuthPayload, String>
 where
@@ -308,18 +307,13 @@ where
 
     let app_callback_url = format!("http://127.0.0.1:{}/auth/callback", port);
     let state_nonce = generate_nonce_hex();
-    let cfg = store.load_config();
-    let eff_region = region
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.market_region.clone());
 
     let server_url = effective_server_url(store);
     let login_url = format!(
-        "{}/auth/login?app_callback={}&state={}&region={}",
+        "{}/auth/login?app_callback={}&state={}",
         server_url,
         url_encode_param(&app_callback_url),
         url_encode_param(&state_nonce),
-        url_encode_param(&eff_region)
     );
 
     let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
@@ -1026,7 +1020,7 @@ mod tests {
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let done_tx_mutex = Arc::new(Mutex::new(Some(done_tx)));
 
-        let started = start_bnet_oauth(&oauth_svc, &http, &store, Some("us".into()), move |st| {
+        let started = start_bnet_oauth(&oauth_svc, &http, &store, move |st| {
             if let Some(tx) = done_tx_mutex.lock().unwrap().take() {
                 let _ = tx.send(st);
             }

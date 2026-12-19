@@ -392,10 +392,8 @@ export const api = {
     invoke<GuideStatePayload>("import_guide_backup", { client, rawJson }),
   getLiteForgeAuthStatus: (verify = false) =>
     invoke<LiteForgeAuthStatus>("get_liteforge_auth_status", { verify }),
-  startBnetOAuthLogin: (opts?: { region?: string | null }) =>
-    invoke<StartBnetOAuthPayload>("start_bnet_oauth_login", {
-      region: opts?.region ?? null,
-    }),
+  startBnetOAuthLogin: () =>
+    invoke<StartBnetOAuthPayload>("start_bnet_oauth_login"),
   pollBnetOAuthLogin: (pollToken: string) =>
     invoke<BnetPollPayload>("poll_bnet_oauth_login", { pollToken }),
   cancelBnetOAuthLogin: () => invoke<void>("cancel_bnet_oauth_login"),

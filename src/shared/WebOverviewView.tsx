@@ -160,7 +160,7 @@ export function WebOverviewView(props: WebOverviewViewProps) {
                     type="text"
                     placeholder={
                       searchTarget === "db"
-                        ? "Search 46,500+ items, quests, NPCs & objects (e.g. Hyjal, Tempest, #19019)..."
+                        ? "Search items, tooltip stats, spells, quests, NPCs & nodes (e.g. Spell Hit, Frostbolt, Hyjal)..."
                         : "Search WoW Forever, Classic & Retail addons (e.g. Questie, Plater, BigWigs)..."
                     }
                     value={heroSearch}
@@ -260,7 +260,9 @@ export function WebOverviewView(props: WebOverviewViewProps) {
                   {fmtCompactNum(
                     summary.codexItems +
                       summary.codexQuests +
-                      summary.codexNpcs,
+                      summary.codexNpcs +
+                      (summary.codexObjects ?? 0) +
+                      (summary.codexSpells ?? 0),
                   )}
                 </strong>
               </div>
@@ -333,8 +335,9 @@ export function WebOverviewView(props: WebOverviewViewProps) {
               <strong>Crowdsourced Codex DB</strong>
             </div>
             <p class="meta" style={{ margin: "6px 0 0", lineHeight: 1.45 }}>
-              23,601 items (8,946 custom Forever items), 5,106 quests, NPC loot
-              drop rates, vendor inventories &amp; live AH prices.
+              Live server-stored items, tooltip stats, spells, quests, multi-pin
+              NPC &amp; node spawn maps, real drop rates, live AH prices &amp;
+              Battle.net comments.
             </p>
           </div>
 

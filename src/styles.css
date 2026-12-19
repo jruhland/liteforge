@@ -4662,6 +4662,11 @@ textarea:focus {
   color: #d8b4fe;
 }
 
+.lf-kind-tag.spell {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
 .lf-kind-tag.quest {
   background: rgba(245, 158, 11, 0.16);
   color: #fcd34d;

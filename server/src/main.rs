@@ -3,7 +3,7 @@ use axum::{
     extract::{Path as AxumPath, Query, State},
     http::{header, HeaderMap, StatusCode, Uri},
     response::{Html, IntoResponse},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
@@ -20,7 +20,6 @@ use tower_http::limit::RequestBodyLimitLayer;
 
 mod addon_catalog;
 mod codex_db;
-mod combat_log_parser;
 mod logs_server;
 mod packs_auth;
 
@@ -31,7 +30,9 @@ const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
 
 pub(crate) struct AppState {
     pub(crate) db: Mutex<Connection>,
+    pub(crate) codex_db: Mutex<Connection>,
     pub(crate) backups_dir: PathBuf,
+    pub(crate) codex_batches_dir: PathBuf,
     pub(crate) logs_dir: PathBuf,
     pub(crate) web_dist_dir: PathBuf,
     pub(crate) http: reqwest::Client,
@@ -186,7 +187,7 @@ pub(crate) fn sanitize_part(s: &str, max_len: usize) -> String {
 }
 
 /// Convert Unix timestamp (seconds) to UTC "YYYY-MM-DD" without external chrono dependency.
-fn unix_secs_to_ymd(secs: i64) -> String {
+pub(crate) fn unix_secs_to_ymd(secs: i64) -> String {
     let z = secs.div_euclid(86_400) + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64; // [0, 146096]
@@ -215,7 +216,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     if let Some(parent) = db_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut conn = Connection::open(db_path)?;
+    let conn = Connection::open(db_path)?;
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -263,7 +264,6 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
         [],
     );
     packs_auth::init_auth_and_packs_tables(&conn)?;
-    codex_db::init_codex_tables(&mut conn)?;
     logs_server::init_logs_tables(&conn)?;
     Ok(conn)
 }
@@ -462,14 +462,26 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             r.get(0)
         })
         .unwrap_or(0);
-    let codex_items: i64 = db
+    drop(db);
+
+    let codex_db = state.codex_db.lock().unwrap();
+    let codex_items: i64 = codex_db
         .query_row("SELECT COUNT(*) FROM codex_items", [], |r| r.get(0))
         .unwrap_or(0);
-    let codex_quests: i64 = db
+    let codex_quests: i64 = codex_db
         .query_row("SELECT COUNT(*) FROM codex_quests", [], |r| r.get(0))
         .unwrap_or(0);
-    let codex_npcs: i64 = db
+    let codex_npcs: i64 = codex_db
         .query_row("SELECT COUNT(*) FROM codex_npcs", [], |r| r.get(0))
+        .unwrap_or(0);
+    let codex_objects: i64 = codex_db
+        .query_row("SELECT COUNT(*) FROM codex_objects", [], |r| r.get(0))
+        .unwrap_or(0);
+    let codex_spells: i64 = codex_db
+        .query_row("SELECT COUNT(*) FROM codex_spells", [], |r| r.get(0))
+        .unwrap_or(0);
+    let codex_comments: i64 = codex_db
+        .query_row("SELECT COUNT(*) FROM codex_comments", [], |r| r.get(0))
         .unwrap_or(0);
     Json(serde_json::json!({
         "ok": true,
@@ -483,6 +495,9 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "codexItems": codex_items,
         "codexQuests": codex_quests,
         "codexNpcs": codex_npcs,
+        "codexObjects": codex_objects,
+        "codexSpells": codex_spells,
+        "codexComments": codex_comments,
     }))
 }
 
@@ -1120,23 +1135,30 @@ async fn main() {
         std::env::var("LITEFORGE_DATA_DIR").unwrap_or_else(|_| "./data".to_string()),
     );
     let db_path = data_dir.join("market.db");
+    let codex_db_path = data_dir.join("codex.db");
     let backups_dir = data_dir.join("backups");
+    let codex_batches_dir = data_dir.join("codex_batches");
     let logs_dir = data_dir.join("logs");
     fs::create_dir_all(&backups_dir).expect("failed to create backups directory");
+    fs::create_dir_all(&codex_batches_dir).expect("failed to create codex_batches directory");
     fs::create_dir_all(&logs_dir).expect("failed to create logs directory");
 
     let web_dist_dir = PathBuf::from(
         std::env::var("LITEFORGE_WEB_DIST").unwrap_or_else(|_| "../dist-web".to_string()),
     );
-    let conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
+    let mut conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
+    let codex_conn = codex_db::init_codex_db(&codex_db_path, Some(&mut conn))
+        .expect("failed to initialize persistent SQLite Codex storage");
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("LiteForgeServer/0.32")
+        .user_agent("LiteForgeServer/0.34")
         .build()
         .expect("failed to build HTTP client");
     let state = Arc::new(AppState {
         db: Mutex::new(conn),
+        codex_db: Mutex::new(codex_conn),
         backups_dir,
+        codex_batches_dir,
         logs_dir,
         web_dist_dir,
         http,
@@ -1179,6 +1201,15 @@ async fn main() {
         .route("/api/v1/db/quest/{quest_id}", get(codex_db::get_codex_quest))
         .route("/api/v1/db/npc/{npc_id}", get(codex_db::get_codex_npc))
         .route("/api/v1/db/object/{object_id}", get(codex_db::get_codex_object))
+        .route("/api/v1/db/spell/{spell_id}", get(codex_db::get_codex_spell))
+        .route(
+            "/api/v1/db/comments",
+            get(codex_db::list_codex_comments).post(codex_db::post_codex_comment),
+        )
+        .route(
+            "/api/v1/db/comments/{comment_id}",
+            delete(codex_db::delete_codex_comment),
+        )
         .route("/api/v1/db/ingest", post(codex_db::ingest_codex_batch))
         .route("/api/v1/logs/upload", post(logs_server::upload_parsed_log))
         .route("/api/v1/logs/upload-raw", post(logs_server::upload_raw_combat_log))

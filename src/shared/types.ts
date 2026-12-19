@@ -4,6 +4,8 @@ export interface CodexStats {
   questCount: number;
   npcCount: number;
   objectCount: number;
+  spellCount: number;
+  commentCount: number;
   crowdsourcedItems: number;
   crowdsourcedQuests: number;
   crowdsourcedNpcs: number;
@@ -16,15 +18,23 @@ export interface CodexZoneSummary {
   zoneName: string;
   questCount: number;
   npcCount: number;
+  objectCount?: number;
   minLevel: number;
   maxLevel: number;
   isCustomForever: boolean;
 }
 
-export type CodexEntityKind = "all" | "item" | "quest" | "npc" | "object";
+export type CodexEntityKind =
+  | "all"
+  | "item"
+  | "spell"
+  | "quest"
+  | "npc"
+  | "object";
 
 export interface CodexSearchHit {
-  kind: "item" | "quest" | "npc" | "object";
+  flavor?: string;
+  kind: "item" | "spell" | "quest" | "npc" | "object";
   id: number;
   name: string;
   subtitle: string;
@@ -33,8 +43,28 @@ export interface CodexSearchHit {
   reqLevel: number;
   quality: number;
   faction: string;
+  icon?: string;
+  matchedLine?: string;
   isCustomForever: boolean;
   crowdsourced: boolean;
+}
+
+export interface CodexSpawnPin {
+  zoneName: string;
+  x: number;
+  y: number;
+  seenCount: number;
+}
+
+export interface CodexComment {
+  id: number;
+  flavor: string;
+  entityKind: string;
+  entityId: number;
+  authorUserId: number;
+  authorBattletag: string;
+  body: string;
+  createdAt: number;
 }
 
 export interface CodexSearchResponse {
@@ -134,6 +164,27 @@ export interface CodexMarketPriceSummary {
   qty: number | null;
 }
 
+export interface CodexObjectRef {
+  id: number;
+  name: string;
+  objectType: string;
+  zoneName: string;
+  x: number;
+  y: number;
+}
+
+export interface CodexObjectDropSource {
+  objectId: number;
+  objectName: string;
+  objectType: string;
+  zoneName: string;
+  dropCount: number;
+  openSamples: number;
+  dropPct: number | null;
+  x: number;
+  y: number;
+}
+
 export interface CodexItemDetail {
   flavor: string;
   id: number;
@@ -156,7 +207,9 @@ export interface CodexItemDetail {
   startsQuest: CodexQuestRef | null;
   rewardFromQuests: CodexQuestRef[];
   droppedBy: CodexDropSource[];
+  containedIn?: CodexObjectDropSource[];
   soldBy: CodexVendorSource[];
+  comments?: CodexComment[];
 }
 
 export interface CodexQuestDetail {
@@ -175,12 +228,16 @@ export interface CodexQuestDetail {
   moneyCopper: number;
   isCustomForever: boolean;
   crowdsourced: boolean;
+  sampleCount?: number;
   startNpcs: CodexNpcRef[];
   endNpcs: CodexNpcRef[];
+  startObjects?: CodexObjectRef[];
+  endObjects?: CodexObjectRef[];
   preQuests: CodexQuestRef[];
   nextQuest: CodexQuestRef | null;
   rewardItems: CodexItemRef[];
   choiceItems: CodexItemRef[];
+  comments?: CodexComment[];
 }
 
 export interface CodexNpcDetail {
@@ -188,6 +245,8 @@ export interface CodexNpcDetail {
   id: number;
   name: string;
   subName: string;
+  creatureType?: string;
+  maxHealth?: number;
   minLevel: number;
   maxLevel: number;
   rank: number;
@@ -196,6 +255,7 @@ export interface CodexNpcDetail {
   zoneName: string;
   x: number;
   y: number;
+  spawns?: CodexSpawnPin[];
   faction: string;
   killSamples: number;
   isCustomForever: boolean;
@@ -204,28 +264,57 @@ export interface CodexNpcDetail {
   vendorItems: CodexVendorInventoryRow[];
   startsQuests: CodexQuestRef[];
   endsQuests: CodexQuestRef[];
+  comments?: CodexComment[];
 }
 
 export interface CodexObjectDetail {
   flavor: string;
   id: number;
   name: string;
+  objectType?: string;
   zoneId: number;
   zoneName: string;
   x: number;
   y: number;
+  openSamples?: number;
+  spawns?: CodexSpawnPin[];
   isCustomForever: boolean;
+  loot?: CodexNpcLootRow[];
   startsQuests: CodexQuestRef[];
   endsQuests: CodexQuestRef[];
+  comments?: CodexComment[];
+}
+
+export interface CodexSpellDetail {
+  flavor: string;
+  id: number;
+  name: string;
+  rankText: string;
+  school: string;
+  icon: string;
+  castTimeText: string;
+  rangeText: string;
+  costText: string;
+  cooldownText: string;
+  reqLevel: number;
+  className: string;
+  tooltipLines: string[];
+  sampleCount: number;
+  isCustomForever: boolean;
+  comments?: CodexComment[];
 }
 
 export interface CodexSyncSummary {
   localItemsTracked: number;
   localQuestsTracked: number;
   localNpcsTracked: number;
+  localObjectsTracked?: number;
+  localSpellsTracked?: number;
   uploadedItems: number;
   uploadedQuests: number;
   uploadedNpcs: number;
+  uploadedObjects?: number;
+  uploadedSpells?: number;
   uploadedDropSamples: number;
 }
 
@@ -302,6 +391,9 @@ export interface WebPlatformSummary {
   codexItems: number;
   codexQuests: number;
   codexNpcs: number;
+  codexObjects?: number;
+  codexSpells?: number;
+  codexComments?: number;
 }
 
 export interface WebMarketUploadEntry {
@@ -625,4 +717,10 @@ export interface DesktopClientLoggingStatus {
   advancedLoggingEnabled: boolean;
   files: DesktopLocalCombatLogFile[];
   archives: DesktopArchivedCombatLogFile[];
+}
+
+export interface DesktopLocalCombatLogPreview {
+  sourcePath: string;
+  overview: LogReportOverview;
+  fights: LogFightDetailPayload[];
 }
