@@ -2045,3 +2045,299 @@ export function computePlannerStats(params: {
     blockPct,
   };
 }
+
+// ============================================================================
+// Lightweight Stat-Weight Profiles & Item Upgrade Scoring (Pawn-style, Editable)
+// ============================================================================
+
+export type StatWeightKey =
+  | "strength"
+  | "agility"
+  | "stamina"
+  | "intellect"
+  | "spirit"
+  | "attackPower"
+  | "spellPower"
+  | "healingPower"
+  | "hitPct"
+  | "critPct"
+  | "spellCritPct"
+  | "mp5"
+  | "defense"
+  | "dodgePct"
+  | "parryPct"
+  | "blockPct"
+  | "armor";
+
+export type StatWeightsMap = Record<StatWeightKey, number>;
+
+export interface StatWeightProfile {
+  id: string;
+  className: string;
+  label: string;
+  weights: StatWeightsMap;
+}
+
+export const STAT_WEIGHT_LABELS: { key: StatWeightKey; label: string; short: string }[] = [
+  { key: "strength", label: "Strength", short: "STR" },
+  { key: "agility", label: "Agility", short: "AGI" },
+  { key: "stamina", label: "Stamina", short: "STA" },
+  { key: "intellect", label: "Intellect", short: "INT" },
+  { key: "spirit", label: "Spirit", short: "SPI" },
+  { key: "attackPower", label: "Attack Power", short: "AP" },
+  { key: "spellPower", label: "Spell Power", short: "SP" },
+  { key: "healingPower", label: "+Healing", short: "HEAL" },
+  { key: "hitPct", label: "Hit %", short: "HIT%" },
+  { key: "critPct", label: "Melee Crit %", short: "CRIT%" },
+  { key: "spellCritPct", label: "Spell Crit %", short: "SCRIT%" },
+  { key: "mp5", label: "MP5", short: "MP5" },
+  { key: "defense", label: "Defense", short: "DEF" },
+  { key: "dodgePct", label: "Dodge %", short: "DODGE%" },
+  { key: "parryPct", label: "Parry %", short: "PARRY%" },
+  { key: "blockPct", label: "Block %", short: "BLK%" },
+  { key: "armor", label: "Armor", short: "ARM" },
+];
+
+export function emptyStatWeights(): StatWeightsMap {
+  return {
+    strength: 0,
+    agility: 0,
+    stamina: 0,
+    intellect: 0,
+    spirit: 0,
+    attackPower: 0,
+    spellPower: 0,
+    healingPower: 0,
+    hitPct: 0,
+    critPct: 0,
+    spellCritPct: 0,
+    mp5: 0,
+    defense: 0,
+    dodgePct: 0,
+    parryPct: 0,
+    blockPct: 0,
+    armor: 0,
+  };
+}
+
+function w(partial: Partial<StatWeightsMap>): StatWeightsMap {
+  return { ...emptyStatWeights(), ...partial };
+}
+
+export const DEFAULT_STAT_WEIGHT_PROFILES: StatWeightProfile[] = [
+  { id: "warrior_fury", className: "Warrior", label: "Fury / Arms DPS", weights: w({ strength: 2.0, agility: 1.1, attackPower: 1.0, critPct: 24, hitPct: 22, stamina: 0.3 }) },
+  { id: "warrior_prot", className: "Warrior", label: "Protection Tank", weights: w({ stamina: 2.2, defense: 2.4, dodgePct: 16, parryPct: 18, blockPct: 10, strength: 1.0, agility: 1.4, hitPct: 14, armor: 0.08 }) },
+  { id: "paladin_holy", className: "Paladin", label: "Holy Healer", weights: w({ healingPower: 1.0, spellPower: 0.35, intellect: 1.2, mp5: 3.4, spellCritPct: 16, stamina: 0.25 }) },
+  { id: "paladin_ret", className: "Paladin", label: "Retribution DPS", weights: w({ strength: 2.0, agility: 0.9, attackPower: 1.0, critPct: 20, hitPct: 18, spellPower: 0.5, intellect: 0.4 }) },
+  { id: "paladin_prot", className: "Paladin", label: "Protection Tank", weights: w({ stamina: 2.2, defense: 2.0, spellPower: 0.9, blockPct: 10, dodgePct: 14, parryPct: 14, armor: 0.08 }) },
+  { id: "hunter_dps", className: "Hunter", label: "Marks / BM DPS", weights: w({ agility: 2.5, attackPower: 1.0, critPct: 26, hitPct: 24, intellect: 0.4, mp5: 0.8, stamina: 0.2 }) },
+  { id: "rogue_dps", className: "Rogue", label: "Combat / Assassination", weights: w({ agility: 2.1, strength: 1.0, attackPower: 1.0, critPct: 24, hitPct: 26, stamina: 0.2 }) },
+  { id: "priest_holy", className: "Priest", label: "Holy / Disc Healer", weights: w({ healingPower: 1.0, intellect: 1.1, spirit: 1.2, mp5: 3.6, spellCritPct: 11, stamina: 0.25 }) },
+  { id: "priest_shadow", className: "Priest", label: "Shadow DPS", weights: w({ spellPower: 1.0, spellCritPct: 9, hitPct: 16, intellect: 0.6, spirit: 0.3, mp5: 1.2, stamina: 0.2 }) },
+  { id: "shaman_ele", className: "Shaman", label: "Elemental DPS", weights: w({ spellPower: 1.0, spellCritPct: 13, hitPct: 17, intellect: 0.65, mp5: 1.4, stamina: 0.2 }) },
+  { id: "shaman_enh", className: "Shaman", label: "Enhancement DPS", weights: w({ strength: 2.0, agility: 1.1, attackPower: 1.0, critPct: 21, hitPct: 20, spellPower: 0.35 }) },
+  { id: "shaman_resto", className: "Shaman", label: "Restoration Healer", weights: w({ healingPower: 1.0, mp5: 3.8, intellect: 1.0, spellCritPct: 12, spirit: 0.5, stamina: 0.25 }) },
+  { id: "mage_dps", className: "Mage", label: "Fire / Frost DPS", weights: w({ spellPower: 1.0, spellCritPct: 14, hitPct: 18, intellect: 0.55, spirit: 0.15, mp5: 0.8, stamina: 0.15 }) },
+  { id: "warlock_dps", className: "Warlock", label: "Affliction / Destro", weights: w({ spellPower: 1.0, spellCritPct: 11, hitPct: 16, intellect: 0.45, stamina: 0.4, spirit: 0.1 }) },
+  { id: "druid_feral", className: "Druid", label: "Feral Cat / Bear", weights: w({ strength: 2.0, agility: 2.0, attackPower: 1.0, critPct: 20, hitPct: 18, stamina: 1.1, armor: 0.05 }) },
+  { id: "druid_balance", className: "Druid", label: "Balance DPS", weights: w({ spellPower: 1.0, spellCritPct: 13, hitPct: 16, intellect: 0.6, mp5: 1.5 }) },
+  { id: "druid_resto", className: "Druid", label: "Restoration Healer", weights: w({ healingPower: 1.0, mp5: 3.5, spirit: 1.1, intellect: 0.9, spellCritPct: 8, stamina: 0.2 }) },
+];
+
+const CUSTOM_WEIGHTS_STORAGE_KEY = "lf_armory_stat_weights_v1";
+
+export function loadSavedStatWeights(profileId: string): StatWeightsMap | null {
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_WEIGHTS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, Partial<StatWeightsMap>>;
+    if (!parsed?.[profileId]) return null;
+    return { ...emptyStatWeights(), ...parsed[profileId] };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomStatWeights(profileId: string, weights: StatWeightsMap) {
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+    return;
+  }
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_WEIGHTS_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, StatWeightsMap>) : {};
+    parsed[profileId] = weights;
+    window.localStorage.setItem(CUSTOM_WEIGHTS_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function parseItemTooltipStats(
+  tooltipLines: string[] = [],
+  enchantText = "",
+): StatWeightsMap {
+  const s = emptyStatWeights();
+  const scan = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("(") || /^\(\d+\)\s*Set:/i.test(line)) return;
+    let m: RegExpMatchArray | null;
+    if ((m = line.match(/^(\d[\d,]*)\s+Armor$/i))) {
+      s.armor += parseInt(m[1].replace(/,/g, ""), 10) || 0;
+      return;
+    }
+    if ((m = line.match(/^\+?(\d+)\s+All\s+Stats$/i))) {
+      const v = parseInt(m[1], 10) || 0;
+      s.strength += v;
+      s.agility += v;
+      s.stamina += v;
+      s.intellect += v;
+      s.spirit += v;
+      return;
+    }
+    if ((m = line.match(/^[+-]?(\d+)\s+Strength$/i))) {
+      s.strength += (line.startsWith("-") ? -1 : 1) * (parseInt(m[1], 10) || 0);
+      return;
+    }
+    if ((m = line.match(/^[+-]?(\d+)\s+Agility$/i))) {
+      s.agility += (line.startsWith("-") ? -1 : 1) * (parseInt(m[1], 10) || 0);
+      return;
+    }
+    if ((m = line.match(/^[+-]?(\d+)\s+Stamina$/i))) {
+      s.stamina += (line.startsWith("-") ? -1 : 1) * (parseInt(m[1], 10) || 0);
+      return;
+    }
+    if ((m = line.match(/^[+-]?(\d+)\s+Intellect$/i))) {
+      s.intellect += (line.startsWith("-") ? -1 : 1) * (parseInt(m[1], 10) || 0);
+      return;
+    }
+    if ((m = line.match(/^[+-]?(\d+)\s+Spirit$/i))) {
+      s.spirit += (line.startsWith("-") ? -1 : 1) * (parseInt(m[1], 10) || 0);
+      return;
+    }
+    if (
+      (m = line.match(/\+(\d+)\s+Attack\s+Power/i)) ||
+      (m = line.match(/Increases\s+attack\s+power\s+by\s+(\d+)/i))
+    ) {
+      s.attackPower += parseInt(m[1], 10) || 0;
+      return;
+    }
+    if (
+      (m = line.match(
+        /damage\s+and\s+healing\s+done\s+by\s+magical\s+spells\s+and\s+effects\s+by\s+up\s+to\s+(\d+)/i,
+      )) ||
+      (m = line.match(/\+(\d+)\s+Spell\s+(?:Power|Damage)/i)) ||
+      (m = line.match(/Increases\s+spell\s+power\s+by\s+(\d+)/i))
+    ) {
+      const v = parseInt(m[1], 10) || 0;
+      s.spellPower += v;
+      s.healingPower += v;
+      return;
+    }
+    if (
+      (m = line.match(
+        /damage\s+done\s+by\s+(?:Frost|Fire|Shadow|Nature|Arcane|Holy)\s+spells\s+and\s+effects\s+by\s+up\s+to\s+(\d+)/i,
+      ))
+    ) {
+      s.spellPower += parseInt(m[1], 10) || 0;
+      return;
+    }
+    if (
+      (m = line.match(
+        /healing\s+done\s+by\s+(?:magical\s+)?spells\s+and\s+effects\s+by\s+up\s+to\s+(\d+)/i,
+      )) ||
+      (m = line.match(/\+(\d+)\s+Healing/i))
+    ) {
+      s.healingPower += parseInt(m[1], 10) || 0;
+      return;
+    }
+    if ((m = line.match(/chance\s+to\s+hit\s+(?:with\s+spells\s+)?by\s+(\d+(?:\.\d+)?)%/i))) {
+      s.hitPct += parseFloat(m[1]) || 0;
+      return;
+    }
+    if ((m = line.match(/critical\s+strike\s+with\s+spells\s+by\s+(\d+(?:\.\d+)?)%/i))) {
+      s.spellCritPct += parseFloat(m[1]) || 0;
+      return;
+    }
+    if ((m = line.match(/critical\s+strike\s+by\s+(\d+(?:\.\d+)?)%/i))) {
+      s.critPct += parseFloat(m[1]) || 0;
+      return;
+    }
+    if (
+      (m = line.match(/Restores\s+(\d+)\s+mana\s+per\s+5\s+sec/i)) ||
+      (m = line.match(/\+(\d+)\s+MP5/i))
+    ) {
+      s.mp5 += parseInt(m[1], 10) || 0;
+      return;
+    }
+    if ((m = line.match(/Defense\s+\+(\d+)/i))) {
+      s.defense += parseInt(m[1], 10) || 0;
+      return;
+    }
+    if ((m = line.match(/dodge\s+an\s+attack\s+by\s+(\d+(?:\.\d+)?)%/i))) {
+      s.dodgePct += parseFloat(m[1]) || 0;
+      return;
+    }
+    if ((m = line.match(/parry\s+an\s+attack\s+by\s+(\d+(?:\.\d+)?)%/i))) {
+      s.parryPct += parseFloat(m[1]) || 0;
+      return;
+    }
+    if ((m = line.match(/block\s+attacks\s+with\s+a\s+shield\s+by\s+(\d+(?:\.\d+)?)%/i))) {
+      s.blockPct += parseFloat(m[1]) || 0;
+    }
+  };
+  for (const ln of tooltipLines) scan(ln);
+  if (enchantText) scan(enchantText);
+  return s;
+}
+
+export function scoreItemWithWeights(
+  stats: StatWeightsMap,
+  weights: StatWeightsMap,
+): number {
+  let score = 0;
+  for (const { key } of STAT_WEIGHT_LABELS) {
+    const val = stats[key] || 0;
+    const wt = weights[key] || 0;
+    if (val !== 0 && wt !== 0) {
+      score += val * wt;
+    }
+  }
+  return Math.round(score * 10) / 10;
+}
+
+export function diffArmoryStats(
+  current: ArmoryStatsPayload,
+  target: ArmoryStatsPayload,
+): { label: string; delta: number; suffix: string }[] {
+  const fields: { key: keyof ArmoryStatsPayload; label: string; suffix: string }[] = [
+    { key: "health", label: "Health", suffix: "" },
+    { key: "strength", label: "Strength", suffix: "" },
+    { key: "agility", label: "Agility", suffix: "" },
+    { key: "stamina", label: "Stamina", suffix: "" },
+    { key: "intellect", label: "Intellect", suffix: "" },
+    { key: "spirit", label: "Spirit", suffix: "" },
+    { key: "attackPower", label: "Attack Power", suffix: "" },
+    { key: "spellPower", label: "Spell Power", suffix: "" },
+    { key: "healingPower", label: "+Healing", suffix: "" },
+    { key: "critPct", label: "Melee Crit", suffix: "%" },
+    { key: "spellCritPct", label: "Spell Crit", suffix: "%" },
+    { key: "hitPct", label: "Hit", suffix: "%" },
+    { key: "mp5", label: "MP5", suffix: "" },
+    { key: "defense", label: "Defense", suffix: "" },
+    { key: "dodgePct", label: "Dodge", suffix: "%" },
+    { key: "armor", label: "Armor", suffix: "" },
+  ];
+  const out: { label: string; delta: number; suffix: string }[] = [];
+  for (const f of fields) {
+    const a = Number(current[f.key] ?? 0);
+    const b = Number(target[f.key] ?? 0);
+    const d = Math.round((b - a) * 10) / 10;
+    if (Math.abs(d) >= 0.1) {
+      out.push({ label: f.label, delta: d, suffix: f.suffix });
+    }
+  }
+  return out;
+}

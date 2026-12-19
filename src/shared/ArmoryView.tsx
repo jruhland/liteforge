@@ -12,24 +12,32 @@ import {
   classesForFlavor,
   computeAverageItemLevel,
   computePlannerStats,
+  DEFAULT_STAT_WEIGHT_PROFILES,
   defaultMaxLevelForFlavor,
   deriveDefaultTalentOrder,
+  diffArmoryStats,
   FOREVER_LEGACY_MAX_POINTS,
   FOREVER_LEGACY_PRESETS,
   FOREVER_LEGACY_TREES,
   formatTalentRankText,
   getArmorySlotMeta,
+  loadSavedStatWeights,
   maxTalentPointsForLevel,
   normalizeLegacyTrees,
   normalizeTalentsForClass,
+  parseItemTooltipStats,
   racesForFlavor,
   removeLastTalentOrderStep,
   resolveTalentOrderSteps,
   sanitizeTalentOrder,
+  saveCustomStatWeights,
+  scoreItemWithWeights,
+  STAT_WEIGHT_LABELS,
   sumTreeRanks,
   talentNodeKey,
   type ArmorySlotMeta,
   type ClassTalentPreset,
+  type StatWeightsMap,
   type TalentNodeDef,
   type TalentTreeDef,
 } from "./armoryTalents";
@@ -46,6 +54,7 @@ import type {
   ArmoryTalentOrderStep,
   ArmoryTalentsPayload,
   ArmoryTalentTreeAllocation,
+  CodexItemDetail,
   CodexSearchHit,
   SharedAuthUser,
 } from "./types";
@@ -490,7 +499,7 @@ function ArmoryStatsSheet({
 // Authentic WoW Tabbed Talent & Legacy Frame (With Arrows, Mobile Tap-Inspect & Leveling Order)
 // ============================================================================
 
-type ArmorySheetTab = "equipment" | "talents" | "legacy";
+type ArmorySheetTab = "equipment" | "talents" | "legacy" | "upgrades";
 
 function WowSheetTabBar({
   activeTab,
@@ -504,6 +513,7 @@ function WowSheetTabBar({
   showLegacy,
   legacySummary,
   legacySpent,
+  showUpgrades,
   accentColor,
 }: {
   activeTab: ArmorySheetTab;
@@ -517,6 +527,7 @@ function WowSheetTabBar({
   showLegacy: boolean;
   legacySummary?: string;
   legacySpent: number;
+  showUpgrades?: boolean;
   accentColor: string;
 }) {
   return (
@@ -582,6 +593,25 @@ function WowSheetTabBar({
               ? `${legacySummary} (${legacySpent}/${FOREVER_LEGACY_MAX_POINTS})`
               : `${legacySpent} / ${FOREVER_LEGACY_MAX_POINTS} Cap`}
           </span>
+        </button>
+      ) : null}
+
+      {showUpgrades ? (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "upgrades"}
+          className={`lf-wow-sheet-tab ${activeTab === "upgrades" ? "active" : ""}`}
+          style={
+            activeTab === "upgrades"
+              ? { borderColor: "#4ade80", boxShadow: "inset 0 2px 0 #4ade80" }
+              : undefined
+          }
+          onClick={() => onSelectTab("upgrades")}
+        >
+          <WowIcon icon="inv_misc_coin_02" size={20} alt="Upgrade Checklist" />
+          <span className="lf-wow-sheet-tab-label">Upgrade Checklist</span>
+          <span className="lf-wow-sheet-tab-badge">BiS Diff</span>
         </button>
       ) : null}
     </div>
@@ -1654,12 +1684,420 @@ function WowTabbedTalentFrame({
 }
 
 // ============================================================================
+// Upgrade Checklist (Character Armory vs. Saved/Public Target Build + Codex Drop Sources)
+// ============================================================================
+
+function UpgradeChecklistSection({
+  charDetail,
+  onNavigateCodexItem,
+  onNavigateBuild,
+}: {
+  charDetail: ArmoryCharacterDetail;
+  onNavigateCodexItem?: (flavor: string, itemId: number) => void;
+  onNavigateBuild?: (flavor: string, code: string) => void;
+}) {
+  const [availableBuilds, setAvailableBuilds] = useState<ArmoryBuildSummary[]>([]);
+  const [selectedCode, setSelectedCode] = useState("");
+  const [pasteInput, setPasteInput] = useState("");
+  const [targetBuild, setTargetBuild] = useState<ArmoryBuildDetail | null>(null);
+  const [loadingList, setLoadingList] = useState(false);
+  const [loadingBuild, setLoadingBuild] = useState(false);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [itemSources, setItemSources] = useState<Record<number, CodexItemDetail | null>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingList(true);
+    sharedClient
+      .listArmoryBuilds({
+        flavor: charDetail.flavor,
+        className: charDetail.className || "",
+        limit: 40,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.builds || [];
+        setAvailableBuilds(list);
+        if (list.length > 0 && !selectedCode) {
+          setSelectedCode(list[0].code);
+        }
+        setLoadingList(false);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadingList(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [charDetail.flavor, charDetail.className]);
+
+  useEffect(() => {
+    if (!selectedCode) {
+      setTargetBuild(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingBuild(true);
+    setLoadErr(null);
+    sharedClient
+      .getArmoryBuild(selectedCode)
+      .then((b) => {
+        if (!cancelled) {
+          setTargetBuild(b);
+          primeEquipmentTooltipCache(b.flavor, b.equipment);
+          setLoadingBuild(false);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setLoadErr(e instanceof Error ? e.message : String(e));
+          setTargetBuild(null);
+          setLoadingBuild(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCode]);
+
+  const charEqMap = useMemo(() => {
+    const m = new Map<number, ArmoryEquippedItem>();
+    for (const eq of charDetail.equipment) m.set(eq.slot, eq);
+    return m;
+  }, [charDetail.equipment]);
+
+  const diffRows = useMemo(() => {
+    if (!targetBuild) return [];
+    const targetMap = new Map<number, ArmoryEquippedItem>();
+    for (const eq of targetBuild.equipment) targetMap.set(eq.slot, eq);
+    const allSlots = [
+      ...ARMORY_LEFT_SLOTS,
+      ...ARMORY_RIGHT_SLOTS,
+      ...ARMORY_WEAPON_SLOTS,
+    ];
+    return allSlots
+      .map((meta) => {
+        const current = charEqMap.get(meta.slot);
+        const target = targetMap.get(meta.slot);
+        if (!target) return null;
+        const itemMatched = Boolean(current && current.itemId === target.itemId);
+        const targetEnchant = (target.enchantText || "").trim();
+        const currentEnchant = (current?.enchantText || "").trim();
+        const missingEnchant = Boolean(
+          targetEnchant &&
+            currentEnchant.toLowerCase() !== targetEnchant.toLowerCase(),
+        );
+        const status: "matched" | "enchant" | "upgrade" = !itemMatched
+          ? "upgrade"
+          : missingEnchant
+            ? "enchant"
+            : "matched";
+        return { meta, current, target, status, missingEnchant };
+      })
+      .filter(Boolean) as {
+      meta: ArmorySlotMeta;
+      current?: ArmoryEquippedItem;
+      target: ArmoryEquippedItem;
+      status: "matched" | "enchant" | "upgrade";
+      missingEnchant: boolean;
+    }[];
+  }, [targetBuild, charEqMap]);
+
+  // Lazily fetch Codex drop sources for missing upgrade pieces
+  useEffect(() => {
+    const missingIds = diffRows
+      .filter((r) => r.status === "upgrade" && r.target.itemId > 0)
+      .map((r) => r.target.itemId)
+      .filter((id) => itemSources[id] === undefined);
+    if (missingIds.length === 0) return;
+    let cancelled = false;
+    for (const id of missingIds.slice(0, 16)) {
+      sharedClient
+        .getCodexItem(id, charDetail.flavor)
+        .then((detail) => {
+          if (!cancelled) {
+            primeCachedCodexItem(detail);
+            setItemSources((prev) => ({ ...prev, [id]: detail }));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setItemSources((prev) => ({ ...prev, [id]: null }));
+          }
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [diffRows, charDetail.flavor]);
+
+  const statDeltas = useMemo(() => {
+    if (!targetBuild) return [];
+    const curStats =
+      charDetail.stats.health > 0 || charDetail.stats.stamina > 0
+        ? charDetail.stats
+        : computePlannerStats({
+            className: charDetail.className,
+            level: charDetail.level,
+            equipment: charDetail.equipment,
+            talents: charDetail.talents,
+          });
+    const tgtStats =
+      targetBuild.stats.health > 0 || targetBuild.stats.stamina > 0
+        ? targetBuild.stats
+        : computePlannerStats({
+            className: targetBuild.className,
+            level: targetBuild.level,
+            equipment: targetBuild.equipment,
+            talents: targetBuild.talents,
+          });
+    return diffArmoryStats(curStats, tgtStats);
+  }, [charDetail, targetBuild]);
+
+  const matchedCount = diffRows.filter((r) => r.status === "matched").length;
+  const upgradeCount = diffRows.filter((r) => r.status === "upgrade").length;
+  const enchantCount = diffRows.filter((r) => r.status === "enchant").length;
+
+  function applyPastedCode() {
+    const raw = pasteInput.trim();
+    if (!raw) return;
+    const match = raw.match(/\/build\/([A-Za-z0-9_-]+)/);
+    const code = match ? match[1] : raw;
+    setSelectedCode(code);
+    setPasteInput("");
+  }
+
+  return (
+    <section className="lf-armory-block" style={{ marginTop: 10 }}>
+      <div className="lf-armory-block-head" style={{ flexWrap: "wrap", gap: 12 }}>
+        <div>
+          <h2>Upgrade Checklist vs. Target Build</h2>
+          <span>
+            Compare <strong>{charDetail.name}</strong> against any Gear Planner /
+            BiS build to see missing slots, enchants, stat deltas &amp; Codex drop
+            sources.
+          </span>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select
+            className="lf-input"
+            style={{ minWidth: 230 }}
+            value={selectedCode}
+            onChange={(e) => setSelectedCode(e.target.value)}
+            disabled={loadingList}
+          >
+            <option value="">
+              {loadingList
+                ? "Loading builds..."
+                : availableBuilds.length === 0
+                  ? `No ${charDetail.className} builds yet`
+                  : "Select a target BiS / Planner build..."}
+            </option>
+            {availableBuilds.map((b) => (
+              <option key={b.code} value={b.code}>
+                {b.title} ({b.specName || b.className} · iLvl {b.avgItemLevel})
+              </option>
+            ))}
+          </select>
+
+          <div style={{ display: "flex", gap: 6 }}>
+            <input
+              type="text"
+              className="lf-input"
+              style={{ width: 170 }}
+              placeholder="Paste build code / URL"
+              value={pasteInput}
+              onChange={(e) => setPasteInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") applyPastedCode();
+              }}
+            />
+            <button
+              type="button"
+              className="lf-btn-ghost lf-btn-xs"
+              onClick={applyPastedCode}
+            >
+              Load
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {loadErr ? <div className="lf-armory-alert error">{loadErr}</div> : null}
+
+      {loadingBuild ? (
+        <div className="lf-armory-empty-box">Comparing gear against target build...</div>
+      ) : !targetBuild ? (
+        <div className="lf-armory-empty-box">
+          Select a saved or community Gear &amp; Talent Planner build above (or paste
+          a shareable build code) to generate an upgrade checklist with Codex drop
+          sources.
+        </div>
+      ) : (
+        <>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+              flexWrap: "wrap",
+              padding: "10px 14px",
+              borderRadius: 9,
+              background: "rgba(255,255,255,0.03)",
+              border: "1px solid var(--border)",
+              marginBottom: 12,
+            }}
+          >
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <span className="pill ok">✓ {matchedCount} Matched</span>
+              {upgradeCount > 0 && (
+                <span className="pill gold">⬆ {upgradeCount} Gear Upgrades</span>
+              )}
+              {enchantCount > 0 && (
+                <span className="pill">✦ {enchantCount} Missing Enchants</span>
+              )}
+            </div>
+            {onNavigateBuild ? (
+              <button
+                type="button"
+                className="lf-btn-ghost lf-btn-xs"
+                onClick={() => onNavigateBuild(targetBuild.flavor, targetBuild.code)}
+              >
+                Open Target Build →
+              </button>
+            ) : null}
+          </div>
+
+          {statDeltas.length > 0 && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
+              {statDeltas.slice(0, 12).map((sd) => (
+                <span
+                  key={sd.label}
+                  className="lf-codex-chip"
+                  style={{
+                    color: sd.delta > 0 ? "#4ade80" : "#f87171",
+                    borderColor:
+                      sd.delta > 0
+                        ? "rgba(74,222,128,0.35)"
+                        : "rgba(248,113,113,0.35)",
+                  }}
+                >
+                  {sd.delta > 0 ? "+" : ""}
+                  {sd.delta}
+                  {sd.suffix} {sd.label}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {diffRows.map((row) => {
+              const codex = itemSources[row.target.itemId];
+              const drop = codex?.droppedBy?.[0];
+              const quest = codex?.rewardFromQuests?.[0];
+              const vendor = codex?.soldBy?.[0];
+              const sourceLabel = drop
+                ? `Drops: ${drop.npcName}${drop.zoneName ? ` (${drop.zoneName})` : ""}${drop.dropPct != null && drop.dropPct > 0 ? ` · ${drop.dropPct.toFixed(1)}%` : ""}`
+                : quest
+                  ? `Quest: ${quest.name}${quest.zoneName ? ` (${quest.zoneName})` : ""}`
+                  : vendor
+                    ? `Vendor: ${vendor.npcName}${vendor.zoneName ? ` (${vendor.zoneName})` : ""}`
+                    : null;
+
+              return (
+                <div
+                  key={row.meta.slot}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 12,
+                    flexWrap: "wrap",
+                    padding: "10px 12px",
+                    borderRadius: 9,
+                    background: "rgba(255,255,255,0.025)",
+                    border:
+                      row.status === "upgrade"
+                        ? "1px solid rgba(212,168,83,0.38)"
+                        : row.status === "enchant"
+                          ? "1px solid rgba(56,189,248,0.32)"
+                          : "1px solid rgba(74,222,128,0.22)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: "1 1 280px" }}>
+                    <WowIcon
+                      icon={row.target.icon || row.meta.emptyIcon}
+                      quality={row.target.quality}
+                      size={34}
+                      alt={row.target.name}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span className="meta" style={{ fontWeight: 700 }}>
+                          {row.meta.shortLabel}
+                        </span>
+                        <button
+                          type="button"
+                          className="lf-inline-link-btn"
+                          style={{
+                            color: qualityHex(row.target.quality),
+                            textDecoration: "none",
+                          }}
+                          onClick={() =>
+                            onNavigateCodexItem?.(charDetail.flavor, row.target.itemId)
+                          }
+                        >
+                          {row.target.name || `Item #${row.target.itemId}`}
+                        </button>
+                        {row.target.itemLevel > 0 && (
+                          <span className="lf-armory-ilvl-chip">
+                            iLvl {row.target.itemLevel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="meta" style={{ marginTop: 2 }}>
+                        {row.status === "matched"
+                          ? "Equipped & matched"
+                          : row.status === "enchant"
+                            ? `Item matched — needs enchant: ${row.target.enchantText}`
+                            : `Current: ${row.current?.name || "Empty"}${row.target.enchantText ? ` · Target enchant: ${row.target.enchantText}` : ""}`}
+                      </div>
+                      {row.status === "upgrade" && sourceLabel && (
+                        <div style={{ fontSize: 11.5, color: "#7dd3fc", marginTop: 2 }}>
+                          {sourceLabel}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={`pill ${row.status === "matched" ? "ok" : row.status === "upgrade" ? "gold" : ""}`}
+                  >
+                    {row.status === "matched"
+                      ? "✓ BiS"
+                      : row.status === "enchant"
+                        ? "✦ Enchant"
+                        : "⬆ Upgrade"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+// ============================================================================
 // Codex Slot Item Picker Modal (For Standalone Paperdoll Gear Planner)
 // ============================================================================
 
 function SlotItemPickerModal({
   slot,
   flavor,
+  className,
   currentItem,
   onEquip,
   onUpdateEnchant,
@@ -1668,6 +2106,7 @@ function SlotItemPickerModal({
 }: {
   slot: number;
   flavor: string;
+  className?: string;
   currentItem?: ArmoryEquippedItem;
   onEquip: (item: ArmoryEquippedItem) => void;
   onUpdateEnchant: (slot: number, enchantText: string) => void;
@@ -1682,6 +2121,65 @@ function SlotItemPickerModal({
   const [enchantDraft, setEnchantDraft] = useState(
     currentItem?.enchantText || "",
   );
+
+  // Editable Stat-Weight Scoring (Pawn-style)
+  const matchingProfiles = useMemo(() => {
+    const filtered = className
+      ? DEFAULT_STAT_WEIGHT_PROFILES.filter(
+          (p) => p.className.toLowerCase() === className.toLowerCase(),
+        )
+      : [];
+    return filtered.length > 0 ? filtered : DEFAULT_STAT_WEIGHT_PROFILES;
+  }, [className]);
+
+  const [weightProfileId, setWeightProfileId] = useState<string>(
+    () => matchingProfiles[0]?.id || DEFAULT_STAT_WEIGHT_PROFILES[0].id,
+  );
+  const [sortByScore, setSortByScore] = useState(true);
+  const [showWeightEditor, setShowWeightEditor] = useState(false);
+  const [weightsDraft, setWeightsDraft] = useState<StatWeightsMap>(() => {
+    const pid = matchingProfiles[0]?.id || DEFAULT_STAT_WEIGHT_PROFILES[0].id;
+    const saved = loadSavedStatWeights(pid);
+    if (saved) return saved;
+    return (
+      DEFAULT_STAT_WEIGHT_PROFILES.find((p) => p.id === pid)?.weights ||
+      DEFAULT_STAT_WEIGHT_PROFILES[0].weights
+    );
+  });
+
+  useEffect(() => {
+    const saved = loadSavedStatWeights(weightProfileId);
+    if (saved) {
+      setWeightsDraft(saved);
+    } else {
+      const def = DEFAULT_STAT_WEIGHT_PROFILES.find(
+        (p) => p.id === weightProfileId,
+      );
+      if (def) setWeightsDraft({ ...def.weights });
+    }
+  }, [weightProfileId]);
+
+  const currentScore = useMemo(() => {
+    if (!currentItem || currentItem.itemId <= 0) return 0;
+    const st = parseItemTooltipStats(
+      currentItem.tooltipLines || [],
+      currentItem.enchantText || "",
+    );
+    return scoreItemWithWeights(st, weightsDraft);
+  }, [currentItem, weightsDraft]);
+
+  const scoredResults = useMemo(() => {
+    const rows = results.map((hit) => {
+      const st = parseItemTooltipStats(hit.tooltipLines || []);
+      const score = scoreItemWithWeights(st, weightsDraft);
+      const delta = Math.round((score - currentScore) * 10) / 10;
+      return { hit, score, delta };
+    });
+    if (sortByScore) {
+      rows.sort((a, b) => b.score - a.score || (b.hit.level || 0) - (a.hit.level || 0));
+    }
+    return rows;
+  }, [results, weightsDraft, currentScore, sortByScore]);
 
   useEffect(() => {
     setEnchantDraft(currentItem?.enchantText || "");
@@ -1881,10 +2379,95 @@ function SlotItemPickerModal({
           </label>
         </div>
 
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexWrap: "wrap",
+            padding: "6px 10px",
+            borderRadius: 8,
+            background: "rgba(255,255,255,0.025)",
+            border: "1px solid var(--border)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span className="meta" style={{ fontWeight: 700 }}>
+              Stat Weights:
+            </span>
+            <select
+              className="lf-input"
+              style={{ height: 28, fontSize: 12, padding: "0 8px" }}
+              value={weightProfileId}
+              onChange={(e) => setWeightProfileId(e.target.value)}
+            >
+              {matchingProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.className} — {p.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="lf-btn-ghost lf-btn-xs"
+              onClick={() => setShowWeightEditor((v) => !v)}
+            >
+              {showWeightEditor ? "Hide Weights" : "Edit Weights"}
+            </button>
+          </div>
+          <label className="lf-armory-picker-toggle">
+            <input
+              type="checkbox"
+              checked={sortByScore}
+              onChange={(e) => setSortByScore(e.target.checked)}
+            />
+            <span>Sort by Upgrade Score</span>
+          </label>
+        </div>
+
+        {showWeightEditor && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
+              gap: 6,
+              padding: "8px 10px",
+              borderRadius: 8,
+              background: "rgba(0,0,0,0.28)",
+              border: "1px solid var(--border)",
+            }}
+          >
+            {STAT_WEIGHT_LABELS.map(({ key, short }) => (
+              <label
+                key={key}
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4, fontSize: 11 }}
+              >
+                <span className="meta">{short}</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  className="lf-input"
+                  style={{ width: 54, height: 24, fontSize: 11, padding: "0 4px" }}
+                  value={weightsDraft[key]}
+                  onChange={(e) => {
+                    const next = {
+                      ...weightsDraft,
+                      [key]: parseFloat(e.target.value) || 0,
+                    };
+                    setWeightsDraft(next);
+                    saveCustomStatWeights(weightProfileId, next);
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+        )}
+
         <div className="lf-armory-picker-results">
           {loading ? (
             <div className="lf-armory-empty-box">Searching Codex items...</div>
-          ) : results.length === 0 ? (
+          ) : scoredResults.length === 0 ? (
             <div className="lf-armory-empty-box">
               No matching {allSlotsFallback ? "" : `${slotMeta.label} `}items found
               in this flavor&apos;s Codex yet.
@@ -1901,7 +2484,7 @@ function SlotItemPickerModal({
               ) : null}
             </div>
           ) : (
-            results.map((hit) => (
+            scoredResults.map(({ hit, score, delta }) => (
               <div key={`${hit.flavor}:${hit.id}`} className="lf-armory-picker-row">
                 <WowItemTrigger
                   itemId={hit.id}
@@ -1943,6 +2526,25 @@ function SlotItemPickerModal({
                     </div>
                   </div>
                 </WowItemTrigger>
+                {(score > 0 || currentScore > 0) && (
+                  <span
+                    className="lf-codex-chip"
+                    style={{
+                      fontWeight: 700,
+                      color:
+                        delta > 0.1
+                          ? "#4ade80"
+                          : delta < -0.1
+                            ? "#f87171"
+                            : "var(--muted)",
+                    }}
+                    title={`Score ${score} vs current slot ${currentScore}`}
+                  >
+                    {currentScore > 0
+                      ? `${delta > 0 ? "+" : ""}${delta}`
+                      : `Score ${score}`}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="lf-btn-primary lf-btn-xs"
@@ -2564,10 +3166,17 @@ export function ArmoryView({
                 showLegacy={showLegacy}
                 legacySummary={legNorm.legacySummary}
                 legacySpent={legNorm.legacySpent}
+                showUpgrades
                 accentColor={clsColor}
               />
 
-              {curTab === "equipment" ? (
+              {curTab === "upgrades" ? (
+                <UpgradeChecklistSection
+                  charDetail={charDetail}
+                  onNavigateCodexItem={onNavigateCodexItem}
+                  onNavigateBuild={onNavigateBuild}
+                />
+              ) : curTab === "equipment" ? (
                 <>
                   <div className="lf-armory-paperdoll-grid">
                     <div className="lf-armory-slot-col">
@@ -3339,6 +3948,7 @@ export function ArmoryView({
           <SlotItemPickerModal
             slot={activePickerSlot}
             flavor={flavor}
+            className={planClass}
             currentItem={plannerEquipmentMap.get(activePickerSlot)}
             onEquip={(equipped) => {
               setPlanEquipment((prev) => {

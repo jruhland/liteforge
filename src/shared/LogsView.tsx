@@ -30,6 +30,7 @@ import type {
   LogReportListItem,
   LogReportOverview,
   ShareVisibility,
+  WebRealmMarketItem,
 } from "./types";
 import {
   parseBracketColor,
@@ -55,6 +56,279 @@ export interface LogsRouteState {
   fightId?: number | null;
   charName?: string | null;
   charRealm?: string | null;
+}
+
+function fmtGoldCopper(copper: number): string {
+  if (!copper || copper <= 0) return "—";
+  const g = Math.floor(copper / 10000);
+  const s = Math.floor((copper % 10000) / 100);
+  const c = Math.floor(copper % 100);
+  if (g >= 10) return `${g.toLocaleString()}g`;
+  if (g > 0) return `${g}g ${s}s`;
+  if (s > 0) return `${s}s ${c}c`;
+  return `${c}c`;
+}
+
+function RaidPrepCostChecker({
+  flavor,
+  realm,
+  players,
+  onNotify,
+}: {
+  flavor: string;
+  realm: string;
+  players: LogFightDetailPayload["players"];
+  onNotify: (msg: string, isErr?: boolean) => void;
+}) {
+  const [marketItems, setMarketItems] = useState<WebRealmMarketItem[]>([]);
+  const [marketLabel, setMarketLabel] = useState<string>("");
+  const [loadingMarket, setLoadingMarket] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingMarket(true);
+    sharedClient
+      .listRealms(flavor)
+      .then(async (realms) => {
+        if (cancelled || !realms || realms.length === 0) {
+          setMarketItems([]);
+          setLoadingMarket(false);
+          return;
+        }
+        const realmLower = (realm || "").trim().toLowerCase();
+        const best =
+          realms.find(
+            (r) =>
+              r.realm.toLowerCase() === realmLower ||
+              r.ruleset.toLowerCase() === realmLower,
+          ) || realms[0];
+        const res = await sharedClient.getRealmMarket({
+          flavor: best.flavor,
+          region: best.region,
+          ruleset: best.ruleset,
+          realm: best.realm,
+          days: 7,
+        });
+        if (!cancelled) {
+          setMarketItems(res.items || []);
+          setMarketLabel(`${res.ruleset || res.realm} (${res.region.toUpperCase()})`);
+          setLoadingMarket(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMarketItems([]);
+          setLoadingMarket(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [flavor, realm]);
+
+  const marketByName = useMemo(() => {
+    const m = new Map<string, WebRealmMarketItem>();
+    for (const it of marketItems) {
+      if (it.name && it.c > 0) {
+        m.set(it.name.trim().toLowerCase(), it);
+      }
+    }
+    return m;
+  }, [marketItems]);
+
+  const prepSummary = useMemo(() => {
+    const totalPlayers = players.length;
+    const noConsumePlayers = players.filter((p) => p.consumables.length === 0);
+    const noWorldBuffPlayers = players.filter((p) => p.worldBuffs.length === 0);
+    const consumeCounts = new Map<string, number>();
+    for (const p of players) {
+      for (const c of p.consumables) {
+        const clean = c.trim();
+        if (clean) consumeCounts.set(clean, (consumeCounts.get(clean) || 0) + 1);
+      }
+    }
+    const items = Array.from(consumeCounts.entries())
+      .map(([name, usedCount]) => {
+        const matched = marketByName.get(name.toLowerCase());
+        const unitCopper = matched?.c || 0;
+        const missingCount = Math.max(0, totalPlayers - usedCount);
+        return {
+          name,
+          usedCount,
+          missingCount,
+          unitCopper,
+          restockCopper: unitCopper * missingCount,
+        };
+      })
+      .sort((a, b) => b.usedCount - a.usedCount || a.name.localeCompare(b.name));
+
+    const totalRestockCopper = items.reduce(
+      (sum, it) => sum + it.restockCopper,
+      0,
+    );
+    return {
+      totalPlayers,
+      noConsumePlayers,
+      noWorldBuffPlayers,
+      items,
+      totalRestockCopper,
+    };
+  }, [players, marketByName]);
+
+  function copyShoppingList() {
+    const lines = prepSummary.items
+      .filter((it) => it.missingCount > 0)
+      .map(
+        (it) =>
+          `${it.missingCount}x ${it.name}${it.unitCopper > 0 ? ` (~${fmtGoldCopper(it.unitCopper)} ea)` : ""}`,
+      );
+    const text =
+      lines.length > 0
+        ? `LiteForge Raid Prep Shopping List (${marketLabel || flavor}):\n${lines.join("\n")}`
+        : "Everyone in this pull has full recorded consumables!";
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(text);
+    }
+    onNotify("Copied Raid Prep shopping list to clipboard!");
+  }
+
+  return (
+    <div
+      style={{
+        padding: "12px 14px",
+        marginBottom: "14px",
+        borderRadius: "10px",
+        background: "rgba(255, 255, 255, 0.025)",
+        border: "1px solid var(--border)",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "10px",
+          flexWrap: "wrap",
+          marginBottom: "10px",
+        }}
+      >
+        <div>
+          <strong style={{ fontSize: "13.5px" }}>
+            Raid Prep &amp; AH Consumable Restock Checker
+          </strong>
+          <div className="meta">
+            {loadingMarket
+              ? "Loading live Auction House prices..."
+              : marketLabel
+                ? `Live AH prices from ${marketLabel}`
+                : "No Market AH scan indexed for this flavor yet"}
+          </div>
+        </div>
+        {prepSummary.items.length > 0 && (
+          <button
+            type="button"
+            className="lf-mini-btn"
+            onClick={copyShoppingList}
+          >
+            Copy Shopping List
+          </button>
+        )}
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          gap: "8px",
+          flexWrap: "wrap",
+          marginBottom: "10px",
+        }}
+      >
+        <span
+          className={`lf-codex-chip ${prepSummary.noConsumePlayers.length === 0 ? "live" : ""}`}
+          style={
+            prepSummary.noConsumePlayers.length > 0
+              ? {
+                  color: "#fbbf24",
+                  borderColor: "rgba(251,191,36,0.4)",
+                }
+              : undefined
+          }
+          title={prepSummary.noConsumePlayers.map((p) => p.name).join(", ")}
+        >
+          {prepSummary.noConsumePlayers.length === 0
+            ? "✓ All raiders had consumables"
+            : `⚠ ${prepSummary.noConsumePlayers.length} / ${prepSummary.totalPlayers} missing consumables`}
+        </span>
+        <span
+          className={`lf-codex-chip ${prepSummary.noWorldBuffPlayers.length === 0 ? "forever" : ""}`}
+          title={prepSummary.noWorldBuffPlayers.map((p) => p.name).join(", ")}
+        >
+          {prepSummary.noWorldBuffPlayers.length === 0
+            ? "✓ All raiders had world buffs"
+            : `${prepSummary.noWorldBuffPlayers.length} / ${prepSummary.totalPlayers} without world buffs`}
+        </span>
+        {prepSummary.totalRestockCopper > 0 && (
+          <span className="lf-codex-chip">
+            Est. Restock: <strong>{fmtGoldCopper(prepSummary.totalRestockCopper)}</strong>
+          </span>
+        )}
+      </div>
+
+      {prepSummary.items.length > 0 && (
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+            gap: "6px",
+          }}
+        >
+          {prepSummary.items.slice(0, 12).map((it) => (
+            <div
+              key={it.name}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "8px",
+                padding: "6px 9px",
+                borderRadius: "7px",
+                background: "rgba(0,0,0,0.22)",
+                border: "1px solid var(--border)",
+                fontSize: "12px",
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontWeight: 600,
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {it.name}
+                </div>
+                <div className="meta" style={{ fontSize: "11px" }}>
+                  {it.usedCount}/{prepSummary.totalPlayers} used
+                  {it.missingCount > 0 ? ` · ${it.missingCount} missing` : ""}
+                </div>
+              </div>
+              <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                <div style={{ fontWeight: 700, color: "#fde68a" }}>
+                  {fmtGoldCopper(it.unitCopper)}
+                </div>
+                {it.restockCopper > 0 && (
+                  <div className="meta" style={{ fontSize: "10.5px" }}>
+                    +{fmtGoldCopper(it.restockCopper)}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export interface LogsViewProps {
@@ -2476,6 +2750,12 @@ export function LogsView(props: LogsViewProps) {
                     {fightTab === "buffs" && (
                       <div className="lf-section-card">
                         <h3>Buffs, World Buffs &amp; Consumables</h3>
+                        <RaidPrepCostChecker
+                          flavor={overview?.flavor || flavor}
+                          realm={overview?.realm || ""}
+                          players={fightDetail.players}
+                          onNotify={notify}
+                        />
                         <table className="lf-data-table">
                           <thead>
                             <tr>
