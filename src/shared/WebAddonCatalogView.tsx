@@ -8,15 +8,8 @@ import {
   SearchIcon,
 } from "../icons";
 import { sharedClient } from "./client";
+import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
 import type { WebCatalogAddon } from "./types";
-
-const FLAVORS = [
-  { id: "forever", label: "WoW Forever" },
-  { id: "classic_era", label: "Classic Era" },
-  { id: "classic_anniversary", label: "TBC / Anniversary" },
-  { id: "classic", label: "MoP Classic" },
-  { id: "retail", label: "Retail" },
-];
 
 const CATEGORIES = [
   { id: "all", label: "All Categories" },
@@ -57,9 +50,7 @@ export interface WebAddonCatalogViewProps {
 }
 
 export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
-  const [flavor, setFlavor] = useState<string>(
-    props.initialFlavor || "forever",
-  );
+  const flavor = normalizeGameFlavor(props.initialFlavor || "forever");
   const [category, setCategory] = useState<string>("all");
   const [sort, setSort] = useState<string>("popular");
   const [query, setQuery] = useState<string>(props.initialQuery || "");
@@ -107,7 +98,9 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <GridIcon />
               <span>WoW Addon Catalog</span>
-              <span class="lf-codex-chip forever">Multi-Source</span>
+              <span class="lf-codex-chip forever">
+                {getFlavorInfo(flavor).label}
+              </span>
             </h2>
             <p class="stage-sub">
               Search CurseForge, GitHub Releases &amp; TukUI/ElvUI addons across
@@ -116,17 +109,6 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
             </p>
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-            <select
-              class="lf-select"
-              value={flavor}
-              onChange={(e) => setFlavor(e.currentTarget.value)}
-            >
-              {FLAVORS.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
             <select
               class="lf-select"
               value={sort}

@@ -20,6 +20,7 @@ import { qualityHex } from "./ui";
 export type WebMarketSubTab = "prices" | "uploads";
 
 export interface WebMarketViewProps {
+  activeFlavor?: string;
   initialQuery?: string;
   initialTab?: WebMarketSubTab;
   initialRealm?: string;
@@ -105,12 +106,23 @@ export function WebMarketView(props: WebMarketViewProps) {
             return;
           }
         }
-        const foreverIdx = rs.findIndex((r) => r.flavor === "forever");
-        setSelectedIdx(foreverIdx >= 0 ? foreverIdx : 0);
+        const targetFlavor = props.activeFlavor || "forever";
+        const matchFlavorIdx = rs.findIndex((r) => r.flavor === targetFlavor);
+        setSelectedIdx(matchFlavorIdx >= 0 ? matchFlavorIdx : 0);
       })
       .catch((err) => props.showToast?.(String(err), true))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    if (!props.activeFlavor || realms.length === 0) return;
+    const matchFlavorIdx = realms.findIndex(
+      (r) => r.flavor === props.activeFlavor,
+    );
+    if (matchFlavorIdx >= 0 && realms[selectedIdx]?.flavor !== props.activeFlavor) {
+      setSelectedIdx(matchFlavorIdx);
+    }
+  }, [props.activeFlavor, realms]);
 
   useEffect(() => {
     if (props.initialRealm && realms.length > 0) {

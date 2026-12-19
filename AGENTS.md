@@ -28,7 +28,7 @@ Every release bump **must** update all 5 version locations together:
 2. `src-tauri/tauri.conf.json` — `"version": "X.Y.Z"`
 3. `src-tauri/Cargo.toml` — `version = "X.Y.Z"`
 4. `src-tauri/Cargo.lock` — `version = "X.Y.Z"` under `[[package]] name = "liteforge"`
-5. `addon/LiteForgeCompanion/LiteForgeCompanion.toc` — `## Version: X.Y.Z`
+5. `addon/LiteForgeCompanion*/LiteForgeCompanion*.toc` — `## Version: X.Y.Z` (Core + `Cooldowns`, `Guide`, and `Codex` child addons)
 
 ### Hot-UI OTA Compatibility (`BACKEND_API_VERSION`)
 

@@ -2382,8 +2382,8 @@ impl GuideService {
         let Some(c) = client else {
             return;
         };
-        let dest = Path::new(&c.addons_path).join("LiteForgeCompanion");
-        if dest.join("LiteForgeCompanion.toc").is_file() {
+        let dest = crate::companion::companion_guide_dir(c);
+        if dest.join("LiteForgeCompanion_Guide.toc").is_file() {
             let sync_path = dest.join("LiteForgeGuideSync.lua");
             let data_path = dest.join("LiteForgeGuideData.lua");
             if !data_path.is_file() {
@@ -2443,8 +2443,10 @@ impl GuideService {
         }
 
         if let Some(c) = client {
-            let dest = Path::new(&c.addons_path).join("LiteForgeCompanion");
-            let _ = self.write_companion_guide_files(&dest, store);
+            let dest = crate::companion::companion_guide_dir(c);
+            if dest.join("LiteForgeCompanion_Guide.toc").is_file() {
+                let _ = self.write_companion_guide_files(&dest, store);
+            }
         }
 
         Ok(enriched)
@@ -2468,13 +2470,15 @@ impl GuideService {
         let (companion_installed, mut companion_guide_ready, comp_chars) = match client {
             Some(c) => {
                 let upgraded = crate::companion::sync_installed_companion_if_needed(c);
-                let comp_dir = Path::new(&c.addons_path).join("LiteForgeCompanion");
-                let toc_path = comp_dir.join("LiteForgeCompanion.toc");
-                let installed = toc_path.is_file();
-                let toc_has_guide = fs::read_to_string(&toc_path)
+                let core_dir = Path::new(&c.addons_path).join("LiteForgeCompanion");
+                let guide_dir = crate::companion::companion_guide_dir(c);
+                let core_toc = core_dir.join("LiteForgeCompanion.toc");
+                let guide_toc = guide_dir.join("LiteForgeCompanion_Guide.toc");
+                let installed = core_toc.is_file();
+                let toc_has_guide = fs::read_to_string(&guide_toc)
                     .map(|t| t.contains("LiteForgeGuideData.lua"))
                     .unwrap_or(false);
-                let data_file_path = comp_dir.join("LiteForgeGuideData.lua");
+                let data_file_path = guide_dir.join("LiteForgeGuideData.lua");
                 let (active_pack_id_check, _) = self.get_active_pack_info();
                 let expected_marker = format!(
                     "-- LiteForgePackMarker: {}:{}",
@@ -2727,8 +2731,8 @@ impl GuideService {
 
         if need_guide_files_write {
             if let Some(c) = client {
-                let comp_dir = Path::new(&c.addons_path).join("LiteForgeCompanion");
-                if self.write_companion_guide_files(&comp_dir, store).is_ok() {
+                let guide_dir = crate::companion::companion_guide_dir(c);
+                if self.write_companion_guide_files(&guide_dir, store).is_ok() {
                     companion_guide_ready = true;
                 }
             }
@@ -3845,8 +3849,10 @@ impl GuideService {
         }
 
         if let Some(c) = client {
-            let dest = Path::new(&c.addons_path).join("LiteForgeCompanion");
-            let _ = self.write_companion_guide_files(&dest, store);
+            let dest = crate::companion::companion_guide_dir(c);
+            if dest.join("LiteForgeCompanion_Guide.toc").is_file() {
+                let _ = self.write_companion_guide_files(&dest, store);
+            }
         }
 
         Ok(self.list_packs(store))
@@ -4031,10 +4037,11 @@ mod tests {
 
         let data_path = tmp.path().join("LiteForgeGuideData.lua");
         let sync_path = tmp.path().join("LiteForgeGuideSync.lua");
-        let comp_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("addon/LiteForgeCompanion/LiteForgeCompanion.lua");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let comp_path = repo_root.join("addon/LiteForgeCompanion/LiteForgeCompanion.lua");
+        let cd_path = repo_root.join("addon/LiteForgeCompanion_Cooldowns/Cooldowns.lua");
+        let guide_path = repo_root.join("addon/LiteForgeCompanion_Guide/Guide.lua");
+        let codex_path = repo_root.join("addon/LiteForgeCompanion_Codex/Codex.lua");
 
         let harness = format!(
             r#"
@@ -4116,10 +4123,23 @@ mod tests {
               RemoveQuestWatch = function() end,
             }}
 
+            -- Load Core first, then Cooldowns, Guide Data/Sync + Guide child addon, and Codex child addon
+            assert(loadfile({comp}))("LiteForgeCompanion")
+            assert(loadfile({cd}))("LiteForgeCompanion_Cooldowns")
             dofile({data})
             dofile({sync})
-            local chunk = assert(loadfile({comp}))
-            chunk("LiteForgeCompanion")
+            assert(loadfile({guide}))("LiteForgeCompanion_Guide")
+            assert(loadfile({codex}))("LiteForgeCompanion_Codex")
+
+            -- Verify BigWigs-style child addon management through Core
+            assert(LiteForgeCompanionCore.isModuleActive("guide") == true, "guide active by default")
+            assert(LiteForgeCompanionCore.isModuleActive("cooldowns") == true, "cooldowns active by default")
+            assert(LiteForgeCompanionCore.isModuleActive("codex") == true, "codex active by default")
+            SlashCmdList["LITEFORGECOMPANION"]("modules")
+            SlashCmdList["LITEFORGECOMPANION"]("disable codex")
+            assert(LiteForgeCompanionCore.isModuleActive("codex") == false, "codex disabled via Core")
+            SlashCmdList["LITEFORGECOMPANION"]("enable codex")
+            assert(LiteForgeCompanionCore.isModuleActive("codex") == true, "codex re-enabled via Core")
 
             -- Fire PLAYER_LOGIN on the event frame
             for _, f in ipairs(createdFrames) do
@@ -4199,6 +4219,9 @@ mod tests {
             data = lua_quote(&data_path.to_string_lossy()),
             sync = lua_quote(&sync_path.to_string_lossy()),
             comp = lua_quote(&comp_path.to_string_lossy()),
+            cd = lua_quote(&cd_path.to_string_lossy()),
+            guide = lua_quote(&guide_path.to_string_lossy()),
+            codex = lua_quote(&codex_path.to_string_lossy()),
         );
 
         let harness_path = tmp.path().join("test_harness.lua");

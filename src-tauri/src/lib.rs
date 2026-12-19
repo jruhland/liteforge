@@ -663,6 +663,18 @@ async fn scan_installed_addons(
             continue;
         }
 
+        let mut suite_folders = vec![f.folder_name.clone()];
+        let parent_lower = f.folder_name.to_ascii_lowercase();
+        for sub in &local_folders {
+            if let Some(part) = &sub.part_of {
+                if part.eq_ignore_ascii_case(&parent_lower)
+                    && !suite_folders.contains(&sub.folder_name)
+                {
+                    suite_folders.push(sub.folder_name.clone());
+                }
+            }
+        }
+
         views.push(InstalledAddonView {
             id: format!("local:{}", f.folder_name),
             provider: ProviderKind::Local,
@@ -674,7 +686,7 @@ async fn scan_installed_addons(
             latest_version: None,
             latest_file_id: None,
             status: UpdateStatus::Unknown,
-            folders: vec![f.folder_name.clone()],
+            folders: suite_folders,
             website_url: None,
             manual_download_url: None,
             thumbnail_url: None,
@@ -2360,7 +2372,7 @@ async fn install_companion_addon(
     client: WowClient,
 ) -> Result<(), String> {
     companion::install_companion_addon(&state.http, &client).await?;
-    let dest = Path::new(&client.addons_path).join("LiteForgeCompanion");
+    let dest = companion::companion_guide_dir(&client);
     state.guide.write_companion_guide_files(&dest, &state.store)?;
     Ok(())
 }

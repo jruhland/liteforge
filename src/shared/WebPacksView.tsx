@@ -7,17 +7,24 @@ import {
   SearchIcon,
 } from "../icons";
 import { sharedClient } from "./client";
+import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
 import type { WebCommunityPackSummary } from "./types";
 import { FactionBadge } from "./ui";
 
 export function WebPacksView(props: {
+  activeFlavor?: string;
   showToast?: (msg: string, isErr?: boolean) => void;
 }) {
   const [kind, setKind] = useState<string>("all");
-  const [flavor, setFlavor] = useState<string>("all");
+  const flavor = normalizeGameFlavor(props.activeFlavor || "forever");
+  const [showAllFlavors, setShowAllFlavors] = useState(false);
   const [query, setQuery] = useState<string>("");
   const [packs, setPacks] = useState<WebCommunityPackSummary[]>([]);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setShowAllFlavors(false);
+  }, [flavor]);
 
   useEffect(() => {
     let cancelled = false;
@@ -26,7 +33,7 @@ export function WebPacksView(props: {
       void sharedClient
         .listCommunityPacks({
           kind,
-          flavor,
+          flavor: showAllFlavors ? "all" : flavor,
           q: query,
           sort: "popular",
         })
@@ -44,7 +51,7 @@ export function WebPacksView(props: {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [kind, flavor, query]);
+  }, [kind, flavor, showAllFlavors, query]);
 
   async function handleDownloadJson(p: WebCommunityPackSummary) {
     try {
@@ -72,24 +79,26 @@ export function WebPacksView(props: {
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <PackageIcon />
               <span>Community Leveling &amp; Addon Packs</span>
+              <span class="lf-codex-chip forever">
+                {showAllFlavors ? "All Games" : getFlavorInfo(flavor).label}
+              </span>
             </h2>
             <p class="stage-sub">
-              Browse Battle.net-published WoW Forever leveling routes and
-              curated addon stacks. Pull directly in LiteForge Desktop or
-              download JSON.
+              Browse Battle.net-published leveling routes and curated addon
+              stacks. Pull directly in LiteForge Desktop or download JSON.
             </p>
           </div>
-          <select
-            class="lf-select"
-            value={flavor}
-            onChange={(e) => setFlavor(e.currentTarget.value)}
+          <button
+            type="button"
+            class="lf-mini-btn"
+            onClick={() => setShowAllFlavors((v) => !v)}
           >
-            <option value="all">All Flavors</option>
-            <option value="forever">WoW Forever</option>
-            <option value="classic_era">Classic Era</option>
-            <option value="classic">MoP Classic</option>
-            <option value="retail">Retail</option>
-          </select>
+            <span>
+              {showAllFlavors
+                ? `Filter: ${getFlavorInfo(flavor).label}`
+                : "Show All Game Versions"}
+            </span>
+          </button>
         </div>
 
         <div class="lf-codex-toolbar">

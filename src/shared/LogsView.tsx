@@ -67,13 +67,7 @@ export interface LogsViewProps {
   showToast?: (msg: string, isErr?: boolean) => void;
 }
 
-const FLAVORS = [
-  { id: "forever", label: "WoW Forever" },
-  { id: "classic_era", label: "Classic Era" },
-  { id: "classic_anniversary", label: "TBC / Anniversary" },
-  { id: "classic", label: "MoP Classic" },
-  { id: "retail", label: "Retail" },
-];
+import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
 
 const CLASS_FILTERS = [
   "",
@@ -287,8 +281,10 @@ export function LogsView(props: LogsViewProps) {
   }
 
   useEffect(() => {
-    if (props.defaultFlavor && FLAVORS.some((f) => f.id === props.defaultFlavor)) {
-      setFlavor(props.defaultFlavor);
+    const next = normalizeGameFlavor(props.defaultFlavor || "forever");
+    if (next !== flavor) {
+      setFlavor(next);
+      setRankEncounterId(null);
     }
   }, [props.defaultFlavor]);
 
@@ -822,20 +818,9 @@ export function LogsView(props: LogsViewProps) {
               flexWrap: "wrap",
             }}
           >
-            <select
-              class="lf-select"
-              value={flavor}
-              onChange={(e) => {
-                setFlavor(e.currentTarget.value);
-                setRankEncounterId(null);
-              }}
-            >
-              {FLAVORS.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
+            <span class="lf-codex-chip forever">
+              {getFlavorInfo(flavor).label}
+            </span>
             {props.headerRightExtra}
           </div>
         </div>

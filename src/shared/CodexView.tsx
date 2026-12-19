@@ -17,6 +17,11 @@ import {
   loadWebAuthSession,
   sharedClient,
 } from "./client";
+import {
+  buildCodexPath,
+  getFlavorInfo,
+  normalizeGameFlavor,
+} from "./flavors";
 import type {
   CodexComment,
   CodexEntityKind,
@@ -57,15 +62,6 @@ export interface CodexViewProps {
   onJumpToMarket?: (itemName: string, itemId?: number) => void;
   showToast?: (msg: string, isErr?: boolean) => void;
 }
-
-const FLAVOR_OPTIONS = [
-  { id: "forever", label: "WoW Forever" },
-  { id: "classic_era", label: "Classic Era" },
-  { id: "classic_anniversary", label: "TBC / Anniversary" },
-  { id: "classic", label: "MoP Classic" },
-  { id: "retail", label: "Retail" },
-  { id: "all", label: "All Flavors" },
-];
 
 function CodexCommentsSection(props: {
   flavor: string;
@@ -253,7 +249,9 @@ function CodexCommentsSection(props: {
 }
 
 export function CodexView(props: CodexViewProps) {
-  const [flavor, setFlavor] = useState<string>(props.defaultFlavor || "forever");
+  const [flavor, setFlavor] = useState<string>(() =>
+    normalizeGameFlavor(props.defaultFlavor || "forever"),
+  );
   const [query, setQuery] = useState(props.initialQuery || "");
 
   useEffect(() => {
@@ -294,11 +292,10 @@ export function CodexView(props: CodexViewProps) {
   }
 
   useEffect(() => {
-    if (props.defaultFlavor && props.defaultFlavor !== flavor) {
-      const mapped = FLAVOR_OPTIONS.some((f) => f.id === props.defaultFlavor)
-        ? props.defaultFlavor
-        : "forever";
-      setFlavor(mapped);
+    const next = normalizeGameFlavor(props.defaultFlavor || "forever");
+    if (next !== flavor) {
+      setFlavor(next);
+      setZoneFilter("");
     }
   }, [props.defaultFlavor]);
 
@@ -457,7 +454,7 @@ export function CodexView(props: CodexViewProps) {
       !isTauriDesktop() && typeof window !== "undefined"
         ? window.location.origin
         : DEFAULT_SERVER_BASE;
-    const url = `${base}/db/${kind}/${id}?flavor=${encodeURIComponent(flavor)}`;
+    const url = `${base}${buildCodexPath(flavor, { kind, id })}`;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       void navigator.clipboard.writeText(url);
     }
@@ -475,7 +472,9 @@ export function CodexView(props: CodexViewProps) {
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <GlobeIcon />
               <span>LiteForge Codex</span>
-              <span class="lf-codex-chip forever">Global Open DB</span>
+              <span class="lf-codex-chip forever">
+                {getFlavorInfo(flavor).label}
+              </span>
             </h2>
             <p class="stage-sub">
               Live persistent server database of items, searchable tooltip
@@ -484,21 +483,6 @@ export function CodexView(props: CodexViewProps) {
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <select
-              class="lf-select"
-              value={flavor}
-              onChange={(e) => {
-                setFlavor(e.currentTarget.value);
-                selectEntity(null);
-              }}
-            >
-              {FLAVOR_OPTIONS.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-
             {isTauriDesktop() && Boolean(props.activeDesktopClient) && (
               <button
                 type="button"

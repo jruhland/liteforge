@@ -139,8 +139,10 @@ jobs:
         run: |
           pnpm build:ota
           VER=$(node -p "require('./package.json').version")
-          sed -i "s/^## Version:.*/## Version: $VER/" addon/LiteForgeCompanion/LiteForgeCompanion.toc
-          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion)
+          for toc in addon/LiteForgeCompanion*/LiteForgeCompanion*.toc; do
+            sed -i "s/^## Version:.*/## Version: $VER/" "$toc"
+          done
+          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion LiteForgeCompanion_Cooldowns LiteForgeCompanion_Guide LiteForgeCompanion_Codex)
           TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
           if [ -z "$TAG" ]; then
             TAG="v$(node -p "require('./package.json').version")"

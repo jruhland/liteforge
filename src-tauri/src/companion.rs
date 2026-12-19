@@ -7,14 +7,41 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-const COMPANION_TOC: &str =
+const COMPANION_CORE_TOC: &str =
     include_str!("../../addon/LiteForgeCompanion/LiteForgeCompanion.toc");
-const COMPANION_LUA: &str =
+const COMPANION_CORE_LUA: &str =
     include_str!("../../addon/LiteForgeCompanion/LiteForgeCompanion.lua");
+
+const COMPANION_COOLDOWNS_TOC: &str =
+    include_str!("../../addon/LiteForgeCompanion_Cooldowns/LiteForgeCompanion_Cooldowns.toc");
+const COMPANION_COOLDOWNS_LUA: &str =
+    include_str!("../../addon/LiteForgeCompanion_Cooldowns/Cooldowns.lua");
+
+const COMPANION_GUIDE_TOC: &str =
+    include_str!("../../addon/LiteForgeCompanion_Guide/LiteForgeCompanion_Guide.toc");
+const COMPANION_GUIDE_LUA: &str =
+    include_str!("../../addon/LiteForgeCompanion_Guide/Guide.lua");
+
+const COMPANION_CODEX_TOC: &str =
+    include_str!("../../addon/LiteForgeCompanion_Codex/LiteForgeCompanion_Codex.toc");
+const COMPANION_CODEX_LUA: &str =
+    include_str!("../../addon/LiteForgeCompanion_Codex/Codex.lua");
+
 const COMPANION_ZIP_URL: &str =
     "https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip";
 const MAX_COOLDOWN_SECS: u64 = 14 * 86_400; // 14 days max valid tradeskill cooldown
 const UINT32_WRAP_SECS: u64 = 4_294_967; // 2^32 ms in seconds (WoW GetTime() uint32 underflow)
+
+pub const COMPANION_SUITE_FOLDERS: &[&str] = &[
+    "LiteForgeCompanion",
+    "LiteForgeCompanion_Cooldowns",
+    "LiteForgeCompanion_Guide",
+    "LiteForgeCompanion_Codex",
+];
+
+pub fn companion_guide_dir(client: &WowClient) -> PathBuf {
+    Path::new(&client.addons_path).join("LiteForgeCompanion_Guide")
+}
 
 fn extract_toc_version(toc: &str) -> Option<String> {
     toc.lines().find_map(|line| {
@@ -43,21 +70,11 @@ fn sanitize_ready_at(ready_at: u64, ref_time: u64) -> u64 {
 
 fn stamp_toc_version(toc: &str, version: &str) -> String {
     let mut found = false;
-    let has_guide_data = toc.lines().any(|l| l.trim() == "LiteForgeGuideData.lua");
-    let has_guide_sync = toc.lines().any(|l| l.trim() == "LiteForgeGuideSync.lua");
     let mut lines: Vec<String> = Vec::new();
     for line in toc.lines() {
         if line.starts_with("## Version:") {
             found = true;
             lines.push(format!("## Version: {}", version));
-        } else if line.trim() == "LiteForgeCompanion.lua" {
-            if !has_guide_data {
-                lines.push("LiteForgeGuideData.lua".to_string());
-            }
-            if !has_guide_sync {
-                lines.push("LiteForgeGuideSync.lua".to_string());
-            }
-            lines.push(line.to_string());
         } else {
             lines.push(line.to_string());
         }
@@ -68,15 +85,104 @@ fn stamp_toc_version(toc: &str, version: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+fn write_bundled_companion_suite(addons_root: &Path, app_ver: &str) -> Result<(), String> {
+    let files: &[(&str, &str, &str, bool)] = &[
+        (
+            "LiteForgeCompanion",
+            "LiteForgeCompanion.toc",
+            COMPANION_CORE_TOC,
+            true,
+        ),
+        (
+            "LiteForgeCompanion",
+            "LiteForgeCompanion.lua",
+            COMPANION_CORE_LUA,
+            false,
+        ),
+        (
+            "LiteForgeCompanion_Cooldowns",
+            "LiteForgeCompanion_Cooldowns.toc",
+            COMPANION_COOLDOWNS_TOC,
+            true,
+        ),
+        (
+            "LiteForgeCompanion_Cooldowns",
+            "Cooldowns.lua",
+            COMPANION_COOLDOWNS_LUA,
+            false,
+        ),
+        (
+            "LiteForgeCompanion_Guide",
+            "LiteForgeCompanion_Guide.toc",
+            COMPANION_GUIDE_TOC,
+            true,
+        ),
+        (
+            "LiteForgeCompanion_Guide",
+            "Guide.lua",
+            COMPANION_GUIDE_LUA,
+            false,
+        ),
+        (
+            "LiteForgeCompanion_Codex",
+            "LiteForgeCompanion_Codex.toc",
+            COMPANION_CODEX_TOC,
+            true,
+        ),
+        (
+            "LiteForgeCompanion_Codex",
+            "Codex.lua",
+            COMPANION_CODEX_LUA,
+            false,
+        ),
+    ];
+
+    for (dir_name, file_name, raw_content, is_toc) in files {
+        let dir = addons_root.join(dir_name);
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed creating {} folder: {}", dir_name, e))?;
+        let content = if *is_toc {
+            stamp_toc_version(raw_content, app_ver)
+        } else {
+            (*raw_content).to_string()
+        };
+        fs::write(dir.join(file_name), content)
+            .map_err(|e| format!("Failed writing {}/{}: {}", dir_name, file_name, e))?;
+    }
+
+    // Ensure stub guide data/sync files exist in LiteForgeCompanion_Guide before GuideService overwrites them
+    let guide_dir = addons_root.join("LiteForgeCompanion_Guide");
+    let data_stub = guide_dir.join("LiteForgeGuideData.lua");
+    if !data_stub.is_file() {
+        let _ = fs::write(
+            &data_stub,
+            "LiteForgeGuideData = LiteForgeGuideData or nil\n",
+        );
+    }
+    let sync_stub = guide_dir.join("LiteForgeGuideSync.lua");
+    if !sync_stub.is_file() {
+        let _ = fs::write(
+            &sync_stub,
+            "LiteForgeDesktopSync = LiteForgeDesktopSync or nil\n",
+        );
+    }
+
+    // Clean up legacy <= 0.34.0 guide files inside the Core folder
+    let core_dir = addons_root.join("LiteForgeCompanion");
+    let _ = fs::remove_file(core_dir.join("LiteForgeGuideData.lua"));
+    let _ = fs::remove_file(core_dir.join("LiteForgeGuideSync.lua"));
+    Ok(())
+}
+
 pub async fn install_companion_addon(http: &Client, client: &WowClient) -> Result<(), String> {
-    let dest = Path::new(&client.addons_path).join("LiteForgeCompanion");
-    fs::create_dir_all(&dest)
-        .map_err(|e| format!("Failed creating LiteForgeCompanion folder: {}", e))?;
+    let addons_root = Path::new(&client.addons_path);
+    fs::create_dir_all(addons_root)
+        .map_err(|e| format!("Failed creating AddOns directory: {}", e))?;
 
     let app_ver = ota_ui::active_ui_version();
     let bundled_ver = env!("CARGO_PKG_VERSION");
 
-    // Try pulling a newer Companion addon zip from GitHub Releases (allows 20s OTA companion updates);
+    // Try pulling a newer modular Companion addon zip from GitHub Releases (allows 20s OTA companion updates);
     // never downgrade if the compile-time embedded Companion is equal or newer, and fall back seamlessly offline.
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -93,43 +199,62 @@ pub async fn install_companion_addon(http: &Client, client: &WowClient) -> Resul
         if resp.status().is_success() {
             if let Ok(bytes) = resp.bytes().await {
                 if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(&bytes)) {
-                    let mut got_lua = false;
-                    let mut toc_text: Option<String> = None;
-                    let mut lua_text: Option<String> = None;
+                    let mut entries: Vec<(String, String, String)> = Vec::new();
+                    let mut core_toc_ver: Option<String> = None;
+                    let mut has_modular_children = false;
+
                     for i in 0..archive.len() {
                         if let Ok(mut f) = archive.by_index(i) {
-                            let fname = Path::new(f.name())
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("");
-                            if fname == "LiteForgeCompanion.toc" {
+                            if f.is_dir() {
+                                continue;
+                            }
+                            let p = Path::new(f.name());
+                            let comps: Vec<String> = p
+                                .components()
+                                .filter_map(|c| c.as_os_str().to_str().map(str::to_string))
+                                .collect();
+                            if comps.len() == 2
+                                && COMPANION_SUITE_FOLDERS.contains(&comps[0].as_str())
+                            {
                                 let mut s = String::new();
                                 if f.read_to_string(&mut s).is_ok() {
-                                    toc_text = Some(s);
-                                }
-                            } else if fname == "LiteForgeCompanion.lua" {
-                                let mut s = String::new();
-                                if f.read_to_string(&mut s).is_ok() {
-                                    lua_text = Some(s);
-                                    got_lua = true;
+                                    if comps[0] == "LiteForgeCompanion"
+                                        && comps[1] == "LiteForgeCompanion.toc"
+                                    {
+                                        core_toc_ver = extract_toc_version(&s);
+                                    }
+                                    if comps[0] == "LiteForgeCompanion_Guide" {
+                                        has_modular_children = true;
+                                    }
+                                    entries.push((comps[0].clone(), comps[1].clone(), s));
                                 }
                             }
                         }
                     }
-                    let remote_is_newer = toc_text
+
+                    let remote_is_newer = core_toc_ver
                         .as_deref()
-                        .and_then(extract_toc_version)
-                        .map(|rv| crate::updater::is_newer_version(bundled_ver, &rv))
+                        .map(|rv| crate::updater::is_newer_version(bundled_ver, rv))
                         .unwrap_or(false);
-                    if got_lua && remote_is_newer {
-                        let toc = stamp_toc_version(
-                            toc_text.as_deref().unwrap_or(COMPANION_TOC),
-                            &app_ver,
-                        );
-                        fs::write(dest.join("LiteForgeCompanion.toc"), toc)
-                            .map_err(|e| format!("Failed writing LiteForgeCompanion.toc: {}", e))?;
-                        fs::write(dest.join("LiteForgeCompanion.lua"), lua_text.unwrap())
-                            .map_err(|e| format!("Failed writing LiteForgeCompanion.lua: {}", e))?;
+
+                    if has_modular_children && remote_is_newer {
+                        for (folder, fname, body) in entries {
+                            let dir = addons_root.join(&folder);
+                            fs::create_dir_all(&dir).map_err(|e| {
+                                format!("Failed creating {} folder: {}", folder, e)
+                            })?;
+                            let out = if fname.ends_with(".toc") {
+                                stamp_toc_version(&body, &app_ver)
+                            } else {
+                                body
+                            };
+                            fs::write(dir.join(&fname), out).map_err(|e| {
+                                format!("Failed writing {}/{}: {}", folder, fname, e)
+                            })?;
+                        }
+                        let core_dir = addons_root.join("LiteForgeCompanion");
+                        let _ = fs::remove_file(core_dir.join("LiteForgeGuideData.lua"));
+                        let _ = fs::remove_file(core_dir.join("LiteForgeGuideSync.lua"));
                         return Ok(());
                     }
                 }
@@ -137,12 +262,7 @@ pub async fn install_companion_addon(http: &Client, client: &WowClient) -> Resul
         }
     }
 
-    let toc = stamp_toc_version(COMPANION_TOC, &app_ver);
-    fs::write(dest.join("LiteForgeCompanion.toc"), toc)
-        .map_err(|e| format!("Failed writing LiteForgeCompanion.toc: {}", e))?;
-    fs::write(dest.join("LiteForgeCompanion.lua"), COMPANION_LUA)
-        .map_err(|e| format!("Failed writing LiteForgeCompanion.lua: {}", e))?;
-    Ok(())
+    write_bundled_companion_suite(addons_root, &app_ver)
 }
 
 /// Resolves all candidate `WTF/Account` roots for a WoW client, supporting both standard flavor roots
@@ -181,22 +301,33 @@ pub(crate) fn client_wtf_account_roots(client: &WowClient) -> Vec<PathBuf> {
     roots
 }
 
-/// If `LiteForgeCompanion` is already installed in `client`, automatically upgrades its embedded
-/// `.toc` and `.lua` whenever the bundled binary is newer or guide entries are missing.
+/// If `LiteForgeCompanion` is already installed in `client`, automatically upgrades the modular
+/// Core + 3 child addons whenever the bundled binary is newer or child folders are missing.
 pub fn sync_installed_companion_if_needed(client: &WowClient) -> bool {
-    let dest = Path::new(&client.addons_path).join("LiteForgeCompanion");
+    let addons_root = Path::new(&client.addons_path);
+    let dest = addons_root.join("LiteForgeCompanion");
     let toc_path = dest.join("LiteForgeCompanion.toc");
     if !toc_path.is_file() {
         return false;
     }
     let raw_toc = fs::read_to_string(&toc_path).unwrap_or_default();
     let installed_ver = extract_toc_version(&raw_toc);
-    let has_guide_entries =
-        raw_toc.contains("LiteForgeGuideData.lua") && raw_toc.contains("LiteForgeGuideSync.lua");
     let has_lua = dest.join("LiteForgeCompanion.lua").is_file();
+    let has_children = addons_root
+        .join("LiteForgeCompanion_Cooldowns")
+        .join("Cooldowns.lua")
+        .is_file()
+        && addons_root
+            .join("LiteForgeCompanion_Guide")
+            .join("Guide.lua")
+            .is_file()
+        && addons_root
+            .join("LiteForgeCompanion_Codex")
+            .join("Codex.lua")
+            .is_file();
     let bundled_ver = env!("CARGO_PKG_VERSION");
     let needs_upgrade = !has_lua
-        || !has_guide_entries
+        || !has_children
         || installed_ver
             .as_deref()
             .map(|iv| crate::updater::is_newer_version(iv, bundled_ver))
@@ -206,9 +337,7 @@ pub fn sync_installed_companion_if_needed(client: &WowClient) -> bool {
         return false;
     }
     let app_ver = ota_ui::active_ui_version();
-    let toc = stamp_toc_version(COMPANION_TOC, &app_ver);
-    let _ = fs::write(&toc_path, toc);
-    let _ = fs::write(dest.join("LiteForgeCompanion.lua"), COMPANION_LUA);
+    let _ = write_bundled_companion_suite(addons_root, &app_ver);
     true
 }
 

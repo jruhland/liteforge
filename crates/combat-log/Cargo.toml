@@ -1,6 +1,6 @@
 [package]
 name = "liteforge-combat-log"
-version = "0.34.0"
+version = "0.35.0"
 edition = "2021"
 description = "Shared World of Warcraft combat log streaming parser, Raid Coach engine, and raw CLEU events explorer for LiteForge Server & Desktop"
 
