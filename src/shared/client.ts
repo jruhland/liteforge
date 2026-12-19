@@ -436,6 +436,10 @@ export const sharedClient = {
     title?: string;
     uploader?: string;
   }): Promise<LogUploadResponse> {
+    const webSess = loadWebAuthSession();
+    if (!webSess?.user) {
+      throw new Error("Sign in with Battle.net first to upload combat logs.");
+    }
     const qs = new URLSearchParams();
     qs.set("flavor", params.flavor || "forever");
     if (params.realm?.trim()) qs.set("realm", params.realm.trim());

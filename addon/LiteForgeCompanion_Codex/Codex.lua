@@ -8,13 +8,16 @@ local getPlayerMapCoords = LFC.getPlayerMapCoords
 
 -- ============================================================================
 -- 5. Passive Global Codex Collector (Items, Spells, Quests, NPCs, Objects & Drops)
+--    Writes purely to local disk (`WTF/Account/.../SavedVariables/LiteForgeCompanion.lua`)
+--    so players accumulate discoveries offline and catch up when LiteForge Desktop
+--    syncs under a signed-in Battle.net account.
 -- ============================================================================
 
-local MAX_CODEX_ITEMS = 2000
-local MAX_CODEX_NPCS = 1500
-local MAX_CODEX_QUESTS = 800
-local MAX_CODEX_OBJECTS = 600
-local MAX_CODEX_SPELLS = 1000
+local MAX_CODEX_ITEMS = 12000
+local MAX_CODEX_NPCS = 8000
+local MAX_CODEX_QUESTS = 5000
+local MAX_CODEX_OBJECTS = 4000
+local MAX_CODEX_SPELLS = 5000
 local seenLootGuids = {}
 local lastUnitScanAt = 0
 local lastHoveredWorldObjectName = nil

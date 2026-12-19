@@ -105,6 +105,7 @@ interface ParsesViewProps {
   activeClient: WowClient;
   config: AppConfig | null;
   liteforgeUserId?: number | null;
+  onRequestLogin?: (afterLogin?: () => void) => void;
   onConfigUpdated: () => Promise<void>;
   onJumpToMarket: (searchQuery: string) => void;
   showToast: (msg: string, isError?: boolean) => void;
@@ -116,6 +117,7 @@ export function ParsesView({
   activeClient,
   config,
   liteforgeUserId,
+  onRequestLogin,
   onConfigUpdated,
   onJumpToMarket,
   showToast,
@@ -429,6 +431,7 @@ export function ParsesView({
           realm: c.realm,
         }))}
         loggedInUserId={liteforgeUserId ?? null}
+        onRequestLogin={onRequestLogin}
         onJumpToMarket={onJumpToMarket}
         headerRightExtra={providerSwitcher}
         showToast={showToast}

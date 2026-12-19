@@ -3886,6 +3886,20 @@ pub async fn ingest_codex_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let authed = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers)
+    };
+    let Some(authed) = authed else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Sign in with Battle.net to sync Codex discoveries."
+            })),
+        )
+            .into_response();
+    };
+
     let json_bytes = match crate::security::maybe_decompress_gzip_bounded(
         &headers,
         &body,
@@ -3917,16 +3931,14 @@ pub async fn ingest_codex_batch(
     let archive_rel = archive_codex_batch_gz(&state.codex_batches_dir, &flavor, ts, &json_bytes)
         .unwrap_or_default();
 
-    let contributor = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers)
-            .map(|u| u.battletag)
-            .or_else(|| payload.contributor.clone())
-            .unwrap_or_else(|| "anonymous".to_string())
-    };
-
     let mut codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    match ingest_codex_payload(&mut codex_db, &payload, &contributor, &archive_rel, ts as i64) {
+    match ingest_codex_payload(
+        &mut codex_db,
+        &payload,
+        &authed.battletag,
+        &archive_rel,
+        ts as i64,
+    ) {
         Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -213,6 +213,18 @@ export function WebOverviewView(props: WebOverviewViewProps) {
                   <ExternalLinkIcon />
                 </a>
 
+                <a
+                  href="https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="lf-mini-btn"
+                  style={{ justifyContent: "center", textDecoration: "none" }}
+                  title="Direct download of the modular LiteForge Companion WoW addon suite (Core + Codex Collector + Leveling Guide HUD + Tradeskill Cooldowns)"
+                >
+                  <PackageIcon />
+                  <span>Download Companion Addon Suite (.zip)</span>
+                </a>
+
                 <button
                   type="button"
                   class="lf-mini-btn"

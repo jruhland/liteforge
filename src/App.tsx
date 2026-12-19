@@ -47,6 +47,7 @@ import { GuideView } from "./GuideView";
 import { ParsesView } from "./ParsesView";
 import { setSharedServerBase, sharedClient } from "./shared/client";
 import { CodexView } from "./shared/CodexView";
+import type { CodexSyncSummary } from "./shared/types";
 import type {
   AddonDetails,
   AddonHealthIssue,
@@ -233,6 +234,7 @@ export function App() {
   const [openClientMenu, setOpenClientMenu] = useState(false);
   const [pageView, setPageView] = useState<
     | "installed"
+    | "companion"
     | "search"
     | "packs"
     | "tradeskills"
@@ -245,6 +247,10 @@ export function App() {
   >("installed");
 
   const [installed, setInstalled] = useState<InstalledAddonView[]>([]);
+  const [installingCompanion, setInstallingCompanion] = useState(false);
+  const [syncingCompanionHub, setSyncingCompanionHub] = useState(false);
+  const [companionCodexSync, setCompanionCodexSync] =
+    useState<CodexSyncSummary | null>(null);
   const [tradeskills, setTradeskills] = useState<TradeskillSnapshot | null>(
     null,
   );
@@ -548,6 +554,8 @@ export function App() {
   const activeClient = clients.find((c) => c.id === selectedClientId) ?? null;
   const activeClientRef = useRef<WowClient | null>(null);
   activeClientRef.current = activeClient;
+  const clientsRef = useRef<WowClient[]>([]);
+  clientsRef.current = clients;
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
   const pendingDeeplinksRef = useRef<DeepLinkInstall[]>([]);
@@ -936,9 +944,19 @@ export function App() {
   }, [config?.marketServerUrl]);
 
   useEffect(() => {
-    if (!activeClient) return;
+    if (!activeClient) {
+      setCompanionCodexSync(null);
+      return;
+    }
     const t = setTimeout(() => {
-      void sharedClient.syncPassiveCodexFromClient(activeClient).catch(() => {});
+      void sharedClient
+        .syncPassiveCodexFromClient(activeClient)
+        .then((res) => {
+          if (activeClientRef.current?.id === activeClient.id) {
+            setCompanionCodexSync(res);
+          }
+        })
+        .catch(() => {});
     }, 1800);
     return () => clearTimeout(t);
   }, [activeClient?.id]);
@@ -960,7 +978,14 @@ export function App() {
         setInstalled(list);
         void refreshTradeskills(c);
         void refreshMarket(c);
-        void sharedClient.syncPassiveCodexFromClient(c).catch(() => {});
+        void sharedClient
+          .syncPassiveCodexFromClient(c)
+          .then((res) => {
+            if (activeClientRef.current?.id === c.id) {
+              setCompanionCodexSync(res);
+            }
+          })
+          .catch(() => {});
         const pending = list.filter(
           (a) => a.status === "update_available" && !a.pinned && a.externalId,
         );
@@ -1616,11 +1641,12 @@ export function App() {
 
   async function handleInstallCompanion() {
     if (!activeClient) return;
+    setInstallingCompanion(true);
     setError(null);
     try {
       await api.installCompanionAddon(activeClient);
       setStatusMsg(
-        `Installed LiteForge Companion in ${activeClient.name}. Open your professions in-game to sync cooldowns.`,
+        `Installed LiteForge Companion suite in ${activeClient.name} (Codex Collector, Leveling Guide HUD & Cooldowns). Type /reload or /lc in-game.`,
       );
       await Promise.all([
         refreshTradeskills(activeClient),
@@ -1628,6 +1654,49 @@ export function App() {
       ]);
     } catch (e) {
       setError(friendlyError(e));
+    } finally {
+      setInstallingCompanion(false);
+    }
+  }
+
+  async function handleSyncCompanionHub() {
+    if (!activeClient) return;
+    setSyncingCompanionHub(true);
+    setError(null);
+    try {
+      const [, codexRes] = await Promise.all([
+        refreshTradeskills(activeClient),
+        sharedClient.syncPassiveCodexFromClient(activeClient),
+      ]);
+      setCompanionCodexSync(codexRes);
+      const pending =
+        (codexRes.pendingItems ?? 0) +
+        (codexRes.pendingQuests ?? 0) +
+        (codexRes.pendingNpcs ?? 0) +
+        (codexRes.pendingObjects ?? 0) +
+        (codexRes.pendingSpells ?? 0);
+      if (codexRes.requiresAuth) {
+        setStatusMsg(
+          pending > 0
+            ? `Harvested ${pending.toLocaleString()} Companion discoveries to local disk spool — sign in with Battle.net to sync them to LiteForge Cloud.`
+            : "Synced local Companion SavedVariables on disk.",
+        );
+      } else if (
+        codexRes.uploadedItems > 0 ||
+        codexRes.uploadedQuests > 0 ||
+        codexRes.uploadedNpcs > 0 ||
+        codexRes.uploadedDropSamples > 0
+      ) {
+        setStatusMsg(
+          `Synced Companion: uploaded ${codexRes.uploadedItems} items, ${codexRes.uploadedQuests} quests, ${codexRes.uploadedNpcs} NPCs & ${codexRes.uploadedDropSamples} drop samples!`,
+        );
+      } else {
+        setStatusMsg("Companion local data & Cloud sync are up to date.");
+      }
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setSyncingCompanionHub(false);
     }
   }
 
@@ -1753,7 +1822,7 @@ export function App() {
   const pendingAfterLoginRef = useRef<(() => void) | null>(null);
 
   function requestBattleNetLogin(afterLogin?: () => void) {
-    if (afterLogin) {
+    if (typeof afterLogin === "function") {
       pendingAfterLoginRef.current = afterLogin;
     }
     setBnetError(null);
@@ -1796,9 +1865,22 @@ export function App() {
       .then((freshCfg) => {
         setConfig(freshCfg);
         configRef.current = freshCfg;
-        const c = activeClientRef.current;
-        if (c) {
+        const allClients =
+          clientsRef.current.length > 0
+            ? clientsRef.current
+            : activeClientRef.current
+              ? [activeClientRef.current]
+              : [];
+        for (const c of allClients) {
           void api.checkMarketAutoSync(c, null).catch(() => {});
+          void sharedClient
+            .syncPassiveCodexFromClient(c)
+            .then((res) => {
+              if (activeClientRef.current?.id === c.id) {
+                setCompanionCodexSync(res);
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
@@ -2689,12 +2771,19 @@ export function App() {
     (a) => a.status === "update_available" && !a.pinned,
   ).length;
 
+  const companionAddon = useMemo(
+    () =>
+      installed.find((a) =>
+        a.folders.some((f) => f.toLowerCase() === "liteforgecompanion"),
+      ) ?? null,
+    [installed],
+  );
+
   const companionOutdated = useMemo(() => {
     if (!tradeskills?.companionInstalled || !appVersion) return false;
-    const comp = installed.find((a) =>
-      a.folders.some((f) => f.toLowerCase() === "liteforgecompanion"),
-    );
-    const cur = (comp?.installedVersion ?? "").trim().replace(/^v/i, "");
+    const cur = (companionAddon?.installedVersion ?? "")
+      .trim()
+      .replace(/^v/i, "");
     const target = appVersion.trim().replace(/^v/i, "");
     if (!cur || !target) return false;
     const parse = (s: string) =>
@@ -2705,7 +2794,7 @@ export function App() {
     const [a0, a1, a2] = parse(cur);
     const [b0, b1, b2] = parse(target);
     return b0 > a0 || (b0 === a0 && (b1 > a1 || (b1 === a1 && b2 > a2)));
-  }, [tradeskills?.companionInstalled, installed, appVersion]);
+  }, [tradeskills?.companionInstalled, companionAddon, appVersion]);
 
   const filteredInstalled = useMemo(() => {
     const q = installedQuery.trim().toLowerCase();
@@ -2797,6 +2886,12 @@ export function App() {
           run: () => handleOpenCloneModal(),
         });
       }
+      items.push({
+        id: "nav:companion",
+        label: "Open LiteForge Companion Hub (Codex Collector, Guide HUD & Cooldowns)",
+        group: "Navigate",
+        run: () => setPageView("companion"),
+      });
       items.push({
         id: "act:companion",
         label: tradeskills?.companionInstalled
@@ -3143,6 +3238,35 @@ export function App() {
             ) : (
               <span class="nav-badge">{installed.length}</span>
             )}
+          </button>
+          <button
+            class={`nav-item ${pageView === "companion" ? "active" : ""}`}
+            onClick={() => {
+              setPageView("companion");
+              if (activeClient) {
+                void refreshTradeskills(activeClient);
+                void sharedClient
+                  .syncPassiveCodexFromClient(activeClient)
+                  .then(setCompanionCodexSync)
+                  .catch(() => {});
+              }
+            }}
+            title="LiteForge Companion in-game WoW addon suite: Codex Collector, Leveling Guide HUD, Character Telemetry & Tradeskill Cooldowns"
+          >
+            <CompassIcon />
+            <span>Companion</span>
+            {activeClient &&
+              (!tradeskills?.companionInstalled ? (
+                <span class="nav-badge accent">Install</span>
+              ) : companionOutdated ? (
+                <span class="nav-badge accent">Update</span>
+              ) : (
+                <span class="nav-badge">
+                  {companionAddon?.installedVersion
+                    ? `v${companionAddon.installedVersion.replace(/^v/i, "")}`
+                    : "Active"}
+                </span>
+              ))}
           </button>
           <button
             class={`nav-item ${pageView === "tradeskills" ? "active" : ""}`}
@@ -3526,26 +3650,34 @@ export function App() {
                   </div>
 
                   <div class="settings-card">
-                    <h4>LiteForge Companion Addon</h4>
+                    <h4>LiteForge Companion Suite</h4>
                     <div class="meta">
-                      Installs a lightweight in-game WoW addon (compatible with
-                      Retail, Classic, Anniversary, Era, and Forever) that
-                      exports long tradeskill cooldowns (≥ 1h) AND provides the
-                      synced in-game <strong>Leveling Guide HUD</strong> (
-                      <code>/lfguide</code>).
+                      Modular 4-addon in-game WoW suite (compatible with WoW
+                      Forever, Retail, Classic, Anniversary &amp; Era): Core
+                      minimap &amp; module manager (<code>/lc</code>), passive{" "}
+                      <strong>Codex Collector</strong>, synced 1–60{" "}
+                      <strong>Leveling Guide HUD</strong> (
+                      <code>/lfguide</code>), and 1h+{" "}
+                      <strong>Tradeskill Cooldowns</strong>.
                     </div>
                     <div class="settings-actions">
                       <button
                         class="primary"
-                        disabled={!activeClient}
+                        disabled={!activeClient || installingCompanion}
                         onClick={() => void handleInstallCompanion()}
                       >
-                        <FlameIcon />
+                        <CompassIcon />
                         <span>
                           {tradeskills?.companionInstalled
                             ? `Reinstall / Update Companion (${activeClient?.name ?? ""})`
                             : `Install Companion into ${activeClient?.name ?? "WoW"}`}
                         </span>
+                      </button>
+                      <button
+                        disabled={!activeClient}
+                        onClick={() => setPageView("companion")}
+                      >
+                        <span>Open Companion Hub</span>
                       </button>
                       {tradeskills?.companionInstalled && (
                         <span class="pill ok">Installed</span>
@@ -3615,6 +3747,320 @@ export function App() {
               </button>
             </div>
           </div>
+        ) : pageView === "companion" ? (
+          (() => {
+            const hasFolder = (folderLower: string) =>
+              Boolean(tradeskills?.companionInstalled) &&
+              (installed.length === 0 ||
+                installed.some((a) =>
+                  a.folders.some((f) => f.toLowerCase() === folderLower),
+                ));
+            const coreReady = Boolean(tradeskills?.companionInstalled);
+            const codexModReady = hasFolder("liteforgecompanion_codex");
+            const guideModReady = hasFolder("liteforgecompanion_guide");
+            const cdsModReady = hasFolder("liteforgecompanion_cooldowns");
+
+            const pendingSpoolTotal =
+              (companionCodexSync?.pendingItems ?? 0) +
+              (companionCodexSync?.pendingQuests ?? 0) +
+              (companionCodexSync?.pendingNpcs ?? 0) +
+              (companionCodexSync?.pendingObjects ?? 0) +
+              (companionCodexSync?.pendingSpells ?? 0);
+            const charsTracked = tradeskills?.characters?.length ?? 0;
+            const readyCdsCount = (tradeskills?.characters ?? []).reduce(
+              (sum, ch) =>
+                sum + ch.cooldowns.filter((cd) => cd.readyAt <= nowSec).length,
+              0,
+            );
+
+            return (
+              <>
+                <div class="stage-header">
+                  <div class="stage-title-group">
+                    <div class="title-line">
+                      <h1 class="stage-title">LiteForge Companion</h1>
+                      {coreReady ? (
+                        companionOutdated ? (
+                          <span class="pill gold">
+                            Update Available
+                            {appVersion ? ` (v${appVersion})` : ""}
+                          </span>
+                        ) : (
+                          <span class="pill ok">
+                            Installed
+                            {companionAddon?.installedVersion
+                              ? ` v${companionAddon.installedVersion.replace(/^v/i, "")}`
+                              : ""}
+                          </span>
+                        )
+                      ) : (
+                        <span class="pill">Not Installed</span>
+                      )}
+                    </div>
+                    <div class="stage-subtitle">
+                      Modular in-game WoW addon suite for{" "}
+                      <strong>{activeClient.name}</strong> — Codex Collector,
+                      1–60 Leveling HUD, Character Telemetry &amp; Tradeskill
+                      Cooldowns
+                    </div>
+                  </div>
+                  <div class="header-actions">
+                    {coreReady && (
+                      <button
+                        disabled={syncingCompanionHub || installingCompanion}
+                        onClick={() => void handleSyncCompanionHub()}
+                        title="Harvest local Companion SavedVariables and sync pending discoveries"
+                      >
+                        <RefreshIcon />
+                        <span>
+                          {syncingCompanionHub ? "Syncing..." : "Sync Now"}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      class="primary"
+                      disabled={installingCompanion}
+                      onClick={() => void handleInstallCompanion()}
+                    >
+                      <CompassIcon />
+                      <span>
+                        {installingCompanion
+                          ? "Installing..."
+                          : !coreReady
+                            ? `Install Companion Suite`
+                            : companionOutdated
+                              ? `Update Companion${appVersion ? ` to v${appVersion}` : ""}`
+                              : "Reinstall / Repair Suite"}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="stage-content">
+                  {/* Local-First Spool & Battle.net Sync Banner */}
+                  <div
+                    class="settings-card"
+                    style={{
+                      marginBottom: "14px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "14px",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: "260px" }}>
+                      <div
+                        class="title-line"
+                        style={{ marginBottom: "4px", gap: "8px" }}
+                      >
+                        <h4 style={{ margin: 0 }}>
+                          Local-First Disk Spool &amp; Battle.net Catch-Up Sync
+                        </h4>
+                        {authStatus?.loggedIn && authStatus.user ? (
+                          <span class="pill ok">
+                            Cloud Sync Active • {authStatus.user.battletag}
+                          </span>
+                        ) : (
+                          <span class="pill">
+                            {pendingSpoolTotal > 0
+                              ? `${pendingSpoolTotal.toLocaleString()} Queued Locally`
+                              : "Local Disk Mode"}
+                          </span>
+                        )}
+                      </div>
+                      <div class="meta">
+                        In-game modules write strictly to local disk (
+                        <code>SavedVariables/LiteForgeCompanion.lua</code>) out
+                        of combat. LiteForge Desktop harvests your discoveries
+                        into a durable local spool and syncs them automatically
+                        once you sign in with Battle.net.
+                      </div>
+                    </div>
+                    <div class="settings-actions" style={{ marginTop: 0 }}>
+                      {!authStatus?.loggedIn ? (
+                        <button
+                          class="primary"
+                          onClick={() => requestBattleNetLogin()}
+                        >
+                          <UserIcon />
+                          <span>
+                            {pendingSpoolTotal > 0
+                              ? `Sign in to Sync (${pendingSpoolTotal.toLocaleString()})`
+                              : "Sign in with Battle.net"}
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          disabled={syncingCompanionHub}
+                          onClick={() => void handleSyncCompanionHub()}
+                        >
+                          <UploadIcon />
+                          <span>Flush Local Spool</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 4 Modular Addons Grid */}
+                  <div class="settings-grid">
+                    <div class="settings-card">
+                      <div
+                        class="title-line"
+                        style={{ justifyContent: "space-between" }}
+                      >
+                        <h4 style={{ margin: 0 }}>
+                          Core Hub &amp; Module Manager
+                        </h4>
+                        <span class={`pill ${coreReady ? "ok" : ""}`}>
+                          {coreReady ? "Active" : "Not Installed"}
+                        </span>
+                      </div>
+                      <div class="meta">
+                        <code>LiteForgeCompanion</code> — Lightweight shared{" "}
+                        <code>SavedVariables</code> hub, minimap launcher,
+                        character &amp; realm roster detection, and per-module
+                        enable/disable manager (like BigWigs).
+                      </div>
+                      <div class="meta">
+                        In-game commands: <code>/lc</code> •{" "}
+                        <code>/lc modules</code> • Right-click minimap icon
+                      </div>
+                      <div class="settings-actions">
+                        <button
+                          onClick={() => {
+                            setInstalledQuery("LiteForge");
+                            setPageView("installed");
+                          }}
+                        >
+                          <PackageIcon />
+                          <span>View in Installed Addons</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="settings-card">
+                      <div
+                        class="title-line"
+                        style={{ justifyContent: "space-between" }}
+                      >
+                        <h4 style={{ margin: 0 }}>Codex Collector</h4>
+                        <span class={`pill ${codexModReady ? "ok" : ""}`}>
+                          {codexModReady ? "Active" : "Not Installed"}
+                        </span>
+                      </div>
+                      <div class="meta">
+                        <code>LiteForgeCompanion_Codex</code> — Passively
+                        collects item tooltips, spells, quests, multi-pin NPC
+                        &amp; object spawn coordinates, vendor inventories, and
+                        real loot drop counts out of combat.
+                      </div>
+                      <div class="meta">
+                        Local DB:{" "}
+                        <strong>
+                          {(
+                            companionCodexSync?.localItemsTracked ?? 0
+                          ).toLocaleString()}
+                        </strong>{" "}
+                        items •{" "}
+                        <strong>
+                          {(
+                            companionCodexSync?.localQuestsTracked ?? 0
+                          ).toLocaleString()}
+                        </strong>{" "}
+                        quests •{" "}
+                        <strong>
+                          {(
+                            companionCodexSync?.localNpcsTracked ?? 0
+                          ).toLocaleString()}
+                        </strong>{" "}
+                        NPCs tracked
+                        {pendingSpoolTotal > 0
+                          ? ` (${pendingSpoolTotal.toLocaleString()} queued in local spool)`
+                          : ""}
+                      </div>
+                      <div class="settings-actions">
+                        <button onClick={() => setPageView("codex")}>
+                          <GlobeIcon />
+                          <span>Open Codex DB</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="settings-card">
+                      <div
+                        class="title-line"
+                        style={{ justifyContent: "space-between" }}
+                      >
+                        <h4 style={{ margin: 0 }}>
+                          In-Game Leveling Guide HUD
+                        </h4>
+                        <span class={`pill ${guideModReady ? "ok" : ""}`}>
+                          {guideModReady ? "Active" : "Not Installed"}
+                        </span>
+                      </div>
+                      <div class="meta">
+                        <code>LiteForgeCompanion_Guide</code> — Draggable 1–60
+                        class &amp; spec questing HUD (<code>/lfguide</code>),
+                        live quest-log step auto-advance, skill trainer
+                        reminders, and custom community route sync.
+                      </div>
+                      <div class="meta">
+                        In-game command: <code>/lfguide</code> (auto-syncs on{" "}
+                        <code>/reload</code>)
+                      </div>
+                      <div class="settings-actions">
+                        <button onClick={() => setPageView("guide")}>
+                          <MapIcon />
+                          <span>Open Leveling Guide</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="settings-card">
+                      <div
+                        class="title-line"
+                        style={{ justifyContent: "space-between" }}
+                      >
+                        <h4 style={{ margin: 0 }}>Tradeskill Cooldowns</h4>
+                        <span class={`pill ${cdsModReady ? "ok" : ""}`}>
+                          {cdsModReady ? "Active" : "Not Installed"}
+                        </span>
+                      </div>
+                      <div class="meta">
+                        <code>LiteForgeCompanion_Cooldowns</code> — Tracks 1h+
+                        profession cooldowns (Transmutes, Mooncloth, Salt
+                        Shaker, Imperial Silk) across all characters with
+                        desktop ready notifications &amp; Market profit checks.
+                      </div>
+                      <div class="meta">
+                        Characters tracked: <strong>{charsTracked}</strong>
+                        {readyCdsCount > 0
+                          ? ` • ${readyCdsCount} cooldown${readyCdsCount === 1 ? "" : "s"} ready now`
+                          : ""}
+                      </div>
+                      <div class="settings-actions">
+                        <button onClick={() => setPageView("tradeskills")}>
+                          <FlameIcon />
+                          <span>Open Trade Skills</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setMarketTab("cooldowns");
+                            setPageView("market");
+                            void refreshMarket(activeClient);
+                          }}
+                        >
+                          <TrendingUpIcon />
+                          <span>Cooldown Profits</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            );
+          })()
         ) : pageView === "tradeskills" ? (
           <>
             <div class="stage-header">
@@ -3795,6 +4241,7 @@ export function App() {
             activeClient={activeClient}
             config={config}
             liteforgeUserId={authStatus?.user?.id ?? null}
+            onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
             onConfigUpdated={async () => {
               const fresh = await api.getConfig();
               setConfig(fresh);
@@ -3820,8 +4267,12 @@ export function App() {
           <CodexView
             defaultFlavor={activeClient?.flavor ?? "forever"}
             activeDesktopClient={activeClient}
+            companionInstalled={tradeskills?.companionInstalled}
+            companionOutdated={companionOutdated}
+            onInstallCompanion={() => void handleInstallCompanion()}
+            onOpenCompanionHub={() => setPageView("companion")}
             authUser={authStatus?.user ?? null}
-            onRequestLogin={() => requestBattleNetLogin()}
+            onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
             onJumpToMarket={(q) => {
               setMarketTab("trends");
               setActiveMarketListId("all_ah");
@@ -3902,25 +4353,29 @@ export function App() {
                 {market?.hasLocalScan && (
                   <>
                     <span
-                      class={`pill ${syncingMarket ? "" : "ok"}`}
+                      class={`pill ${syncingMarket ? "" : authStatus?.loggedIn ? "ok" : ""}`}
                       title={
-                        market.localScanSha256
-                          ? `SHA-256 ${market.localScanSha256.slice(0, 10)}… • Checked automatically every 10 minutes${market.lastAutoUploadedAt ? ` • Last uploaded ${new Date(market.lastAutoUploadedAt * 1000).toLocaleString()}` : ""}`
-                          : "Local Auctionator / Auctioneer scan files are hashed and auto-uploaded every 10 minutes"
+                        authStatus?.loggedIn
+                          ? market.localScanSha256
+                            ? `SHA-256 ${market.localScanSha256.slice(0, 10)}… • Checked automatically every 10 minutes${market.lastAutoUploadedAt ? ` • Last uploaded ${new Date(market.lastAutoUploadedAt * 1000).toLocaleString()}` : ""}`
+                            : "Local Auctionator / Auctioneer scan files are hashed and auto-uploaded every 10 minutes"
+                          : "Local scan cached on disk — sign in with Battle.net to enable automatic 10-minute uploads and catch-up sync"
                       }
                     >
                       {syncingMarket
                         ? "Checking Scan..."
-                        : `Auto-Sync (10m)${authStatus?.loggedIn && authStatus.user ? ` • ${authStatus.user.battletag}` : ""}`}
+                        : authStatus?.loggedIn && authStatus.user
+                          ? `Auto-Sync (10m) • ${authStatus.user.battletag}`
+                          : "Saved Locally (Sign in to Sync)"}
                     </span>
                     {!authStatus?.loggedIn && (
                       <button
-                        class="ghost"
+                        class="primary"
                         onClick={() => requestBattleNetLogin()}
-                        title="Sign in with Battle.net so automatic market uploads show your BattleTag"
+                        title="Sign in with Battle.net to sync queued local scans to LiteForge Market"
                       >
                         <UserIcon />
-                        <span>Link BattleTag</span>
+                        <span>Sign in with Battle.net</span>
                       </button>
                     )}
                   </>

@@ -316,6 +316,13 @@ export interface CodexSyncSummary {
   uploadedObjects?: number;
   uploadedSpells?: number;
   uploadedDropSamples: number;
+  requiresAuth?: boolean;
+  pendingItems?: number;
+  pendingQuests?: number;
+  pendingNpcs?: number;
+  pendingObjects?: number;
+  pendingSpells?: number;
+  pendingDropSamples?: number;
 }
 
 export interface WebRealmSummary {

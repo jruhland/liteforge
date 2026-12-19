@@ -59,6 +59,7 @@ export interface LogsViewProps {
   activeDesktopClient?: unknown | null;
   knownCharacters?: { name: string; realm: string; className?: string }[];
   loggedInUserId?: number | null;
+  onRequestLogin?: (afterLogin?: () => void) => void;
   routeState?: LogsRouteState;
   onRouteChange?: (next: LogsRouteState) => void;
   onJumpToMarket?: (searchQuery: string) => void;
@@ -646,9 +647,21 @@ export function LogsView(props: LogsViewProps) {
     }
   }
 
-  async function handleDesktopUpload(overridePath?: string) {
+  async function handleDesktopUpload(
+    overridePath?: string,
+    afterSignIn = false,
+  ) {
     const targetPath = overridePath || selectedLocalPath;
     if (!props.activeDesktopClient || !targetPath) return;
+    if (!props.loggedInUserId && !afterSignIn) {
+      notify(
+        "Sign in with Battle.net to upload combat logs to LiteForge Cloud. Local preview and local .txt.gz archiving remain available offline.",
+      );
+      props.onRequestLogin?.(() => {
+        void handleDesktopUpload(targetPath, true);
+      });
+      return;
+    }
     setUploading(true);
     try {
       const res = await sharedClient.uploadDesktopCombatLog(
@@ -723,6 +736,11 @@ export function LogsView(props: LogsViewProps) {
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
+    if (!props.loggedInUserId) {
+      notify("Sign in with Battle.net first to upload combat logs.", true);
+      props.onRequestLogin?.();
+      return;
+    }
     setUploading(true);
     try {
       const res = await sharedClient.uploadRawBrowserCombatLog({
@@ -983,13 +1001,20 @@ export function LogsView(props: LogsViewProps) {
                       type="button"
                       class="primary"
                       disabled={uploading || archivingLocal || previewingLocal}
+                      title={
+                        props.loggedInUserId
+                          ? "Compress and upload raw WoWCombatLog.txt to LiteForge Cloud"
+                          : "Battle.net login required to upload combat logs to LiteForge Cloud"
+                      }
                       onClick={() => void handleDesktopUpload()}
                     >
-                      <UploadIcon />
+                      {props.loggedInUserId ? <UploadIcon /> : <UserIcon />}
                       <span>
                         {uploading
                           ? "Uploading Raw to Cloud..."
-                          : "Upload Raw to Cloud"}
+                          : props.loggedInUserId
+                            ? "Upload Raw to Cloud"
+                            : "Sign in to Upload to Cloud"}
                       </span>
                     </button>
                     <button
@@ -1027,21 +1052,37 @@ export function LogsView(props: LogsViewProps) {
                         setUploadTitleDraft(e.currentTarget.value)
                       }
                     />
-                    <label class="lf-file-upload-btn primary">
-                      <UploadIcon />
-                      <span>
-                        {uploading
-                          ? "Uploading Raw Log to Cloud..."
-                          : "Upload Raw WoWCombatLog.txt / .gz"}
-                      </span>
-                      <input
-                        type="file"
-                        accept=".txt,.gz,.log"
-                        disabled={uploading}
-                        style={{ display: "none" }}
-                        onChange={(e) => void handleBrowserFileUpload(e)}
-                      />
-                    </label>
+                    {props.loggedInUserId ? (
+                      <label class="lf-file-upload-btn primary">
+                        <UploadIcon />
+                        <span>
+                          {uploading
+                            ? "Uploading Raw Log to Cloud..."
+                            : "Upload Raw WoWCombatLog.txt / .gz"}
+                        </span>
+                        <input
+                          type="file"
+                          accept=".txt,.gz,.log"
+                          disabled={uploading}
+                          style={{ display: "none" }}
+                          onChange={(e) => void handleBrowserFileUpload(e)}
+                        />
+                      </label>
+                    ) : (
+                      <button
+                        type="button"
+                        class="primary"
+                        onClick={() => {
+                          notify(
+                            "Sign in with Battle.net to upload combat logs to LiteForge Cloud.",
+                          );
+                          props.onRequestLogin?.();
+                        }}
+                      >
+                        <UserIcon />
+                        <span>Sign in with Battle.net to Upload Logs</span>
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -1204,11 +1245,17 @@ export function LogsView(props: LogsViewProps) {
                                       void handleDesktopUpload(arc.path)
                                     }
                                   >
-                                    <UploadIcon />
+                                    {props.loggedInUserId ? (
+                                      <UploadIcon />
+                                    ) : (
+                                      <UserIcon />
+                                    )}
                                     <span>
-                                      {arc.reportCode
-                                        ? "Re-Upload"
-                                        : "Upload to Cloud"}
+                                      {!props.loggedInUserId
+                                        ? "Sign in to Upload"
+                                        : arc.reportCode
+                                          ? "Re-Upload"
+                                          : "Upload to Cloud"}
                                     </span>
                                   </button>
                                   <button
@@ -1391,11 +1438,13 @@ export function LogsView(props: LogsViewProps) {
                           void handleDesktopUpload(localPreview.sourcePath)
                         }
                       >
-                        <UploadIcon />
+                        {props.loggedInUserId ? <UploadIcon /> : <UserIcon />}
                         <span>
                           {uploading
                             ? "Publishing to Cloud..."
-                            : "Publish to Cloud & Web"}
+                            : props.loggedInUserId
+                              ? "Publish to Cloud & Web"
+                              : "Sign in to Publish to Cloud"}
                         </span>
                       </button>
                     </>

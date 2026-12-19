@@ -522,6 +522,15 @@ pub async fn parse_and_upload_combat_log(
     title: Option<&str>,
     archive_after_upload: bool,
 ) -> Result<Value, String> {
+    let auth_session = store
+        .load_config()
+        .auth_session
+        .filter(|s| !s.token.trim().is_empty())
+        .ok_or_else(|| {
+            "Sign in with Battle.net first to upload combat logs. You can still preview or archive logs locally on disk."
+                .to_string()
+        })?;
+
     let path = PathBuf::from(log_path);
     if !path.is_file() {
         return Err(format!("Combat log file not found: {}", log_path));
@@ -576,23 +585,18 @@ pub async fn parse_and_upload_combat_log(
         query_parts.join("&")
     );
 
-    let cfg = store.load_config();
     let gz_for_archive = if archive_after_upload {
         Some(gz_bytes.clone())
     } else {
         None
     };
 
-    let mut req = http
+    let req = http
         .post(&url)
         .header("Content-Type", "application/gzip")
         .header("Content-Encoding", "gzip")
+        .bearer_auth(auth_session.token.trim())
         .body(gz_bytes);
-    if let Some(sess) = cfg.auth_session {
-        if !sess.token.trim().is_empty() {
-            req = req.bearer_auth(sess.token.trim());
-        }
-    }
 
     let resp = req
         .send()

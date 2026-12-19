@@ -85,8 +85,6 @@ pub struct RawLogUploadQuery {
     pub realm: String,
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
-    pub uploader: Option<String>,
 }
 
 fn default_forever() -> String {
@@ -594,6 +592,20 @@ pub async fn upload_parsed_log(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let auth_user = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        packs_auth::authenticate_headers(&db, &headers)
+    };
+    let Some(auth_user) = auth_user else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Sign in with Battle.net to upload combat logs."
+            })),
+        )
+            .into_response();
+    };
+
     let is_gzip = headers
         .get("content-encoding")
         .and_then(|v| v.to_str().ok())
@@ -626,20 +638,14 @@ pub async fn upload_parsed_log(
     };
 
     let mut db = state.db.lock().expect("db mutex poisoned");
-    let auth_user = packs_auth::authenticate_headers(&db, &headers);
-    let author_id = auth_user.as_ref().map(|u| u.id);
-    let author_name = auth_user
-        .map(|u| u.battletag)
-        .unwrap_or_else(|| "anonymous".to_string());
-
     match store_parsed_report(
         &mut db,
         &state.logs_dir,
         None,
         0,
         parsed,
-        author_id,
-        &author_name,
+        Some(auth_user.id),
+        &auth_user.battletag,
         now_secs() as i64,
     ) {
         Ok(overview) => (
@@ -666,6 +672,20 @@ pub async fn upload_raw_combat_log(
     Query(q): Query<RawLogUploadQuery>,
     body: Bytes,
 ) -> impl IntoResponse {
+    let auth_user = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        packs_auth::authenticate_headers(&db, &headers)
+    };
+    let Some(auth_user) = auth_user else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Sign in with Battle.net to upload combat logs."
+            })),
+        )
+            .into_response();
+    };
+
     if body.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -770,21 +790,14 @@ pub async fn upload_raw_combat_log(
     };
 
     let mut db = state.db.lock().expect("db mutex poisoned");
-    let auth_user = packs_auth::authenticate_headers(&db, &headers);
-    let author_id = auth_user.as_ref().map(|u| u.id);
-    let author_name = auth_user
-        .map(|u| u.battletag)
-        .or_else(|| q.uploader.clone().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| "anonymous".to_string());
-
     match store_parsed_report(
         &mut db,
         &state.logs_dir,
         Some(code),
         raw_gz_bytes,
         parsed,
-        author_id,
-        &author_name,
+        Some(auth_user.id),
+        &auth_user.battletag,
         now_secs() as i64,
     ) {
         Ok(overview) => (

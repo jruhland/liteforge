@@ -656,6 +656,18 @@ function WebApp() {
           )}
           <a
             class="nav-item"
+            href="https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Download the modular LiteForge Companion WoW addon suite (Codex Collector, Leveling Guide HUD & Tradeskill Cooldowns)"
+            style={{ textDecoration: "none", marginBottom: "4px" }}
+          >
+            <CompassIcon />
+            <span>Companion Addon (.zip)</span>
+            <DownloadIcon />
+          </a>
+          <a
+            class="nav-item"
             href="https://github.com/jruhland/liteforge/releases/latest"
             target="_blank"
             rel="noopener noreferrer"
@@ -762,6 +774,13 @@ function WebApp() {
             defaultFlavor={activeFlavor}
             initialQuery={codexJumpQuery}
             authUser={webSession?.user ?? null}
+            onRequestLogin={() => {
+              if (typeof window !== "undefined") {
+                window.location.href = sharedClient.getWebServerLoginUrl(
+                  window.location.pathname + window.location.search,
+                );
+              }
+            }}
             selectedEntity={route.codexEntity}
             onSelectEntity={(ent) => {
               const nextPath = buildCodexPath(activeFlavor, ent);
@@ -789,6 +808,13 @@ function WebApp() {
           <LogsView
             defaultFlavor={activeFlavor}
             loggedInUserId={webSession?.user.id ?? null}
+            onRequestLogin={() => {
+              if (typeof window !== "undefined") {
+                window.location.href = sharedClient.getWebServerLoginUrl(
+                  window.location.pathname + window.location.search,
+                );
+              }
+            }}
             routeState={route.logsRoute}
             onRouteChange={(nextLogs) => {
               let path = "/logs";

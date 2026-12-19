@@ -612,6 +612,20 @@ async fn upload_scan(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let authed = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        packs_auth::authenticate_headers(&db, &headers)
+    };
+    let Some(authed) = authed else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Sign in with Battle.net to upload Auction House market scans."
+            })),
+        )
+            .into_response();
+    };
+
     // Support both plain JSON and Content-Encoding: gzip (with zip-bomb cap)
     let json_bytes: Vec<u8> = match security::maybe_decompress_gzip_bounded(
         &headers,
@@ -665,9 +679,8 @@ async fn upload_scan(
         }
     };
 
-    let mut db = state.db.lock().unwrap();
-    // Attribute uploads exclusively via verified Battle.net login (never unauthenticated OS computer usernames).
-    payload.uploader = packs_auth::authenticate_headers(&db, &headers).map(|authed| authed.battletag);
+    payload.uploader = Some(authed.battletag);
+    let mut db = state.db.lock().expect("db mutex poisoned");
     match upsert_payload(&mut db, &payload, &backup_rel, ts) {
         Ok((accepted, day)) => (
             StatusCode::OK,
@@ -1578,5 +1591,83 @@ mod tests {
         assert_eq!(migrated_count, 1);
         assert_eq!(legacy_count, 0);
         assert_eq!(log_ruleset, "pvp");
+    }
+
+    #[tokio::test]
+    async fn rejects_all_uploads_without_bnet_authentication() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "lf_auth_gate_test_{}_{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let backups_dir = tmp_dir.join("backups");
+        let codex_batches_dir = tmp_dir.join("codex_batches");
+        let logs_dir = tmp_dir.join("logs");
+        fs::create_dir_all(&backups_dir).unwrap();
+        fs::create_dir_all(&codex_batches_dir).unwrap();
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        let db = init_db(&tmp_dir.join("market.db")).unwrap();
+        let cdb = codex_db::init_codex_db(&tmp_dir.join("codex.db"), None).unwrap();
+
+        let state = Arc::new(AppState {
+            db: Mutex::new(db),
+            codex_db: Mutex::new(cdb),
+            backups_dir: backups_dir.clone(),
+            codex_batches_dir: codex_batches_dir.clone(),
+            logs_dir: logs_dir.clone(),
+            web_dist_dir: tmp_dir.join("web"),
+            http: reqwest::Client::new(),
+        });
+
+        let empty_headers = HeaderMap::new();
+
+        let market_resp = upload_scan(
+            State(state.clone()),
+            empty_headers.clone(),
+            Bytes::from_static(br#"{"flavor":"forever","realm":"PvP-Horde","items":[{"itemId":12360,"currentCopper":600000}]}"#),
+        )
+        .await
+        .into_response();
+        assert_eq!(market_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let codex_resp = codex_db::ingest_codex_batch(
+            State(state.clone()),
+            empty_headers.clone(),
+            Bytes::from_static(br#"{"flavor":"forever","items":[{"id":19019,"name":"Thunderfury"}],"quests":[],"npcs":[]}"#),
+        )
+        .await
+        .into_response();
+        assert_eq!(codex_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let parsed_log_resp = logs_server::upload_parsed_log(
+            State(state.clone()),
+            empty_headers.clone(),
+            Bytes::from_static(br#"{"title":"Raid","flavor":"forever","realm":"PvP-Horde","fights":[]}"#),
+        )
+        .await
+        .into_response();
+        assert_eq!(parsed_log_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let raw_log_resp = logs_server::upload_raw_combat_log(
+            State(state.clone()),
+            empty_headers,
+            Query(logs_server::RawLogUploadQuery {
+                flavor: "forever".to_string(),
+                realm: "PvP-Horde".to_string(),
+                title: Some("Raid".to_string()),
+            }),
+            Bytes::from_static(b"12/19 20:00:00.000  ENCOUNTER_START,1084,\"Onyxia\",9,40\n"),
+        )
+        .await
+        .into_response();
+        assert_eq!(raw_log_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Verify zero archive/report files were written to disk before auth rejection
+        assert_eq!(fs::read_dir(&backups_dir).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&codex_batches_dir).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&logs_dir).unwrap().count(), 0);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

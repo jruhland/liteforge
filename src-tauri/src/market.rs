@@ -3061,10 +3061,11 @@ async fn upload_realm_items_to_server(
     }
 
     let (derived_ruleset, norm_realm) = derive_upload_coordinates(client.flavor, realm_key);
+    let sess = auth_session
+        .filter(|s| !s.token.trim().is_empty())
+        .ok_or_else(|| "Sign in with Battle.net first to upload market scans.".to_string())?;
     // Attribute uploads exclusively to the signed-in Battle.net BattleTag (never computer OS USERNAME/USER).
-    let uploader = auth_session
-        .map(|s| s.user.battletag.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let uploader = Some(sess.user.battletag.trim().to_string()).filter(|s| !s.is_empty());
 
     let payload = UploadPayload {
         flavor: flavor_wire_name(client.flavor),
@@ -3098,17 +3099,13 @@ async fn upload_realm_items_to_server(
         .map_err(|e| format!("Failed finishing gzip: {}", e))?;
 
     let url = format!("{}/api/v1/upload", base_url);
-    let mut req = http
+    let req = http
         .post(&url)
         .header("Content-Type", "application/json")
         .header("Content-Encoding", "gzip")
         .header("User-Agent", "LiteForge/1.0")
+        .header("Authorization", format!("Bearer {}", sess.token.trim()))
         .body(gz_bytes);
-    if let Some(sess) = auth_session {
-        if !sess.token.trim().is_empty() {
-            req = req.header("Authorization", format!("Bearer {}", sess.token.trim()));
-        }
-    }
     let resp = req.send().await.map_err(|_| {
         "Could not connect to the market server. Please check your internet connection.".to_string()
     })?;
@@ -3214,6 +3211,27 @@ pub async fn check_and_auto_sync_client(
             },
         });
     };
+
+    // Require Battle.net login for uploads: keep the parsed scan cached on local disk and leave
+    // `market-upload-state.json` un-advanced so LiteForge automatically catches up as soon as the
+    // user signs in with Battle.net.
+    if auth_session
+        .filter(|s| !s.token.trim().is_empty())
+        .is_none()
+    {
+        return Ok(MarketAutoSyncResult {
+            client_id: client.id.clone(),
+            uploaded: false,
+            uploaded_realms: Vec::new(),
+            total_accepted: 0,
+            file_sha256: Some(file_sha256),
+            last_uploaded_at: if existing.last_uploaded_at > 0 {
+                Some(existing.last_uploaded_at)
+            } else {
+                None
+            },
+        });
+    }
 
     // Prioritize the user's selected ruleset/server first, followed by any other rulesets/servers
     // in the scan file that have new data.
@@ -4835,8 +4853,8 @@ AucAdvancedStatStdDevData = {
         assert_eq!(r2.file_sha256.as_deref(), Some(sha1.as_str()));
         assert_eq!(received.lock().unwrap().len(), 2);
 
-        // 3. Updating ONLY PvP-Horde in Auctionator.lua (and without Battle.net login) uploads ONLY PvP-Horde
-        //    and NEVER leaks computer OS USERNAME/USER!
+        // 3. Updating ONLY PvP-Horde in Auctionator.lua while NOT signed into Battle.net keeps
+        //    the scan cached locally on disk without uploading, then catches up immediately once signed in!
         fs::write(
             &auc_path,
             r#"AUCTIONATOR_PRICE_DATABASE = {
@@ -4852,7 +4870,7 @@ AucAdvancedStatStdDevData = {
         )
         .unwrap();
 
-        let r3 = check_and_auto_sync_client(
+        let r3_logged_out = check_and_auto_sync_client(
             &http,
             &client,
             &cache_dir,
@@ -4863,20 +4881,35 @@ AucAdvancedStatStdDevData = {
         )
         .await
         .unwrap();
-        assert!(r3.uploaded);
-        assert_eq!(r3.uploaded_realms, vec!["PvP-Horde".to_string()]);
-        assert_ne!(r3.file_sha256.as_deref(), Some(sha1.as_str()));
+        assert!(
+            !r3_logged_out.uploaded,
+            "Must not upload market scans without Battle.net login"
+        );
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        // Signing into Battle.net catches up and uploads ONLY the modified PvP-Horde ruleset!
+        let r3_caught_up = check_and_auto_sync_client(
+            &http,
+            &client,
+            &cache_dir,
+            None,
+            &server_url,
+            "us",
+            Some(&auth),
+        )
+        .await
+        .unwrap();
+        assert!(r3_caught_up.uploaded);
+        assert_eq!(r3_caught_up.uploaded_realms, vec!["PvP-Horde".to_string()]);
+        assert_ne!(r3_caught_up.file_sha256.as_deref(), Some(sha1.as_str()));
 
         {
             let calls = received.lock().unwrap();
             assert_eq!(calls.len(), 3);
-            assert!(calls[2].0.is_none());
+            assert_eq!(calls[2].0.as_deref(), Some("Bearer tok_test_123"));
             assert_eq!(calls[2].1["ruleset"], "pvp");
             assert_eq!(calls[2].1["realm"], "PvP-Horde");
-            assert!(
-                calls[2].1.get("uploader").is_none(),
-                "Unauthenticated upload must never send OS USERNAME"
-            );
+            assert_eq!(calls[2].1["uploader"], "Kaizoku#11304");
         }
     }
 }

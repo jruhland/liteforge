@@ -32,6 +32,7 @@ import type {
   CodexSearchHit,
   CodexSpellDetail,
   CodexStats,
+  CodexSyncSummary,
   CodexZoneSummary,
   SharedAuthUser,
 } from "./types";
@@ -55,8 +56,12 @@ export interface CodexViewProps {
   initialQuery?: string;
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
+  companionInstalled?: boolean;
+  companionOutdated?: boolean;
+  onInstallCompanion?: () => void;
+  onOpenCompanionHub?: () => void;
   authUser?: SharedAuthUser | null;
-  onRequestLogin?: () => void;
+  onRequestLogin?: (afterLogin?: () => void) => void;
   selectedEntity?: SelectedCodexEntity | null;
   onSelectEntity?: (entity: SelectedCodexEntity | null) => void;
   onJumpToMarket?: (itemName: string, itemId?: number) => void;
@@ -139,7 +144,7 @@ function CodexCommentsSection(props: {
             <button
               type="button"
               class="lf-mini-btn"
-              onClick={props.onRequestLogin}
+              onClick={() => props.onRequestLogin?.()}
             >
               <UserIcon />
               <span>Sign in with Battle.net to Comment</span>
@@ -266,6 +271,19 @@ export function CodexView(props: CodexViewProps) {
   const [results, setResults] = useState<CodexSearchHit[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [syncingDesktop, setSyncingDesktop] = useState(false);
+  const [syncState, setSyncState] = useState<CodexSyncSummary | null>(null);
+
+  const effectiveUser =
+    props.authUser !== undefined
+      ? props.authUser
+      : loadWebAuthSession()?.user ?? null;
+
+  const pendingLocalCount =
+    (syncState?.pendingItems ?? 0) +
+    (syncState?.pendingQuests ?? 0) +
+    (syncState?.pendingNpcs ?? 0) +
+    (syncState?.pendingObjects ?? 0) +
+    (syncState?.pendingSpells ?? 0);
 
   const [internalSelected, setInternalSelected] =
     useState<SelectedCodexEntity | null>(props.selectedEntity ?? null);
@@ -280,7 +298,7 @@ export function CodexView(props: CodexViewProps) {
   const [npcDetail, setNpcDetail] = useState<CodexNpcDetail | null>(null);
   const [objectDetail, setObjectDetail] = useState<CodexObjectDetail | null>(null);
 
-  const autoSyncedClientRef = useRef<unknown>(null);
+  const autoSyncedKeyRef = useRef<string>("");
 
   function notify(msg: string, isErr = false) {
     props.showToast?.(msg, isErr);
@@ -316,14 +334,17 @@ export function CodexView(props: CodexViewProps) {
     void refreshOverview(flavor);
   }, [flavor]);
 
-  // Passive auto-sync on Desktop when entering Codex with a WoW client
+  // Passive auto-harvest & catch-up sync on Desktop when entering Codex or signing into Battle.net
   useEffect(() => {
     const c = props.activeDesktopClient;
-    if (!isTauriDesktop() || !c || autoSyncedClientRef.current === c) return;
-    autoSyncedClientRef.current = c;
+    if (!isTauriDesktop() || !c) return;
+    const syncKey = `${String((c as { id?: string })?.id ?? "client")}:${effectiveUser?.id ?? "anon"}`;
+    if (autoSyncedKeyRef.current === syncKey) return;
+    autoSyncedKeyRef.current = syncKey;
     void sharedClient
       .syncPassiveCodexFromClient(c)
       .then((res) => {
+        setSyncState(res);
         if (
           res.uploadedItems > 0 ||
           res.uploadedQuests > 0 ||
@@ -337,7 +358,7 @@ export function CodexView(props: CodexViewProps) {
         }
       })
       .catch(() => {});
-  }, [props.activeDesktopClient]);
+  }, [props.activeDesktopClient, effectiveUser?.id]);
 
   // Debounced search
   useEffect(() => {
@@ -427,6 +448,24 @@ export function CodexView(props: CodexViewProps) {
       const res = await sharedClient.syncPassiveCodexFromClient(
         props.activeDesktopClient,
       );
+      setSyncState(res);
+      if (res.requiresAuth || !effectiveUser) {
+        const queued =
+          (res.pendingItems ?? 0) +
+          (res.pendingQuests ?? 0) +
+          (res.pendingNpcs ?? 0) +
+          (res.pendingObjects ?? 0) +
+          (res.pendingSpells ?? 0);
+        notify(
+          queued > 0
+            ? `Saved ${queued.toLocaleString()} Companion discoveries locally on disk — sign in with Battle.net to sync them to LiteForge Codex.`
+            : "Sign in with Battle.net to sync Companion discoveries to LiteForge Codex.",
+        );
+        props.onRequestLogin?.(() => {
+          void handleManualDesktopSync();
+        });
+        return;
+      }
       if (
         res.uploadedItems === 0 &&
         res.uploadedQuests === 0 &&
@@ -483,16 +522,57 @@ export function CodexView(props: CodexViewProps) {
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {isTauriDesktop() &&
+              Boolean(props.activeDesktopClient) &&
+              props.companionInstalled !== undefined &&
+              (!props.companionInstalled || props.companionOutdated ? (
+                <button
+                  type="button"
+                  class="lf-mini-btn"
+                  onClick={() => props.onInstallCompanion?.()}
+                  title="Install or update the modular LiteForge Companion WoW addon (includes Codex Collector, Leveling Guide HUD & Cooldowns)"
+                >
+                  <RefreshIcon />
+                  <span>
+                    {props.companionInstalled
+                      ? "Update Companion Addon"
+                      : "Install Companion Addon"}
+                  </span>
+                </button>
+              ) : props.onOpenCompanionHub ? (
+                <button
+                  type="button"
+                  class="lf-mini-btn"
+                  onClick={() => props.onOpenCompanionHub?.()}
+                  title="Open LiteForge Companion Hub"
+                >
+                  <span>● Companion Active</span>
+                </button>
+              ) : null)}
             {isTauriDesktop() && Boolean(props.activeDesktopClient) && (
               <button
                 type="button"
                 class="primary"
                 disabled={syncingDesktop}
                 onClick={() => void handleManualDesktopSync()}
-                title="Upload newly observed items, quests, NPCs & loot drop counts from LiteForgeCompanion"
+                title={
+                  effectiveUser
+                    ? "Upload newly observed items, quests, NPCs & loot drop counts from LiteForgeCompanion"
+                    : "Companion discoveries are spooled locally on disk until you sign in with Battle.net"
+                }
               >
-                <UploadIcon />
-                <span>{syncingDesktop ? "Syncing..." : "Sync Discoveries"}</span>
+                {effectiveUser ? <UploadIcon /> : <UserIcon />}
+                <span>
+                  {syncingDesktop
+                    ? "Syncing..."
+                    : effectiveUser
+                      ? pendingLocalCount > 0
+                        ? `Sync Discoveries (${pendingLocalCount.toLocaleString()})`
+                        : "Sync Discoveries"
+                      : pendingLocalCount > 0
+                        ? `Sign in to Sync (${pendingLocalCount.toLocaleString()} local)`
+                        : "Sign in to Sync"}
+                </span>
               </button>
             )}
           </div>
