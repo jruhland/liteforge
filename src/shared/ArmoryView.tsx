@@ -745,7 +745,7 @@ function WowTabbedTalentFrame({
     }
     return {
       nodeMap: m,
-      tierCount: Math.max(maxT + 1, system === "legacy" ? 3 : 7),
+      tierCount: Math.max(maxT + 1, system === "legacy" ? 4 : 7),
     };
   }, [activeTreeDef, system]);
 
@@ -1093,6 +1093,10 @@ function WowTabbedTalentFrame({
           {!editable && activeAlloc.points > 0 && sumTreeRanks(activeRanks) === 0 ? (
             <div className="lf-wow-tree-empty-note" role="status">
               Only tree point totals (<strong>{activeAlloc.points}</strong> pts) were returned for this import. Click <strong>Sync Now</strong> or log in with LiteForge Companion to capture individual talent ranks.
+            </div>
+          ) : !editable && system === "legacy" && totalSpentFull === 0 ? (
+            <div className="lf-wow-tree-empty-note" role="status">
+              Legacy perk allocations aren&apos;t exposed by Battle.net&apos;s API yet. You can inspect all 3 trees below or click <strong>Plan Gear &amp; Talents</strong> above to configure and share a 16-point Legacy build.
             </div>
           ) : null}
 
@@ -3324,7 +3328,7 @@ export function ArmoryView({
             normTalents.legacyOrder,
           );
           const showLegacy =
-            charDetail.flavor === "forever" && legNorm.legacySpent > 0;
+            charDetail.flavor === "forever" || legNorm.legacySpent > 0;
           const curTab: ArmorySheetTab =
             sheetTab === "legacy" && !showLegacy ? "talents" : sheetTab;
 
