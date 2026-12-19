@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ARMORY_LEFT_SLOTS,
   ARMORY_RIGHT_SLOTS,
   ARMORY_WEAPON_SLOTS,
+  buildEmptyLegacyTrees,
   buildEmptyTalentsForClass,
   canDecrementTalent,
   canIncrementTalent,
@@ -12,13 +13,23 @@ import {
   computeAverageItemLevel,
   computePlannerStats,
   defaultMaxLevelForFlavor,
+  deriveDefaultTalentOrder,
+  FOREVER_LEGACY_MAX_POINTS,
+  FOREVER_LEGACY_PRESETS,
+  FOREVER_LEGACY_TREES,
+  formatTalentRankText,
   getArmorySlotMeta,
   maxTalentPointsForLevel,
+  normalizeLegacyTrees,
   normalizeTalentsForClass,
   racesForFlavor,
+  removeLastTalentOrderStep,
+  resolveTalentOrderSteps,
+  sanitizeTalentOrder,
   sumTreeRanks,
   talentNodeKey,
   type ArmorySlotMeta,
+  type ClassTalentPreset,
   type TalentNodeDef,
   type TalentTreeDef,
 } from "./armoryTalents";
@@ -32,7 +43,9 @@ import type {
   ArmoryEquippedItem,
   ArmoryProfession,
   ArmoryStatsPayload,
+  ArmoryTalentOrderStep,
   ArmoryTalentsPayload,
+  ArmoryTalentTreeAllocation,
   CodexSearchHit,
   SharedAuthUser,
 } from "./types";
@@ -474,91 +487,359 @@ function ArmoryStatsSheet({
 }
 
 // ============================================================================
-// 3-Tree Class Talent Calculator & Read-Only Viewer
+// Authentic WoW Tabbed Talent & Legacy Frame (With Arrows, Mobile Tap-Inspect & Leveling Order)
 // ============================================================================
 
-function TalentTreesSection({
-  className,
-  flavor,
-  level,
-  talents,
-  editable,
-  onChangeTalents,
+type ArmorySheetTab = "equipment" | "talents" | "legacy";
+
+function WowSheetTabBar({
+  activeTab,
+  onSelectTab,
+  equippedCount,
+  avgItemLevel,
+  talentSpecName,
+  talentSummary,
+  talentSpent,
+  talentMax,
+  showLegacy,
+  legacySummary,
+  legacySpent,
+  accentColor,
 }: {
-  className: string;
-  flavor: string;
-  level: number;
-  talents: ArmoryTalentsPayload;
-  editable?: boolean;
-  onChangeTalents?: (next: ArmoryTalentsPayload) => void;
+  activeTab: ArmorySheetTab;
+  onSelectTab: (tab: ArmorySheetTab) => void;
+  equippedCount: number;
+  avgItemLevel: number;
+  talentSpecName?: string;
+  talentSummary?: string;
+  talentSpent: number;
+  talentMax: number;
+  showLegacy: boolean;
+  legacySummary?: string;
+  legacySpent: number;
+  accentColor: string;
 }) {
-  const treeDefs = CLASS_TALENT_TREES[className] || CLASS_TALENT_TREES.Warrior;
-  const normalized = useMemo(
-    () => normalizeTalentsForClass(className, talents),
-    [className, talents],
+  return (
+    <div
+      className="lf-wow-sheet-tabs"
+      role="tablist"
+      aria-label="Character & Talent Windows"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "equipment"}
+        className={`lf-wow-sheet-tab ${activeTab === "equipment" ? "active" : ""}`}
+        style={
+          activeTab === "equipment"
+            ? { borderColor: accentColor, boxShadow: `inset 0 2px 0 ${accentColor}` }
+            : undefined
+        }
+        onClick={() => onSelectTab("equipment")}
+      >
+        <WowIcon icon="inv_chest_plate04" size={20} alt="Equipment" />
+        <span className="lf-wow-sheet-tab-label">Character &amp; Gear</span>
+        <span className="lf-wow-sheet-tab-badge">
+          {avgItemLevel > 0 ? `iLvl ${avgItemLevel}` : `${equippedCount}/19`}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "talents"}
+        className={`lf-wow-sheet-tab ${activeTab === "talents" ? "active" : ""}`}
+        style={
+          activeTab === "talents"
+            ? { borderColor: accentColor, boxShadow: `inset 0 2px 0 ${accentColor}` }
+            : undefined
+        }
+        onClick={() => onSelectTab("talents")}
+      >
+        <WowIcon icon="spell_nature_wispsplode" isSpell size={20} alt="Talents" />
+        <span className="lf-wow-sheet-tab-label">
+          {talentSpecName ? `${talentSpecName} Talents` : "Class Talents"}
+        </span>
+        <span className="lf-wow-sheet-tab-badge gold">
+          {talentSpent > 0 && talentSummary
+            ? talentSummary
+            : `${talentSpent} / ${talentMax}`}
+        </span>
+      </button>
+
+      {showLegacy ? (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "legacy"}
+          className={`lf-wow-sheet-tab legacy ${activeTab === "legacy" ? "active" : ""}`}
+          onClick={() => onSelectTab("legacy")}
+        >
+          <WowIcon icon="inv_misc_book_09" size={20} alt="Legacy" />
+          <span className="lf-wow-sheet-tab-label">Legacy Perks</span>
+          <span className="lf-wow-sheet-tab-badge legacy">
+            {legacySpent > 0 && legacySummary
+              ? `${legacySummary} (${legacySpent}/${FOREVER_LEGACY_MAX_POINTS})`
+              : `${legacySpent} / ${FOREVER_LEGACY_MAX_POINTS} Cap`}
+          </span>
+        </button>
+      ) : null}
+    </div>
   );
-  const maxPoints = maxTalentPointsForLevel(level, flavor);
-  const totalSpent = normalized.trees.reduce((acc, t) => acc + (t.points || 0), 0);
-  const remaining = Math.max(0, maxPoints - totalSpent);
-  const [focusedTalent, setFocusedTalent] = useState<{
-    treeName: string;
-    node: TalentNodeDef;
-    rank: number;
-  } | null>(null);
+}
 
-  const presets = CLASS_TALENT_PRESETS[className] || [];
+function WowTabbedTalentFrame({
+  system,
+  frameTitle,
+  frameSubtitle,
+  accentColor,
+  treeDefs,
+  allocations,
+  order,
+  maxPoints,
+  firstPointLevel,
+  presets,
+  editable,
+  onChange,
+}: {
+  system: "class" | "legacy";
+  frameTitle: string;
+  frameSubtitle: string;
+  accentColor: string;
+  treeDefs: TalentTreeDef[];
+  allocations: ArmoryTalentTreeAllocation[];
+  order: ArmoryTalentOrderStep[];
+  maxPoints: number;
+  firstPointLevel: number;
+  presets: ClassTalentPreset[];
+  editable?: boolean;
+  onChange?: (
+    nextTrees: ArmoryTalentTreeAllocation[],
+    nextOrder: ArmoryTalentOrderStep[],
+  ) => void;
+}) {
+  const bestDefaultTree = useMemo(() => {
+    let bestIdx = 0;
+    let bestPts = -1;
+    allocations.forEach((t, idx) => {
+      if ((t.points || 0) > bestPts) {
+        bestPts = t.points || 0;
+        bestIdx = idx;
+      }
+    });
+    return bestPts > 0 ? bestIdx : 0;
+  }, [frameTitle, system]);
 
-  function updateTreeNode(treeIdx: number, node: TalentNodeDef, delta: 1 | -1) {
-    if (!editable || !onChangeTalents) return;
+  const [activeTreeIdx, setActiveTreeIdx] = useState<number>(bestDefaultTree);
+  const [inspectedKey, setInspectedKey] = useState<string | null>(null);
+  const [orderDisplayMode, setOrderDisplayMode] = useState<"grouped" | "steps">(
+    "grouped",
+  );
+  const [previewCount, setPreviewCount] = useState<number | null>(null);
+  const [copiedOrderToast, setCopiedOrderToast] = useState(false);
+  const lastPointerTypeRef = useRef<string>("mouse");
+
+  useEffect(() => {
+    setActiveTreeIdx(bestDefaultTree);
+    setInspectedKey(null);
+    setPreviewCount(null);
+  }, [frameTitle, system]);
+
+  const safeTreeIdx =
+    activeTreeIdx >= 0 && activeTreeIdx < treeDefs.length ? activeTreeIdx : 0;
+  const activeTreeDef = treeDefs[safeTreeIdx] || treeDefs[0];
+
+  const cleanOrder = useMemo(
+    () => sanitizeTalentOrder(treeDefs, allocations, order),
+    [treeDefs, allocations, order],
+  );
+
+  // If the user is scrubbing the Leveling Preview slider, compute temporary ranks up to `previewCount`
+  const effectiveAllocations = useMemo(() => {
+    if (
+      previewCount === null ||
+      previewCount >= cleanOrder.length ||
+      cleanOrder.length === 0
+    ) {
+      return allocations;
+    }
+    const sliced = cleanOrder.slice(0, Math.max(0, previewCount));
+    const perTreeRanks: Record<string, number>[] = treeDefs.map(() => ({}));
+    for (const st of sliced) {
+      if (perTreeRanks[st.treeIdx]) {
+        perTreeRanks[st.treeIdx][st.key] =
+          (perTreeRanks[st.treeIdx][st.key] || 0) + 1;
+      }
+    }
+    return treeDefs.map((def, idx) => ({
+      name: def.name,
+      icon: allocations[idx]?.icon || def.icon,
+      points: sumTreeRanks(perTreeRanks[idx]),
+      ranks: perTreeRanks[idx],
+    }));
+  }, [allocations, cleanOrder, previewCount, treeDefs]);
+
+  const totalSpentFull = allocations.reduce(
+    (acc, t) => acc + (t.points || 0),
+    0,
+  );
+  const totalSpentDisplayed = effectiveAllocations.reduce(
+    (acc, t) => acc + (t.points || 0),
+    0,
+  );
+  const remainingFull = Math.max(0, maxPoints - totalSpentFull);
+  const isPreviewing =
+    previewCount !== null &&
+    cleanOrder.length > 0 &&
+    previewCount < cleanOrder.length;
+
+  const activeAlloc = effectiveAllocations[safeTreeIdx] || {
+    name: activeTreeDef.name,
+    points: 0,
+    ranks: {},
+  };
+  const activeFullAlloc = allocations[safeTreeIdx] || {
+    name: activeTreeDef.name,
+    points: 0,
+    ranks: {},
+  };
+  const activeRanks = activeAlloc.ranks || {};
+  const activeFullRanks = activeFullAlloc.ranks || {};
+
+  const { nodeMap, tierCount } = useMemo(() => {
+    const m = new Map<string, TalentNodeDef>();
+    let maxT = 0;
+    for (const nd of activeTreeDef.nodes) {
+      m.set(talentNodeKey(nd.tier, nd.col), nd);
+      if (nd.tier > maxT) maxT = nd.tier;
+    }
+    return {
+      nodeMap: m,
+      tierCount: Math.max(maxT + 1, system === "legacy" ? 3 : 7),
+    };
+  }, [activeTreeDef, system]);
+
+  const inspectedNode = inspectedKey ? nodeMap.get(inspectedKey) || null : null;
+  const inspectedRank = inspectedKey ? activeRanks[inspectedKey] || 0 : 0;
+
+  const resolvedOrder = useMemo(
+    () => resolveTalentOrderSteps(treeDefs, cleanOrder, firstPointLevel),
+    [treeDefs, cleanOrder, firstPointLevel],
+  );
+
+  function isTouchOrCoarseDevice(): boolean {
+    if (lastPointerTypeRef.current === "touch") return true;
+    if (typeof window !== "undefined") {
+      if (
+        window.matchMedia?.("(hover: none), (pointer: coarse)")?.matches
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function mutateTalentNode(treeIdx: number, node: TalentNodeDef, delta: 1 | -1) {
+    if (!editable || !onChange) return;
+    if (isPreviewing) {
+      setPreviewCount(null);
+    }
     const treeDef = treeDefs[treeIdx];
-    const curTree = normalized.trees[treeIdx];
+    const curTree = allocations[treeIdx];
     if (!treeDef || !curTree) return;
     const curRanks = { ...(curTree.ranks || {}) };
     const key = talentNodeKey(node.tier, node.col);
 
+    let nextOrder = [...cleanOrder];
     if (delta === 1) {
-      if (!canIncrementTalent(treeDef, curRanks, node, remaining)) return;
+      if (!canIncrementTalent(treeDef, curRanks, node, remainingFull)) return;
       curRanks[key] = (curRanks[key] || 0) + 1;
+      nextOrder.push({ treeIdx, key });
     } else {
       if (!canDecrementTalent(treeDef, curRanks, node)) return;
       const nextVal = (curRanks[key] || 0) - 1;
       if (nextVal <= 0) delete curRanks[key];
       else curRanks[key] = nextVal;
+      nextOrder = removeLastTalentOrderStep(nextOrder, treeIdx, key);
     }
 
-    const nextTrees = normalized.trees.map((t, idx) =>
+    const nextTrees = allocations.map((t, idx) =>
       idx === treeIdx
         ? { ...t, ranks: curRanks, points: sumTreeRanks(curRanks) }
         : t,
     );
-    const nextNorm = normalizeTalentsForClass(className, {
-      ...normalized,
-      trees: nextTrees,
-    });
-    onChangeTalents(nextNorm);
-    setFocusedTalent({
-      treeName: treeDef.name,
-      node,
-      rank: curRanks[key] || 0,
-    });
+    onChange(nextTrees, nextOrder);
+    setInspectedKey(key);
   }
 
-  function resetSingleTree(treeIdx: number) {
-    if (!editable || !onChangeTalents) return;
-    const nextTrees = normalized.trees.map((t, idx) =>
+  function handleUndoLastPoint() {
+    if (!editable || !onChange || cleanOrder.length === 0) return;
+    setPreviewCount(null);
+    const last = cleanOrder[cleanOrder.length - 1];
+    const treeDef = treeDefs[last.treeIdx];
+    const node = treeDef?.nodes.find(
+      (nd) => talentNodeKey(nd.tier, nd.col) === last.key,
+    );
+    if (!treeDef || !node) return;
+    const curRanks = { ...(allocations[last.treeIdx]?.ranks || {}) };
+    if (!canDecrementTalent(treeDef, curRanks, node)) return;
+    const nextVal = (curRanks[last.key] || 0) - 1;
+    if (nextVal <= 0) delete curRanks[last.key];
+    else curRanks[last.key] = nextVal;
+
+    const nextTrees = allocations.map((t, idx) =>
+      idx === last.treeIdx
+        ? { ...t, ranks: curRanks, points: sumTreeRanks(curRanks) }
+        : t,
+    );
+    onChange(nextTrees, cleanOrder.slice(0, -1));
+    setActiveTreeIdx(last.treeIdx);
+    setInspectedKey(last.key);
+  }
+
+  function handleResetSingleTree(treeIdx: number) {
+    if (!editable || !onChange) return;
+    setPreviewCount(null);
+    const nextTrees = allocations.map((t, idx) =>
       idx === treeIdx ? { ...t, points: 0, ranks: {} } : t,
     );
-    onChangeTalents(
-      normalizeTalentsForClass(className, { ...normalized, trees: nextTrees }),
-    );
+    const nextOrder = cleanOrder.filter((st) => st.treeIdx !== treeIdx);
+    onChange(nextTrees, nextOrder);
   }
 
-  function applyPreset(
-    presetTrees: [Record<string, number>, Record<string, number>, Record<string, number>],
-  ) {
-    if (!editable || !onChangeTalents) return;
+  function handleResetAll() {
+    if (!editable || !onChange) return;
+    setPreviewCount(null);
+    const empty = treeDefs.map((def) => ({
+      name: def.name,
+      icon: def.icon,
+      points: 0,
+      ranks: {},
+    }));
+    onChange(empty, []);
+  }
+
+  function handleApplyPreset(preset: ClassTalentPreset) {
+    if (!editable || !onChange) return;
+    setPreviewCount(null);
+    let budget = maxPoints;
     const nextTrees = treeDefs.map((def, idx) => {
-      const r = { ...(presetTrees[idx] || {}) };
+      const src = preset.trees[idx] || {};
+      const r: Record<string, number> = {};
+      const sortedNodes = [...def.nodes].sort(
+        (a, b) => a.tier - b.tier || a.col - b.col,
+      );
+      for (const nd of sortedNodes) {
+        const k = talentNodeKey(nd.tier, nd.col);
+        const want = src[k] || 0;
+        if (want > 0 && budget > 0) {
+          const take = Math.min(nd.maxRank, want, budget);
+          if (take > 0) {
+            r[k] = take;
+            budget -= take;
+          }
+        }
+      }
       return {
         name: def.name,
         icon: def.icon,
@@ -566,237 +847,807 @@ function TalentTreesSection({
         ranks: r,
       };
     });
-    onChangeTalents(
-      normalizeTalentsForClass(className, {
-        specName: "",
-        summary: "",
-        trees: nextTrees,
-      }),
-    );
+    const nextOrder = deriveDefaultTalentOrder(treeDefs, nextTrees);
+    onChange(nextTrees, nextOrder);
+
+    let bestIdx = 0;
+    let bestPts = -1;
+    nextTrees.forEach((t, i) => {
+      if (t.points > bestPts) {
+        bestPts = t.points;
+        bestIdx = i;
+      }
+    });
+    setActiveTreeIdx(bestIdx);
+    setInspectedKey(null);
+  }
+
+  function handleAutoFillOrder() {
+    if (!editable || !onChange || totalSpentFull <= 0) return;
+    const synthesized = deriveDefaultTalentOrder(treeDefs, allocations);
+    onChange(allocations, synthesized);
+  }
+
+  function handleCopyOrderText() {
+    if (resolvedOrder.groups.length === 0) return;
+    const lines = resolvedOrder.groups.map((g) => {
+      const lvlLabel =
+        system === "legacy"
+          ? g.startStep === g.endStep
+            ? `Pt ${g.startStep}`
+            : `Pts ${g.startStep}–${g.endStep}`
+          : g.startLevel === g.endLevel
+            ? `Lv ${g.startLevel}`
+            : `Lv ${g.startLevel}–${g.endLevel}`;
+      const rankLabel =
+        g.startRank === g.endRank
+          ? `${g.endRank}/${g.maxRank}`
+          : `${g.startRank}→${g.endRank}/${g.maxRank}`;
+      return `${lvlLabel}: ${g.node.name} (${rankLabel}) [${g.treeName}]`;
+    });
+    const header = `${frameTitle} (${allocations.map((t) => t.points).join(" / ")})`;
+    const text = `${header}\n${lines.join("\n")}`;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(text);
+    }
+    setCopiedOrderToast(true);
+    setTimeout(() => setCopiedOrderToast(false), 2200);
   }
 
   return (
-    <section className="lf-armory-talents-section">
-      <div className="lf-armory-talents-topbar">
-        <div>
-          <h3 className="lf-armory-section-title">
-            {className} Talents{" "}
-            {normalized.summary ? (
-              <span className="lf-armory-talent-summary-pill">
-                {normalized.specName ? `${normalized.specName} · ` : ""}
-                {normalized.summary}
+    <section
+      className={`lf-wow-talent-window ${system === "legacy" ? "is-legacy" : ""}`}
+      style={{ borderColor: `${accentColor}4d` }}
+    >
+      {/* WoW Talent Window Title Bar */}
+      <div className="lf-wow-window-header">
+        <div className="lf-wow-window-title-group">
+          <WowIcon
+            icon={activeTreeDef.icon}
+            isSpell={system === "class"}
+            size={30}
+            alt={frameTitle}
+          />
+          <div>
+            <div className="lf-wow-window-title-row">
+              <h3>{frameTitle}</h3>
+              <span className="lf-wow-dist-pill">
+                {effectiveAllocations.map((t) => t.points).join(" / ")}
               </span>
-            ) : null}
-          </h3>
-          <p className="lf-armory-section-sub">
-            {editable ? (
-              <>
-                Click a talent to spend points, right-click (or tap <strong>−</strong>) to
-                unspend ·{" "}
-                <strong>
-                  {totalSpent} / {maxPoints}
-                </strong>{" "}
-                points spent ({remaining} remaining at Level {level})
-              </>
-            ) : (
-              <>
-                {totalSpent > 0
-                  ? `${totalSpent} talent points allocated`
-                  : "Specialization summary"}
-              </>
-            )}
-          </p>
+              {system === "legacy" ? (
+                <span className="lf-wow-cap-badge">16-Point Character Cap</span>
+              ) : null}
+            </div>
+            <p className="lf-wow-window-sub">{frameSubtitle}</p>
+          </div>
         </div>
 
-        {editable && onChangeTalents ? (
-          <div className="lf-armory-talent-actions">
-            {presets.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                className="lf-btn-ghost lf-btn-xs"
-                onClick={() => applyPreset(p.trees)}
-              >
-                ✦ {p.label}
-              </button>
-            ))}
-            {totalSpent > 0 ? (
-              <button
-                type="button"
-                className="lf-btn-ghost lf-btn-xs"
-                onClick={() =>
-                  onChangeTalents(buildEmptyTalentsForClass(className))
-                }
-              >
-                Reset All Talents
-              </button>
+        <div className="lf-wow-window-controls">
+          <div className="lf-wow-points-plaque">
+            <span>
+              {system === "legacy" ? "Legacy Points:" : "Talent Points:"}
+            </span>
+            <strong className={remainingFull === 0 ? "capped" : ""}>
+              {totalSpentDisplayed} / {maxPoints}
+            </strong>
+            {editable && !isPreviewing ? (
+              <em>({remainingFull} left)</em>
             ) : null}
           </div>
-        ) : null}
+
+          {editable && onChange ? (
+            <div className="lf-wow-preset-row">
+              {presets.length > 0 ? (
+                <select
+                  className="lf-wow-preset-select"
+                  value=""
+                  aria-label={`Load ${frameTitle} preset`}
+                  onChange={(e) => {
+                    const idx = Number(e.target.value);
+                    if (!Number.isNaN(idx) && presets[idx]) {
+                      handleApplyPreset(presets[idx]);
+                    }
+                  }}
+                >
+                  <option value="">✦ Load Preset…</option>
+                  {presets.map((p, idx) => (
+                    <option key={p.label} value={idx}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              {cleanOrder.length > 0 ? (
+                <button
+                  type="button"
+                  className="lf-wow-btn"
+                  onClick={handleUndoLastPoint}
+                  title="Undo last spent point"
+                >
+                  ↶ Undo
+                </button>
+              ) : null}
+              {totalSpentFull > 0 ? (
+                <button
+                  type="button"
+                  className="lf-wow-btn danger"
+                  onClick={handleResetAll}
+                >
+                  Reset All
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
 
-      {focusedTalent ? (
-        <div className="lf-armory-talent-inspector">
-          <WowIcon icon={focusedTalent.node.icon} isSpell size={32} />
-          <div className="lf-armory-talent-inspector-body">
-            <div className="lf-armory-talent-inspector-title">
-              <strong>{focusedTalent.node.name}</strong>
-              <span>
-                {focusedTalent.treeName} · Rank {focusedTalent.rank} /{" "}
-                {focusedTalent.node.maxRank}
-                {focusedTalent.node.tier > 0
-                  ? ` · Requires ${focusedTalent.node.tier * 5} pts in ${focusedTalent.treeName}`
-                  : ""}
-              </span>
-            </div>
-            <p>{focusedTalent.node.desc}</p>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="lf-armory-trees-grid">
-        {treeDefs.map((treeDef: TalentTreeDef, treeIdx: number) => {
-          const alloc = normalized.trees[treeIdx] || {
-            name: treeDef.name,
-            points: 0,
-            ranks: {},
-          };
-          const ranks = alloc.ranks || {};
-          const nodeMap = new Map<string, TalentNodeDef>();
-          let maxTier = 0;
-          for (const nd of treeDef.nodes) {
-            nodeMap.set(talentNodeKey(nd.tier, nd.col), nd);
-            if (nd.tier > maxTier) maxTier = nd.tier;
-          }
-          const tierCount = Math.max(maxTier + 1, 5);
-
+      {/* Tabbed 3-Spec Selector Bar (Classic WoW Talent Tabs — Never Scrolling!) */}
+      <div
+        className="lf-wow-spec-tabs"
+        role="tablist"
+        aria-label={`${frameTitle} Specializations`}
+      >
+        {treeDefs.map((tDef, idx) => {
+          const pts = effectiveAllocations[idx]?.points || 0;
+          const isActive = idx === safeTreeIdx;
           return (
-            <div key={treeDef.name} className="lf-armory-tree-card">
-              <div className="lf-armory-tree-header">
-                <div className="lf-armory-tree-title">
-                  <WowIcon icon={treeDef.icon} isSpell size={26} />
-                  <div>
-                    <strong>{treeDef.name}</strong>
-                    <span>{treeDef.role}</span>
-                  </div>
-                </div>
-                <div className="lf-armory-tree-pts">
-                  <strong>{alloc.points}</strong>
-                  {editable && alloc.points > 0 ? (
-                    <button
-                      type="button"
-                      className="lf-armory-tree-reset"
-                      title={`Reset ${treeDef.name}`}
-                      onClick={() => resetSingleTree(treeIdx)}
-                    >
-                      ✕
-                    </button>
-                  ) : null}
-                </div>
+            <button
+              key={tDef.name}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              className={`lf-wow-spec-tab ${isActive ? "active" : ""} ${pts > 0 ? "has-pts" : ""}`}
+              style={
+                isActive
+                  ? {
+                      borderColor: accentColor,
+                      boxShadow: `inset 0 2px 0 ${accentColor}`,
+                    }
+                  : undefined
+              }
+              onClick={() => {
+                setActiveTreeIdx(idx);
+                setInspectedKey(null);
+              }}
+            >
+              <WowIcon
+                icon={tDef.icon}
+                isSpell={system === "class"}
+                size={22}
+                alt={tDef.name}
+              />
+              <div className="lf-wow-spec-tab-text">
+                <strong>{tDef.name}</strong>
+                <span>{tDef.role}</span>
               </div>
+              <span className={`lf-wow-spec-pts-badge ${pts > 0 ? "spent" : ""}`}>
+                {pts}
+              </span>
+            </button>
+          );
+        })}
+      </div>
 
-              <div className="lf-armory-tree-matrix">
-                {Array.from({ length: tierCount }, (_, tier) => (
-                  <div key={tier} className="lf-armory-tree-row">
-                    {[0, 1, 2, 3].map((col) => {
-                      const key = talentNodeKey(tier, col);
-                      const node = nodeMap.get(key);
-                      if (!node) {
-                        return (
-                          <div
-                            key={col}
-                            className="lf-armory-talent-cell empty"
-                          />
-                        );
-                      }
-                      const rank = ranks[key] || 0;
-                      const isMax = rank >= node.maxRank;
-                      const canAdd = editable
-                        ? canIncrementTalent(treeDef, ranks, node, remaining)
-                        : false;
-                      const canSub = editable
-                        ? canDecrementTalent(treeDef, ranks, node)
-                        : false;
-                      const stateClass = isMax
-                        ? "maxed"
-                        : rank > 0
-                          ? "active"
-                          : canAdd
-                            ? "available"
-                            : "locked";
+      {/* 2-Pane WoW Talent Workspace: Left = Active Tree Canvas, Right = WoW Tooltip & Leveling Order */}
+      <div className="lf-wow-talent-workspace">
+        {/* Left Pane: Recessed Stone/Parchment WoW Tree Grid with SVG Prerequisite Arrows */}
+        <div className="lf-wow-tree-frame">
+          <div className="lf-wow-tree-banner">
+            <div className="lf-wow-tree-banner-left">
+              <WowIcon
+                icon={activeTreeDef.icon}
+                isSpell={system === "class"}
+                size={24}
+                alt={activeTreeDef.name}
+              />
+              <div>
+                <strong>{activeTreeDef.name}</strong>
+                <span>
+                  Points spent in {activeTreeDef.name}:{" "}
+                  <b>{activeAlloc.points}</b>
+                </span>
+              </div>
+            </div>
+            {editable && activeFullAlloc.points > 0 ? (
+              <button
+                type="button"
+                className="lf-wow-btn xs"
+                onClick={() => handleResetSingleTree(safeTreeIdx)}
+                title={`Reset ${activeTreeDef.name} points`}
+              >
+                ✕ Reset {activeTreeDef.name}
+              </button>
+            ) : null}
+          </div>
 
+          <div
+            className="lf-wow-tree-canvas"
+            style={{
+              background: `radial-gradient(ellipse at 50% 18%, ${accentColor}1f 0%, rgba(11, 13, 20, 0.96) 72%)`,
+            }}
+          >
+            {/* SVG Prerequisite Connector Arrows */}
+            <svg
+              className="lf-wow-tree-arrows"
+              viewBox={`0 0 400 ${tierCount * 76}`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {activeTreeDef.nodes.map((nd) => {
+                if (!nd.req) return null;
+                const [rTierStr, rColStr] = nd.req.split(":");
+                const rTier = Number(rTierStr);
+                const rCol = Number(rColStr);
+                if (Number.isNaN(rTier) || Number.isNaN(rCol)) return null;
+
+                const reqNode = nodeMap.get(nd.req);
+                const reqMaxed = reqNode
+                  ? (activeRanks[nd.req] || 0) >= reqNode.maxRank
+                  : false;
+                const tierUnlocked = activeAlloc.points >= nd.tier * 5;
+                const childKey = talentNodeKey(nd.tier, nd.col);
+                const childRank = activeRanks[childKey] || 0;
+
+                const stroke =
+                  childRank > 0
+                    ? "#f5c542"
+                    : reqMaxed && tierUnlocked
+                      ? "#4ade80"
+                      : "#4b5563";
+
+                const x1 = rCol * 100 + 50;
+                const y1 = rTier * 76 + 38;
+                const x2 = nd.col * 100 + 50;
+                const y2 = nd.tier * 76 + 38;
+                const iconOffset = 23;
+
+                if (rCol === nd.col) {
+                  const startY = y1 + iconOffset;
+                  const endY = y2 - iconOffset - 4;
+                  return (
+                    <g key={`${nd.req}->${childKey}`}>
+                      <line
+                        x1={x1}
+                        y1={startY}
+                        x2={x2}
+                        y2={endY}
+                        stroke={stroke}
+                        strokeWidth="4"
+                        strokeLinecap="round"
+                      />
+                      <polygon
+                        points={`${x2},${y2 - iconOffset + 2} ${x2 - 6},${endY - 2} ${x2 + 6},${endY - 2}`}
+                        fill={stroke}
+                      />
+                    </g>
+                  );
+                }
+
+                if (rTier === nd.tier) {
+                  const dir = nd.col > rCol ? 1 : -1;
+                  const startX = x1 + dir * iconOffset;
+                  const endX = x2 - dir * (iconOffset + 4);
+                  return (
+                    <g key={`${nd.req}->${childKey}`}>
+                      <line
+                        x1={startX}
+                        y1={y1}
+                        x2={endX}
+                        y2={y2}
+                        stroke={stroke}
+                        strokeWidth="4"
+                        strokeLinecap="round"
+                      />
+                      <polygon
+                        points={`${x2 - dir * (iconOffset - 2)},${y2} ${endX - dir * 2},${y2 - 6} ${endX - dir * 2},${y2 + 6}`}
+                        fill={stroke}
+                      />
+                    </g>
+                  );
+                }
+
+                // L-bend branch arrow (horizontal from parent, then down into child)
+                const dir = nd.col > rCol ? 1 : -1;
+                const startX = x1 + dir * iconOffset;
+                const endY = y2 - iconOffset - 4;
+                return (
+                  <g key={`${nd.req}->${childKey}`}>
+                    <polyline
+                      points={`${startX},${y1} ${x2},${y1} ${x2},${endY}`}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth="4"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                    <polygon
+                      points={`${x2},${y2 - iconOffset + 2} ${x2 - 6},${endY - 2} ${x2 + 6},${endY - 2}`}
+                      fill={stroke}
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+
+            <div className="lf-wow-tree-rows">
+              {Array.from({ length: tierCount }, (_, tier) => (
+                <div key={tier} className="lf-wow-tree-row">
+                  {[0, 1, 2, 3].map((col) => {
+                    const key = talentNodeKey(tier, col);
+                    const node = nodeMap.get(key);
+                    if (!node) {
                       return (
                         <div
                           key={col}
-                          className={`lf-armory-talent-cell ${stateClass}`}
+                          className="lf-wow-talent-slot empty"
+                        />
+                      );
+                    }
+                    const rank = activeRanks[key] || 0;
+                    const fullRank = activeFullRanks[key] || 0;
+                    const isMax = rank >= node.maxRank;
+                    const canAdd = editable
+                      ? canIncrementTalent(
+                          activeTreeDef,
+                          activeFullRanks,
+                          node,
+                          remainingFull,
+                        )
+                      : false;
+                    const canSub = editable
+                      ? canDecrementTalent(activeTreeDef, activeFullRanks, node)
+                      : false;
+                    const isInspected = inspectedKey === key;
+                    const stateClass = isMax
+                      ? "maxed"
+                      : rank > 0
+                        ? "active"
+                        : canAdd ||
+                            (!editable &&
+                              activeAlloc.points >= node.tier * 5 &&
+                              (!node.req ||
+                                (activeRanks[node.req] || 0) >=
+                                  (nodeMap.get(node.req)?.maxRank || 1)))
+                          ? "available"
+                          : "locked";
+
+                    // Find the first point number spent on this talent in the recorded order
+                    const firstOrderIdx = cleanOrder.findIndex(
+                      (st) => st.treeIdx === safeTreeIdx && st.key === key,
+                    );
+
+                    return (
+                      <div
+                        key={col}
+                        className={`lf-wow-talent-slot ${stateClass} ${isInspected ? "inspected" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className="lf-wow-talent-btn"
+                          aria-label={`${node.name} (${rank}/${node.maxRank})`}
+                          onPointerDown={(e) => {
+                            lastPointerTypeRef.current =
+                              e.pointerType || "mouse";
+                          }}
+                          onPointerEnter={(e) => {
+                            if (e.pointerType === "mouse") {
+                              setInspectedKey(key);
+                            }
+                          }}
+                          onClick={() => {
+                            const touch = isTouchOrCoarseDevice();
+                            if (!editable) {
+                              setInspectedKey(key);
+                              return;
+                            }
+                            if (touch) {
+                              // On mobile/touch: first tap ONLY shows the talent tooltip without spending a point!
+                              if (inspectedKey !== key) {
+                                setInspectedKey(key);
+                                return;
+                              }
+                              mutateTalentNode(safeTreeIdx, node, 1);
+                              return;
+                            }
+                            setInspectedKey(key);
+                            mutateTalentNode(safeTreeIdx, node, 1);
+                          }}
+                          onContextMenu={(e) => {
+                            if (editable) {
+                              e.preventDefault();
+                              setInspectedKey(key);
+                              mutateTalentNode(safeTreeIdx, node, -1);
+                            }
+                          }}
                         >
-                          {node.req ? (
+                          <WowIcon
+                            icon={node.icon}
+                            isSpell={system === "class"}
+                            size={40}
+                            alt={node.name}
+                          />
+                          <span className="lf-wow-talent-rank">
+                            {rank}/{node.maxRank}
+                          </span>
+                          {firstOrderIdx >= 0 ? (
                             <span
-                              className="lf-armory-talent-prereq-dot"
-                              title="Requires prerequisite talent"
-                            />
+                              className="lf-wow-talent-order-pip"
+                              title={
+                                system === "legacy"
+                                  ? `First unlocked at Legacy Point #${firstOrderIdx + 1}`
+                                  : `First learned at Level ${firstPointLevel + firstOrderIdx}`
+                              }
+                            >
+                              {system === "legacy"
+                                ? `#${firstOrderIdx + 1}`
+                                : `L${firstPointLevel + firstOrderIdx}`}
+                            </span>
                           ) : null}
+                        </button>
+
+                        {editable && canSub && (!isTouchOrCoarseDevice() || isInspected || fullRank > 0) ? (
                           <button
                             type="button"
-                            className="lf-armory-talent-btn"
-                            title={`${node.name} (${rank}/${node.maxRank})\n${node.desc}`}
-                            onMouseEnter={() =>
-                              setFocusedTalent({
-                                treeName: treeDef.name,
-                                node,
-                                rank,
-                              })
-                            }
-                            onClick={() => {
-                              if (editable) {
-                                updateTreeNode(treeIdx, node, 1);
-                              } else {
-                                setFocusedTalent({
-                                  treeName: treeDef.name,
-                                  node,
-                                  rank,
-                                });
-                              }
-                            }}
-                            onContextMenu={(e) => {
-                              if (editable) {
-                                e.preventDefault();
-                                updateTreeNode(treeIdx, node, -1);
-                              }
+                            className="lf-wow-talent-minus"
+                            aria-label={`Remove point from ${node.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setInspectedKey(key);
+                              mutateTalentNode(safeTreeIdx, node, -1);
                             }}
                           >
-                            <WowIcon
-                              icon={node.icon}
-                              isSpell
-                              size={36}
-                              alt={node.name}
-                            />
-                            <span className="lf-armory-talent-rank">
-                              {rank}/{node.maxRank}
-                            </span>
+                            −
                           </button>
-                          {editable && canSub ? (
-                            <button
-                              type="button"
-                              className="lf-armory-talent-minus"
-                              aria-label={`Remove point from ${node.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updateTreeNode(treeIdx, node, -1);
-                              }}
-                            >
-                              −
-                            </button>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
-          );
-        })}
+          </div>
+        </div>
+
+        {/* Right Pane: Authentic WoW GameTooltip + Leveling / Unlock Click Order */}
+        <div className="lf-wow-side-column">
+          {/* Authentic WoW GameTooltip Card */}
+          <div className="lf-wow-gametooltip">
+            {inspectedNode ? (
+              (() => {
+                const reqPts = inspectedNode.tier * 5;
+                const meetsTier = activeAlloc.points >= reqPts;
+                const reqParent = inspectedNode.req
+                  ? nodeMap.get(inspectedNode.req) || null
+                  : null;
+                const parentRank = inspectedNode.req
+                  ? activeRanks[inspectedNode.req] || 0
+                  : 0;
+                const meetsParent =
+                  !reqParent || parentRank >= reqParent.maxRank;
+                const fullNodeRank = inspectedKey
+                  ? activeFullRanks[inspectedKey] || 0
+                  : 0;
+                const canAddNow =
+                  Boolean(editable) &&
+                  canIncrementTalent(
+                    activeTreeDef,
+                    activeFullRanks,
+                    inspectedNode,
+                    remainingFull,
+                  );
+                const canSubNow =
+                  Boolean(editable) &&
+                  canDecrementTalent(
+                    activeTreeDef,
+                    activeFullRanks,
+                    inspectedNode,
+                  );
+
+                const curRankText =
+                  inspectedRank > 0
+                    ? formatTalentRankText(
+                        inspectedNode.desc,
+                        inspectedRank,
+                        inspectedNode.maxRank,
+                      )
+                    : formatTalentRankText(
+                        inspectedNode.desc,
+                        1,
+                        inspectedNode.maxRank,
+                      );
+                const nextRankText =
+                  inspectedRank > 0 && inspectedRank < inspectedNode.maxRank
+                    ? formatTalentRankText(
+                        inspectedNode.desc,
+                        inspectedRank + 1,
+                        inspectedNode.maxRank,
+                      )
+                    : null;
+
+                return (
+                  <>
+                    <div className="lf-wow-tt-head">
+                      <div className="lf-wow-tt-title">
+                        <WowIcon
+                          icon={inspectedNode.icon}
+                          isSpell={system === "class"}
+                          size={32}
+                          alt={inspectedNode.name}
+                        />
+                        <div>
+                          <strong>{inspectedNode.name}</strong>
+                          <span>{activeTreeDef.name}</span>
+                        </div>
+                      </div>
+                      <span
+                        className={`lf-wow-tt-rank ${inspectedRank >= inspectedNode.maxRank ? "maxed" : inspectedRank > 0 ? "active" : ""}`}
+                      >
+                        Rank {inspectedRank}/{inspectedNode.maxRank}
+                      </span>
+                    </div>
+
+                    {reqPts > 0 ? (
+                      <div
+                        className={`lf-wow-tt-req ${meetsTier ? "met" : "unmet"}`}
+                      >
+                        Requires {reqPts} points in {activeTreeDef.name}
+                      </div>
+                    ) : null}
+                    {reqParent ? (
+                      <div
+                        className={`lf-wow-tt-req ${meetsParent ? "met" : "unmet"}`}
+                      >
+                        Requires {reqParent.maxRank}{" "}
+                        {reqParent.maxRank === 1 ? "point" : "points"} in{" "}
+                        {reqParent.name}
+                      </div>
+                    ) : null}
+
+                    <div className="lf-wow-tt-desc">{curRankText}</div>
+
+                    {nextRankText && nextRankText !== curRankText ? (
+                      <div className="lf-wow-tt-next">
+                        <span>Next rank:</span>
+                        <p>{nextRankText}</p>
+                      </div>
+                    ) : null}
+
+                    {editable && onChange ? (
+                      <div className="lf-wow-tt-actions">
+                        <button
+                          type="button"
+                          className="lf-wow-tt-learn-btn"
+                          disabled={!canAddNow}
+                          onClick={() =>
+                            mutateTalentNode(safeTreeIdx, inspectedNode, 1)
+                          }
+                        >
+                          {fullNodeRank >= inspectedNode.maxRank
+                            ? "✓ Max Rank Learned"
+                            : remainingFull <= 0
+                              ? `Cap Reached (${maxPoints})`
+                              : `+ Learn Rank ${fullNodeRank + 1}`}
+                        </button>
+                        {canSubNow ? (
+                          <button
+                            type="button"
+                            className="lf-wow-btn"
+                            onClick={() =>
+                              mutateTalentNode(safeTreeIdx, inspectedNode, -1)
+                            }
+                          >
+                            − Unlearn
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div className="lf-wow-tt-hint">
+                        Tap any talent icon to inspect its rank bonus and
+                        prerequisites.
+                      </div>
+                    )}
+                  </>
+                );
+              })()
+            ) : (
+              <div className="lf-wow-tt-empty">
+                <strong>Talent Tooltip</strong>
+                <p>
+                  {editable
+                    ? "Hover (or tap once on mobile) any talent icon to inspect its description. Tap a second time (or click on desktop) to spend a point."
+                    : "Hover or tap any talent icon in the tree to view its rank effects."}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Leveling / Point Click-Order Roadmap Card */}
+          <div className="lf-wow-order-card">
+            <div className="lf-wow-order-head">
+              <div>
+                <strong>
+                  {system === "legacy"
+                    ? "Legacy Point Unlock Order"
+                    : "Leveling Talent Order"}
+                </strong>
+                <span>
+                  {cleanOrder.length > 0
+                    ? system === "legacy"
+                      ? `${cleanOrder.length} / ${maxPoints} points recorded in click sequence`
+                      : `Lv ${firstPointLevel} → Lv ${firstPointLevel + cleanOrder.length - 1} (${cleanOrder.length} pts recorded)`
+                    : editable
+                      ? "Points are recorded automatically in the exact order you click them"
+                      : "No custom leveling click order recorded for this snapshot"}
+                </span>
+              </div>
+
+              {cleanOrder.length > 0 ? (
+                <div className="lf-wow-order-controls">
+                  <div className="lf-wow-order-mode-toggle">
+                    <button
+                      type="button"
+                      className={orderDisplayMode === "grouped" ? "active" : ""}
+                      onClick={() => setOrderDisplayMode("grouped")}
+                    >
+                      Milestones
+                    </button>
+                    <button
+                      type="button"
+                      className={orderDisplayMode === "steps" ? "active" : ""}
+                      onClick={() => setOrderDisplayMode("steps")}
+                    >
+                      Every Point
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="lf-wow-btn xs"
+                    onClick={handleCopyOrderText}
+                    title="Copy leveling talent order to clipboard"
+                  >
+                    {copiedOrderToast ? "✓ Copied!" : "Copy Order"}
+                  </button>
+                </div>
+              ) : editable && totalSpentFull > 0 ? (
+                <button
+                  type="button"
+                  className="lf-wow-btn xs"
+                  onClick={handleAutoFillOrder}
+                >
+                  ✦ Generate Order from Tree
+                </button>
+              ) : null}
+            </div>
+
+            {/* Interactive Level Preview Scrubber */}
+            {cleanOrder.length > 1 ? (
+              <div className="lf-wow-preview-bar">
+                <span className="lf-wow-preview-label">
+                  {isPreviewing
+                    ? system === "legacy"
+                      ? `Previewing: ${previewCount} / ${cleanOrder.length} pts`
+                      : `Previewing Level ${firstPointLevel + (previewCount ?? 1) - 1}`
+                    : system === "legacy"
+                      ? `Scrub Unlock Progress (1–${cleanOrder.length})`
+                      : `Preview Build by Level (Lv ${firstPointLevel}–${firstPointLevel + cleanOrder.length - 1})`}
+                </span>
+                <input
+                  type="range"
+                  min={1}
+                  max={cleanOrder.length}
+                  value={previewCount ?? cleanOrder.length}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setPreviewCount(v >= cleanOrder.length ? null : v);
+                  }}
+                />
+                {isPreviewing ? (
+                  <button
+                    type="button"
+                    className="lf-wow-btn xs"
+                    onClick={() => setPreviewCount(null)}
+                  >
+                    Full
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {cleanOrder.length === 0 ? (
+              <div className="lf-wow-order-empty">
+                {editable
+                  ? system === "legacy"
+                    ? "Click perks in the order you plan to unlock your 16 Legacy Points — your unlock path saves with your shared build link."
+                    : "Click talents in the order you want to learn them from Level 10 onward — your exact leveling sequence will be saved & shared with your public build link."
+                  : "Open or fork this build in the Gear & Talent Planner to record a shareable Level 10–60 talent leveling order."}
+              </div>
+            ) : orderDisplayMode === "grouped" ? (
+              <div className="lf-wow-order-list">
+                {resolvedOrder.groups.map((g) => {
+                  const activeInPreview =
+                    previewCount === null || g.startStep <= previewCount;
+                  const badge =
+                    system === "legacy"
+                      ? g.startStep === g.endStep
+                        ? `#${g.startStep}`
+                        : `#${g.startStep}–${g.endStep}`
+                      : g.startLevel === g.endLevel
+                        ? `Lv ${g.startLevel}`
+                        : `Lv ${g.startLevel}–${g.endLevel}`;
+                  return (
+                    <button
+                      key={`${g.startStep}:${g.treeIdx}:${g.key}`}
+                      type="button"
+                      className={`lf-wow-order-item ${activeInPreview ? "" : "dimmed"}`}
+                      onClick={() => {
+                        setActiveTreeIdx(g.treeIdx);
+                        setInspectedKey(g.key);
+                      }}
+                    >
+                      <span className="lf-wow-order-lvl">{badge}</span>
+                      <WowIcon
+                        icon={g.node.icon}
+                        isSpell={system === "class"}
+                        size={22}
+                        alt={g.node.name}
+                      />
+                      <div className="lf-wow-order-text">
+                        <strong>{g.node.name}</strong>
+                        <span>{g.treeName}</span>
+                      </div>
+                      <span
+                        className={`lf-wow-order-rank ${g.endRank >= g.maxRank ? "maxed" : ""}`}
+                      >
+                        {g.startRank === g.endRank
+                          ? `${g.endRank}/${g.maxRank}`
+                          : `${g.startRank}→${g.endRank}/${g.maxRank}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="lf-wow-order-list compact">
+                {resolvedOrder.steps.map((st) => {
+                  const activeInPreview =
+                    previewCount === null || st.stepNumber <= previewCount;
+                  const badge =
+                    system === "legacy"
+                      ? `#${st.stepNumber}`
+                      : `Lv ${st.characterLevel}`;
+                  return (
+                    <button
+                      key={`${st.stepNumber}:${st.treeIdx}:${st.key}`}
+                      type="button"
+                      className={`lf-wow-order-item ${activeInPreview ? "" : "dimmed"}`}
+                      onClick={() => {
+                        setActiveTreeIdx(st.treeIdx);
+                        setInspectedKey(st.key);
+                      }}
+                    >
+                      <span className="lf-wow-order-lvl">{badge}</span>
+                      <WowIcon
+                        icon={st.node.icon}
+                        isSpell={system === "class"}
+                        size={20}
+                        alt={st.node.name}
+                      />
+                      <div className="lf-wow-order-text">
+                        <strong>{st.node.name}</strong>
+                        <span>{st.treeName}</span>
+                      </div>
+                      <span
+                        className={`lf-wow-order-rank ${st.rankAfter >= st.maxRank ? "maxed" : ""}`}
+                      >
+                        {st.rankAfter}/{st.maxRank}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -1198,9 +2049,36 @@ export function ArmoryView({
       : buildEmptyTalentsForClass(initialPlannerSeed?.className || "Warrior"),
   );
   const [activePickerSlot, setActivePickerSlot] = useState<number | null>(null);
+  const [sheetTab, setSheetTab] = useState<ArmorySheetTab>("equipment");
   const [savingBuild, setSavingBuild] = useState(false);
   const [savedShareUrl, setSavedShareUrl] = useState<string | null>(null);
   const [saveErr, setSaveErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (mode === "character") {
+      setSheetTab("equipment");
+    } else if (mode === "build" && buildDetail) {
+      const tSpent = (buildDetail.talents?.trees || []).reduce(
+        (s, t) => s + (t.points || 0),
+        0,
+      );
+      const lSpent = (buildDetail.talents?.legacyTrees || []).reduce(
+        (s, t) => s + (t.points || 0),
+        0,
+      );
+      if (buildDetail.equipment.length === 0 && (tSpent > 0 || lSpent > 0)) {
+        setSheetTab(tSpent > 0 ? "talents" : "legacy");
+      } else {
+        setSheetTab("equipment");
+      }
+    }
+  }, [mode, characterRealm, characterName, buildDetail?.code]);
+
+  useEffect(() => {
+    if (mode === "planner" && flavor !== "forever" && sheetTab === "legacy") {
+      setSheetTab("talents");
+    }
+  }, [mode, flavor, sheetTab]);
 
   // Re-seed planner whenever `initialPlannerSeed` changes (e.g. "Clone to Planner" clicked)
   useEffect(() => {
@@ -1647,72 +2525,145 @@ export function ArmoryView({
           </div>
         </header>
 
-        <div className="lf-armory-paperdoll-grid">
-          <div className="lf-armory-slot-col">
-            {ARMORY_LEFT_SLOTS.map((m) => (
-              <PaperdollSlotCard
-                key={m.slot}
-                meta={m}
-                item={eqMap.get(m.slot)}
-                flavor={charDetail.flavor}
-                side="left"
-                onOpenCodexItem={(id) =>
-                  onNavigateCodexItem?.(charDetail.flavor, id)
-                }
+        {(() => {
+          const charClass = charDetail.className || "Warrior";
+          const normTalents = normalizeTalentsForClass(
+            charClass,
+            charDetail.talents,
+          );
+          const classDefs =
+            CLASS_TALENT_TREES[charClass] || CLASS_TALENT_TREES.Warrior;
+          const tSpent = normTalents.trees.reduce(
+            (s, t) => s + (t.points || 0),
+            0,
+          );
+          const tMax = maxTalentPointsForLevel(
+            charDetail.level || 60,
+            charDetail.flavor,
+          );
+          const legNorm = normalizeLegacyTrees(
+            normTalents.legacyTrees,
+            normTalents.legacyOrder,
+          );
+          const showLegacy =
+            charDetail.flavor === "forever" && legNorm.legacySpent > 0;
+          const curTab: ArmorySheetTab =
+            sheetTab === "legacy" && !showLegacy ? "talents" : sheetTab;
+
+          return (
+            <>
+              <WowSheetTabBar
+                activeTab={curTab}
+                onSelectTab={setSheetTab}
+                equippedCount={charDetail.equipment.length}
+                avgItemLevel={charDetail.avgItemLevel}
+                talentSpecName={normTalents.specName}
+                talentSummary={normTalents.summary}
+                talentSpent={tSpent}
+                talentMax={tMax}
+                showLegacy={showLegacy}
+                legacySummary={legNorm.legacySummary}
+                legacySpent={legNorm.legacySpent}
+                accentColor={clsColor}
               />
-            ))}
-          </div>
 
-          <ArmoryStatsSheet
-            className={charDetail.className || "Warrior"}
-            race={charDetail.race}
-            level={charDetail.level}
-            avgItemLevel={charDetail.avgItemLevel}
-            stats={displayStats}
-            professions={charDetail.professions}
-            renderUrl={charDetail.renderUrl}
-            avatarUrl={charDetail.avatarUrl}
-            isCalculated={isEstimatedStats}
-          />
+              {curTab === "equipment" ? (
+                <>
+                  <div className="lf-armory-paperdoll-grid">
+                    <div className="lf-armory-slot-col">
+                      {ARMORY_LEFT_SLOTS.map((m) => (
+                        <PaperdollSlotCard
+                          key={m.slot}
+                          meta={m}
+                          item={eqMap.get(m.slot)}
+                          flavor={charDetail.flavor}
+                          side="left"
+                          onOpenCodexItem={(id) =>
+                            onNavigateCodexItem?.(charDetail.flavor, id)
+                          }
+                        />
+                      ))}
+                    </div>
 
-          <div className="lf-armory-slot-col">
-            {ARMORY_RIGHT_SLOTS.map((m) => (
-              <PaperdollSlotCard
-                key={m.slot}
-                meta={m}
-                item={eqMap.get(m.slot)}
-                flavor={charDetail.flavor}
-                side="right"
-                onOpenCodexItem={(id) =>
-                  onNavigateCodexItem?.(charDetail.flavor, id)
-                }
-              />
-            ))}
-          </div>
-        </div>
+                    <ArmoryStatsSheet
+                      className={charClass}
+                      race={charDetail.race}
+                      level={charDetail.level}
+                      avgItemLevel={charDetail.avgItemLevel}
+                      stats={displayStats}
+                      professions={charDetail.professions}
+                      renderUrl={charDetail.renderUrl}
+                      avatarUrl={charDetail.avatarUrl}
+                      isCalculated={isEstimatedStats}
+                    />
 
-        <div className="lf-armory-weapons-row">
-          {ARMORY_WEAPON_SLOTS.map((m) => (
-            <PaperdollSlotCard
-              key={m.slot}
-              meta={m}
-              item={eqMap.get(m.slot)}
-              flavor={charDetail.flavor}
-              side="weapon"
-              onOpenCodexItem={(id) =>
-                onNavigateCodexItem?.(charDetail.flavor, id)
-              }
-            />
-          ))}
-        </div>
+                    <div className="lf-armory-slot-col">
+                      {ARMORY_RIGHT_SLOTS.map((m) => (
+                        <PaperdollSlotCard
+                          key={m.slot}
+                          meta={m}
+                          item={eqMap.get(m.slot)}
+                          flavor={charDetail.flavor}
+                          side="right"
+                          onOpenCodexItem={(id) =>
+                            onNavigateCodexItem?.(charDetail.flavor, id)
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
 
-        <TalentTreesSection
-          className={charDetail.className || "Warrior"}
-          flavor={charDetail.flavor}
-          level={charDetail.level || 60}
-          talents={charDetail.talents}
-          editable={false}
-        />
+                  <div className="lf-armory-weapons-row">
+                    {ARMORY_WEAPON_SLOTS.map((m) => (
+                      <PaperdollSlotCard
+                        key={m.slot}
+                        meta={m}
+                        item={eqMap.get(m.slot)}
+                        flavor={charDetail.flavor}
+                        side="weapon"
+                        onOpenCodexItem={(id) =>
+                          onNavigateCodexItem?.(charDetail.flavor, id)
+                        }
+                      />
+                    ))}
+                  </div>
+                </>
+              ) : curTab === "legacy" && showLegacy ? (
+                <WowTabbedTalentFrame
+                  system="legacy"
+                  frameTitle="WoW Forever Legacy Perks"
+                  frameSubtitle="Account-wide Legacy progression perks · Capped at 16 points per character"
+                  accentColor="#d4a853"
+                  treeDefs={FOREVER_LEGACY_TREES}
+                  allocations={legNorm.legacyTrees}
+                  order={legNorm.legacyOrder}
+                  maxPoints={FOREVER_LEGACY_MAX_POINTS}
+                  firstPointLevel={1}
+                  presets={FOREVER_LEGACY_PRESETS}
+                  editable={false}
+                />
+              ) : (
+                <WowTabbedTalentFrame
+                  system="class"
+                  frameTitle={`${charClass} Talents`}
+                  frameSubtitle={
+                    tSpent > 0
+                      ? `${tSpent} talent points allocated at Level ${charDetail.level || 60}`
+                      : `${charClass} specialization trees`
+                  }
+                  accentColor={clsColor}
+                  treeDefs={classDefs}
+                  allocations={normTalents.trees}
+                  order={normTalents.pointOrder || []}
+                  maxPoints={tMax}
+                  firstPointLevel={10}
+                  presets={CLASS_TALENT_PRESETS[charClass] || []}
+                  editable={false}
+                />
+              )}
+            </>
+          );
+        })()}
       </div>
     );
   }
@@ -1814,6 +2765,14 @@ export function ArmoryView({
                       : ""}
                   </span>
                 ) : null}
+                {buildDetail.talents?.legacySummary &&
+                (buildDetail.talents?.legacyTrees || []).some(
+                  (t) => (t.points || 0) > 0,
+                ) ? (
+                  <span>
+                    · Legacy ({buildDetail.talents.legacySummary})
+                  </span>
+                ) : null}
                 <span>
                   · Shared by{" "}
                   <strong>{formatPublicHandle(buildDetail.authorName)}</strong>
@@ -1861,69 +2820,142 @@ export function ArmoryView({
           </div>
         </header>
 
-        <div className="lf-armory-paperdoll-grid">
-          <div className="lf-armory-slot-col">
-            {ARMORY_LEFT_SLOTS.map((m) => (
-              <PaperdollSlotCard
-                key={m.slot}
-                meta={m}
-                item={eqMap.get(m.slot)}
-                flavor={buildDetail.flavor}
-                side="left"
-                onOpenCodexItem={(id) =>
-                  onNavigateCodexItem?.(buildDetail.flavor, id)
-                }
+        {(() => {
+          const bClass = buildDetail.className || "Warrior";
+          const normTalents = normalizeTalentsForClass(
+            bClass,
+            buildDetail.talents,
+          );
+          const classDefs =
+            CLASS_TALENT_TREES[bClass] || CLASS_TALENT_TREES.Warrior;
+          const tSpent = normTalents.trees.reduce(
+            (s, t) => s + (t.points || 0),
+            0,
+          );
+          const tMax = maxTalentPointsForLevel(
+            buildDetail.level || 60,
+            buildDetail.flavor,
+          );
+          const legNorm = normalizeLegacyTrees(
+            normTalents.legacyTrees,
+            normTalents.legacyOrder,
+          );
+          const showLegacy =
+            buildDetail.flavor === "forever" || legNorm.legacySpent > 0;
+          const curTab: ArmorySheetTab =
+            sheetTab === "legacy" && !showLegacy ? "talents" : sheetTab;
+
+          return (
+            <>
+              <WowSheetTabBar
+                activeTab={curTab}
+                onSelectTab={setSheetTab}
+                equippedCount={buildDetail.equipment.length}
+                avgItemLevel={buildDetail.avgItemLevel}
+                talentSpecName={normTalents.specName}
+                talentSummary={normTalents.summary}
+                talentSpent={tSpent}
+                talentMax={tMax}
+                showLegacy={showLegacy}
+                legacySummary={legNorm.legacySummary}
+                legacySpent={legNorm.legacySpent}
+                accentColor={clsColor}
               />
-            ))}
-          </div>
 
-          <ArmoryStatsSheet
-            className={buildDetail.className}
-            race={buildDetail.race}
-            level={buildDetail.level}
-            avgItemLevel={buildDetail.avgItemLevel}
-            stats={displayStats}
-            isCalculated
-          />
+              {curTab === "equipment" ? (
+                <>
+                  <div className="lf-armory-paperdoll-grid">
+                    <div className="lf-armory-slot-col">
+                      {ARMORY_LEFT_SLOTS.map((m) => (
+                        <PaperdollSlotCard
+                          key={m.slot}
+                          meta={m}
+                          item={eqMap.get(m.slot)}
+                          flavor={buildDetail.flavor}
+                          side="left"
+                          onOpenCodexItem={(id) =>
+                            onNavigateCodexItem?.(buildDetail.flavor, id)
+                          }
+                        />
+                      ))}
+                    </div>
 
-          <div className="lf-armory-slot-col">
-            {ARMORY_RIGHT_SLOTS.map((m) => (
-              <PaperdollSlotCard
-                key={m.slot}
-                meta={m}
-                item={eqMap.get(m.slot)}
-                flavor={buildDetail.flavor}
-                side="right"
-                onOpenCodexItem={(id) =>
-                  onNavigateCodexItem?.(buildDetail.flavor, id)
-                }
-              />
-            ))}
-          </div>
-        </div>
+                    <ArmoryStatsSheet
+                      className={buildDetail.className}
+                      race={buildDetail.race}
+                      level={buildDetail.level}
+                      avgItemLevel={buildDetail.avgItemLevel}
+                      stats={displayStats}
+                      isCalculated
+                    />
 
-        <div className="lf-armory-weapons-row">
-          {ARMORY_WEAPON_SLOTS.map((m) => (
-            <PaperdollSlotCard
-              key={m.slot}
-              meta={m}
-              item={eqMap.get(m.slot)}
-              flavor={buildDetail.flavor}
-              side="weapon"
-              onOpenCodexItem={(id) =>
-                onNavigateCodexItem?.(buildDetail.flavor, id)
-              }
-            />
-          ))}
-        </div>
+                    <div className="lf-armory-slot-col">
+                      {ARMORY_RIGHT_SLOTS.map((m) => (
+                        <PaperdollSlotCard
+                          key={m.slot}
+                          meta={m}
+                          item={eqMap.get(m.slot)}
+                          flavor={buildDetail.flavor}
+                          side="right"
+                          onOpenCodexItem={(id) =>
+                            onNavigateCodexItem?.(buildDetail.flavor, id)
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
 
-        <TalentTreesSection
-          className={buildDetail.className}
-          flavor={buildDetail.flavor}
-          level={buildDetail.level}
-          talents={buildDetail.talents}
-          editable={false}
-        />
+                  <div className="lf-armory-weapons-row">
+                    {ARMORY_WEAPON_SLOTS.map((m) => (
+                      <PaperdollSlotCard
+                        key={m.slot}
+                        meta={m}
+                        item={eqMap.get(m.slot)}
+                        flavor={buildDetail.flavor}
+                        side="weapon"
+                        onOpenCodexItem={(id) =>
+                          onNavigateCodexItem?.(buildDetail.flavor, id)
+                        }
+                      />
+                    ))}
+                  </div>
+                </>
+              ) : curTab === "legacy" && showLegacy ? (
+                <WowTabbedTalentFrame
+                  system="legacy"
+                  frameTitle="WoW Forever Legacy Perks"
+                  frameSubtitle="Shared 16-point character Legacy configuration (Professions · Adventure · Resourcefulness)"
+                  accentColor="#d4a853"
+                  treeDefs={FOREVER_LEGACY_TREES}
+                  allocations={legNorm.legacyTrees}
+                  order={legNorm.legacyOrder}
+                  maxPoints={FOREVER_LEGACY_MAX_POINTS}
+                  firstPointLevel={1}
+                  presets={FOREVER_LEGACY_PRESETS}
+                  editable={false}
+                />
+              ) : (
+                <WowTabbedTalentFrame
+                  system="class"
+                  frameTitle={`${bClass} Talents`}
+                  frameSubtitle={
+                    (normTalents.pointOrder?.length || 0) > 0
+                      ? `Includes Level 10–${9 + (normTalents.pointOrder?.length || 0)} leveling talent order`
+                      : `${tSpent} / ${tMax} talent points allocated`
+                  }
+                  accentColor={clsColor}
+                  treeDefs={classDefs}
+                  allocations={normTalents.trees}
+                  order={normTalents.pointOrder || []}
+                  maxPoints={tMax}
+                  firstPointLevel={10}
+                  presets={CLASS_TALENT_PRESETS[bClass] || []}
+                  editable={false}
+                />
+              )}
+            </>
+          );
+        })()}
       </div>
     );
   }
@@ -1958,11 +2990,15 @@ export function ArmoryView({
               <span className="lf-armory-kicker">
                 STANDALONE GEAR & TALENT PLANNER · {flavorInfo.shortLabel.toUpperCase()}
               </span>
-              <h2>Theorycraft Gear, Enchants & 3-Tree Talents</h2>
+              <h2>
+                {flavor === "forever"
+                  ? "Theorycraft Gear, Class Talents & 16-Point Legacy Perks"
+                  : "Theorycraft Gear, Enchants & Tabbed Class Talents"}
+              </h2>
               <p>
-                Build any loadout without needing an in-game character, click any
-                paperdoll slot to search Codex items, and publish a public link
-                anyone can view or fork.
+                {flavor === "forever"
+                  ? "Switch seamlessly between your 19-slot Paperdoll, Tabbed Class Talents (with automatic Level 10–60 click-order recording), and WoW Forever's 16-point Legacy Perk Trees — then publish one shareable link."
+                  : "Switch seamlessly between your 19-slot Paperdoll and Tabbed Class Talents with automatic leveling click-order recording — then publish a public link anyone can view or fork."}
               </p>
             </div>
             <div className="lf-armory-planner-publish">
@@ -2126,7 +3162,12 @@ export function ArmoryView({
                   onClick={() => {
                     if (c.name !== planClass) {
                       setPlanClass(c.name);
-                      setPlanTalents(buildEmptyTalentsForClass(c.name));
+                      setPlanTalents((prev) => ({
+                        ...buildEmptyTalentsForClass(c.name),
+                        legacyTrees: prev.legacyTrees ?? buildEmptyLegacyTrees(),
+                        legacySummary: prev.legacySummary ?? "0 / 0 / 0",
+                        legacyOrder: prev.legacyOrder ?? [],
+                      }));
                     }
                   }}
                 >
@@ -2149,67 +3190,150 @@ export function ArmoryView({
           </label>
         </section>
 
-        <div className="lf-armory-paperdoll-grid">
-          <div className="lf-armory-slot-col">
-            {ARMORY_LEFT_SLOTS.map((m) => (
-              <PaperdollSlotCard
-                key={m.slot}
-                meta={m}
-                item={plannerEquipmentMap.get(m.slot)}
-                flavor={flavor}
-                side="left"
-                editable
-                onSelectSlot={(s) => setActivePickerSlot(s)}
+        {(() => {
+          const normPlan = normalizeTalentsForClass(planClass, planTalents);
+          const classDefs =
+            CLASS_TALENT_TREES[planClass] || CLASS_TALENT_TREES.Warrior;
+          const tSpent = normPlan.trees.reduce(
+            (s, t) => s + (t.points || 0),
+            0,
+          );
+          const tMax = maxTalentPointsForLevel(planLevel, flavor);
+          const legNorm = normalizeLegacyTrees(
+            normPlan.legacyTrees,
+            normPlan.legacyOrder,
+          );
+          const showLegacy = flavor === "forever";
+          const curTab: ArmorySheetTab =
+            sheetTab === "legacy" && !showLegacy ? "talents" : sheetTab;
+
+          return (
+            <>
+              <WowSheetTabBar
+                activeTab={curTab}
+                onSelectTab={setSheetTab}
+                equippedCount={planEquipment.length}
+                avgItemLevel={plannerAvgIlvl}
+                talentSpecName={normPlan.specName}
+                talentSummary={normPlan.summary}
+                talentSpent={tSpent}
+                talentMax={tMax}
+                showLegacy={showLegacy}
+                legacySummary={legNorm.legacySummary}
+                legacySpent={legNorm.legacySpent}
+                accentColor={clsColor}
               />
-            ))}
-          </div>
 
-          <ArmoryStatsSheet
-            className={planClass}
-            race={planRace}
-            level={planLevel}
-            avgItemLevel={plannerAvgIlvl}
-            stats={plannerStats}
-            isCalculated
-          />
+              {curTab === "equipment" ? (
+                <>
+                  <div className="lf-armory-paperdoll-grid">
+                    <div className="lf-armory-slot-col">
+                      {ARMORY_LEFT_SLOTS.map((m) => (
+                        <PaperdollSlotCard
+                          key={m.slot}
+                          meta={m}
+                          item={plannerEquipmentMap.get(m.slot)}
+                          flavor={flavor}
+                          side="left"
+                          editable
+                          onSelectSlot={(s) => setActivePickerSlot(s)}
+                        />
+                      ))}
+                    </div>
 
-          <div className="lf-armory-slot-col">
-            {ARMORY_RIGHT_SLOTS.map((m) => (
-              <PaperdollSlotCard
-                key={m.slot}
-                meta={m}
-                item={plannerEquipmentMap.get(m.slot)}
-                flavor={flavor}
-                side="right"
-                editable
-                onSelectSlot={(s) => setActivePickerSlot(s)}
-              />
-            ))}
-          </div>
-        </div>
+                    <ArmoryStatsSheet
+                      className={planClass}
+                      race={planRace}
+                      level={planLevel}
+                      avgItemLevel={plannerAvgIlvl}
+                      stats={plannerStats}
+                      isCalculated
+                    />
 
-        <div className="lf-armory-weapons-row">
-          {ARMORY_WEAPON_SLOTS.map((m) => (
-            <PaperdollSlotCard
-              key={m.slot}
-              meta={m}
-              item={plannerEquipmentMap.get(m.slot)}
-              flavor={flavor}
-              side="weapon"
-              editable
-              onSelectSlot={(s) => setActivePickerSlot(s)}
-            />
-          ))}
-        </div>
+                    <div className="lf-armory-slot-col">
+                      {ARMORY_RIGHT_SLOTS.map((m) => (
+                        <PaperdollSlotCard
+                          key={m.slot}
+                          meta={m}
+                          item={plannerEquipmentMap.get(m.slot)}
+                          flavor={flavor}
+                          side="right"
+                          editable
+                          onSelectSlot={(s) => setActivePickerSlot(s)}
+                        />
+                      ))}
+                    </div>
+                  </div>
 
-        <TalentTreesSection
-          className={planClass}
-          flavor={flavor}
-          level={planLevel}
-          talents={planTalents}
-          editable
-          onChangeTalents={setPlanTalents}
-        />
+                  <div className="lf-armory-weapons-row">
+                    {ARMORY_WEAPON_SLOTS.map((m) => (
+                      <PaperdollSlotCard
+                        key={m.slot}
+                        meta={m}
+                        item={plannerEquipmentMap.get(m.slot)}
+                        flavor={flavor}
+                        side="weapon"
+                        editable
+                        onSelectSlot={(s) => setActivePickerSlot(s)}
+                      />
+                    ))}
+                  </div>
+                </>
+              ) : curTab === "legacy" && showLegacy ? (
+                <WowTabbedTalentFrame
+                  system="legacy"
+                  frameTitle="WoW Forever Legacy Perks"
+                  frameSubtitle="Spend up to 16 Legacy Points per character across Professions, Adventure, and Resourcefulness"
+                  accentColor="#d4a853"
+                  treeDefs={FOREVER_LEGACY_TREES}
+                  allocations={legNorm.legacyTrees}
+                  order={legNorm.legacyOrder}
+                  maxPoints={FOREVER_LEGACY_MAX_POINTS}
+                  firstPointLevel={1}
+                  presets={FOREVER_LEGACY_PRESETS}
+                  editable
+                  onChange={(nextLegacyTrees, nextLegacyOrder) => {
+                    const updatedLeg = normalizeLegacyTrees(
+                      nextLegacyTrees,
+                      nextLegacyOrder,
+                    );
+                    setPlanTalents((prev) =>
+                      normalizeTalentsForClass(planClass, {
+                        ...prev,
+                        legacyTrees: updatedLeg.legacyTrees,
+                        legacySummary: updatedLeg.legacySummary,
+                        legacyOrder: updatedLeg.legacyOrder,
+                      }),
+                    );
+                  }}
+                />
+              ) : (
+                <WowTabbedTalentFrame
+                  system="class"
+                  frameTitle={`${planClass} Talents`}
+                  frameSubtitle={`Left-click (or tap twice on mobile) to learn · Right-click (or −) to unlearn · Click sequence saved for Level 10–${planLevel} leveling`}
+                  accentColor={clsColor}
+                  treeDefs={classDefs}
+                  allocations={normPlan.trees}
+                  order={normPlan.pointOrder || []}
+                  maxPoints={tMax}
+                  firstPointLevel={10}
+                  presets={CLASS_TALENT_PRESETS[planClass] || []}
+                  editable
+                  onChange={(nextTrees, nextOrder) => {
+                    setPlanTalents((prev) =>
+                      normalizeTalentsForClass(planClass, {
+                        ...prev,
+                        trees: nextTrees,
+                        pointOrder: nextOrder,
+                      }),
+                    );
+                  }}
+                />
+              )}
+            </>
+          );
+        })()}
 
         {activePickerSlot !== null ? (
           <SlotItemPickerModal

@@ -889,10 +889,25 @@ export interface ArmoryTalentTreeAllocation {
   ranks?: Record<string, number>;
 }
 
+export interface ArmoryTalentOrderStep {
+  /** 0-based tree index (0..2) */
+  treeIdx: number;
+  /** `"tier:col"` node key within that tree */
+  key: string;
+}
+
 export interface ArmoryTalentsPayload {
   specName: string;
   summary: string;
   trees: ArmoryTalentTreeAllocation[];
+  /** Exact click-in sequence of class talent points for leveling order (Lv 10..60+) */
+  pointOrder?: ArmoryTalentOrderStep[];
+  /** WoW Forever 16-point Legacy Tree summary (e.g. `"5 / 6 / 5"`) */
+  legacySummary?: string;
+  /** WoW Forever 3 Legacy Trees: Professions, Adventure, Resourcefulness (16-pt cap) */
+  legacyTrees?: ArmoryTalentTreeAllocation[];
+  /** Exact click-in sequence of WoW Forever Legacy points (1..16) */
+  legacyOrder?: ArmoryTalentOrderStep[];
 }
 
 export interface ArmoryStatsPayload {
@@ -1046,28 +1061,4 @@ export interface SaveArmoryBuildInput {
   equipment: ArmoryEquippedItem[];
   talents: ArmoryTalentsPayload;
   stats: ArmoryStatsPayload;
-}
-
-export interface SharedCloudWtfBackup {
-  id: string;
-  flavor: string;
-  flavorDir: string;
-  clientName: string;
-  label: string;
-  sha256: string;
-  sizeBytes: number;
-  machineName: string;
-  machineOs: string;
-  machineArch: string;
-  machineId: string;
-  appVersion: string;
-  originalTs: number;
-  uploadedAt: number;
-}
-
-export interface SharedCloudWtfBackupListResponse {
-  backups: SharedCloudWtfBackup[];
-  totalBytes: number;
-  maxBackupsPerFlavor: number;
-  maxBytesPerBackup: number;
 }

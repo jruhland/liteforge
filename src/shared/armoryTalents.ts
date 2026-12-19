@@ -1,6 +1,7 @@
 import type {
   ArmoryEquippedItem,
   ArmoryStatsPayload,
+  ArmoryTalentOrderStep,
   ArmoryTalentsPayload,
   ArmoryTalentTreeAllocation,
 } from "./types";
@@ -1140,7 +1141,250 @@ export const CLASS_TALENT_PRESETS: Record<string, ClassTalentPreset[]> = {
 };
 
 // ============================================================================
-// Talent Allocation & Validation Helpers
+// WoW Forever Legacy System (3 Perk Trees · 16-Point Per-Character Cap)
+// ============================================================================
+
+export const FOREVER_LEGACY_MAX_POINTS = 16;
+
+export const FOREVER_LEGACY_TREES: TalentTreeDef[] = [
+  {
+    name: "Professions",
+    icon: "trade_engineering",
+    role: "Crafting, Gathering & Economy",
+    nodes: [
+      n(
+        0,
+        0,
+        "Working Overtime",
+        "trade_blacksmithing",
+        5,
+        "Increases your chance to gain a skill increase from using any primary, secondary, or class-based tradeskill (such as Lockpicking) by 4/8/12/16/20%.",
+      ),
+      n(
+        0,
+        2,
+        "Bountiful Harvest",
+        "spell_nature_naturetouchgrow",
+        5,
+        "You are 20/40/60/80/100% more likely to discover Scarce materials from Mining, Herbalism, and Skinning.",
+      ),
+      n(
+        1,
+        0,
+        "Master Chef",
+        "inv_misc_food_15",
+        5,
+        "Your Cooking recipes have a 2/4/6/8/10% chance to create an extra result.",
+      ),
+      n(
+        1,
+        1,
+        "Bartering",
+        "inv_misc_coin_02",
+        2,
+        "Reduces the gold price of items purchased from all vendors by 5/10%.",
+      ),
+      n(
+        1,
+        2,
+        "Performance Bonus",
+        "inv_crate_04",
+        3,
+        "Gives a 5/10/15% chance to receive 100% increased Merchant's Favor when turning in supply crates.",
+        "0:2",
+      ),
+      n(
+        1,
+        3,
+        "Luremaster",
+        "trade_fishing",
+        2,
+        "While Fishing with a lure active, you have a 12.5/25% chance to catch an extra fish.",
+      ),
+      n(
+        2,
+        1,
+        "Dedicated Study",
+        "inv_misc_book_09",
+        1,
+        "Active (Daily): Increases your skill by 1 in your lowest primary or secondary tradeskill. If all tradeskills are maxed at 300, grants 2–4 random Elemental Essences instead.",
+        "1:1",
+      ),
+    ],
+  },
+  {
+    name: "Adventure",
+    icon: "inv_misc_map_01",
+    role: "Leveling, Travel & Open World",
+    nodes: [
+      n(
+        0,
+        0,
+        "Well Rested",
+        "spell_holy_magicimmunity",
+        5,
+        "Your rested experience accumulates 4/8/12/16/20% faster, and your maximum rested experience cap is increased by 4/8/12/16/20%.",
+      ),
+      n(
+        0,
+        3,
+        "Field Medicine",
+        "inv_misc_bandage_12",
+        2,
+        "Reduces the duration of the Recently Bandaged debuff by 5/10 sec. Ineffective in dungeons, raids, and Battlegrounds.",
+      ),
+      n(
+        1,
+        0,
+        "Talented",
+        "spell_nature_wispsplode",
+        5,
+        "You begin earning class talent points starting at level 9/8/7/6/5 instead of level 10 (total class talent cap remains 51 points).",
+        "0:0",
+      ),
+      n(
+        1,
+        1,
+        "Thrill of Adventure",
+        "ability_warrior_victoryrush",
+        5,
+        "Restores 1/2/3/4/5% of your maximum Health and Mana over 10 sec after killing a non-trivial outdoor enemy. Ineffective in dungeons, raids, and Battlegrounds.",
+      ),
+      n(
+        1,
+        2,
+        "Field Guide",
+        "inv_misc_lantern_01",
+        3,
+        "Reduces the cooldown on adding Campsite features by 8/16/25%.",
+      ),
+      n(
+        1,
+        3,
+        "High Alert",
+        "ability_eyeoftheowl",
+        2,
+        "Increases stealth-detection range as if your level were increased by 1/2 levels. Ineffective in Battlegrounds.",
+      ),
+      n(
+        2,
+        2,
+        "Frequent Flier",
+        "ability_mount_gryphon_01",
+        1,
+        "Grants a 50% discount on all flight paths, and your flight path mounts fly 20% faster.",
+        "1:2",
+      ),
+    ],
+  },
+  {
+    name: "Resourcefulness",
+    icon: "inv_misc_coin_01",
+    role: "Raiding, Reputation & Upkeep",
+    nodes: [
+      n(
+        0,
+        0,
+        "Gourmand",
+        "inv_misc_food_64",
+        3,
+        "Increases the duration of beneficial food buffs by 33/67/100%.",
+      ),
+      n(
+        0,
+        1,
+        "The Quick and the Dead",
+        "ability_vanish",
+        2,
+        "Increases movement speed while dead by 5/10%, and your helpful spells and abilities cost 0 resources for 1/2 min after resurrection (or until entering combat).",
+      ),
+      n(
+        0,
+        2,
+        "Reinforce",
+        "inv_shield_05",
+        5,
+        "Reduces durability loss taken upon death by 8/16/24/32/40%.",
+      ),
+      n(
+        1,
+        0,
+        "Permanence",
+        "spell_holy_prayerofspirit",
+        2,
+        "Class abilities granting long-duration stat or attribute benefits to party and raid members last 50/100% longer, and resting benefits at a camp last 50/100% longer.",
+        "0:0",
+      ),
+      n(
+        1,
+        2,
+        "Diplomat",
+        "inv_jewelry_ring_23",
+        5,
+        "Increases all reputation gains with factions by 2/4/6/8/10%.",
+      ),
+      n(
+        1,
+        3,
+        "For Great Honor",
+        "inv_bannerpvp_01",
+        5,
+        "Increases Honor Points gained by 2/4/6/8/10%.",
+      ),
+      n(
+        2,
+        1,
+        "Reagent Economy",
+        "inv_misc_dust_02",
+        1,
+        "Your class spells and abilities no longer require vendor-purchasable reagents, and Tier 1 camping features cost no reagents to craft.",
+        "0:1",
+      ),
+    ],
+  },
+];
+
+export const FOREVER_LEGACY_PRESETS: ClassTalentPreset[] = [
+  {
+    label: "Raider & Buffer (0 / 0 / 16)",
+    summary: "0 / 0 / 16",
+    trees: [
+      {},
+      {},
+      { "0:0": 3, "0:1": 2, "0:2": 5, "1:0": 2, "1:2": 3, "2:1": 1 },
+    ],
+  },
+  {
+    label: "Fast Leveling Alt (0 / 16 / 0)",
+    summary: "0 / 16 / 0",
+    trees: [
+      {},
+      { "0:0": 5, "1:0": 5, "1:1": 5, "0:3": 1 },
+      {},
+    ],
+  },
+  {
+    label: "Open-World & Flight Speed (0 / 16 / 0)",
+    summary: "0 / 16 / 0",
+    trees: [
+      {},
+      { "0:0": 5, "1:1": 5, "1:2": 3, "0:3": 2, "2:2": 1 },
+      {},
+    ],
+  },
+  {
+    label: "Gatherer & Crafter (16 / 0 / 0)",
+    summary: "16 / 0 / 0",
+    trees: [
+      { "0:0": 5, "0:2": 5, "1:1": 2, "1:2": 3, "2:1": 1 },
+      {},
+      {},
+    ],
+  },
+];
+
+// ============================================================================
+// Talent Allocation, Click-Order Leveling Sequence & Validation Helpers
 // ============================================================================
 
 export function sumTreeRanks(ranks?: Record<string, number>): number {
@@ -1152,6 +1396,234 @@ export function sumTreeRanks(ranks?: Record<string, number>): number {
   return total;
 }
 
+export function sanitizeTalentOrder(
+  treeDefs: TalentTreeDef[],
+  trees: ArmoryTalentTreeAllocation[],
+  rawOrder?: ArmoryTalentOrderStep[] | null,
+): ArmoryTalentOrderStep[] {
+  if (!rawOrder || rawOrder.length === 0) return [];
+  const counts = new Map<string, number>();
+  const out: ArmoryTalentOrderStep[] = [];
+
+  for (const step of rawOrder) {
+    if (
+      typeof step?.treeIdx !== "number" ||
+      step.treeIdx < 0 ||
+      step.treeIdx >= treeDefs.length ||
+      typeof step.key !== "string"
+    ) {
+      continue;
+    }
+    const def = treeDefs[step.treeIdx];
+    const alloc = trees[step.treeIdx];
+    const targetRank = alloc?.ranks?.[step.key] || 0;
+    if (targetRank <= 0) continue;
+    const exists = def.nodes.some(
+      (nd) => talentNodeKey(nd.tier, nd.col) === step.key,
+    );
+    if (!exists) continue;
+    const uid = `${step.treeIdx}:${step.key}`;
+    const used = counts.get(uid) || 0;
+    if (used < targetRank) {
+      counts.set(uid, used + 1);
+      out.push({ treeIdx: step.treeIdx, key: step.key });
+    }
+  }
+  return out;
+}
+
+export function deriveDefaultTalentOrder(
+  treeDefs: TalentTreeDef[],
+  trees: ArmoryTalentTreeAllocation[],
+): ArmoryTalentOrderStep[] {
+  const treeOrder = treeDefs
+    .map((_, idx) => ({ idx, pts: trees[idx]?.points || 0 }))
+    .sort((a, b) => b.pts - a.pts || a.idx - b.idx);
+
+  const steps: ArmoryTalentOrderStep[] = [];
+  for (const { idx: treeIdx } of treeOrder) {
+    const def = treeDefs[treeIdx];
+    const ranks = trees[treeIdx]?.ranks || {};
+    const sortedNodes = [...def.nodes].sort(
+      (a, b) => a.tier - b.tier || a.col - b.col,
+    );
+    for (const nd of sortedNodes) {
+      const k = talentNodeKey(nd.tier, nd.col);
+      const r = Math.min(nd.maxRank, ranks[k] || 0);
+      for (let i = 0; i < r; i++) {
+        steps.push({ treeIdx, key: k });
+      }
+    }
+  }
+  return steps;
+}
+
+export function removeLastTalentOrderStep(
+  order: ArmoryTalentOrderStep[],
+  treeIdx: number,
+  key: string,
+): ArmoryTalentOrderStep[] {
+  const copy = [...order];
+  for (let i = copy.length - 1; i >= 0; i--) {
+    if (copy[i].treeIdx === treeIdx && copy[i].key === key) {
+      copy.splice(i, 1);
+      return copy;
+    }
+  }
+  return copy;
+}
+
+export interface TalentOrderStepResolved {
+  stepNumber: number; // 1-based point index
+  characterLevel: number; // e.g. 10..60 for class talents, or 1..16 for legacy
+  treeIdx: number;
+  treeName: string;
+  key: string;
+  node: TalentNodeDef;
+  rankAfter: number;
+  maxRank: number;
+}
+
+export interface TalentOrderMilestoneGroup {
+  startStep: number;
+  endStep: number;
+  startLevel: number;
+  endLevel: number;
+  treeIdx: number;
+  treeName: string;
+  key: string;
+  node: TalentNodeDef;
+  startRank: number;
+  endRank: number;
+  maxRank: number;
+}
+
+export function resolveTalentOrderSteps(
+  treeDefs: TalentTreeDef[],
+  order: ArmoryTalentOrderStep[],
+  firstPointLevel = 10,
+): {
+  steps: TalentOrderStepResolved[];
+  groups: TalentOrderMilestoneGroup[];
+} {
+  const runningRanks = new Map<string, number>();
+  const steps: TalentOrderStepResolved[] = [];
+  const groups: TalentOrderMilestoneGroup[] = [];
+
+  for (let i = 0; i < order.length; i++) {
+    const raw = order[i];
+    const def = treeDefs[raw.treeIdx];
+    if (!def) continue;
+    const node = def.nodes.find(
+      (nd) => talentNodeKey(nd.tier, nd.col) === raw.key,
+    );
+    if (!node) continue;
+    const uid = `${raw.treeIdx}:${raw.key}`;
+    const nextRank = (runningRanks.get(uid) || 0) + 1;
+    runningRanks.set(uid, nextRank);
+
+    const stepNumber = i + 1;
+    const characterLevel = firstPointLevel + i;
+
+    steps.push({
+      stepNumber,
+      characterLevel,
+      treeIdx: raw.treeIdx,
+      treeName: def.name,
+      key: raw.key,
+      node,
+      rankAfter: nextRank,
+      maxRank: node.maxRank,
+    });
+
+    const prevGroup = groups[groups.length - 1];
+    if (
+      prevGroup &&
+      prevGroup.treeIdx === raw.treeIdx &&
+      prevGroup.key === raw.key
+    ) {
+      prevGroup.endStep = stepNumber;
+      prevGroup.endLevel = characterLevel;
+      prevGroup.endRank = nextRank;
+    } else {
+      groups.push({
+        startStep: stepNumber,
+        endStep: stepNumber,
+        startLevel: characterLevel,
+        endLevel: characterLevel,
+        treeIdx: raw.treeIdx,
+        treeName: def.name,
+        key: raw.key,
+        node,
+        startRank: nextRank,
+        endRank: nextRank,
+        maxRank: node.maxRank,
+      });
+    }
+  }
+
+  return { steps, groups };
+}
+
+export function buildEmptyLegacyTrees(): ArmoryTalentTreeAllocation[] {
+  return FOREVER_LEGACY_TREES.map((t) => ({
+    name: t.name,
+    points: 0,
+    icon: t.icon,
+    ranks: {},
+  }));
+}
+
+export function normalizeLegacyTrees(
+  incomingTrees?: ArmoryTalentTreeAllocation[] | null,
+  incomingOrder?: ArmoryTalentOrderStep[] | null,
+): {
+  legacyTrees: ArmoryTalentTreeAllocation[];
+  legacySummary: string;
+  legacyOrder: ArmoryTalentOrderStep[];
+  legacySpent: number;
+} {
+  let remainingBudget = FOREVER_LEGACY_MAX_POINTS;
+  const legacyTrees: ArmoryTalentTreeAllocation[] = FOREVER_LEGACY_TREES.map(
+    (def, idx) => {
+      const matched =
+        incomingTrees?.find(
+          (t) => t.name.toLowerCase() === def.name.toLowerCase(),
+        ) || incomingTrees?.[idx];
+      const cleanRanks: Record<string, number> = {};
+      if (matched?.ranks) {
+        for (const nd of def.nodes) {
+          const k = talentNodeKey(nd.tier, nd.col);
+          const rawVal = matched.ranks[k];
+          if (typeof rawVal === "number" && rawVal > 0 && remainingBudget > 0) {
+            const clamped = Math.min(nd.maxRank, Math.floor(rawVal), remainingBudget);
+            if (clamped > 0) {
+              cleanRanks[k] = clamped;
+              remainingBudget -= clamped;
+            }
+          }
+        }
+      }
+      const pts = sumTreeRanks(cleanRanks);
+      return {
+        name: def.name,
+        icon: matched?.icon || def.icon,
+        points: pts,
+        ranks: cleanRanks,
+      };
+    },
+  );
+
+  const legacySpent = legacyTrees.reduce((acc, t) => acc + t.points, 0);
+  const legacySummary = legacyTrees.map((t) => String(t.points)).join(" / ");
+  const legacyOrder = sanitizeTalentOrder(
+    FOREVER_LEGACY_TREES,
+    legacyTrees,
+    incomingOrder,
+  );
+  return { legacyTrees, legacySummary, legacyOrder, legacySpent };
+}
+
 export function buildEmptyTalentsForClass(className: string): ArmoryTalentsPayload {
   const defs = CLASS_TALENT_TREES[className] || CLASS_TALENT_TREES.Warrior;
   const trees: ArmoryTalentTreeAllocation[] = defs.map((t) => ({
@@ -1160,10 +1632,15 @@ export function buildEmptyTalentsForClass(className: string): ArmoryTalentsPaylo
     icon: t.icon,
     ranks: {},
   }));
+  const legacyTrees = buildEmptyLegacyTrees();
   return {
     specName: "",
     summary: trees.map(() => "0").join(" / "),
     trees,
+    pointOrder: [],
+    legacySummary: legacyTrees.map(() => "0").join(" / "),
+    legacyTrees,
+    legacyOrder: [],
   };
 }
 
@@ -1212,11 +1689,65 @@ export function normalizeTalentsForClass(
       bestSpec = t.name;
     }
   }
+
+  const pointOrder = sanitizeTalentOrder(defs, trees, incoming?.pointOrder);
+  const { legacyTrees, legacySummary, legacyOrder } = normalizeLegacyTrees(
+    incoming?.legacyTrees,
+    incoming?.legacyOrder,
+  );
+
   return {
     specName: bestSpec || incoming?.specName || "",
     summary: trees.map((t) => String(t.points)).join(" / "),
     trees,
+    pointOrder,
+    legacySummary,
+    legacyTrees,
+    legacyOrder,
   };
+}
+
+/**
+ * Formats a WoW talent description for a specific rank (1..maxRank) so the
+ * WoW GameTooltip shows "Current Rank" and "Next Rank" just like in-game WoW.
+ */
+export function formatTalentRankText(
+  desc: string,
+  targetRank: number,
+  maxRank: number,
+): string {
+  if (maxRank <= 1) return desc;
+  const r = Math.max(1, Math.min(maxRank, targetRank));
+  let replaced = false;
+
+  // 1. Slash-separated rank arrays like "15/25/35%" or "1/2/3" or "12.5/25%"
+  const slashExpanded = desc.replace(
+    /(\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)(%?)/g,
+    (full, series: string, pct: string) => {
+      const parts = series.split("/").map((s) => s.trim());
+      if (parts.length === maxRank) {
+        replaced = true;
+        return `${parts[r - 1]}${pct}`;
+      }
+      return full;
+    },
+  );
+  if (replaced) return slashExpanded;
+
+  // 2. Linear "by X% per rank" or "by X per rank"
+  const perRankExpanded = desc.replace(
+    /(\d+(?:\.\d+)?)(%?)\s+per\s+rank/gi,
+    (_full, baseStr: string, pct: string) => {
+      const base = parseFloat(baseStr);
+      if (!Number.isFinite(base)) return _full;
+      const val = Math.round(base * r * 100) / 100;
+      replaced = true;
+      return `${val}${pct}`;
+    },
+  );
+  if (replaced) return perRankExpanded;
+
+  return desc;
 }
 
 export function canIncrementTalent(

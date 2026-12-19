@@ -113,6 +113,13 @@ pub struct ArmoryTalentTreeAllocation {
     pub ranks: HashMap<String, i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmoryTalentOrderStep {
+    pub tree_idx: usize,
+    pub key: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ArmoryTalentsPayload {
@@ -122,6 +129,14 @@ pub struct ArmoryTalentsPayload {
     pub summary: String,
     #[serde(default)]
     pub trees: Vec<ArmoryTalentTreeAllocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub point_order: Vec<ArmoryTalentOrderStep>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub legacy_summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_trees: Vec<ArmoryTalentTreeAllocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_order: Vec<ArmoryTalentOrderStep>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2205,9 +2220,47 @@ pub async fn save_armory_build(
     }
 
     let avg_ilvl = compute_average_ilvl(&equipment);
-    let (spec_name, talent_summary) = summarize_talents(&req.talents);
+    let mut clean_talents = req.talents;
+    if clean_talents.point_order.len() > 80 {
+        clean_talents.point_order.truncate(80);
+    }
+    if clean_talents.legacy_order.len() > 16 {
+        clean_talents.legacy_order.truncate(16);
+    }
+    if !clean_talents.legacy_trees.is_empty() {
+        let mut rem_legacy: i64 = 16;
+        for lt in &mut clean_talents.legacy_trees {
+            let mut clamped_ranks = HashMap::new();
+            let mut tree_sum = 0i64;
+            let mut keys: Vec<String> = lt.ranks.keys().cloned().collect();
+            keys.sort();
+            for k in keys {
+                let v = (*lt.ranks.get(&k).unwrap_or(&0)).clamp(0, 5);
+                let take = v.min(rem_legacy.max(0));
+                if take > 0 {
+                    clamped_ranks.insert(k, take);
+                    tree_sum += take;
+                    rem_legacy -= take;
+                }
+            }
+            lt.ranks = clamped_ranks;
+            lt.points = tree_sum;
+        }
+        let leg_total: i64 = clean_talents.legacy_trees.iter().map(|t| t.points).sum();
+        if leg_total > 0 {
+            clean_talents.legacy_summary = clean_talents
+                .legacy_trees
+                .iter()
+                .map(|t| t.points.to_string())
+                .collect::<Vec<_>>()
+                .join(" / ");
+        } else {
+            clean_talents.legacy_summary.clear();
+        }
+    }
+    let (spec_name, talent_summary) = summarize_talents(&clean_talents);
     let eq_json = serde_json::to_string(&equipment).unwrap_or_else(|_| "[]".into());
-    let tal_json = serde_json::to_string(&req.talents).unwrap_or_else(|_| "{}".into());
+    let tal_json = serde_json::to_string(&clean_talents).unwrap_or_else(|_| "{}".into());
     let st_json = serde_json::to_string(&req.stats).unwrap_or_else(|_| "{}".into());
 
     let db = state.db.lock().expect("db mutex poisoned");
@@ -2281,7 +2334,7 @@ pub async fn save_armory_build(
                             created_at,
                             updated_at: now,
                             equipment,
-                            talents: req.talents,
+                            talents: clean_talents,
                             stats: req.stats,
                         }),
                     )
@@ -2361,7 +2414,7 @@ pub async fn save_armory_build(
             created_at: now,
             updated_at: now,
             equipment,
-            talents: req.talents,
+            talents: clean_talents,
             stats: req.stats,
         }),
     )
@@ -2662,6 +2715,7 @@ mod tests {
                         ranks: HashMap::new(),
                     },
                 ],
+                ..Default::default()
             },
             stats: ArmoryStatsPayload {
                 health: 4520,
@@ -2758,6 +2812,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored_title, "Phase 3 Fury BiS");
+
+        // Verify Forever 16-pt Legacy Trees & Leveling Click Order round-trip serialization
+        let forever_talents = ArmoryTalentsPayload {
+            spec_name: "Fury".to_string(),
+            summary: "17 / 34 / 0".to_string(),
+            trees: Vec::new(),
+            point_order: vec![
+                ArmoryTalentOrderStep {
+                    tree_idx: 0,
+                    key: "0:1".to_string(),
+                },
+                ArmoryTalentOrderStep {
+                    tree_idx: 0,
+                    key: "0:1".to_string(),
+                },
+            ],
+            legacy_summary: "5 / 6 / 5".to_string(),
+            legacy_trees: vec![
+                ArmoryTalentTreeAllocation {
+                    name: "Professions".to_string(),
+                    points: 5,
+                    icon: "trade_engineering".to_string(),
+                    ranks: HashMap::from([("0:2".to_string(), 5)]),
+                },
+                ArmoryTalentTreeAllocation {
+                    name: "Adventure".to_string(),
+                    points: 6,
+                    icon: "inv_misc_map_01".to_string(),
+                    ranks: HashMap::from([("0:0".to_string(), 5), ("1:0".to_string(), 1)]),
+                },
+                ArmoryTalentTreeAllocation {
+                    name: "Resourcefulness".to_string(),
+                    points: 5,
+                    icon: "inv_misc_coin_01".to_string(),
+                    ranks: HashMap::from([("0:2".to_string(), 5)]),
+                },
+            ],
+            legacy_order: vec![ArmoryTalentOrderStep {
+                tree_idx: 1,
+                key: "0:0".to_string(),
+            }],
+        };
+        let encoded_ft = serde_json::to_string(&forever_talents).unwrap();
+        let decoded_ft: ArmoryTalentsPayload = serde_json::from_str(&encoded_ft).unwrap();
+        assert_eq!(decoded_ft.point_order.len(), 2);
+        assert_eq!(decoded_ft.legacy_summary, "5 / 6 / 5");
+        assert_eq!(
+            decoded_ft.legacy_trees.iter().map(|t| t.points).sum::<i64>(),
+            16
+        );
+        assert_eq!(decoded_ft.legacy_order.len(), 1);
     }
 
     #[test]
