@@ -104,6 +104,39 @@ function choiceLabel(val: string): string {
   return val.charAt(0).toUpperCase() + val.slice(1);
 }
 
+function guideClassColor(cls?: string | null): string {
+  switch ((cls ?? "").replace(/\s+/g, "").toUpperCase()) {
+    case "WARRIOR":
+      return "#C69B6D";
+    case "PALADIN":
+      return "#F48CBA";
+    case "HUNTER":
+      return "#AAD372";
+    case "ROGUE":
+      return "#FFF468";
+    case "PRIEST":
+      return "#FFFFFF";
+    case "DEATHKNIGHT":
+      return "#C41E3A";
+    case "SHAMAN":
+      return "#0070DD";
+    case "MAGE":
+      return "#3FC7EB";
+    case "WARLOCK":
+      return "#8788EE";
+    case "MONK":
+      return "#00FF98";
+    case "DRUID":
+      return "#FF7C0A";
+    case "DEMONHUNTER":
+      return "#A330C9";
+    case "EVOKER":
+      return "#33937F";
+    default:
+      return "#d4a853";
+  }
+}
+
 function classAvailableForRace(race?: string, cls?: string): boolean {
   if (!race || !cls) return false;
   return RACE_CLASSES[race]?.includes(cls) ?? false;
@@ -316,14 +349,28 @@ function stepQuestIds(
   step: GuideStep,
   settings: GuideRouteSettings | null | undefined,
 ): number[] {
+  const progOnly = new Set<number>();
+  if (step.category === "objectives" && step.questObjectives?.length) {
+    const nonProg = new Set<number>();
+    for (const o of step.questObjectives) {
+      if (!matchesAudience(o.audience, settings)) continue;
+      if (o.questId && o.questId > 0) {
+        if (o.action === "progress") progOnly.add(o.questId);
+        else nonProg.add(o.questId);
+      }
+    }
+    for (const q of nonProg) progOnly.delete(q);
+  }
   const out: number[] = [];
   const add = (q?: number) => {
-    if (q && q > 0 && !out.includes(q)) out.push(q);
+    if (q && q > 0 && !progOnly.has(q) && !out.includes(q)) out.push(q);
   };
   add(step.questId);
   step.questIds?.forEach(add);
   step.questObjectives?.forEach((o) => {
-    if (matchesAudience(o.audience, settings)) add(o.questId);
+    if (o.action !== "progress" && matchesAudience(o.audience, settings)) {
+      add(o.questId);
+    }
   });
   return out;
 }
@@ -362,16 +409,28 @@ export function GuideView({
   const [copiedStepId, setCopiedStepId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSeenByCharRef = useRef<Record<string, number>>({});
+  const pollInFlightRef = useRef(false);
+
+  function recordSeenTimestamps(st: GuideStatePayload) {
+    const next: Record<string, number> = {};
+    for (const c of st.characters) {
+      next[c.id] = c.live?.lastSeen ?? 0;
+    }
+    lastSeenByCharRef.current = next;
+  }
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    lastSeenByCharRef.current = {};
     Promise.all([
       api.getLevelingGuideDataset(),
       api.getGuideState(activeClient, null),
     ])
       .then(([ds, st]) => {
         if (cancelled) return;
+        recordSeenTimestamps(st);
         setDataset(ds);
         setGuideState(st);
         if (st.syncNote) showToast(st.syncNote);
@@ -388,19 +447,59 @@ export function GuideView({
     };
   }, [activeClient.id, activeClient.addonsPath]);
 
-  // Poll SavedVariables gently when window regains focus so /reload in WoW updates LiteForge automatically
+  // Automatically poll Companion SavedVariables every 4s (and on window focus)
+  // so /reload, quest turn-ins, or character switches in WoW update LiteForge hands-free.
   useEffect(() => {
-    const onFocus = () => {
-      api
-        .getGuideState(activeClient, null)
-        .then((st) => {
-          setGuideState(st);
-          if (st.syncNote) showToast(st.syncNote);
-        })
-        .catch(() => {});
+    let disposed = false;
+
+    const pollSavedVariables = async () => {
+      if (disposed || pollInFlightRef.current) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      pollInFlightRef.current = true;
+      try {
+        let st = await api.getGuideState(activeClient, null);
+        if (disposed) return;
+
+        // If a different addon-tracked character's lastSeen timestamp just advanced in WoW,
+        // automatically follow that newly active character.
+        const prevMap = lastSeenByCharRef.current;
+        let newlyPlayedId: string | null = null;
+        let newestSeen = 0;
+        for (const c of st.characters) {
+          const curSeen = c.live?.lastSeen ?? 0;
+          const prevSeen = prevMap[c.id] ?? 0;
+          if (curSeen > 0 && prevSeen > 0 && curSeen > prevSeen && curSeen > newestSeen) {
+            newestSeen = curSeen;
+            newlyPlayedId = c.id;
+          }
+        }
+        recordSeenTimestamps(st);
+
+        if (newlyPlayedId && newlyPlayedId !== st.lastCharacterId) {
+          st = await api.selectGuideCharacter(activeClient, newlyPlayedId);
+          if (disposed) return;
+          recordSeenTimestamps(st);
+        }
+
+        setGuideState(st);
+        if (st.syncNote) showToast(st.syncNote);
+      } catch {
+        // Ignore transient file read races while WoW is mid-write
+      } finally {
+        pollInFlightRef.current = false;
+      }
     };
+
+    const onFocus = () => void pollSavedVariables();
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    const timer = window.setInterval(() => void pollSavedVariables(), 4000);
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
   }, [activeClient]);
 
   const activeChar: GuideCharacterRecord | null = useMemo(() => {
@@ -627,6 +726,8 @@ export function GuideView({
       if (!classAvailableForRace(val, next.class)) {
         next.class = "";
         next.start = "";
+      } else if (!next.start) {
+        next.start = val === "tauren" ? "tauren" : "durotar";
       }
     } else if (field === "class") {
       if (!next.start) {
@@ -1178,8 +1279,133 @@ export function GuideView({
               </div>
             )}
 
-            {/* Character & Sync Control Panel */}
+            {/* Addon-Tracked Character Select & Sync Control Panel */}
             <div class="lfg-panel">
+              {(() => {
+                const chars = guideState?.characters ?? [];
+                const trackedChars = chars.filter(
+                  (c) => c.live && c.live.lastSeen > 0,
+                );
+                const multiRealm =
+                  new Set(
+                    chars
+                      .map((c) => c.live?.realm || c.realm || "")
+                      .filter(Boolean),
+                  ).size > 1;
+                const newestCharId =
+                  trackedChars.reduce<{ id: string | null; ts: number }>(
+                    (best, c) => {
+                      const ts = c.live?.lastSeen ?? 0;
+                      return ts > best.ts ? { id: c.id, ts } : best;
+                    },
+                    { id: null, ts: 0 },
+                  ).id ?? null;
+
+                return (
+                  <div class="lfg-tracked-bar">
+                    <div class="lfg-tracked-head">
+                      <span class="lfg-tracked-label">
+                        {trackedChars.length > 0
+                          ? `Tracked Characters (${trackedChars.length})`
+                          : "Character Select"}
+                      </span>
+                      {chars.length > 0 ? (
+                        <div class="lfg-char-pills">
+                          {chars.map((c) => {
+                            const isActive = activeChar?.id === c.id;
+                            const isTracked = !!(c.live && c.live.lastSeen > 0);
+                            const clsName =
+                              c.settings?.class ||
+                              (c.live?.classFile &&
+                              c.live.classFile !== "UNKNOWN"
+                                ? c.live.classFile.toLowerCase()
+                                : "");
+                            const color = guideClassColor(
+                              c.live?.classFile || clsName,
+                            );
+                            const lvl =
+                              c.live && c.live.level > 0
+                                ? `Lv ${c.live.level}`
+                                : "";
+                            const subParts = [
+                              lvl,
+                              c.settings?.race
+                                ? choiceLabel(c.settings.race)
+                                : "",
+                              clsName ? choiceLabel(clsName) : "",
+                            ].filter(Boolean);
+                            const realmLabel =
+                              multiRealm && (c.live?.realm || c.realm)
+                                ? c.live?.realm || c.realm
+                                : "";
+
+                            return (
+                              <button
+                                type="button"
+                                key={c.id}
+                                class={`lfg-char-pill ${isActive ? "active" : ""}`}
+                                onClick={async () => {
+                                  if (isActive) return;
+                                  const st = await api.selectGuideCharacter(
+                                    activeClient,
+                                    c.id,
+                                  );
+                                  recordSeenTimestamps(st);
+                                  setGuideState(st);
+                                }}
+                                title={
+                                  isTracked
+                                    ? `${c.name}${c.live?.realm ? ` (${c.live.realm})` : ""} — Last synced ${formatTimeAgo(c.live!.lastSeen)}${c.live?.zone ? ` in ${c.live.zone}` : ""}`
+                                    : `${c.name} (Manual / Imported)`
+                                }
+                              >
+                                <span
+                                  class="wcl-class-dot"
+                                  style={{ background: color }}
+                                />
+                                <span
+                                  class="lfg-char-pill-name"
+                                  style={{ color }}
+                                >
+                                  {c.name}
+                                </span>
+                                {subParts.length > 0 && (
+                                  <span class="lfg-char-pill-meta">
+                                    {subParts.join(" ")}
+                                  </span>
+                                )}
+                                {realmLabel && (
+                                  <span class="lfg-char-pill-meta">
+                                    • {realmLabel}
+                                  </span>
+                                )}
+                                {!isTracked && (
+                                  <span class="lfg-char-pill-meta">Manual</span>
+                                )}
+                                {c.id === newestCharId && (
+                                  <span
+                                    class="lfg-char-live-badge"
+                                    title="Most recently active in WoW"
+                                  >
+                                    ●
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <span class="lfg-tracked-empty">
+                          {guideState?.companionInstalled
+                            ? "Log into WoW on any character (and /reload or log out) so LiteForge Companion populates your characters here."
+                            : "Install LiteForge Companion above to auto-populate your WoW characters and progress."}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div class="lfg-char-toolbar">
                 <div class="lfg-char-left">
                   <select
@@ -1193,18 +1419,28 @@ export function GuideView({
                         activeClient,
                         id,
                       );
+                      recordSeenTimestamps(st);
                       setGuideState(st);
                     }}
                   >
                     {!guideState?.characters.length ? (
-                      <option value="">No characters yet — add one →</option>
+                      <option value="">
+                        Waiting for Companion character sync…
+                      </option>
                     ) : (
                       guideState.characters.map((c) => {
                         const lvl =
                           c.live && c.live.level > 0 ? `Lv ${c.live.level} ` : "";
+                        const detCls =
+                          c.settings?.class ||
+                          (c.live?.classFile && c.live.classFile !== "UNKNOWN"
+                            ? c.live.classFile.toLowerCase()
+                            : "");
                         const rLabel = isRouteReady(c.settings)
                           ? `${choiceLabel(c.settings.race)} ${choiceLabel(c.settings.class)} · ${c.settings.start === "tauren" ? "Mulgore" : "Durotar"}`
-                          : "Setup needed";
+                          : detCls
+                            ? `${choiceLabel(detCls)} · Pick race`
+                            : "Setup needed";
                         return (
                           <option key={c.id} value={c.id}>
                             {c.name} — {lvl}
@@ -1235,30 +1471,31 @@ export function GuideView({
                       setAddingChar((a) => !a);
                       setRenamingChar(false);
                     }}
+                    title="Manually add an offline planning character"
                   >
-                    <span>+ Character</span>
+                    <span>+ Custom</span>
                   </button>
 
+                  {activeChar && !activeChar.live && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameDraft(activeChar.name);
+                        setRenamingChar((r) => !r);
+                        setAddingChar(false);
+                      }}
+                    >
+                      <span>Rename</span>
+                    </button>
+                  )}
                   {activeChar && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenameDraft(activeChar.name);
-                          setRenamingChar((r) => !r);
-                          setAddingChar(false);
-                        }}
-                      >
-                        <span>Rename</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteCharacter()}
-                        title="Delete character progress"
-                      >
-                        <TrashIcon />
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteCharacter()}
+                      title="Delete character progress"
+                    >
+                      <TrashIcon />
+                    </button>
                   )}
                 </div>
 
@@ -1374,23 +1611,44 @@ export function GuideView({
               {/* Collapsible Route Configuration Picker */}
               {activeChar && (routePanelOpen || !ready) && (
                 <div class="lfg-route-setup">
-                  <div class="lfg-choice-group">
-                    <span class="lfg-choice-label">1. Race (Levels 1–6)</span>
-                    <div class="lfg-choice-row">
-                      {RACES.map((r) => (
-                        <button
-                          type="button"
-                          key={r}
-                          class={
-                            activeChar.settings?.race === r ? "primary" : ""
-                          }
-                          onClick={() => void handleRouteField("race", r)}
-                        >
-                          {choiceLabel(r)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  {(() => {
+                    const knownCls =
+                      activeChar.settings?.class ||
+                      (activeChar.live?.classFile &&
+                      activeChar.live.classFile !== "UNKNOWN"
+                        ? activeChar.live.classFile.toLowerCase()
+                        : "");
+                    const filteredRaces =
+                      !activeChar.settings?.race &&
+                      knownCls &&
+                      RACES.some((r) => classAvailableForRace(r, knownCls))
+                        ? RACES.filter((r) => classAvailableForRace(r, knownCls))
+                        : RACES;
+                    return (
+                      <div class="lfg-choice-group">
+                        <span class="lfg-choice-label">
+                          1. Race (Levels 1–6)
+                          {!activeChar.settings?.race && knownCls
+                            ? ` — Compatible with ${choiceLabel(knownCls)}`
+                            : ""}
+                        </span>
+                        <div class="lfg-choice-row">
+                          {filteredRaces.map((r) => (
+                            <button
+                              type="button"
+                              key={r}
+                              class={
+                                activeChar.settings?.race === r ? "primary" : ""
+                              }
+                              onClick={() => void handleRouteField("race", r)}
+                            >
+                              {choiceLabel(r)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {activeChar.settings?.race && (
                     <div class="lfg-choice-group">
@@ -1453,12 +1711,12 @@ export function GuideView({
             {!activeChar ? (
               <div class="empty-card">
                 <MapIcon />
-                <h4>Add or Sync a Character to Start Leveling</h4>
+                <h4>Log Into WoW to Sync Your Tracked Characters</h4>
                 <p>
-                  Click <strong>+ Character</strong> above, import a{" "}
-                  <code>rizzydoors.com/guide</code> JSON backup, or log into WoW
-                  with <strong>LiteForge Companion</strong> and click{" "}
-                  <strong>Sync Companion</strong>.
+                  <strong>LiteForge Companion</strong> automatically tracks your
+                  characters, class, level, and quest progress. Log into WoW on
+                  any character and type <code>/reload</code> (or click{" "}
+                  <strong>+ Custom</strong> above to plan a route offline).
                 </p>
               </div>
             ) : !ready ? (

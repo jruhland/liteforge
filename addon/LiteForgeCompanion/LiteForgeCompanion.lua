@@ -265,6 +265,7 @@ local function updateCharacterTelemetry(rec)
   local xpMax = UnitXPMax and UnitXPMax("player") or nil
   local zone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or nil
   local subZone = (GetSubZoneText and GetSubZoneText()) or nil
+  local bindLoc = (GetBindLocation and GetBindLocation()) or nil
 
   rec.class = classFile or rec.class or "UNKNOWN"
   rec.race = raceFile or raceName or rec.race
@@ -278,6 +279,7 @@ local function updateCharacterTelemetry(rec)
   if type(xpMax) == "number" and xpMax > 0 then rec.xpMax = xpMax end
   if zone and zone ~= "" then rec.zone = zone end
   if subZone and subZone ~= "" then rec.subZone = subZone else rec.subZone = nil end
+  if bindLoc and bindLoc ~= "" then rec.bindLocation = bindLoc end
 
   if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
     local ok, mapId = pcall(C_Map.GetBestMapForUnit, "player")
@@ -871,8 +873,25 @@ end
 local function getStepRequiredQuests(step, settings)
   local ids = {}
   local seen = {}
+  local progOnly = {}
+  if step.cat == "objectives" and type(step.objs) == "table" then
+    local nonProg = {}
+    for i = 1, #step.objs do
+      local o = step.objs[i]
+      if o.qid and matchesAudience(o.aud, settings) then
+        if o.act == "progress" then
+          progOnly[o.qid] = true
+        else
+          nonProg[o.qid] = true
+        end
+      end
+    end
+    for qid in pairs(nonProg) do
+      progOnly[qid] = nil
+    end
+  end
   local function add(q)
-    if type(q) == "number" and q > 0 and not seen[q] then
+    if type(q) == "number" and q > 0 and not progOnly[q] and not seen[q] then
       seen[q] = true
       ids[#ids + 1] = q
     end
@@ -891,11 +910,98 @@ local function getStepRequiredQuests(step, settings)
   return ids
 end
 
--- Live WoW Quest Log queries (cross-API safe)
+-- Live WoW Quest Log & World Progression queries (cross-API safe)
 local liveCompletedQuests = {}
 local liveActiveQuests = {}
+local liveActiveQuestsByTitle = {}
+local sessionTurnedInQuests = {}
+local sessionTurnedInTitles = {}
+local sessionAcceptedQuests = {}
+local trainerSessionOpened = false
+local merchantSessionOpened = false
+local viewedCharKey = nil -- nil = currently logged-in character
+
+local CLASS_COLORS_HEX = {
+  WARRIOR = "FFC69B6D",
+  PALADIN = "FFF48CBA",
+  HUNTER  = "FFAAD372",
+  ROGUE   = "FFFFF468",
+  PRIEST  = "FFFFFFFF",
+  SHAMAN  = "FF0070DD",
+  MAGE    = "FF3FC7EB",
+  WARLOCK = "FF8788EE",
+  DRUID   = "FFFF7C0A",
+}
+
+local function classHexFor(cls)
+  local up = string.upper(tostring(cls or ""))
+  return CLASS_COLORS_HEX[up] or "FFD4A853"
+end
+
+local function titleCaseWord(s)
+  if type(s) ~= "string" or s == "" then return "" end
+  return string.upper(string.sub(s, 1, 1)) .. string.lower(string.sub(s, 2))
+end
+
+local function normalizeQuestTitle(raw)
+  if type(raw) ~= "string" or raw == "" then return "" end
+  local s = string.gsub(raw, "’", "'")
+  s = string.gsub(s, "‘", "'")
+  local dashPos = string.find(s, " — ", 1, true)
+  if dashPos then s = string.sub(s, 1, dashPos - 1) end
+  s = string.lower(s)
+  s = string.gsub(s, "%.+$", "")
+  s = string.gsub(s, "%s+", " ")
+  s = string.match(s, "^%s*(.-)%s*$") or ""
+  return s
+end
+
+local function stripQuestPartSuffix(norm)
+  return (string.gsub(norm, "%s*%(%d+/%d+%)$", ""))
+end
+
+local function extractStepQuestTitle(step)
+  if type(step) ~= "table" or type(step.txt) ~= "string" then return nil end
+  local norm = string.gsub(string.gsub(step.txt, "’", "'"), "‘", "'")
+  local lower = string.lower(norm)
+  if step.cat == "accept" then
+    local _, e = string.find(lower, "accept ", 1, true)
+    if not e then return nil end
+    local after = string.sub(norm, e + 1)
+    local afterLower = string.lower(after)
+    local cut = #after + 1
+    for _, d in ipairs({ " from ", " by ", " at ", " on the ", " in ", " (" }) do
+      local p = string.find(afterLower, d, 1, true)
+      if p and p < cut then cut = p end
+    end
+    if cut > #after then
+      local dot = string.find(after, ".", 1, true)
+      if dot then cut = dot end
+    end
+    local t = normalizeQuestTitle(string.sub(after, 1, cut - 1))
+    return (t ~= "") and t or nil
+  elseif step.cat == "turn-in" then
+    local _, e = string.find(lower, "turn in ", 1, true)
+    if not e then return nil end
+    local after = string.sub(norm, e + 1)
+    local afterLower = string.lower(after)
+    local cut = #after + 1
+    for _, d in ipairs({ " to ", " at ", " in ", " for ", " (" }) do
+      local p = string.find(afterLower, d, 1, true)
+      if p and p < cut then cut = p end
+    end
+    if cut > #after then
+      local dot = string.find(after, ".", 1, true)
+      if dot then cut = dot end
+    end
+    local t = normalizeQuestTitle(string.sub(after, 1, cut - 1))
+    return (t ~= "") and t or nil
+  end
+  return nil
+end
 
 local function isQuestCompletedOnServer(qid)
+  if sessionTurnedInQuests[qid] then return true end
   if C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted then
     local ok, res = pcall(C_QuestLog.IsQuestFlaggedCompleted, qid)
     if ok and res == true then return true end
@@ -908,6 +1014,7 @@ local function isQuestCompletedOnServer(qid)
 end
 
 local function isQuestInPlayerLog(qid)
+  if sessionAcceptedQuests[qid] and not sessionTurnedInQuests[qid] then return true end
   if C_QuestLog and C_QuestLog.IsOnQuest then
     local ok, res = pcall(C_QuestLog.IsOnQuest, qid)
     if ok and res == true then return true end
@@ -923,8 +1030,19 @@ local function isQuestInPlayerLog(qid)
   return false
 end
 
-local function queryActiveQuestObjectives(qid)
-  local complete = false
+local function isObjectiveLineFulfilled(text)
+  if type(text) ~= "string" then return false end
+  for got, req in string.gmatch(text, "(%d+)%s*/%s*(%d+)") do
+    local g, r = tonumber(got), tonumber(req)
+    if g and r and r > 0 then
+      return g >= r
+    end
+  end
+  return false
+end
+
+local function queryActiveQuestObjectives(qid, knownLogIdx, knownIsComp)
+  local complete = (knownIsComp == 1 or knownIsComp == true)
   local lines = {}
 
   if C_QuestLog and C_QuestLog.IsComplete then
@@ -942,9 +1060,10 @@ local function queryActiveQuestObjectives(qid)
       for i = 1, #objs do
         local o = objs[i]
         if type(o) == "table" then
-          if not o.finished then allFinished = false end
+          local done = (o.finished == true) or isObjectiveLineFulfilled(o.text)
+          if not done then allFinished = false end
           if type(o.text) == "string" and o.text ~= "" then
-            lines[#lines + 1] = { text = o.text, done = o.finished == true }
+            lines[#lines + 1] = { text = o.text, done = done }
           end
         end
       end
@@ -952,10 +1071,14 @@ local function queryActiveQuestObjectives(qid)
     end
   end
 
-  if #lines == 0 and GetQuestLogIndexByID and GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
-    local okIdx, logIdx = pcall(GetQuestLogIndexByID, qid)
-    if okIdx and type(logIdx) == "number" and logIdx > 0 then
-      if GetQuestLogTitle then
+  if #lines == 0 and GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
+    local logIdx = knownLogIdx
+    if not logIdx and GetQuestLogIndexByID then
+      local okIdx, idx = pcall(GetQuestLogIndexByID, qid)
+      if okIdx and type(idx) == "number" and idx > 0 then logIdx = idx end
+    end
+    if type(logIdx) == "number" and logIdx > 0 then
+      if GetQuestLogTitle and knownIsComp == nil then
         local _, _, _, _, _, isComp = GetQuestLogTitle(logIdx)
         if isComp and isComp == 1 then complete = true end
       end
@@ -964,9 +1087,10 @@ local function queryActiveQuestObjectives(qid)
         local allDone = true
         for j = 1, numLb do
           local text, _, finished = GetQuestLogLeaderBoard(j, logIdx)
-          if not finished then allDone = false end
+          local done = (finished == true or finished == 1) or isObjectiveLineFulfilled(text)
+          if not done then allDone = false end
           if type(text) == "string" and text ~= "" then
-            lines[#lines + 1] = { text = text, done = finished == true }
+            lines[#lines + 1] = { text = text, done = done }
           end
         end
         if allDone then complete = true end
@@ -985,17 +1109,90 @@ local function queryActiveQuestObjectives(qid)
   }
 end
 
+local PARTIAL_STOP_WORDS = {
+  kill = true, loot = true, collect = true, gather = true, find = true, from = true,
+  near = true, around = true, inside = true, outside = true, north = true, south = true,
+  east = true, west = true, northern = true, southern = true, eastern = true, western = true,
+  during = true, first = true, loop = true, with = true, ["then"] = true, into = true,
+  their = true, your = true,
+}
+
+local function isPartialObjectiveSatisfied(obj, activeInfo)
+  if type(activeInfo) ~= "table" then return false end
+  if activeInfo.complete then return true end
+  if type(activeInfo.lines) ~= "table" or #activeInfo.lines == 0 then return false end
+  if type(obj.reqs) ~= "table" or #obj.reqs == 0 then return false end
+
+  local matchedGroups = 0
+  for i = 1, #obj.reqs do
+    local lowerReq = string.lower(string.gsub(string.gsub(tostring(obj.reqs[i] or ""), "’", ""), "'", ""))
+    local pos = 1
+    while pos <= #lowerReq do
+      local sPos, ePos = string.find(lowerReq, " and ", pos, true)
+      local sub = sPos and string.sub(lowerReq, pos, sPos - 1) or string.sub(lowerReq, pos)
+      pos = ePos and (ePos + 1) or (#lowerReq + 1)
+
+      local kws = {}
+      local seenKw = {}
+      for word in string.gmatch(sub, "[a-z]+") do
+        local stem = string.gsub(string.gsub(word, "es$", ""), "s$", "")
+        if #stem >= 4 and not PARTIAL_STOP_WORDS[word] and not PARTIAL_STOP_WORDS[stem] and not seenKw[stem] then
+          seenKw[stem] = true
+          kws[#kws + 1] = stem
+        end
+      end
+
+      if #kws > 0 then
+        local anyHit = false
+        local anyDone = false
+        for j = 1, #activeInfo.lines do
+          local ln = activeInfo.lines[j]
+          local lowerText = string.lower(tostring(ln.text or ""))
+          local hit = false
+          for k = 1, #kws do
+            if string.find(lowerText, kws[k], 1, true) ~= nil then
+              hit = true
+              break
+            end
+          end
+          if hit then
+            anyHit = true
+            if ln.done or isObjectiveLineFulfilled(ln.text) then
+              anyDone = true
+            end
+          end
+        end
+        if anyHit then
+          matchedGroups = matchedGroups + 1
+          if not anyDone then
+            return false
+          end
+        end
+      end
+    end
+  end
+  return matchedGroups > 0
+end
+
+local function uniqueRaceForClass(cls)
+  if cls == "druid" then return "tauren" end
+  if cls == "paladin" then return "undead" end
+  return nil
+end
+
 local function inferRouteSettingsIfNeeded(rec)
   if not hasGuideDataset() then return end
   local cur = rec.guide.settings
   if isRouteReady(cur) then return end
 
-  local race = (type(cur) == "table" and RACE_CLASSES[cur.race] and cur.race) or rec.raceKey
+  local rawCls = (type(cur) == "table" and cur.class ~= "" and cur.class) or string.lower(tostring(rec.class or ""))
+  local race = (type(cur) == "table" and RACE_CLASSES[cur.race] and cur.race)
+    or rec.raceKey
+    or uniqueRaceForClass(rawCls)
   if not race or not RACE_CLASSES[race] then return end
 
-  local cls = (type(cur) == "table" and cur.class and RACE_CLASSES[race][cur.class] and cur.class)
-    or string.lower(tostring(rec.class or ""))
-  if not RACE_CLASSES[race][cls] then return end
+  local cls = (RACE_CLASSES[race][rawCls] and rawCls) or nil
+  if not cls then return end
 
   local start = (type(cur) == "table" and (cur.start == "tauren" or cur.start == "durotar") and cur.start) or nil
   if not start then
@@ -1037,6 +1234,44 @@ local function parseReachLevelRequirement(step)
   return nil
 end
 
+local function parseTrainLevelRequirement(step)
+  if type(step.txt) ~= "string" then return nil end
+  local lvl = string.match(string.lower(step.txt), "train level (%d+)")
+  local n = lvl and tonumber(lvl)
+  if n and n >= 1 and n <= 60 then return n end
+  return nil
+end
+
+local function parseHearthstoneBindTarget(step)
+  if type(step.txt) ~= "string" then return nil end
+  local target = string.match(string.lower(step.txt), "set your hearthstone to ([^%.,;]+)")
+  if target then
+    target = string.match(target, "^%s*(.-)%s*$")
+    if target and target ~= "" then return target end
+  end
+  return nil
+end
+
+local function parseTravelDestination(step)
+  if type(step.txt) ~= "string" then return nil end
+  local lower = string.lower(string.gsub(string.gsub(step.txt, "’", "'"), "‘", "'"))
+  -- Match phrases like "Travel to Sen'jin Village.", "Hearth back to Camp Narache.",
+  -- "Use your hearthstone to return to the Valley of Trials.", "continue directly to Razor Hill."
+  local dest = string.match(lower, "return to ([^%.,;%(]+)")
+    or string.match(lower, "back to ([^%.,;%(]+)")
+    or string.match(lower, "directly to ([^%.,;%(]+)")
+    or string.match(lower, "pass to ([^%.,;%(]+)")
+    or string.match(lower, "zeppelin to ([^%.,;%(]+)")
+    or string.match(lower, "travel into ([^%.,;%(]+)")
+    or string.match(lower, "travel to ([^%.,;%(]+)")
+  if not dest then return nil end
+  dest = string.gsub(dest, "^the%s+", "")
+  dest = string.gsub(dest, "%s+and%s+.*$", "")
+  dest = string.match(dest, "^%s*(.-)%s*$")
+  if not dest or #dest < 3 then return nil end
+  return dest
+end
+
 local function applyLiveQuestInference(rec, catchUpFrontier)
   if not hasGuideDataset() then return 0 end
   inferRouteSettingsIfNeeded(rec)
@@ -1050,6 +1285,7 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
   local changed = 0
   local verifiedIndices = {}
   local playerLevel = tonumber(rec.level) or 1
+  local bindLocLower = string.lower(tostring(rec.bindLocation or ""))
 
   for idx = 1, #route do
     local step = route[idx]
@@ -1066,11 +1302,23 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
             local q = reqs[j]
             if not liveCompletedQuests[q] and not liveActiveQuests[q] then ok = false; break end
           end
+          if not ok then
+            local t = extractStepQuestTitle(step)
+            if t and (liveActiveQuestsByTitle[t] or liveActiveQuestsByTitle[stripQuestPartSuffix(t)] or sessionTurnedInTitles[t]) then
+              ok = true
+            end
+          end
           if ok then markDone = true; verified = true end
         elseif step.cat == "turn-in" then
           local ok = true
           for j = 1, #reqs do
             if not liveCompletedQuests[reqs[j]] then ok = false; break end
+          end
+          if not ok then
+            local t = extractStepQuestTitle(step)
+            if t and (sessionTurnedInTitles[t] or sessionTurnedInTitles[stripQuestPartSuffix(t)]) then
+              ok = true
+            end
           end
           if ok then markDone = true; verified = true end
         elseif step.cat == "objectives" then
@@ -1081,18 +1329,16 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
           if allTurnedIn then
             markDone = true; verified = true
           else
-            local hasNonProg = false
-            local allCompleteAct = true
+            local matchingObjs = {}
             if type(step.objs) == "table" then
               for j = 1, #step.objs do
                 local o = step.objs[j]
                 if o.act ~= "progress" and matchesAudience(o.aud, settings) then
-                  hasNonProg = true
-                  if o.act ~= "complete" then allCompleteAct = false end
+                  matchingObjs[#matchingObjs + 1] = o
                 end
               end
             end
-            if not hasNonProg or allCompleteAct then
+            if #matchingObjs == 0 then
               local allComp = true
               for j = 1, #reqs do
                 local q = reqs[j]
@@ -1102,11 +1348,33 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
                 end
               end
               if allComp then markDone = true; verified = true end
-            end
-            if not verified then
-              for j = 1, #reqs do
-                if liveActiveQuests[reqs[j]] then verified = true; break end
+            else
+              local allSatisfied = true
+              for j = 1, #matchingObjs do
+                local o = matchingObjs[j]
+                local q = o.qid
+                local objOk = false
+                if q and liveCompletedQuests[q] then
+                  objOk = true
+                elseif q then
+                  local act = liveActiveQuests[q]
+                  if o.act == "complete" then
+                    objOk = (act and act.complete == true) or false
+                  elseif o.act == "partial" then
+                    objOk = isPartialObjectiveSatisfied(o, act)
+                  elseif o.act == "start" then
+                    objOk = (act ~= nil)
+                  else
+                    objOk = (act and act.complete == true) or false
+                  end
+                else
+                  local t = normalizeQuestTitle(o.q or "")
+                  local act = (t ~= "") and (liveActiveQuestsByTitle[t] or liveActiveQuestsByTitle[stripQuestPartSuffix(t)]) or nil
+                  objOk = (act and act.complete == true) or (t ~= "" and sessionTurnedInTitles[t] == true) or false
+                end
+                if not objOk then allSatisfied = false; break end
               end
+              if allSatisfied then markDone = true; verified = true end
             end
           end
         else
@@ -1117,9 +1385,26 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
           if ok then markDone = true; verified = true end
         end
       else
-        local reqLvl = parseReachLevelRequirement(step)
-        if reqLvl and playerLevel >= reqLvl then
-          markDone = true
+        if step.cat == "accept" then
+          local t = extractStepQuestTitle(step)
+          if t and (liveActiveQuestsByTitle[t] or liveActiveQuestsByTitle[stripQuestPartSuffix(t)] or sessionTurnedInTitles[t]) then
+            markDone = true; verified = true
+          end
+        elseif step.cat == "turn-in" then
+          local t = extractStepQuestTitle(step)
+          if t and (sessionTurnedInTitles[t] or sessionTurnedInTitles[stripQuestPartSuffix(t)]) then
+            markDone = true; verified = true
+          end
+        else
+          local reqLvl = parseReachLevelRequirement(step)
+          if reqLvl and playerLevel >= reqLvl then
+            markDone = true
+          else
+            local bindTarget = parseHearthstoneBindTarget(step)
+            if bindTarget and bindLocLower ~= "" and string.find(bindLocLower, bindTarget, 1, true) ~= nil then
+              markDone = true
+            end
+          end
         end
       end
 
@@ -1133,7 +1418,7 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
     end
   end
 
-  -- Continuous open-world quest frontier
+  -- Continuous open-world quest frontier: auto-sweep non-quest utility steps behind verified quest progress
   local frontierIdx = nil
   for i = 1, #verifiedIndices do
     local vIdx = verifiedIndices[i]
@@ -1154,26 +1439,39 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
         local earlierSec = (step.sec ~= frontierSec)
 
         if #reqs == 0 then
-          local sweep = false
-          if step.cat == "travel" or step.cat == "objectives" then
-            sweep = dist >= 1
-          elseif step.cat == "train" or step.cat == "supplies" or step.cat == "note" then
-            sweep = catchUpFrontier or earlierSec or dist >= 4
-          else
-            sweep = catchUpFrontier or dist >= 2
-          end
-          if sweep then
+          local reqLvl = parseReachLevelRequirement(step)
+          if not (reqLvl and playerLevel < reqLvl and not earlierSec) and dist >= 1 then
             progress[step.id] = "done"
             changed = changed + 1
           end
         else
-          local anyActive = false
-          for j = 1, #reqs do
-            if liveActiveQuests[reqs[j]] then anyActive = true; break end
+          local isPartialOrFollow = false
+          if step.cat == "objectives" and type(step.objs) == "table" then
+            local hasNonProg = false
+            local allSoft = true
+            for j = 1, #step.objs do
+              local o = step.objs[j]
+              if o.act ~= "progress" and matchesAudience(o.aud, settings) then
+                hasNonProg = true
+                if o.act ~= "partial" and o.act ~= "follow" and o.act ~= "start" then
+                  allSoft = false
+                end
+              end
+            end
+            isPartialOrFollow = hasNonProg and allSoft
           end
-          if not anyActive and (dist > 25 or (catchUpFrontier and earlierSec and dist >= 6)) then
-            progress[step.id] = "skipped"
+          if isPartialOrFollow and dist >= 1 then
+            progress[step.id] = "done"
             changed = changed + 1
+          else
+            local anyActive = false
+            for j = 1, #reqs do
+              if liveActiveQuests[reqs[j]] then anyActive = true; break end
+            end
+            if not anyActive and (dist > 25 or (catchUpFrontier and earlierSec and dist >= 6)) then
+              progress[step.id] = "skipped"
+              changed = changed + 1
+            end
           end
         end
       end
@@ -1187,30 +1485,270 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
 end
 
 local refreshGuideHUD -- forward declaration
+local applyStepQuestTracker -- forward declaration
+
+local function getPlayerMapCoords()
+  local curZone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
+  local curSubZone = (GetSubZoneText and GetSubZoneText()) or ""
+  local px, py = nil, nil
+  if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
+    local okM, mapId = pcall(C_Map.GetBestMapForUnit, "player")
+    if okM and mapId then
+      local okP, pos = pcall(C_Map.GetPlayerMapPosition, mapId, "player")
+      if okP and pos and pos.GetXY then
+        local x, y = pos:GetXY()
+        if type(x) == "number" and type(y) == "number" and (x > 0 or y > 0) then
+          px, py = x * 100, y * 100
+        end
+      end
+    end
+  end
+  return curZone, curSubZone, px, py
+end
+
+-- Automatically completes the current active non-quest step when the player performs the corresponding
+-- in-game action (arriving at travel coordinates/town, binding hearthstone, opening flight map,
+-- training skills, vendoring, or auto-applying quest tracker watches).
+local function checkActiveStepWorldAutoProgress(triggerEvent)
+  local rec = ensureCharacterRecord()
+  if not rec or not hasGuideDataset() then return 0 end
+  if rec.guide.hud.autoSync == false then return 0 end
+  inferRouteSettingsIfNeeded(rec)
+  local settings = rec.guide.settings
+  if not isRouteReady(settings) then return 0 end
+  local route = getApplicableSteps(settings)
+  if #route == 0 then return 0 end
+
+  local progress = rec.guide.progress
+  local playerLevel = tonumber(rec.level) or 1
+  local curZone, curSubZone, px, py = getPlayerMapCoords()
+  local lowerZone = string.lower(curZone)
+  local lowerSubZone = string.lower(curSubZone)
+  local bindLoc = (GetBindLocation and GetBindLocation()) or rec.bindLocation or ""
+  if bindLoc ~= "" then rec.bindLocation = bindLoc end
+  local lowerBind = string.lower(bindLoc)
+
+  local totalAdvanced = 0
+  for _ = 1, 8 do
+    local activeStep = nil
+    for i = 1, #route do
+      if not getStepStatus(progress, route[i]) then
+        activeStep = route[i]
+        break
+      end
+    end
+    if not activeStep then break end
+
+    local advancedThisPass = false
+    local lowerTxt = string.lower(tostring(activeStep.txt or ""))
+
+    -- 1. Automatic Quest Watch sync step ("Update your quest tracker.")
+    if type(activeStep.track) == "table" and not (InCombatLockdown and InCombatLockdown()) then
+      if applyStepQuestTracker then
+        pcall(applyStepQuestTracker, activeStep, settings)
+      end
+      progress[activeStep.id] = "done"
+      advancedThisPass = true
+
+    -- 2. Reach level N step
+    elseif parseReachLevelRequirement(activeStep) then
+      local reqLvl = parseReachLevelRequirement(activeStep)
+      if playerLevel >= reqLvl then
+        progress[activeStep.id] = "done"
+        advancedThisPass = true
+      end
+
+    -- 3. Set hearthstone step
+    elseif parseHearthstoneBindTarget(activeStep) then
+      local target = parseHearthstoneBindTarget(activeStep)
+      if (lowerBind ~= "" and string.find(lowerBind, target, 1, true) ~= nil) or triggerEvent == "HEARTHSTONE_BOUND" then
+        progress[activeStep.id] = "done"
+        advancedThisPass = true
+      end
+
+    -- 4. Flight Master discovery step
+    elseif (activeStep.cat == "travel" or activeStep.cat == "note")
+      and string.find(lowerTxt, "flight path", 1, true) ~= nil
+    then
+      if triggerEvent == "TAXIMAP_OPENED" then
+        progress[activeStep.id] = "done"
+        advancedThisPass = true
+      end
+
+    -- 5. Class Training step
+    elseif activeStep.cat == "train" then
+      local reqTrain = parseTrainLevelRequirement(activeStep)
+      if (not reqTrain or playerLevel >= reqTrain)
+        and ((triggerEvent == "LEARNED_SPELL_IN_TAB" and trainerSessionOpened) or triggerEvent == "TRAINER_CLOSED")
+      then
+        progress[activeStep.id] = "done"
+        advancedThisPass = true
+      end
+
+    -- 6. Vendor / Supplies step
+    elseif activeStep.cat == "supplies" and #getStepRequiredQuests(activeStep, settings) == 0 then
+      if triggerEvent == "MERCHANT_CLOSED" then
+        progress[activeStep.id] = "done"
+        advancedThisPass = true
+      end
+
+    -- 7. Pure Travel step (or Along-the-way 0-req travel objectives step)
+    elseif activeStep.cat == "travel"
+      or (activeStep.cat == "objectives" and #getStepRequiredQuests(activeStep, settings) == 0)
+    then
+      local arrived = false
+      if px and py and type(activeStep.locs) == "table" then
+        for i = 1, #activeStep.locs do
+          local loc = activeStep.locs[i]
+          if matchesAudience(loc.aud, settings) and loc.x and loc.y then
+            if lowerZone ~= "" and lowerZone == string.lower(tostring(loc.z or "")) then
+              local dx = loc.x - px
+              local dy = py - loc.y
+              if math.sqrt(dx * dx + dy * dy) <= 2.4 then
+                arrived = true
+                break
+              end
+            end
+          end
+        end
+      end
+      if not arrived then
+        local dest = parseTravelDestination(activeStep)
+        if dest then
+          if (lowerSubZone ~= "" and lowerSubZone == dest)
+            or (lowerZone ~= "" and lowerZone == dest)
+          then
+            arrived = true
+          end
+        end
+      end
+      if arrived then
+        progress[activeStep.id] = "done"
+        advancedThisPass = true
+      end
+    end
+
+    if advancedThisPass then
+      totalAdvanced = totalAdvanced + 1
+      triggerEvent = nil -- consume one-shot window close event after completing its matching step
+    else
+      break
+    end
+  end
+
+  if totalAdvanced > 0 then
+    rec.guide.updatedAt = time()
+    if refreshGuideHUD then
+      pcall(refreshGuideHUD)
+    end
+  end
+  return totalAdvanced
+end
 
 local function scanQuestsAndSyncGuide(forceCatchUp)
   local rec = ensureCharacterRecord()
   if not rec or not hasGuideDataset() then return 0 end
 
   local allQuests = LiteForgeGuideData.allQuests or {}
-  local completedList = {}
   local activeSaved = {}
   liveCompletedQuests = {}
   liveActiveQuests = {}
+  liveActiveQuestsByTitle = {}
 
+  -- 1. Preserve previously recorded completed quests monotonically + current session turn-ins
+  if type(rec.quests) == "table" and type(rec.quests.completedCsv) == "string" and rec.quests.completedCsv ~= "" then
+    for tok in string.gmatch(rec.quests.completedCsv, "(%d+)") do
+      local qid = tonumber(tok)
+      if qid and qid > 0 then
+        liveCompletedQuests[qid] = true
+      end
+    end
+  end
+  for qid in pairs(sessionTurnedInQuests) do
+    liveCompletedQuests[qid] = true
+  end
+  if GetQuestsCompleted then
+    local ok, tbl = pcall(GetQuestsCompleted)
+    if ok and type(tbl) == "table" then
+      for k, v in pairs(tbl) do
+        local qid = tonumber(k)
+        if qid and qid > 0 and v then
+          liveCompletedQuests[qid] = true
+        end
+      end
+    end
+  end
+
+  -- 2. Directly inspect the player's live Quest Log (captures titles & custom Forever quest IDs)
+  if GetNumQuestLogEntries and GetQuestLogTitle then
+    local okNum, numEntries = pcall(GetNumQuestLogEntries)
+    if okNum and type(numEntries) == "number" and numEntries > 0 then
+      for i = 1, numEntries do
+        local okT, title, _, _, isHeader, _, isComp, _, qid = pcall(GetQuestLogTitle, i)
+        if okT and not isHeader and type(qid) == "number" and qid > 0 and not liveCompletedQuests[qid] then
+          local info = queryActiveQuestObjectives(qid, i, isComp)
+          info.title = title
+          liveActiveQuests[qid] = info
+          if type(title) == "string" and title ~= "" then
+            local nt = normalizeQuestTitle(title)
+            if nt ~= "" then
+              liveActiveQuestsByTitle[nt] = info
+            end
+          end
+        end
+      end
+    end
+  elseif C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
+    local okNum, numEntries = pcall(C_QuestLog.GetNumQuestLogEntries)
+    if okNum and type(numEntries) == "number" and numEntries > 0 then
+      for i = 1, numEntries do
+        local okI, qinfo = pcall(C_QuestLog.GetInfo, i)
+        if okI and type(qinfo) == "table" and not qinfo.isHeader and type(qinfo.questID) == "number" and qinfo.questID > 0 then
+          local qid = qinfo.questID
+          if not liveCompletedQuests[qid] then
+            local info = queryActiveQuestObjectives(qid)
+            info.title = qinfo.title
+            liveActiveQuests[qid] = info
+            if type(qinfo.title) == "string" and qinfo.title ~= "" then
+              local nt = normalizeQuestTitle(qinfo.title)
+              if nt ~= "" then
+                liveActiveQuestsByTitle[nt] = info
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- 3. Check all guide quest IDs against server completion flags & log presence
   for i = 1, #allQuests do
     local qid = allQuests[i]
-    if isQuestCompletedOnServer(qid) then
+    if liveCompletedQuests[qid] or isQuestCompletedOnServer(qid) then
       liveCompletedQuests[qid] = true
-      completedList[#completedList + 1] = tostring(qid)
-    elseif isQuestInPlayerLog(qid) then
-      local info = queryActiveQuestObjectives(qid)
-      liveActiveQuests[qid] = info
-      activeSaved[tostring(qid)] = {
-        complete = info.complete,
-        text = (info.text ~= "" and info.text) or nil,
-      }
+      liveActiveQuests[qid] = nil
+    elseif not liveActiveQuests[qid] and isQuestInPlayerLog(qid) then
+      liveActiveQuests[qid] = queryActiveQuestObjectives(qid)
     end
+  end
+
+  local completedNums = {}
+  for qid in pairs(liveCompletedQuests) do
+    if type(qid) == "number" and qid > 0 then
+      completedNums[#completedNums + 1] = qid
+    end
+  end
+  table.sort(completedNums)
+  local completedList = {}
+  for i = 1, #completedNums do
+    completedList[i] = tostring(completedNums[i])
+  end
+
+  for qid, info in pairs(liveActiveQuests) do
+    activeSaved[tostring(qid)] = {
+      complete = info.complete,
+      text = (info.text ~= "" and info.text) or nil,
+    }
   end
 
   rec.quests = {
@@ -1222,6 +1760,7 @@ local function scanQuestsAndSyncGuide(forceCatchUp)
   local firstSync = (next(rec.guide.progress) == nil) and (#completedList > 0)
   if forceCatchUp or firstSync or rec.guide.hud.autoSync ~= false then
     changed = applyLiveQuestInference(rec, forceCatchUp or firstSync)
+    changed = changed + checkActiveStepWorldAutoProgress(nil)
   else
     inferRouteSettingsIfNeeded(rec)
   end
@@ -1230,6 +1769,56 @@ local function scanQuestsAndSyncGuide(forceCatchUp)
     pcall(refreshGuideHUD)
   end
   return changed
+end
+
+local function ensureGuideFieldsOnRecord(rec)
+  if type(rec) ~= "table" then return nil end
+  if type(rec.guide) ~= "table" then
+    rec.guide = { progress = {}, stepNotes = {}, history = {}, hud = {} }
+  end
+  if type(rec.guide.progress) ~= "table" then rec.guide.progress = {} end
+  if type(rec.guide.stepNotes) ~= "table" then rec.guide.stepNotes = {} end
+  if type(rec.guide.history) ~= "table" then rec.guide.history = {} end
+  if type(rec.guide.hud) ~= "table" then rec.guide.hud = {} end
+  return rec
+end
+
+local function getTrackedCharactersList()
+  local playerRec, _, playerKey = ensureCharacterRecord()
+  local list = {}
+  if type(LiteForgeCompanionDB) == "table" and type(LiteForgeCompanionDB.characters) == "table" then
+    for k, rec in pairs(LiteForgeCompanionDB.characters) do
+      if type(rec) == "table" and type(rec.name) == "string" and rec.name ~= "" and rec.name ~= "Unknown" then
+        ensureGuideFieldsOnRecord(rec)
+        list[#list + 1] = {
+          key = k,
+          rec = rec,
+          isPlayer = (k == playerKey),
+          lastSeen = tonumber(rec.lastSeen) or 0,
+        }
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.isPlayer ~= b.isPlayer then return a.isPlayer end
+    if a.lastSeen ~= b.lastSeen then return a.lastSeen > b.lastSeen end
+    return string.lower(a.rec.name or "") < string.lower(b.rec.name or "")
+  end)
+  return list, playerRec, playerKey
+end
+
+local function getViewedCharacterRecord()
+  local playerRec, _, playerKey = ensureCharacterRecord()
+  if viewedCharKey and viewedCharKey ~= playerKey
+    and type(LiteForgeCompanionDB) == "table"
+    and type(LiteForgeCompanionDB.characters) == "table"
+    and type(LiteForgeCompanionDB.characters[viewedCharKey]) == "table"
+  then
+    local vRec = ensureGuideFieldsOnRecord(LiteForgeCompanionDB.characters[viewedCharKey])
+    return vRec, false, viewedCharKey, playerRec
+  end
+  viewedCharKey = nil
+  return playerRec, true, playerKey, playerRec
 end
 
 local function pushGuideUndo(rec)
@@ -1243,7 +1832,7 @@ local function pushGuideUndo(rec)
 end
 
 local function setGuideStepManual(stepId, newStatus)
-  local rec = ensureCharacterRecord()
+  local rec = getViewedCharacterRecord()
   if not rec or not stepId then return end
   ensureStepLookups()
   local step = cachedStepById and cachedStepById[stepId]
@@ -1263,7 +1852,7 @@ local function setGuideStepManual(stepId, newStatus)
 end
 
 local function undoGuideStepManual()
-  local rec = ensureCharacterRecord()
+  local rec = getViewedCharacterRecord()
   if not rec or type(rec.guide.history) ~= "table" or #rec.guide.history == 0 then return end
   local prev = table.remove(rec.guide.history)
   rec.guide.progress = prev or {}
@@ -1271,7 +1860,7 @@ local function undoGuideStepManual()
   if refreshGuideHUD then pcall(refreshGuideHUD) end
 end
 
-local function applyStepQuestTracker(step, settings)
+applyStepQuestTracker = function(step, settings)
   if type(step) ~= "table" or type(step.track) ~= "table" then return 0 end
   local targetQuests = nil
   for i = 1, #step.track do
@@ -1364,6 +1953,7 @@ end
 local hudFrame = nil
 local showRouteDrawer = false
 local showDeferredDrawer = false
+local showCharDrawer = false
 local activePrimaryLoc = nil
 
 local function setSolidTex(tex, r, g, b, a)
@@ -1575,7 +2165,10 @@ local function createGuideHUD()
   laterBtn:SetPoint("RIGHT", syncBtn, "LEFT", -3, 0)
   laterBtn:SetScript("OnClick", function()
     showDeferredDrawer = not showDeferredDrawer
-    if showDeferredDrawer then showRouteDrawer = false end
+    if showDeferredDrawer then
+      showRouteDrawer = false
+      showCharDrawer = false
+    end
     refreshGuideHUD()
   end)
   f.laterBtn = laterBtn
@@ -1584,7 +2177,10 @@ local function createGuideHUD()
   routeBtn:SetPoint("RIGHT", laterBtn, "LEFT", -3, 0)
   routeBtn:SetScript("OnClick", function()
     showRouteDrawer = not showRouteDrawer
-    if showRouteDrawer then showDeferredDrawer = false end
+    if showRouteDrawer then
+      showDeferredDrawer = false
+      showCharDrawer = false
+    end
     refreshGuideHUD()
   end)
   f.routeBtn = routeBtn
@@ -1610,10 +2206,54 @@ local function createGuideHUD()
   body:SetHeight(180)
   f.body = body
 
+  -- Addon-Tracked Character Select Bar + Drawer
+  local charBar = makeBorderedBox(body, 0.08, 0.09, 0.13, 0.96, 0.22, 0.25, 0.34, 0.85)
+  charBar:SetPoint("TOPLEFT", 0, 0)
+  charBar:SetPoint("TOPRIGHT", 0, 0)
+  charBar:SetHeight(22)
+  f.charBar = charBar
+
+  local charSwitchBtn = makeFlatButton(charBar, "Chars (1) ▾", 78, 18, "indigo")
+  charSwitchBtn:SetPoint("RIGHT", -3, 0)
+  charSwitchBtn:SetScript("OnClick", function()
+    showCharDrawer = not showCharDrawer
+    if showCharDrawer then
+      showRouteDrawer = false
+      showDeferredDrawer = false
+    end
+    refreshGuideHUD()
+  end)
+  f.charSwitchBtn = charSwitchBtn
+
+  local charBarFs = charBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  charBarFs:SetPoint("LEFT", 7, 0)
+  charBarFs:SetPoint("RIGHT", charSwitchBtn, "LEFT", -6, 0)
+  charBarFs:SetJustifyH("LEFT")
+  charBarFs:SetWordWrap(false)
+  f.charBarFs = charBarFs
+
+  local cDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.25, 0.28, 0.38, 0.85)
+  cDrawer:SetPoint("TOPLEFT", 0, -26)
+  cDrawer:SetPoint("TOPRIGHT", 0, -26)
+  cDrawer:SetHeight(60)
+  f.cDrawer = cDrawer
+  f.charRows = {}
+  for i = 1, 6 do
+    local cRow = makeFlatButton(cDrawer, "", W - 28, 20)
+    cRow:SetPoint("TOPLEFT", 6, -5 - (i - 1) * 22)
+    cRow:SetPoint("TOPRIGHT", -6, -5 - (i - 1) * 22)
+    cRow.label:ClearAllPoints()
+    cRow.label:SetPoint("LEFT", 7, 0)
+    cRow.label:SetPoint("RIGHT", -7, 0)
+    cRow.label:SetJustifyH("LEFT")
+    cRow.label:SetWordWrap(false)
+    f.charRows[i] = cRow
+  end
+
   -- Route Setup Drawer
   local rDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.25, 0.28, 0.38, 0.8)
-  rDrawer:SetPoint("TOPLEFT", 0, 0)
-  rDrawer:SetPoint("TOPRIGHT", 0, 0)
+  rDrawer:SetPoint("TOPLEFT", 0, -26)
+  rDrawer:SetPoint("TOPRIGHT", 0, -26)
   rDrawer:SetHeight(76)
   f.rDrawer = rDrawer
 
@@ -1628,7 +2268,7 @@ local function createGuideHUD()
     local rb = makeFlatButton(rDrawer, rl, 72, 20)
     rb:SetPoint("TOPLEFT", 8 + (i - 1) * 76, -24)
     rb:SetScript("OnClick", function()
-      local rec = ensureCharacterRecord()
+      local rec, isPlayer = getViewedCharacterRecord()
       if not rec then return end
       local cls = string.lower(tostring(rec.class or ""))
       if not RACE_CLASSES[rk][cls] then
@@ -1638,7 +2278,11 @@ local function createGuideHUD()
         or (rk == "tauren" and "tauren" or "durotar")
       rec.guide.settings = { race = rk, class = cls, start = st }
       rec.guide.updatedAt = time()
-      scanQuestsAndSyncGuide(false)
+      if isPlayer then
+        scanQuestsAndSyncGuide(false)
+      else
+        refreshGuideHUD()
+      end
     end)
     f.raceButtons[rk] = rb
   end
@@ -1654,7 +2298,7 @@ local function createGuideHUD()
     local sb = makeFlatButton(rDrawer, sl, 74, 20)
     sb:SetPoint("TOPLEFT", 68 + (i - 1) * 78, -49)
     sb:SetScript("OnClick", function()
-      local rec = ensureCharacterRecord()
+      local rec, isPlayer = getViewedCharacterRecord()
       if not rec then return end
       inferRouteSettingsIfNeeded(rec)
       if type(rec.guide.settings) ~= "table" then
@@ -1667,7 +2311,11 @@ local function createGuideHUD()
       end
       rec.guide.updatedAt = time()
       showRouteDrawer = false
-      scanQuestsAndSyncGuide(false)
+      if isPlayer then
+        scanQuestsAndSyncGuide(false)
+      else
+        refreshGuideHUD()
+      end
     end)
     f.startButtons[sk] = sb
   end
@@ -1675,10 +2323,14 @@ local function createGuideHUD()
   local autoBtn = makeFlatButton(rDrawer, "Auto: ON", 80, 20)
   autoBtn:SetPoint("TOPRIGHT", -8, -49)
   autoBtn:SetScript("OnClick", function()
-    local rec = ensureCharacterRecord()
-    if not rec then return end
-    rec.guide.hud.autoSync = not (rec.guide.hud.autoSync ~= false)
-    refreshGuideHUD()
+    local playerRec = ensureCharacterRecord()
+    if not playerRec then return end
+    playerRec.guide.hud.autoSync = not (playerRec.guide.hud.autoSync ~= false)
+    if playerRec.guide.hud.autoSync ~= false then
+      scanQuestsAndSyncGuide(false)
+    else
+      refreshGuideHUD()
+    end
   end)
   f.autoBtn = autoBtn
 
@@ -1828,14 +2480,24 @@ local function createGuideHUD()
     f.upNextRows[i] = uRow
   end
 
-  -- Live Waypoint Directional Arrow Ticker (5 Hz only when visible)
+  -- Live Waypoint Directional Arrow + Travel Arrival Auto-Progress Ticker (5 Hz only when visible)
   local elapsedAcc = 0
+  local arrivalAcc = 0
   f:SetScript("OnUpdate", function(_, elapsed)
-    elapsedAcc = elapsedAcc + (elapsed or 0)
-    if elapsedAcc < 0.20 then return end
-    elapsedAcc = 0
-    if activePrimaryLoc and f.locBtn:IsShown() then
-      f.locFs:SetText(formatLiveDirection(activePrimaryLoc))
+    local dt = elapsed or 0
+    elapsedAcc = elapsedAcc + dt
+    arrivalAcc = arrivalAcc + dt
+    if elapsedAcc >= 0.20 then
+      elapsedAcc = 0
+      if activePrimaryLoc and f.locBtn:IsShown() then
+        f.locFs:SetText(formatLiveDirection(activePrimaryLoc))
+      end
+    end
+    if arrivalAcc >= 0.65 then
+      arrivalAcc = 0
+      if viewedCharKey == nil then
+        pcall(checkActiveStepWorldAutoProgress, nil)
+      end
     end
   end)
 
@@ -1844,19 +2506,19 @@ local function createGuideHUD()
 end
 
 refreshGuideHUD = function()
-  local rec = ensureCharacterRecord()
-  if not rec then return end
+  local rec, isViewingPlayer, viewedKey, playerRec = getViewedCharacterRecord()
+  if not rec or not playerRec then return end
   if not hudFrame then
-    if not rec.guide.hud.shown then return end
+    if not playerRec.guide.hud.shown then return end
     createGuideHUD()
   end
   local f = hudFrame
 
-  -- Restore saved position
+  -- Restore saved position from logged-in player's HUD prefs
   if not f.posInitialized then
     f.posInitialized = true
     f:ClearAllPoints()
-    local h = rec.guide.hud
+    local h = playerRec.guide.hud
     if h.point and h.relPoint and type(h.x) == "number" and type(h.y) == "number" then
       f:SetPoint(h.point, UIParent, h.relPoint, h.x, h.y)
     else
@@ -1864,7 +2526,7 @@ refreshGuideHUD = function()
     end
   end
 
-  if not rec.guide.hud.shown then
+  if not playerRec.guide.hud.shown then
     f:Hide()
     return
   end
@@ -1873,7 +2535,7 @@ refreshGuideHUD = function()
   if not hasGuideDataset() then
     f.progFs:SetText("Sync in LiteForge app")
     f.barFill:SetWidth(1)
-    f.rDrawer:Hide(); f.dDrawer:Hide()
+    f.charBar:Hide(); f.cDrawer:Hide(); f.rDrawer:Hide(); f.dDrawer:Hide()
     for i = 1, 2 do f.upNextRows[i]:Hide() end
     f.card:Show()
     f.card:ClearAllPoints()
@@ -1920,9 +2582,9 @@ refreshGuideHUD = function()
   local maxBarW = f:GetWidth() - 2
   f.barFill:SetWidth(math.max(1, math.floor(maxBarW * ((total > 0) and (finished / total) or 0))))
   f.laterBtn.label:SetText(string.format("Later (%d)", #deferredList))
-  f.autoBtn.label:SetText((rec.guide.hud.autoSync ~= false) and "Auto: ON" or "Auto: OFF")
+  f.autoBtn.label:SetText((playerRec.guide.hud.autoSync ~= false) and "Auto: ON" or "Auto: OFF")
 
-  if rec.guide.hud.collapsed then
+  if playerRec.guide.hud.collapsed then
     f.minBtn.label:SetText("+")
     f.body:Hide()
     f:SetHeight(33)
@@ -1931,11 +2593,61 @@ refreshGuideHUD = function()
   f.minBtn.label:SetText("–")
   f.body:Show()
 
-  local yCursor = 0
+  -- Tracked Character Select Bar
+  local trackedChars = getTrackedCharactersList()
+  f.charBar:Show()
+  local cHex = classHexFor(rec.class)
+  local lvlStr = (tonumber(rec.level) and tonumber(rec.level) > 0) and ("Lv " .. tostring(rec.level) .. " ") or ""
+  local routeTag = ready
+    and (titleCaseWord(settings.race) .. " " .. titleCaseWord(settings.class))
+    or titleCaseWord(rec.class ~= "UNKNOWN" and rec.class or "")
+  local altTag = (not isViewingPlayer) and " |cFFD4A853(Alt)|r" or ""
+  f.charBarFs:SetText(string.format("|c%s● %s|r%s |cFF94A3BC· %s%s|r", cHex, tostring(rec.name or "?"), altTag, lvlStr, routeTag))
+  f.charSwitchBtn.label:SetText(string.format("Chars (%d) ▾", math.max(1, #trackedChars)))
+
+  local yCursor = -26
+
+  -- Tracked Character Select Drawer
+  if showCharDrawer then
+    f.cDrawer:Show()
+    f.cDrawer:ClearAllPoints()
+    f.cDrawer:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, yCursor)
+    f.cDrawer:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, yCursor)
+    local shownChars = math.min(6, #trackedChars)
+    for i = 1, 6 do
+      local cRow = f.charRows[i]
+      if i <= shownChars then
+        local item = trackedChars[i]
+        local cr = item.rec
+        local crHex = classHexFor(cr.class)
+        local crLvl = (tonumber(cr.level) and tonumber(cr.level) > 0) and ("Lv " .. tostring(cr.level)) or ""
+        local crCls = (cr.class and cr.class ~= "UNKNOWN") and titleCaseWord(cr.class) or ""
+        local liveTag = item.isPlayer and " |cFF42C77A(Active)|r" or ""
+        cRow.label:SetText(string.format("|c%s%s|r |cFF94A3BC%s %s|r%s", crHex, tostring(cr.name or item.key), crLvl, crCls, liveTag))
+        cRow.setSelected(item.key == viewedKey)
+        cRow:SetScript("OnClick", function()
+          viewedCharKey = item.isPlayer and nil or item.key
+          showCharDrawer = false
+          refreshGuideHUD()
+        end)
+        cRow:Show()
+      else
+        cRow:Hide()
+      end
+    end
+    local chHeight = math.max(32, shownChars * 22 + 10)
+    f.cDrawer:SetHeight(chHeight)
+    yCursor = yCursor - chHeight - 6
+  else
+    f.cDrawer:Hide()
+  end
 
   -- Route Drawer
   if showRouteDrawer or not ready then
     f.rDrawer:Show()
+    f.rDrawer:ClearAllPoints()
+    f.rDrawer:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, yCursor)
+    f.rDrawer:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, yCursor)
     for rk, rb in pairs(f.raceButtons) do
       rb.setSelected(settings and settings.race == rk)
     end
@@ -2038,7 +2750,7 @@ refreshGuideHUD = function()
         else
           extraLines[#extraLines + 1] = "|cFFD4A853" .. prefix .. " — " .. tostring(o.q) .. ":|r"
         end
-        if o.qid and liveActiveQuests[o.qid] and #liveActiveQuests[o.qid].lines > 0 then
+        if isViewingPlayer and o.qid and liveActiveQuests[o.qid] and #liveActiveQuests[o.qid].lines > 0 then
           shownLiveQids[o.qid] = true
           local lns = liveActiveQuests[o.qid].lines
           for j = 1, #lns do
@@ -2054,22 +2766,24 @@ refreshGuideHUD = function()
     end
   end
 
-  local reqQids = getStepRequiredQuests(activeStep, settings)
-  for i = 1, #reqQids do
-    local qid = reqQids[i]
-    if not shownLiveQids[qid] then
-      local live = liveActiveQuests[qid]
-      if live then
-        if #live.lines > 0 then
-          for j = 1, #live.lines do
-            local col = live.lines[j].done and "|cFF42C77A✓ " or "|cFFE2E8F0• "
-            extraLines[#extraLines + 1] = col .. live.lines[j].text .. "|r"
+  if isViewingPlayer then
+    local reqQids = getStepRequiredQuests(activeStep, settings)
+    for i = 1, #reqQids do
+      local qid = reqQids[i]
+      if not shownLiveQids[qid] then
+        local live = liveActiveQuests[qid]
+        if live then
+          if #live.lines > 0 then
+            for j = 1, #live.lines do
+              local col = live.lines[j].done and "|cFF42C77A✓ " or "|cFFE2E8F0• "
+              extraLines[#extraLines + 1] = col .. live.lines[j].text .. "|r"
+            end
+          elseif live.complete then
+            extraLines[#extraLines + 1] = "|cFF42C77A✓ Quest complete in log — ready to turn in|r"
           end
-        elseif live.complete then
-          extraLines[#extraLines + 1] = "|cFF42C77A✓ Quest complete in log — ready to turn in|r"
+        elseif activeStep.cat == "turn-in" or activeStep.cat == "objectives" then
+          extraLines[#extraLines + 1] = "|cFFF59E0B! Quest not currently in your quest log|r"
         end
-      elseif activeStep.cat == "turn-in" or activeStep.cat == "objectives" then
-        extraLines[#extraLines + 1] = "|cFFF59E0B! Quest not currently in your quest log|r"
       end
     end
   end
@@ -2358,11 +3072,21 @@ for _, ev in ipairs({
   "PLAYER_LEVEL_UP",
   "ZONE_CHANGED_NEW_AREA",
   "ZONE_CHANGED",
+  "ZONE_CHANGED_INDOORS",
+  "HEARTHSTONE_BOUND",
+  "TAXIMAP_OPENED",
+  "TRAINER_SHOW",
+  "TRAINER_CLOSED",
+  "LEARNED_SPELL_IN_TAB",
+  "MERCHANT_SHOW",
+  "MERCHANT_CLOSED",
   "QUEST_ACCEPTED",
   "QUEST_TURNED_IN",
   "QUEST_REMOVED",
   "QUEST_LOG_UPDATE",
+  "QUEST_WATCH_UPDATE",
   "QUEST_WATCH_LIST_CHANGED",
+  "UNIT_QUEST_LOG_CHANGED",
   "TRADE_SKILL_SHOW",
   "TRADE_SKILL_UPDATE",
   "TRADE_SKILL_LIST_UPDATE",
@@ -2377,7 +3101,7 @@ for _, ev in ipairs({
   end)
 end
 
-frame:SetScript("OnEvent", function(_, event, arg1, _, arg3)
+frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
   if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
     pcall(scanKnownOnly)
     pcall(initializeGuideOnLogin)
@@ -2389,17 +3113,86 @@ frame:SetScript("OnEvent", function(_, event, arg1, _, arg3)
         pcall(scanQuestsAndSyncGuide, false)
       end)
     end
-  elseif event == "QUEST_TURNED_IN" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "PLAYER_LEVEL_UP" then
-    scheduleQuestGuideScan(0.15)
-    if C_Timer and C_Timer.After then
-      C_Timer.After(1.0, function() pcall(scanQuestsAndSyncGuide, false) end)
+  elseif event == "QUEST_TURNED_IN" then
+    if type(arg1) == "number" and arg1 > 0 then
+      sessionTurnedInQuests[arg1] = true
+      sessionAcceptedQuests[arg1] = nil
+      local prevTitle = liveActiveQuests[arg1] and liveActiveQuests[arg1].title
+      if not prevTitle and C_QuestLog and C_QuestLog.GetTitleForQuestID then
+        local okT, t = pcall(C_QuestLog.GetTitleForQuestID, arg1)
+        if okT and type(t) == "string" then prevTitle = t end
+      end
+      if type(prevTitle) == "string" and prevTitle ~= "" then
+        local nt = normalizeQuestTitle(prevTitle)
+        if nt ~= "" then sessionTurnedInTitles[nt] = true end
+      end
     end
-  elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_LIST_CHANGED" then
-    scheduleQuestGuideScan(0.40)
-  elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" then
+    pcall(scanQuestsAndSyncGuide, false)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0.30, function() pcall(scanQuestsAndSyncGuide, false) end)
+      C_Timer.After(1.00, function() pcall(scanQuestsAndSyncGuide, false) end)
+    end
+  elseif event == "QUEST_ACCEPTED" then
+    -- Classic passes (questLogIndex, questID); Retail passes (questID)
+    local qid = (type(arg2) == "number" and arg2 > 0 and arg2)
+      or (type(arg1) == "number" and arg1 > 0 and arg2 == nil and arg1)
+      or nil
+    if qid then
+      sessionAcceptedQuests[qid] = true
+    end
+    pcall(scanQuestsAndSyncGuide, false)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0.25, function() pcall(scanQuestsAndSyncGuide, false) end)
+      C_Timer.After(1.00, function() pcall(scanQuestsAndSyncGuide, false) end)
+    end
+  elseif event == "QUEST_REMOVED" then
+    if type(arg1) == "number" and arg1 > 0 then
+      sessionAcceptedQuests[arg1] = nil
+    end
+    scheduleQuestGuideScan(0.15)
+  elseif event == "PLAYER_LEVEL_UP" then
+    if type(arg1) == "number" and arg1 > 0 then
+      local rec = ensureCharacterRecord()
+      if rec then
+        rec.level = math.max(tonumber(rec.level) or 0, arg1)
+      end
+    end
+    pcall(scanQuestsAndSyncGuide, false)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0.50, function() pcall(scanQuestsAndSyncGuide, false) end)
+    end
+  elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "QUEST_WATCH_LIST_CHANGED" then
+    scheduleQuestGuideScan(0.25)
+  elseif event == "UNIT_QUEST_LOG_CHANGED" then
+    if arg1 == "player" then
+      scheduleQuestGuideScan(0.20)
+    end
+  elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
     local rec = ensureCharacterRecord()
+    pcall(checkActiveStepWorldAutoProgress, event)
     if rec and hudFrame and hudFrame:IsShown() then
       pcall(refreshGuideHUD)
+    end
+  elseif event == "HEARTHSTONE_BOUND" or event == "TAXIMAP_OPENED" then
+    ensureCharacterRecord()
+    pcall(checkActiveStepWorldAutoProgress, event)
+  elseif event == "TRAINER_SHOW" then
+    trainerSessionOpened = true
+  elseif event == "LEARNED_SPELL_IN_TAB" then
+    if trainerSessionOpened then
+      pcall(checkActiveStepWorldAutoProgress, event)
+    end
+  elseif event == "TRAINER_CLOSED" then
+    if trainerSessionOpened then
+      trainerSessionOpened = false
+      pcall(checkActiveStepWorldAutoProgress, event)
+    end
+  elseif event == "MERCHANT_SHOW" then
+    merchantSessionOpened = true
+  elseif event == "MERCHANT_CLOSED" then
+    if merchantSessionOpened then
+      merchantSessionOpened = false
+      pcall(checkActiveStepWorldAutoProgress, event)
     end
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
     if arg1 ~= "player" then return end

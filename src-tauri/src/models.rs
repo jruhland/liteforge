@@ -1040,6 +1040,8 @@ pub struct GuideCompanionLive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f64>,
     pub last_seen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_location: Option<String>,
     #[serde(default)]
     pub completed_quest_ids: Vec<u32>,
     #[serde(default)]
@@ -1055,6 +1057,8 @@ pub struct GuideCharacterRecord {
     pub realm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub char_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     #[serde(default)]
     pub settings: Option<GuideRouteSettings>,
     #[serde(default)]
@@ -1077,6 +1081,8 @@ pub struct GuidePersistedState {
     pub version: u32,
     pub guide_id: String,
     pub last_character_id: Option<String>,
+    #[serde(default)]
+    pub last_character_by_client: std::collections::HashMap<String, String>,
     pub characters: Vec<GuideCharacterRecord>,
 }
 
@@ -1086,6 +1092,7 @@ impl Default for GuidePersistedState {
             version: 1,
             guide_id: "forever-session-1".to_string(),
             last_character_id: None,
+            last_character_by_client: std::collections::HashMap::new(),
             characters: Vec::new(),
         }
     }

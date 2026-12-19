@@ -1,10 +1,10 @@
 use crate::models::{CharacterTradeskills, TradeskillCooldown, TradeskillSnapshot, WowClient};
 use crate::ota_ui;
 use reqwest::Client;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 const COMPANION_TOC: &str =
@@ -145,16 +145,83 @@ pub async fn install_companion_addon(http: &Client, client: &WowClient) -> Resul
     Ok(())
 }
 
+/// Resolves all candidate `WTF/Account` roots for a WoW client, supporting both standard flavor roots
+/// (`<client.path>/WTF/Account`) and custom folders pointing directly at `Interface/AddOns` or `Interface`.
+pub(crate) fn client_wtf_account_roots(client: &WowClient) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push_candidate = |p: PathBuf| {
+        if p.is_dir() {
+            let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if seen.insert(canon) {
+                roots.push(p);
+            }
+        }
+    };
+
+    push_candidate(Path::new(&client.path).join("WTF").join("Account"));
+    if let Some(via_addons) = Path::new(&client.addons_path)
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("WTF").join("Account"))
+    {
+        push_candidate(via_addons);
+    }
+    let client_path = Path::new(&client.path);
+    if client_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("interface"))
+        .unwrap_or(false)
+    {
+        if let Some(parent) = client_path.parent() {
+            push_candidate(parent.join("WTF").join("Account"));
+        }
+    }
+    roots
+}
+
+/// If `LiteForgeCompanion` is already installed in `client`, automatically upgrades its embedded
+/// `.toc` and `.lua` whenever the bundled binary is newer or guide entries are missing.
+pub fn sync_installed_companion_if_needed(client: &WowClient) -> bool {
+    let dest = Path::new(&client.addons_path).join("LiteForgeCompanion");
+    let toc_path = dest.join("LiteForgeCompanion.toc");
+    if !toc_path.is_file() {
+        return false;
+    }
+    let raw_toc = fs::read_to_string(&toc_path).unwrap_or_default();
+    let installed_ver = extract_toc_version(&raw_toc);
+    let has_guide_entries =
+        raw_toc.contains("LiteForgeGuideData.lua") && raw_toc.contains("LiteForgeGuideSync.lua");
+    let has_lua = dest.join("LiteForgeCompanion.lua").is_file();
+    let bundled_ver = env!("CARGO_PKG_VERSION");
+    let needs_upgrade = !has_lua
+        || !has_guide_entries
+        || installed_ver
+            .as_deref()
+            .map(|iv| crate::updater::is_newer_version(iv, bundled_ver))
+            .unwrap_or(true);
+
+    if !needs_upgrade {
+        return false;
+    }
+    let app_ver = ota_ui::active_ui_version();
+    let toc = stamp_toc_version(COMPANION_TOC, &app_ver);
+    let _ = fs::write(&toc_path, toc);
+    let _ = fs::write(dest.join("LiteForgeCompanion.lua"), COMPANION_LUA);
+    true
+}
+
 pub fn read_tradeskill_cooldowns(client: &WowClient) -> TradeskillSnapshot {
     let companion_installed = Path::new(&client.addons_path)
         .join("LiteForgeCompanion")
         .join("LiteForgeCompanion.toc")
         .is_file();
 
-    let account_root = Path::new(&client.path).join("WTF").join("Account");
     let mut characters: Vec<CharacterTradeskills> = Vec::new();
+    let mut seen_files: HashSet<PathBuf> = HashSet::new();
 
-    if account_root.is_dir() {
+    for account_root in client_wtf_account_roots(client) {
         for entry in WalkDir::new(&account_root).max_depth(4).into_iter().flatten() {
             let path = entry.path();
             if !path.is_file() {
@@ -162,6 +229,10 @@ pub fn read_tradeskill_cooldowns(client: &WowClient) -> TradeskillSnapshot {
             }
             let fname = entry.file_name().to_string_lossy();
             if !fname.eq_ignore_ascii_case("LiteForgeCompanion.lua") {
+                continue;
+            }
+            let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if !seen_files.insert(canon) {
                 continue;
             }
             let account = path

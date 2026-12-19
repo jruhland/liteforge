@@ -664,6 +664,7 @@ export interface GuideCompanionLive {
   x?: number;
   y?: number;
   lastSeen: number;
+  bindLocation?: string;
   completedQuestIds: number[];
   activeQuests: GuideActiveQuestLive[];
 }
@@ -673,6 +674,7 @@ export interface GuideCharacterRecord {
   name: string;
   realm?: string;
   charKey?: string;
+  clientId?: string;
   settings: GuideRouteSettings | null;
   progress: Record<string, string>;
   stepNotes: Record<string, string>;

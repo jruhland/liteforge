@@ -9,7 +9,7 @@ use reqwest::Client;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use walkdir::WalkDir;
 
@@ -233,7 +233,63 @@ fn extract_quest_id_from_url(url: &str) -> Option<u32> {
     digits.parse::<u32>().ok().filter(|v| *v > 0)
 }
 
+fn normalize_quest_title(raw: &str) -> String {
+    let cleaned = raw
+        .replace(['’', '‘'], "'")
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let base = if let Some(idx) = cleaned.find(" — ") {
+        &cleaned[..idx]
+    } else {
+        cleaned.as_str()
+    };
+    base.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_quest_part_suffix(norm_title: &str) -> &str {
+    if let Some(open) = norm_title.rfind(" (") {
+        if norm_title.ends_with(')') && norm_title[open + 2..norm_title.len() - 1].contains('/') {
+            return norm_title[..open].trim();
+        }
+    }
+    norm_title
+}
+
+fn extract_quest_title_from_step_text(category: &str, text: &str) -> Option<String> {
+    let norm = text.replace(['’', '‘'], "'");
+    let lower = norm.to_ascii_lowercase();
+    match category {
+        "accept" => {
+            let pos = lower.find("accept ")?;
+            let after = norm[pos + "accept ".len()..].trim();
+            let after_lower = after.to_ascii_lowercase();
+            let end = [" from ", " by ", " at ", " on the ", " in ", " ("]
+                .iter()
+                .filter_map(|delim| after_lower.find(delim))
+                .min()
+                .unwrap_or_else(|| after.find('.').unwrap_or(after.len()));
+            let title = normalize_quest_title(&after[..end]);
+            (!title.is_empty()).then_some(title)
+        }
+        "turn-in" => {
+            let pos = lower.find("turn in ")?;
+            let after = norm[pos + "turn in ".len()..].trim();
+            let after_lower = after.to_ascii_lowercase();
+            let end = [" to ", " at ", " in ", " for ", " ("]
+                .iter()
+                .filter_map(|delim| after_lower.find(delim))
+                .min()
+                .unwrap_or_else(|| after.find('.').unwrap_or(after.len()));
+            let title = normalize_quest_title(&after[..end]);
+            (!title.is_empty()).then_some(title)
+        }
+        _ => None,
+    }
+}
+
 fn enrich_dataset(mut ds: GuideDataset) -> GuideDataset {
+    // Pass 1: Extract questId from questObjectives[*].sourceUrl
     for step in &mut ds.steps {
         if let Some(objs) = &mut step.quest_objectives {
             for obj in objs {
@@ -245,13 +301,190 @@ fn enrich_dataset(mut ds: GuideDataset) -> GuideDataset {
             }
         }
     }
+
+    // Pass 2: Extract questId from locations[*].sourceUrl for quest steps missing questId
+    // (e.g., Mulgore/Tauren steps s1-0001, s1-0003, s1-0017, s1-0020, etc.)
+    for step in &mut ds.steps {
+        if !matches!(step.category.as_str(), "accept" | "turn-in" | "objectives") {
+            continue;
+        }
+        let has_step_qid = step.quest_id.is_some()
+            || step.quest_ids.as_ref().map_or(false, |v| !v.is_empty());
+        let has_obj_qid = step
+            .quest_objectives
+            .as_ref()
+            .map_or(false, |objs| {
+                objs.iter()
+                    .any(|o| o.action != "progress" && o.quest_id.is_some())
+            });
+        if has_step_qid || has_obj_qid {
+            continue;
+        }
+
+        if let Some(locs) = &step.locations {
+            let expected_purpose = match step.category.as_str() {
+                "accept" => "pick up",
+                "turn-in" => "turn in",
+                _ => "objective location",
+            };
+            let mut found: Vec<u32> = Vec::new();
+            for loc in locs {
+                let purpose = loc.purpose.as_deref().unwrap_or("").to_ascii_lowercase();
+                if purpose == expected_purpose {
+                    if let Some(q) = loc.source_url.as_deref().and_then(extract_quest_id_from_url) {
+                        if !found.contains(&q) {
+                            found.push(q);
+                        }
+                    }
+                }
+            }
+            if found.is_empty() {
+                for loc in locs {
+                    let purpose = loc.purpose.as_deref().unwrap_or("").to_ascii_lowercase();
+                    if purpose == "progress location" {
+                        continue;
+                    }
+                    if let Some(q) = loc.source_url.as_deref().and_then(extract_quest_id_from_url) {
+                        if !found.contains(&q) {
+                            found.push(q);
+                        }
+                    }
+                }
+            }
+            if found.len() == 1 {
+                step.quest_id = Some(found[0]);
+                if let Some(objs) = &mut step.quest_objectives {
+                    let non_prog: Vec<&mut GuideQuestObjective> = objs
+                        .iter_mut()
+                        .filter(|o| o.action != "progress" && o.quest_id.is_none())
+                        .collect();
+                    if non_prog.len() == 1 {
+                        non_prog.into_iter().next().unwrap().quest_id = Some(found[0]);
+                    }
+                }
+            } else if found.len() > 1 {
+                step.quest_ids = Some(found);
+            }
+        }
+    }
+
+    // Pass 3: Build unambiguous quest-title -> questId dictionary across all steps
+    let mut title_map: HashMap<String, Option<u32>> = HashMap::new();
+    let mut register_title = |raw_title: &str, qid: u32| {
+        if qid == 0 {
+            return;
+        }
+        let norm = normalize_quest_title(raw_title);
+        if norm.is_empty() {
+            return;
+        }
+        for key in [norm.clone(), strip_quest_part_suffix(&norm).to_string()] {
+            if key.is_empty() {
+                continue;
+            }
+            title_map
+                .entry(key)
+                .and_modify(|cur| {
+                    if *cur != Some(qid) {
+                        *cur = None;
+                    }
+                })
+                .or_insert(Some(qid));
+        }
+    };
+
+    for step in &ds.steps {
+        if let Some(objs) = &step.quest_objectives {
+            for obj in objs {
+                if let Some(qid) = obj.quest_id {
+                    register_title(&obj.quest, qid);
+                }
+            }
+        }
+        let single_qid = step.quest_id.or_else(|| {
+            step.quest_ids
+                .as_ref()
+                .filter(|v| v.len() == 1)
+                .map(|v| v[0])
+        });
+        if let Some(qid) = single_qid {
+            if let Some(title) = extract_quest_title_from_step_text(&step.category, &step.text) {
+                register_title(&title, qid);
+            }
+        }
+    }
+
+    // Pass 4: Backfill any remaining quest objectives or accept/turn-in steps by quest title
+    for step in &mut ds.steps {
+        if let Some(objs) = &mut step.quest_objectives {
+            for obj in objs {
+                if obj.quest_id.is_none() {
+                    let norm = normalize_quest_title(&obj.quest);
+                    if let Some(Some(qid)) = title_map
+                        .get(&norm)
+                        .or_else(|| title_map.get(strip_quest_part_suffix(&norm)))
+                    {
+                        obj.quest_id = Some(*qid);
+                    }
+                }
+            }
+        }
+        let has_step_qid = step.quest_id.is_some()
+            || step.quest_ids.as_ref().map_or(false, |v| !v.is_empty());
+        if !has_step_qid && matches!(step.category.as_str(), "accept" | "turn-in") {
+            if let Some(title) = extract_quest_title_from_step_text(&step.category, &step.text) {
+                if let Some(Some(qid)) = title_map
+                    .get(&title)
+                    .or_else(|| title_map.get(strip_quest_part_suffix(&title)))
+                {
+                    step.quest_id = Some(*qid);
+                }
+            }
+        }
+    }
+
     ds
+}
+
+fn step_progress_only_quest_ids(
+    step: &GuideStep,
+    settings: Option<&GuideRouteSettings>,
+) -> HashSet<u32> {
+    let Some(objs) = &step.quest_objectives else {
+        return HashSet::new();
+    };
+    let mut non_progress = HashSet::new();
+    let mut progress = HashSet::new();
+    for o in objs {
+        if let Some(s) = settings {
+            if !matches_audience(o.audience.as_ref(), s) {
+                continue;
+            }
+        }
+        let qid = o
+            .quest_id
+            .or_else(|| o.source_url.as_deref().and_then(extract_quest_id_from_url));
+        if let Some(q) = qid {
+            if o.action == "progress" {
+                progress.insert(q);
+            } else {
+                non_progress.insert(q);
+            }
+        }
+    }
+    progress.retain(|q| !non_progress.contains(q));
+    progress
 }
 
 fn step_required_quest_ids(step: &GuideStep, settings: &GuideRouteSettings) -> Vec<u32> {
     let mut ids: Vec<u32> = Vec::new();
+    let prog_only = if step.category == "objectives" {
+        step_progress_only_quest_ids(step, Some(settings))
+    } else {
+        HashSet::new()
+    };
     let mut push_unique = |q: u32| {
-        if q > 0 && !ids.contains(&q) {
+        if q > 0 && !prog_only.contains(&q) && !ids.contains(&q) {
             ids.push(q);
         }
     };
@@ -264,22 +497,15 @@ fn step_required_quest_ids(step: &GuideStep, settings: &GuideRouteSettings) -> V
         }
     }
     if let Some(objs) = &step.quest_objectives {
-        let matching: Vec<&GuideQuestObjective> = objs
+        for o in objs
             .iter()
-            .filter(|o| matches_audience(o.audience.as_ref(), settings))
-            .collect();
-        let non_progress: Vec<&GuideQuestObjective> = matching
-            .iter()
-            .copied()
-            .filter(|o| o.action != "progress")
-            .collect();
-        for o in &non_progress {
-            if let Some(q) = o.quest_id {
+            .filter(|o| o.action != "progress" && matches_audience(o.audience.as_ref(), settings))
+        {
+            if let Some(q) = o
+                .quest_id
+                .or_else(|| o.source_url.as_deref().and_then(extract_quest_id_from_url))
+            {
                 push_unique(q);
-            } else if let Some(u) = &o.source_url {
-                if let Some(q) = extract_quest_id_from_url(u) {
-                    push_unique(q);
-                }
             }
         }
     }
@@ -292,6 +518,94 @@ fn parse_reach_level_requirement(step: &GuideStep) -> Option<u32> {
     let after = &lower[idx + "reach level ".len()..];
     let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse::<u32>().ok().filter(|lvl| *lvl > 1 && *lvl <= 60)
+}
+
+fn parse_hearthstone_bind_target(step: &GuideStep) -> Option<String> {
+    let lower = step.text.to_ascii_lowercase();
+    let idx = lower.find("set your hearthstone to ")?;
+    let after = &lower[idx + "set your hearthstone to ".len()..];
+    let end = after.find(['.', ',', ';']).unwrap_or(after.len());
+    let target = after[..end].trim().to_string();
+    (!target.is_empty()).then_some(target)
+}
+
+fn is_clause_fulfilled(clause: &str) -> bool {
+    // Matches WoW leaderboard counts like "8/8 Mindless Zombie" or "Samuel's Remains: 1/1"
+    for tok in clause.split(|c: char| c.is_whitespace() || c == ':' || c == '(' || c == ')') {
+        if let Some((a, b)) = tok.split_once('/') {
+            if let (Ok(got), Ok(req)) = (a.parse::<u32>(), b.parse::<u32>()) {
+                if req > 0 {
+                    return got >= req;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn partial_objective_satisfied(
+    obj: &GuideQuestObjective,
+    active_info: Option<&GuideActiveQuestLive>,
+) -> bool {
+    let Some(info) = active_info else {
+        return false;
+    };
+    if info.complete {
+        return true;
+    }
+    let Some(text) = info.objectives_text.as_deref() else {
+        return false;
+    };
+    let clauses: Vec<String> = text
+        .split(';')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clauses.is_empty() {
+        return false;
+    }
+
+    const STOP_WORDS: &[&str] = &[
+        "kill", "loot", "collect", "gather", "find", "from", "near", "around", "inside",
+        "outside", "north", "south", "east", "west", "northern", "southern", "eastern",
+        "western", "during", "first", "loop", "with", "then", "into", "their", "your",
+    ];
+    let mut matched_groups = 0usize;
+    for req in &obj.requirements {
+        for sub in req.to_ascii_lowercase().split(" and ") {
+            let mut kws: Vec<String> = Vec::new();
+            for word in sub
+                .replace(['’', '\''], "")
+                .split(|c: char| !c.is_ascii_alphabetic())
+            {
+                let stem = word
+                    .strip_suffix("es")
+                    .or_else(|| word.strip_suffix('s'))
+                    .unwrap_or(word);
+                if stem.len() >= 4
+                    && !STOP_WORDS.contains(&word)
+                    && !STOP_WORDS.contains(&stem)
+                    && !kws.iter().any(|x| x == stem)
+                {
+                    kws.push(stem.to_string());
+                }
+            }
+            if kws.is_empty() {
+                continue;
+            }
+            let matching_clauses: Vec<&String> = clauses
+                .iter()
+                .filter(|cl| kws.iter().any(|kw| cl.contains(kw.as_str())))
+                .collect();
+            if !matching_clauses.is_empty() {
+                matched_groups += 1;
+                if !matching_clauses.into_iter().any(|cl| is_clause_fulfilled(cl)) {
+                    return false;
+                }
+            }
+        }
+    }
+    matched_groups > 0
 }
 
 fn normalize_wow_race(raw: &str) -> Option<&'static str> {
@@ -309,12 +623,22 @@ fn normalize_wow_class(raw: &str) -> Option<&'static str> {
     CLASSES.iter().copied().find(|c| *c == lower)
 }
 
+fn unique_race_for_class(cls: &str) -> Option<&'static str> {
+    let matching: Vec<&str> = RACES
+        .iter()
+        .copied()
+        .filter(|r| class_available_for_race(r, cls))
+        .collect();
+    (matching.len() == 1).then(|| matching[0])
+}
+
 fn infer_best_route_settings(
     live: &GuideCompanionLive,
     existing: Option<&GuideRouteSettings>,
     all_steps: &[GuideStep],
 ) -> Option<GuideRouteSettings> {
-    let race = existing
+    let detected_cls = normalize_wow_class(&live.class_file);
+    let race_opt = existing
         .map(|s| s.race.as_str())
         .filter(|r| RACES.contains(r))
         .map(|s| s.to_string())
@@ -323,14 +647,34 @@ fn infer_best_route_settings(
                 .as_deref()
                 .and_then(normalize_wow_race)
                 .map(|s| s.to_string())
-        })?;
+        })
+        .or_else(|| {
+            detected_cls
+                .and_then(unique_race_for_class)
+                .map(|s| s.to_string())
+        });
+
+    let Some(race) = race_opt else {
+        // Pre-populate class from addon telemetry even before race is detected so setup takes 1 click
+        if let Some(cls) = detected_cls {
+            let ex_cls = existing.map(|s| s.class_name.as_str()).unwrap_or("");
+            if ex_cls.is_empty() {
+                return Some(GuideRouteSettings {
+                    race: String::new(),
+                    class_name: cls.to_string(),
+                    start: String::new(),
+                });
+            }
+        }
+        return None;
+    };
 
     let cls = existing
         .map(|s| s.class_name.as_str())
         .filter(|c| class_available_for_race(&race, c))
         .map(|s| s.to_string())
         .or_else(|| {
-            normalize_wow_class(&live.class_file)
+            detected_cls
                 .filter(|c| class_available_for_race(&race, c))
                 .map(|s| s.to_string())
         })?;
@@ -421,13 +765,17 @@ pub fn apply_quest_inference(
     }
 
     let completed: HashSet<u32> = live.completed_quest_ids.iter().copied().collect();
-    let active_map: HashMap<u32, bool> = live
+    let active_map: HashMap<u32, &GuideActiveQuestLive> = live
         .active_quests
         .iter()
-        .map(|a| (a.quest_id, a.complete))
+        .map(|a| (a.quest_id, a))
         .collect();
 
-    if completed.is_empty() && active_map.is_empty() && live.level <= 1 {
+    if completed.is_empty()
+        && active_map.is_empty()
+        && live.level <= 1
+        && live.bind_location.is_none()
+    {
         return 0;
     }
 
@@ -476,17 +824,36 @@ pub fn apply_quest_inference(
                                     && matches_audience(o.audience.as_ref(), &settings)
                             })
                             .collect();
-                        let all_complete_action = !matching_objs.is_empty()
-                            && matching_objs.iter().all(|o| o.action == "complete");
-                        if (all_complete_action || matching_objs.is_empty())
-                            && req_qids
-                                .iter()
-                                .all(|q| completed.contains(q) || active_map.get(q) == Some(&true))
-                        {
-                            mark_done = true;
-                            is_quest_verified = true;
-                        } else if req_qids.iter().any(|q| active_map.contains_key(q)) {
-                            is_quest_verified = true;
+                        if matching_objs.is_empty() {
+                            if req_qids.iter().all(|q| {
+                                completed.contains(q)
+                                    || active_map.get(q).map(|a| a.complete) == Some(true)
+                            }) {
+                                mark_done = true;
+                                is_quest_verified = true;
+                            }
+                        } else {
+                            let all_objs_done = matching_objs.iter().all(|o| {
+                                let Some(qid) = o.quest_id else {
+                                    return false;
+                                };
+                                if completed.contains(&qid) {
+                                    return true;
+                                }
+                                let active_info = active_map.get(&qid).copied();
+                                match o.action.as_str() {
+                                    "complete" => {
+                                        active_info.map(|a| a.complete) == Some(true)
+                                    }
+                                    "partial" => partial_objective_satisfied(o, active_info),
+                                    "start" => active_info.is_some(),
+                                    _ => active_info.map(|a| a.complete) == Some(true),
+                                }
+                            });
+                            if all_objs_done {
+                                mark_done = true;
+                                is_quest_verified = true;
+                            }
                         }
                     }
                 }
@@ -499,6 +866,13 @@ pub fn apply_quest_inference(
             }
         } else if let Some(req_lvl) = parse_reach_level_requirement(step) {
             if live.level >= req_lvl {
+                mark_done = true;
+            }
+        } else if let (Some(target), Some(bind)) = (
+            parse_hearthstone_bind_target(step),
+            live.bind_location.as_deref(),
+        ) {
+            if bind.to_ascii_lowercase().contains(&target) {
                 mark_done = true;
             }
         }
@@ -539,25 +913,43 @@ pub fn apply_quest_inference(
             let earlier_section = &step.section != frontier_section;
 
             if req_qids.is_empty() {
-                // Non-quest step (travel, supplies, train, note, Along-the-way progress)
-                let sweep = match step.category.as_str() {
-                    "travel" | "objectives" => dist >= 1,
-                    "train" | "supplies" | "note" => {
-                        catch_up_frontier || earlier_section || dist >= 4
+                if let Some(req_lvl) = parse_reach_level_requirement(step) {
+                    if live.level < req_lvl && !earlier_section {
+                        continue;
                     }
-                    _ => catch_up_frontier || dist >= 2,
-                };
-                if sweep {
+                }
+                // Non-quest utility step (travel, supplies, train, note, Along-the-way progress)
+                // behind a verified quest step is immediately swept so the guide never stalls.
+                if dist >= 1 {
                     rec.progress.insert(step.id.clone(), "done".to_string());
                     changed += 1;
                 }
-            } else if (catch_up_frontier || dist > 25)
-                && !req_qids.iter().any(|q| active_map.contains_key(q))
-            {
-                // Bypassed quest far behind the player's current leveling frontier and not in quest log
-                if dist > 25 || (catch_up_frontier && earlier_section && dist >= 6) {
-                    rec.progress.insert(step.id.clone(), "skipped".to_string());
+            } else {
+                let is_partial_or_follow = step.category == "objectives"
+                    && step.quest_objectives.as_ref().map_or(false, |objs| {
+                        let non_prog: Vec<_> = objs
+                            .iter()
+                            .filter(|o| {
+                                o.action != "progress"
+                                    && matches_audience(o.audience.as_ref(), &settings)
+                            })
+                            .collect();
+                        !non_prog.is_empty()
+                            && non_prog
+                                .iter()
+                                .all(|o| matches!(o.action.as_str(), "partial" | "follow" | "start"))
+                    });
+                if is_partial_or_follow && dist >= 1 {
+                    rec.progress.insert(step.id.clone(), "done".to_string());
                     changed += 1;
+                } else if (catch_up_frontier || dist > 25)
+                    && !req_qids.iter().any(|q| active_map.contains_key(q))
+                {
+                    // Bypassed quest far behind the player's current leveling frontier and not in quest log
+                    if dist > 25 || (catch_up_frontier && earlier_section && dist >= 6) {
+                        rec.progress.insert(step.id.clone(), "skipped".to_string());
+                        changed += 1;
+                    }
                 }
             }
         }
@@ -672,6 +1064,11 @@ fn parse_companion_guide_characters(raw: &str) -> Vec<ParsedCompanionChar> {
         let x = c_tbl.get("x").and_then(|v| v.as_f64());
         let y = c_tbl.get("y").and_then(|v| v.as_f64());
         let last_seen = c_tbl.get("lastSeen").and_then(|v| v.as_u64()).unwrap_or(0);
+        let bind_location = c_tbl
+            .get("bindLocation")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string());
 
         let mut completed_quest_ids = Vec::new();
         let mut active_quests = Vec::new();
@@ -795,6 +1192,7 @@ fn parse_companion_guide_characters(raw: &str) -> Vec<ParsedCompanionChar> {
                 x,
                 y,
                 last_seen,
+                bind_location,
                 completed_quest_ids,
                 active_quests,
             },
@@ -808,11 +1206,13 @@ fn parse_companion_guide_characters(raw: &str) -> Vec<ParsedCompanionChar> {
     out
 }
 
+/// Reads all characters tracked by `LiteForgeCompanion` (`LiteForgeCompanionDB.characters`)
+/// across all `WTF/Account` roots for `client`.
 fn read_client_companion_chars(client: &WowClient) -> Vec<ParsedCompanionChar> {
-    let account_root = Path::new(&client.path).join("WTF").join("Account");
     let mut by_key: HashMap<String, ParsedCompanionChar> = HashMap::new();
+    let mut seen_files: HashSet<PathBuf> = HashSet::new();
 
-    if account_root.is_dir() {
+    for account_root in crate::companion::client_wtf_account_roots(client) {
         for entry in WalkDir::new(&account_root).max_depth(4).into_iter().flatten() {
             let path = entry.path();
             if !path.is_file() {
@@ -825,6 +1225,10 @@ fn read_client_companion_chars(client: &WowClient) -> Vec<ParsedCompanionChar> {
             {
                 continue;
             }
+            let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if !seen_files.insert(canon) {
+                continue;
+            }
             if let Ok(raw) = fs::read_to_string(path) {
                 for parsed in parse_companion_guide_characters(&raw) {
                     let k = parsed.live.char_key.clone();
@@ -833,69 +1237,6 @@ fn read_client_companion_chars(client: &WowClient) -> Vec<ParsedCompanionChar> {
                         _ => {
                             by_key.insert(k, parsed);
                         }
-                    }
-                }
-            }
-        }
-
-        // Also discover WTF/<Account>/<Realm>/<CharName> folders not yet logged in with Companion
-        if let Ok(accounts) = fs::read_dir(&account_root) {
-            for acc in accounts.flatten() {
-                let acc_path = acc.path();
-                if !acc_path.is_dir() {
-                    continue;
-                }
-                let acc_name = acc.file_name().to_string_lossy().to_string();
-                if acc_name.eq_ignore_ascii_case("SavedVariables") {
-                    continue;
-                }
-                let Ok(realms) = fs::read_dir(&acc_path) else {
-                    continue;
-                };
-                for realm_entry in realms.flatten() {
-                    let realm_path = realm_entry.path();
-                    if !realm_path.is_dir() {
-                        continue;
-                    }
-                    let realm_name = realm_entry.file_name().to_string_lossy().to_string();
-                    if realm_name.eq_ignore_ascii_case("SavedVariables") {
-                        continue;
-                    }
-                    let Ok(chars) = fs::read_dir(&realm_path) else {
-                        continue;
-                    };
-                    for ch_entry in chars.flatten() {
-                        if !ch_entry.path().is_dir() {
-                            continue;
-                        }
-                        let ch_name = ch_entry.file_name().to_string_lossy().to_string();
-                        if ch_name.is_empty() || ch_name.starts_with('.') {
-                            continue;
-                        }
-                        let char_key = format!("{} - {}", realm_name, ch_name);
-                        by_key.entry(char_key.clone()).or_insert_with(|| ParsedCompanionChar {
-                            live: GuideCompanionLive {
-                                char_key,
-                                name: ch_name,
-                                realm: realm_name.clone(),
-                                class_file: "UNKNOWN".to_string(),
-                                race_key: None,
-                                level: 0,
-                                xp: None,
-                                xp_max: None,
-                                zone: None,
-                                sub_zone: None,
-                                x: None,
-                                y: None,
-                                last_seen: 0,
-                                completed_quest_ids: Vec::new(),
-                                active_quests: Vec::new(),
-                            },
-                            guide_settings: None,
-                            guide_progress: HashMap::new(),
-                            guide_notes: HashMap::new(),
-                            guide_updated_at: 0,
-                        });
                     }
                 }
             }
@@ -1138,15 +1479,20 @@ pub fn generate_guide_data_lua(ds: &GuideDataset) -> String {
                 }
             }
 
+            let prog_only = if step.category == "objectives" {
+                step_progress_only_quest_ids(step, None)
+            } else {
+                HashSet::new()
+            };
             let mut qids: Vec<u32> = Vec::new();
             if let Some(q) = step.quest_id {
-                if q > 0 {
+                if q > 0 && !prog_only.contains(&q) {
                     qids.push(q);
                 }
             }
             if let Some(qs) = &step.quest_ids {
                 for &q in qs {
-                    if q > 0 && !qids.contains(&q) {
+                    if q > 0 && !prog_only.contains(&q) && !qids.contains(&q) {
                         qids.push(q);
                     }
                 }
@@ -1507,33 +1853,67 @@ impl GuideService {
         let mut dirty = false;
         let mut sync_notes: Vec<String> = Vec::new();
 
-        let (companion_installed, companion_guide_ready, comp_chars) = match client {
+        let client_id_opt = client.map(|c| c.id.as_str());
+        let mut need_guide_files_write = false;
+
+        let (companion_installed, mut companion_guide_ready, comp_chars) = match client {
             Some(c) => {
+                let upgraded = crate::companion::sync_installed_companion_if_needed(c);
                 let comp_dir = Path::new(&c.addons_path).join("LiteForgeCompanion");
                 let toc_path = comp_dir.join("LiteForgeCompanion.toc");
                 let installed = toc_path.is_file();
                 let toc_has_guide = fs::read_to_string(&toc_path)
                     .map(|t| t.contains("LiteForgeGuideData.lua"))
                     .unwrap_or(false);
-                let guide_ready = installed
-                    && toc_has_guide
-                    && comp_dir.join("LiteForgeGuideData.lua").is_file();
+                let has_data_file = comp_dir.join("LiteForgeGuideData.lua").is_file();
+                if installed && (upgraded || !has_data_file) {
+                    need_guide_files_write = true;
+                }
+                let guide_ready = installed && toc_has_guide && (has_data_file || need_guide_files_write);
                 (installed, guide_ready, read_client_companion_chars(c))
             }
             None => (false, false, Vec::new()),
         };
 
+        // Prune legacy ghost entries created by v0.26.0/0.26.1 raw-WTF directory scanning
+        // that were never tracked by LiteForgeCompanion and have zero user progress/settings.
+        let tracked_keys: HashSet<&str> = comp_chars
+            .iter()
+            .map(|cc| cc.live.char_key.as_str())
+            .collect();
+        let before_prune = persisted.characters.len();
+        persisted.characters.retain(|c| {
+            let is_empty_untracked_ghost = c.char_key.is_some()
+                && c.updated_at == 0
+                && c.progress.is_empty()
+                && c.settings.is_none()
+                && c.step_notes.is_empty()
+                && !c
+                    .char_key
+                    .as_deref()
+                    .map_or(false, |ck| tracked_keys.contains(ck));
+            !is_empty_untracked_ghost
+        });
+        if persisted.characters.len() != before_prune {
+            dirty = true;
+        }
+
         let mut live_by_char_id: HashMap<String, GuideCompanionLive> = HashMap::new();
 
         for comp in comp_chars {
-            // Match existing character by char_key first, then by exact/unlinked name
+            // Match existing character by (client_id + char_key) first, then unlinked char_key, then unlinked name
             let match_idx = persisted
                 .characters
                 .iter()
-                .position(|c| c.char_key.as_deref() == Some(comp.live.char_key.as_str()))
+                .position(|c| {
+                    c.char_key.as_deref() == Some(comp.live.char_key.as_str())
+                        && (c.client_id.is_none() || c.client_id.as_deref() == client_id_opt)
+                })
                 .or_else(|| {
                     persisted.characters.iter().position(|c| {
-                        c.name.eq_ignore_ascii_case(&comp.live.name)
+                        c.char_key.is_none()
+                            && (c.client_id.is_none() || c.client_id.as_deref() == client_id_opt)
+                            && c.name.eq_ignore_ascii_case(&comp.live.name)
                             && (c.realm.is_none()
                                 || c.realm.as_deref() == Some(comp.live.realm.as_str()))
                     })
@@ -1558,7 +1938,10 @@ impl GuideService {
                     let display_name = if persisted
                         .characters
                         .iter()
-                        .any(|c| c.name.eq_ignore_ascii_case(&comp.live.name))
+                        .any(|c| {
+                            c.client_id.as_deref() == client_id_opt
+                                && c.name.eq_ignore_ascii_case(&comp.live.name)
+                        })
                         && !comp.live.realm.is_empty()
                     {
                         format!("{} ({})", comp.live.name, comp.live.realm)
@@ -1574,6 +1957,7 @@ impl GuideService {
                             Some(comp.live.realm.clone())
                         },
                         char_key: Some(comp.live.char_key.clone()),
+                        client_id: client_id_opt.map(|s| s.to_string()),
                         settings: None,
                         progress: HashMap::new(),
                         step_notes: HashMap::new(),
@@ -1592,12 +1976,18 @@ impl GuideService {
                 rec.char_key = Some(comp.live.char_key.clone());
                 dirty = true;
             }
+            if let Some(cid) = client_id_opt {
+                if rec.client_id.as_deref() != Some(cid) {
+                    rec.client_id = Some(cid.to_string());
+                    dirty = true;
+                }
+            }
             if rec.realm.is_none() && !comp.live.realm.is_empty() {
                 rec.realm = Some(comp.live.realm.clone());
                 dirty = true;
             }
 
-            // Merge in-game manual edits if Companion timestamp is newer
+            // Merge in-game manual/auto edits if Companion timestamp is newer
             if comp.guide_updated_at > rec.updated_at {
                 if let Some(gs) = &comp.guide_settings {
                     if !gs.race.is_empty() {
@@ -1619,9 +2009,13 @@ impl GuideService {
                 if let Some(inferred) =
                     infer_best_route_settings(&comp.live, rec.settings.as_ref(), &ds.steps)
                 {
-                    rec.settings = Some(inferred);
-                    rec.updated_at = now_unix().max(rec.updated_at);
-                    dirty = true;
+                    if rec.settings.as_ref() != Some(&inferred) {
+                        rec.settings = Some(inferred);
+                        if route_ready(rec.settings.as_ref()) {
+                            rec.updated_at = now_unix().max(rec.updated_at);
+                        }
+                        dirty = true;
+                    }
                 }
             }
 
@@ -1647,48 +2041,109 @@ impl GuideService {
             live_by_char_id.insert(rec.id.clone(), comp.live);
         }
 
-        // Select most-recently-seen character if last_character_id is unset or missing
-        let valid_last = persisted
-            .last_character_id
+        // Scope visible characters to those tracked by the addon in this WoW client
+        // (plus any manual or imported characters belonging to this client / unlinked backups).
+        let is_char_visible = |c: &GuideCharacterRecord| -> bool {
+            match client_id_opt {
+                Some(cid) => {
+                    live_by_char_id.contains_key(&c.id)
+                        || c.client_id.as_deref() == Some(cid)
+                        || (c.client_id.is_none() && c.char_key.is_none())
+                }
+                None => true,
+            }
+        };
+
+        let mut selected_id = client_id_opt
+            .and_then(|cid| persisted.last_character_by_client.get(cid).cloned())
+            .or_else(|| persisted.last_character_id.clone());
+
+        let valid_last = selected_id
             .as_ref()
-            .map(|id| persisted.characters.iter().any(|c| &c.id == id))
+            .map(|id| {
+                persisted
+                    .characters
+                    .iter()
+                    .any(|c| &c.id == id && is_char_visible(c))
+            })
             .unwrap_or(false);
+
         if !valid_last {
-            let best_id = persisted
+            selected_id = persisted
                 .characters
                 .iter()
+                .filter(|c| is_char_visible(c))
                 .max_by_key(|c| {
-                    live_by_char_id
-                        .get(&c.id)
-                        .map(|l| l.last_seen)
-                        .unwrap_or(0)
+                    (
+                        live_by_char_id.contains_key(&c.id),
+                        live_by_char_id
+                            .get(&c.id)
+                            .map(|l| l.last_seen)
+                            .unwrap_or(0),
+                        c.updated_at,
+                    )
                 })
                 .map(|c| c.id.clone());
-            if best_id != persisted.last_character_id {
-                persisted.last_character_id = best_id;
+
+            if let Some(cid) = client_id_opt {
+                if let Some(sid) = &selected_id {
+                    if persisted.last_character_by_client.get(cid) != Some(sid) {
+                        persisted
+                            .last_character_by_client
+                            .insert(cid.to_string(), sid.clone());
+                        dirty = true;
+                    }
+                }
+            }
+            if selected_id != persisted.last_character_id {
+                persisted.last_character_id = selected_id.clone();
                 dirty = true;
             }
         }
 
         if dirty {
             self.save_persisted(store, &persisted)?;
-            drop(_guard);
+        }
+        drop(_guard);
+
+        if need_guide_files_write {
+            if let Some(c) = client {
+                let comp_dir = Path::new(&c.addons_path).join("LiteForgeCompanion");
+                if self.write_companion_guide_files(&comp_dir, store).is_ok() {
+                    companion_guide_ready = true;
+                }
+            }
+        } else if dirty {
             self.push_sync_to_client(store, client);
-        } else {
-            drop(_guard);
         }
 
-        let mut characters = persisted.characters;
+        let mut characters: Vec<GuideCharacterRecord> = persisted
+            .characters
+            .into_iter()
+            .filter(|c| is_char_visible(c))
+            .collect();
         for ch in &mut characters {
             ch.live = live_by_char_id.remove(&ch.id);
         }
+
+        // Sort addon-tracked characters first (most recently played first), then manual/imported
+        characters.sort_by(|a, b| {
+            let a_tracked = a.live.is_some();
+            let b_tracked = b.live.is_some();
+            let a_seen = a.live.as_ref().map(|l| l.last_seen).unwrap_or(0);
+            let b_seen = b.live.as_ref().map(|l| l.last_seen).unwrap_or(0);
+            b_tracked
+                .cmp(&a_tracked)
+                .then_with(|| b_seen.cmp(&a_seen))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
 
         Ok(GuideStatePayload {
             companion_installed,
             companion_guide_ready,
             guide_source,
             guide_revision: ds.source_revision.unwrap_or_default(),
-            last_character_id: persisted.last_character_id,
+            last_character_id: selected_id,
             characters,
             sync_note: if sync_notes.is_empty() {
                 None
@@ -1711,6 +2166,11 @@ impl GuideService {
                 return Err("Character not found.".to_string());
             }
             persisted.last_character_id = Some(character_id.to_string());
+            if let Some(c) = client {
+                persisted
+                    .last_character_by_client
+                    .insert(c.id.clone(), character_id.to_string());
+            }
             self.save_persisted(store, &persisted)?;
         }
         self.sync_and_read_state(store, client, None)
@@ -1726,17 +2186,17 @@ impl GuideService {
         if trimmed.is_empty() || trimmed.len() > 48 {
             return Err("Enter a character name between 1 and 48 characters.".to_string());
         }
+        let cid = client.map(|c| c.id.clone());
         {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut persisted = self.load_persisted(store);
             if persisted.characters.len() >= MAX_CHARACTERS {
                 return Err("Maximum of 100 characters reached. Export a backup first.".to_string());
             }
-            if persisted
-                .characters
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(trimmed))
-            {
+            if persisted.characters.iter().any(|c| {
+                c.name.eq_ignore_ascii_case(trimmed)
+                    && (cid.is_none() || c.client_id.is_none() || c.client_id == cid)
+            }) {
                 return Err("That character name already exists. Select it to resume.".to_string());
             }
             let mut id = make_char_id(trimmed, None);
@@ -1746,11 +2206,17 @@ impl GuideService {
                 suffix += 1;
             }
             persisted.last_character_id = Some(id.clone());
+            if let Some(c) = &cid {
+                persisted
+                    .last_character_by_client
+                    .insert(c.clone(), id.clone());
+            }
             persisted.characters.push(GuideCharacterRecord {
                 id,
                 name: trimmed.to_string(),
                 realm: None,
                 char_key: None,
+                client_id: cid,
                 settings: None,
                 progress: HashMap::new(),
                 step_notes: HashMap::new(),
@@ -1816,6 +2282,9 @@ impl GuideService {
             if persisted.last_character_id.as_deref() == Some(character_id) {
                 persisted.last_character_id = persisted.characters.first().map(|c| c.id.clone());
             }
+            persisted
+                .last_character_by_client
+                .retain(|_, v| v != character_id);
             self.save_persisted(store, &persisted)?;
         }
         self.push_sync_to_client(store, client);
@@ -1832,7 +2301,8 @@ impl GuideService {
         if !settings.race.is_empty() && !RACES.contains(&settings.race.as_str()) {
             return Err("Invalid race selection.".to_string());
         }
-        if !settings.class_name.is_empty()
+        if !settings.race.is_empty()
+            && !settings.class_name.is_empty()
             && !class_available_for_race(&settings.race, &settings.class_name)
         {
             return Err("That class is not available for the selected race.".to_string());
@@ -1851,6 +2321,11 @@ impl GuideService {
             rec.settings = Some(settings);
             rec.updated_at = now_unix();
             persisted.last_character_id = Some(character_id.to_string());
+            if let Some(c) = client {
+                persisted
+                    .last_character_by_client
+                    .insert(c.id.clone(), character_id.to_string());
+            }
             self.save_persisted(store, &persisted)?;
         }
         self.push_sync_to_client(store, client);
@@ -1885,7 +2360,8 @@ impl GuideService {
 
             let cur = step_status(&rec.progress, step).map(|s| s.to_string());
             if cur.as_deref() == status {
-                return Ok(self.build_unlocked_snapshot(store, client, persisted));
+                drop(_guard);
+                return self.sync_and_read_state(store, client, None);
             }
             push_undo_snapshot(rec);
             match status {
@@ -2181,6 +2657,7 @@ impl GuideService {
                     name,
                     realm: None,
                     char_key: None,
+                    client_id: client.map(|c| c.id.clone()),
                     settings,
                     progress,
                     step_notes,
@@ -2192,39 +2669,15 @@ impl GuideService {
             }
 
             if let Some(lid) = last_imported_id {
-                persisted.last_character_id = Some(lid);
+                persisted.last_character_id = Some(lid.clone());
+                if let Some(c) = client {
+                    persisted.last_character_by_client.insert(c.id.clone(), lid);
+                }
             }
             self.save_persisted(store, &persisted)?;
         }
         self.push_sync_to_client(store, client);
         self.sync_and_read_state(store, client, None)
-    }
-
-    fn build_unlocked_snapshot(
-        &self,
-        _store: &Store,
-        client: Option<&WowClient>,
-        persisted: GuidePersistedState,
-    ) -> GuideStatePayload {
-        let (ds, guide_source) = self.get_dataset();
-        let (companion_installed, companion_guide_ready) = match client {
-            Some(c) => {
-                let comp_dir = Path::new(&c.addons_path).join("LiteForgeCompanion");
-                let installed = comp_dir.join("LiteForgeCompanion.toc").is_file();
-                let ready = installed && comp_dir.join("LiteForgeGuideData.lua").is_file();
-                (installed, ready)
-            }
-            None => (false, false),
-        };
-        GuideStatePayload {
-            companion_installed,
-            companion_guide_ready,
-            guide_source,
-            guide_revision: ds.source_revision.unwrap_or_default(),
-            last_character_id: persisted.last_character_id,
-            characters: persisted.characters,
-            sync_note: None,
-        }
     }
 }
 
@@ -2279,6 +2732,7 @@ mod tests {
             name: "Blackhearts".to_string(),
             realm: Some("Forever".to_string()),
             char_key: Some("Forever - Blackhearts".to_string()),
+            client_id: None,
             settings: Some(settings.clone()),
             progress: HashMap::new(),
             step_notes: HashMap::new(),
@@ -2303,6 +2757,7 @@ mod tests {
             x: Some(30.9),
             y: Some(66.1),
             last_seen: 1797500000,
+            bind_location: None,
             completed_quest_ids: vec![363],
             active_quests: vec![GuideActiveQuestLive {
                 quest_id: 364,
@@ -2488,6 +2943,42 @@ mod tests {
             assert(rec.guide.progress["s1-0543"] == "done", "The Mindless Ones accept done")
             assert(rec.guide.hud.shown == true, "HUD auto-shown for <60 Forever Horde char")
 
+            -- Simulate turning in 364, accepting 3901/3099/376, turning in 3099 via QUEST_TURNED_IN
+            -- BEFORE IsQuestFlaggedCompleted flips on the server -> s1-1113 auto-completes immediately,
+            -- making s1-0552 ("Train level 2 skills.") the active step!
+            completed[364] = true
+            active[364] = nil
+            active[3901] = true
+            active[3099] = true
+            active[376] = true
+            for _, f in ipairs(createdFrames) do
+              if f._script_OnEvent then
+                f:_script_OnEvent("QUEST_TURNED_IN", 3099)
+              end
+            end
+            assert(rec.guide.progress["s1-1113"] == "done", "instant QUEST_TURNED_IN completion")
+            assert(rec.guide.progress["s1-0552"] == nil, "Train level 2 skills is now active")
+
+            -- Open and close trainer -> s1-0552 ("Train level 2 skills.") auto-completes!
+            for _, f in ipairs(createdFrames) do
+              if f._script_OnEvent then
+                f:_script_OnEvent("TRAINER_SHOW")
+                f:_script_OnEvent("TRAINER_CLOSED")
+              end
+            end
+            assert(rec.guide.progress["s1-0552"] == "done", "Train level 2 skills auto-completed on TRAINER_CLOSED")
+
+            -- Seed a second addon-tracked character (Tauren Druid) and verify Tauren Step #1 (s1-0001 = 747)
+            LiteForgeCompanionDB.characters["Forever - Cairne"] = {{
+              name = "Cairne",
+              realm = "Forever",
+              class = "DRUID",
+              level = 2,
+              lastSeen = 1797538000,
+              cooldowns = {{}},
+              guide = {{ progress = {{}}, stepNotes = {{}}, history = {{}}, hud = {{}} }},
+            }}
+
             -- Test slash commands
             SlashCmdList["LITEFORGECOMPANION"]("sync")
             SlashCmdList["LITEFORGECOMPANION"]("guide")
@@ -2509,6 +3000,224 @@ mod tests {
             "Lua 5.1 harness failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn enrich_dataset_resolves_100_percent_of_accept_and_turn_in_quest_ids() {
+        let ds = enrich_dataset(serde_json::from_str(BUNDLED_GUIDE_JSON).unwrap());
+        let dummy_settings = GuideRouteSettings {
+            race: "tauren".to_string(),
+            class_name: "warrior".to_string(),
+            start: "tauren".to_string(),
+        };
+        for step in &ds.steps {
+            if matches!(step.category.as_str(), "accept" | "turn-in") {
+                let has_qid = step.quest_id.is_some()
+                    || step.quest_ids.as_ref().map_or(false, |v| !v.is_empty())
+                    || !step_required_quest_ids(step, &dummy_settings).is_empty();
+                assert!(
+                    has_qid,
+                    "expected quest ID on {} step {}: {}",
+                    step.category, step.id, step.text
+                );
+            }
+        }
+        // Verify Tauren Step #1 (s1-0001) and Sparring Match (s1-0057) specifically
+        let s1 = ds.steps.iter().find(|s| s.id == "s1-0001").unwrap();
+        assert_eq!(s1.quest_id, Some(747));
+        let sparring = ds.steps.iter().find(|s| s.id == "s1-0057").unwrap();
+        assert_eq!(
+            sparring.quest_objectives.as_ref().unwrap()[0].quest_id,
+            Some(99108)
+        );
+    }
+
+    #[test]
+    fn progress_only_objectives_do_not_block_and_partial_objectives_auto_advance() {
+        let ds = enrich_dataset(serde_json::from_str(BUNDLED_GUIDE_JSON).unwrap());
+        let orc_settings = GuideRouteSettings {
+            race: "orc".to_string(),
+            class_name: "warrior".to_string(),
+            start: "durotar".to_string(),
+        };
+        let s_travel_sarkoth = ds.steps.iter().find(|s| s.id == "s1-0843").unwrap();
+        assert!(
+            step_required_quest_ids(s_travel_sarkoth, &orc_settings).is_empty(),
+            "s1-0843 has only action=progress objectives so required quest IDs must be empty"
+        );
+        let s_kill_sarkoth = ds.steps.iter().find(|s| s.id == "s1-0632").unwrap();
+        assert_eq!(
+            step_required_quest_ids(s_kill_sarkoth, &orc_settings),
+            vec![790],
+            "s1-0632 must only require Sarkoth (790), not progress quests 4402/789"
+        );
+
+        // Partial objective test: Marla's Last Wish (6395) step s1-0573 ("Kill Samuel Fipps and loot Samuel's Remains.")
+        let undead_settings = GuideRouteSettings {
+            race: "undead".to_string(),
+            class_name: "warlock".to_string(),
+            start: "durotar".to_string(),
+        };
+        let mut rec = GuideCharacterRecord {
+            id: "forever-lock".to_string(),
+            name: "Lock".to_string(),
+            realm: Some("Forever".to_string()),
+            char_key: Some("Forever - Lock".to_string()),
+            client_id: None,
+            settings: Some(undead_settings),
+            progress: HashMap::new(),
+            step_notes: HashMap::new(),
+            history: Vec::new(),
+            redo_history: Vec::new(),
+            updated_at: 100,
+            live: None,
+        };
+        let live = GuideCompanionLive {
+            char_key: "Forever - Lock".to_string(),
+            name: "Lock".to_string(),
+            realm: "Forever".to_string(),
+            class_file: "WARLOCK".to_string(),
+            race_key: Some("undead".to_string()),
+            level: 5,
+            xp: None,
+            xp_max: None,
+            zone: Some("Tirisfal Glades".to_string()),
+            sub_zone: None,
+            x: None,
+            y: None,
+            last_seen: 1797500000,
+            bind_location: Some("Razor Hill".to_string()),
+            completed_quest_ids: vec![363, 364, 376],
+            active_quests: vec![GuideActiveQuestLive {
+                quest_id: 6395,
+                complete: false,
+                objectives_text: Some(
+                    "Samuel's Remains: 1/1;Samuel's Remains Buried: 0/1".to_string(),
+                ),
+            }],
+        };
+        apply_quest_inference(&mut rec, &live, &ds.steps, false);
+        assert_eq!(
+            rec.progress.get("s1-0573").map(|s| s.as_str()),
+            Some("done"),
+            "partial objective Samuel's Remains 1/1 auto-completes s1-0573 before grave burial"
+        );
+        assert_eq!(
+            rec.progress.get("s1-0575").map(|s| s.as_str()),
+            None,
+            "full grave burial step s1-0575 stays pending until 6395 is complete"
+        );
+        assert_eq!(
+            rec.progress.get("s1-0834").map(|s| s.as_str()),
+            Some("done"),
+            "hearthstone bind to Razor Hill auto-completes s1-0834"
+        );
+    }
+
+    #[test]
+    fn character_select_uses_addon_tracked_chars_ignores_raw_wtf_dirs_and_scopes_by_client() {
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().join("store"));
+        let svc = GuideService::new(&store);
+
+        // Build a Forever client whose custom path points directly at Interface/AddOns
+        let forever_root = tmp.path().join("WoWForever");
+        let forever_addons = forever_root.join("Interface").join("AddOns");
+        let forever_sv = forever_root
+            .join("WTF")
+            .join("Account")
+            .join("ACC1")
+            .join("SavedVariables");
+        let untracked_wtf_char = forever_root
+            .join("WTF")
+            .join("Account")
+            .join("ACC1")
+            .join("Forever")
+            .join("BankAltNeverTracked");
+        fs::create_dir_all(&forever_addons).unwrap();
+        fs::create_dir_all(&forever_sv).unwrap();
+        fs::create_dir_all(&untracked_wtf_char).unwrap();
+
+        fs::write(
+            forever_sv.join("LiteForgeCompanion.lua"),
+            r#"
+LiteForgeCompanionDB = {
+  ["schemaVersion"] = 3,
+  ["characters"] = {
+    ["Forever - Cairne"] = {
+      ["name"] = "Cairne",
+      ["realm"] = "Forever",
+      ["class"] = "DRUID",
+      ["level"] = 12,
+      ["lastSeen"] = 1797500100,
+      ["cooldowns"] = {},
+    },
+    ["Forever - Thrall"] = {
+      ["name"] = "Thrall",
+      ["realm"] = "Forever",
+      ["class"] = "SHAMAN",
+      ["raceKey"] = "orc",
+      ["level"] = 18,
+      ["lastSeen"] = 1797500900,
+      ["cooldowns"] = {},
+    },
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        let forever_client = WowClient {
+            id: "client-forever".to_string(),
+            name: "WoW Forever".to_string(),
+            flavor: crate::models::WowFlavor::Forever,
+            flavor_dir: "_forever_".to_string(),
+            // Simulate custom folder pointing directly at Interface/AddOns
+            path: forever_addons.to_string_lossy().to_string(),
+            addons_path: forever_addons.to_string_lossy().to_string(),
+            manual: true,
+        };
+
+        let st = svc
+            .sync_and_read_state(&store, Some(&forever_client), None)
+            .unwrap();
+        assert_eq!(
+            st.characters.len(),
+            2,
+            "only the 2 addon-tracked characters appear (BankAltNeverTracked ignored)"
+        );
+        assert_eq!(st.characters[0].name, "Thrall", "most recently seen first");
+        assert_eq!(st.characters[1].name, "Cairne");
+        assert_eq!(
+            st.last_character_id.as_deref(),
+            Some(st.characters[0].id.as_str())
+        );
+        // Druid uniquely infers Tauren + Mulgore even without raceKey
+        assert_eq!(
+            st.characters[1].settings.as_ref().map(|s| s.race.as_str()),
+            Some("tauren")
+        );
+
+        // Switching to a separate Retail client with no tracked characters must not show Forever characters
+        let retail_root = tmp.path().join("WoWRetail");
+        let retail_addons = retail_root.join("Interface").join("AddOns");
+        fs::create_dir_all(&retail_addons).unwrap();
+        let retail_client = WowClient {
+            id: "client-retail".to_string(),
+            name: "Retail".to_string(),
+            flavor: crate::models::WowFlavor::Retail,
+            flavor_dir: "_retail_".to_string(),
+            path: retail_root.to_string_lossy().to_string(),
+            addons_path: retail_addons.to_string_lossy().to_string(),
+            manual: false,
+        };
+        let retail_st = svc
+            .sync_and_read_state(&store, Some(&retail_client), None)
+            .unwrap();
+        assert!(
+            retail_st.characters.is_empty(),
+            "Forever tracked characters must not leak into Retail client"
         );
     }
 }
