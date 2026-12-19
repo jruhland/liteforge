@@ -5344,13 +5344,25 @@ fn tooltip_html_to_lines(html: &str, skip_title: &str) -> Vec<String> {
 
     for raw_line in plain.lines() {
         // Collapse excessive spaces inside left or right column while preserving `   ` column split
-        let cols: Vec<String> = raw_line
+        let mut cols: Vec<String> = raw_line
             .split("   ")
             .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|c| !c.is_empty())
+            .filter(|c| {
+                if c.is_empty() {
+                    return false;
+                }
+                let cl = c.to_lowercase();
+                !(cl.starts_with("sod phase ") || cl.starts_with("phase ") && cl.len() <= 10)
+            })
             .collect();
         if cols.is_empty() {
             continue;
+        }
+        if lines.is_empty() && cols[0].to_lowercase() == title_low {
+            cols.remove(0);
+            if cols.is_empty() {
+                continue;
+            }
         }
         let line = if cols.len() >= 2 {
             format!("{}   {}", cols[0], cols[1..].join(" "))
@@ -5358,14 +5370,20 @@ fn tooltip_html_to_lines(html: &str, skip_title: &str) -> Vec<String> {
             cols[0].clone()
         };
         let low = line.to_lowercase();
-        if lines.is_empty() && low == title_low {
-            continue;
-        }
         if low.starts_with("item level ") || low.starts_with("sell price:") {
             continue;
         }
-        if lines.last().map(|prev| prev == &line).unwrap_or(false) {
-            continue;
+        if let Some(prev) = lines.last_mut() {
+            if !prev.contains("   ")
+                && prev.to_lowercase().ends_with(" damage")
+                && low.starts_with("speed ")
+            {
+                *prev = format!("{}   {}", prev, line);
+                continue;
+            }
+            if prev == &line {
+                continue;
+            }
         }
         lines.push(line);
         if lines.len() >= 28 {

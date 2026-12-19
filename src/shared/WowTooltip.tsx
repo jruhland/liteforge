@@ -10,6 +10,7 @@ import { CopperPrice } from "../marketHelpers";
 import { sharedClient } from "./client";
 import type { CodexItemDetail, CodexSpellDetail } from "./types";
 import {
+  cleanWowTooltipLines,
   CrowdsourcedBadge,
   equipLocLabel,
   ForeverCustomBadge,
@@ -316,7 +317,7 @@ export function WowItemTrigger({
     seed?.marketCopper ?? detail?.market?.latestCopper ?? null;
   const qCol = qualityHex(effQuality);
   const slot = equipLocLabel(effEquip);
-  const lines = detail?.tooltipLines ?? [];
+  const lines = cleanWowTooltipLines(detail?.tooltipLines, effName);
 
   return (
     <>
@@ -569,11 +570,13 @@ export function WowSpellTrigger({
                       )}
                     </div>
                   )}
-                  {(detail?.tooltipLines ?? []).map((ln, idx) => (
-                    <div key={idx} className="lf-wow-line effect">
-                      <span>{ln}</span>
-                    </div>
-                  ))}
+                  {cleanWowTooltipLines(detail?.tooltipLines, effName).map(
+                    (ln, idx) => (
+                      <div key={idx} className="lf-wow-line effect">
+                        <span>{ln}</span>
+                      </div>
+                    ),
+                  )}
                 </div>
               </div>
             </div>

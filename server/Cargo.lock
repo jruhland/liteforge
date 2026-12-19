@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "liteforge-combat-log"
-version = "0.41.0"
+version = "0.41.1"
 dependencies = [
  "serde",
 ]

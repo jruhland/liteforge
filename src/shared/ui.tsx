@@ -171,6 +171,51 @@ export function FactionBadge({ faction }: { faction?: string }) {
   return <span className={`lf-codex-chip ${cls}`}>{faction}</span>;
 }
 
+export function cleanWowTooltipLines(
+  rawLines?: string[],
+  title?: string,
+): string[] {
+  if (!rawLines || rawLines.length === 0) return [];
+  const titleLow = (title || "").trim().toLowerCase();
+  const out: string[] = [];
+
+  for (const raw of rawLines) {
+    if (!raw) continue;
+    const cols = raw
+      .split(/\s{3,}/)
+      .map((c) => c.trim())
+      .filter((c) => c.length > 0 && !/^(SoD\s+)?Phase\s+\d+$/i.test(c));
+    if (cols.length === 0) continue;
+
+    if (out.length === 0 && titleLow && cols[0].toLowerCase() === titleLow) {
+      if (cols.length === 1) continue;
+      cols.shift();
+      if (cols.length === 0) continue;
+    }
+
+    const line = cols.length >= 2 ? `${cols[0]}   ${cols.slice(1).join(" ")}` : cols[0];
+    const low = line.toLowerCase();
+    if (low.startsWith("item level ") || low.startsWith("sell price:")) {
+      continue;
+    }
+
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      !prev.includes("   ") &&
+      /\bDamage$/i.test(prev) &&
+      /^Speed\s+\d/i.test(line)
+    ) {
+      out[out.length - 1] = `${prev}   ${line}`;
+      continue;
+    }
+    if (prev === line) continue;
+    out.push(line);
+  }
+
+  return out;
+}
+
 export function WowTooltipCard(props: {
   name: string;
   quality: number;
@@ -187,7 +232,7 @@ export function WowTooltipCard(props: {
 }) {
   const qCol = qualityHex(props.quality);
   const slot = equipLocLabel(props.equipLoc);
-  const lines = props.tooltipLines ?? [];
+  const lines = cleanWowTooltipLines(props.tooltipLines, props.name);
 
   return (
     <div className="lf-wow-detail-dock">
@@ -297,7 +342,7 @@ export function SpellTooltipCard(props: {
   isCustomForever?: boolean;
 }) {
   const clsCol = props.className ? wowClassColor(props.className) : "#3fc7eb";
-  const lines = props.tooltipLines ?? [];
+  const lines = cleanWowTooltipLines(props.tooltipLines, props.name);
   return (
     <div className="lf-wow-detail-dock">
       <WowIcon

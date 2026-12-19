@@ -24,6 +24,7 @@ export interface WebMarketInitialData {
   realms: WebRealmSummary[];
   selectedIdx?: number;
   items?: WebRealmMarketItem[];
+  totalItemCount?: number;
 }
 
 export interface WebMarketViewProps {
@@ -276,8 +277,12 @@ export function WebMarketView(props: WebMarketViewProps) {
 
   function getItemMeta(it: WebRealmMarketItem): ResolvedItemMeta {
     const cached = resolvedMap[it.id];
+    const fallbackName =
+      activeFlavor === "forever" && it.id >= 50000
+        ? `Custom Forever Item #${it.id}`
+        : `Item #${it.id}`;
     return {
-      name: it.name || cached?.name || `Item #${it.id}`,
+      name: it.name || cached?.name || fallbackName,
       quality: it.quality ?? cached?.quality ?? 1,
       icon: it.icon || cached?.icon || "",
       itemLevel: it.itemLevel ?? cached?.itemLevel ?? 0,

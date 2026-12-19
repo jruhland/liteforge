@@ -27,10 +27,12 @@ export const Route = createFileRoute("/{-$flavor}/market")({
   },
   loaderDeps: ({ search }) => ({
     realm: search.realm,
+    q: search.q,
+    item: search.item,
   }),
   loader: ({ params, deps }) => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
-    return loadMarketSsrData(fl, deps.realm);
+    return loadMarketSsrData(fl, deps.realm, deps.q, deps.item);
   },
   head: ({ params }) => {
     const flLabel = getFlavorInfo(resolveRouteFlavor(params.flavor)).label;
