@@ -2678,6 +2678,7 @@ pub async fn sync_market_to_server(
     server_url: &str,
     region: &str,
     ruleset: &str,
+    auth_session: Option<&crate::models::LiteForgeAuthSession>,
 ) -> Result<MarketSyncResult, String> {
     let base = server_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -2721,11 +2722,15 @@ pub async fn sync_market_to_server(
         items: Vec<UploadItem<'a>>,
     }
 
-    let uploader = std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let uploader = auth_session
+        .map(|s| s.user.battletag.clone())
+        .or_else(|| {
+            std::env::var("USERNAME")
+                .or_else(|_| std::env::var("USER"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| "player".to_string());
 
     let payload = UploadPayload {
@@ -2756,12 +2761,16 @@ pub async fn sync_market_to_server(
         .map_err(|e| format!("Failed finishing gzip: {}", e))?;
 
     let url = format!("{}/api/v1/upload", base);
-    let resp = http
+    let mut req = http
         .post(&url)
         .header("Content-Type", "application/json")
         .header("Content-Encoding", "gzip")
         .header("User-Agent", "LiteForge/1.0")
-        .body(gz_bytes)
+        .body(gz_bytes);
+    if let Some(sess) = auth_session {
+        req = req.header("Authorization", format!("Bearer {}", sess.token));
+    }
+    let resp = req
         .send()
         .await
         .map_err(|_| "Could not connect to the market server. Please check your internet connection.".to_string())?;

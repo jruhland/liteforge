@@ -6,14 +6,20 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   FlameIcon,
+  GlobeIcon,
   HelpCircleIcon,
   MapIcon,
+  PackageIcon,
   RefreshIcon,
   SearchIcon,
+  ShareIcon,
   TrashIcon,
   UndoIcon,
+  UploadIcon,
+  UserIcon,
 } from "./icons";
 import type {
+  CommunityPackSummary,
   GuideAudience,
   GuideCharacterRecord,
   GuideClassPlan,
@@ -27,16 +33,23 @@ import type {
   GuideStatePayload,
   GuideStep,
   GuideTalentBracket,
+  LevelingPacksState,
+  LevelingPackSummary,
+  LiteForgeAuthStatus,
   WowClient,
 } from "./types";
 
 interface GuideViewProps {
   activeClient: WowClient;
+  authStatus: LiteForgeAuthStatus | null;
+  onRequestLogin: (afterLogin?: () => void) => void;
   onInstallCompanion: () => Promise<void>;
   showToast: (msg: string, isError?: boolean) => void;
 }
 
-const RACES = ["tauren", "orc", "troll", "undead"] as const;
+const HORDE_RACES = ["tauren", "orc", "troll", "undead"] as const;
+const ALLIANCE_RACES = ["human", "dwarf", "nightelf", "gnome"] as const;
+const ALL_RACES = [...HORDE_RACES, ...ALLIANCE_RACES] as const;
 const CLASSES = [
   "druid",
   "hunter",
@@ -48,14 +61,57 @@ const CLASSES = [
   "warlock",
   "warrior",
 ] as const;
-const STARTS = ["tauren", "durotar"] as const;
+const HORDE_STARTS = ["tauren", "durotar"] as const;
+const ALLIANCE_STARTS = ["elwynn", "dunmorogh", "teldrassil"] as const;
 
 const RACE_CLASSES: Record<string, readonly string[]> = {
   tauren: ["druid", "hunter", "shaman", "warrior"],
   orc: ["hunter", "mage", "rogue", "shaman", "warlock", "warrior"],
   troll: ["hunter", "mage", "priest", "rogue", "shaman", "warlock", "warrior"],
   undead: ["mage", "paladin", "priest", "rogue", "warlock", "warrior"],
+  human: ["hunter", "mage", "paladin", "priest", "rogue", "warlock", "warrior"],
+  dwarf: [
+    "hunter",
+    "mage",
+    "paladin",
+    "priest",
+    "rogue",
+    "shaman",
+    "warlock",
+    "warrior",
+  ],
+  nightelf: ["druid", "hunter", "mage", "priest", "rogue", "warrior"],
+  gnome: ["hunter", "mage", "priest", "rogue", "warlock", "warrior"],
 };
+
+function isAllianceRace(race?: string): boolean {
+  return !!race && (ALLIANCE_RACES as readonly string[]).includes(race);
+}
+
+function defaultStartForRace(race: string): string {
+  if (race === "tauren") return "tauren";
+  if (race === "human") return "elwynn";
+  if (race === "dwarf" || race === "gnome") return "dunmorogh";
+  if (race === "nightelf") return "teldrassil";
+  return "durotar";
+}
+
+function startRouteLabel(start: string): string {
+  switch (start) {
+    case "tauren":
+      return "Mulgore";
+    case "durotar":
+      return "Durotar";
+    case "elwynn":
+      return "Elwynn Forest";
+    case "dunmorogh":
+      return "Dun Morogh";
+    case "teldrassil":
+      return "Teldrassil";
+    default:
+      return choiceLabel(start);
+  }
+}
 
 const DEFAULT_CLASS_SPECS: Record<string, string> = {
   druid: "feral",
@@ -133,6 +189,7 @@ type CompletedFilterMode = "recent-5" | "recent-10" | "recent-15" | "hidden" | "
 
 function choiceLabel(val: string): string {
   if (!val) return "";
+  if (val === "nightelf") return "Night Elf";
   return val.charAt(0).toUpperCase() + val.slice(1);
 }
 
@@ -175,15 +232,17 @@ function classAvailableForRace(race?: string, cls?: string): boolean {
 }
 
 function isRouteReady(s?: GuideRouteSettings | null): s is GuideRouteSettings {
-  return (
-    !!s &&
-    classAvailableForRace(s.race, s.class) &&
-    (s.start === "tauren" || s.start === "durotar")
-  );
+  if (!s || !classAvailableForRace(s.race, s.class)) return false;
+  if (isAllianceRace(s.race)) {
+    return !!s.start && s.start.trim().length > 0;
+  }
+  return s.start === "tauren" || s.start === "durotar";
 }
 
 function routeLeg(settings: GuideRouteSettings): string {
-  return settings.start === "tauren" ? "mulgore" : "durotar";
+  if (settings.start === "tauren") return "mulgore";
+  if (settings.start === "durotar") return "durotar";
+  return settings.start || "durotar";
 }
 
 function matchesAudience(
@@ -301,6 +360,7 @@ function formatLocationText(loc: GuideLocation): string {
 function getRouteWarnings(settings: GuideRouteSettings | null | undefined): string[] {
   if (!isRouteReady(settings)) return [];
   const { race, class: cls, start } = settings;
+  if (isAllianceRace(race)) return [];
   const mulgore = start === "tauren";
   const warnings: string[] = [];
   if ((race === "tauren" && mulgore) || ((race === "orc" || race === "troll") && !mulgore)) {
@@ -411,15 +471,53 @@ function stepQuestIds(
 
 export function GuideView({
   activeClient,
+  authStatus,
+  onRequestLogin,
   onInstallCompanion,
   showToast,
 }: GuideViewProps) {
   const [dataset, setDataset] = useState<GuideDataset | null>(null);
   const [guideState, setGuideState] = useState<GuideStatePayload | null>(null);
+  const [packsState, setPacksState] = useState<LevelingPacksState | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [refreshingGuide, setRefreshingGuide] = useState(false);
   const [installingComp, setInstallingComp] = useState(false);
+
+  const [packsModalOpen, setPacksModalOpen] = useState(false);
+  const [packsTab, setPacksTab] = useState<"local" | "community">("local");
+  const [pastePackOpen, setPastePackOpen] = useState(false);
+  const [pastePackInput, setPastePackInput] = useState("");
+  const [busyPackAction, setBusyPackAction] = useState<string | null>(null);
+  const [publishPackDraft, setPublishPackDraft] = useState<{
+    localPackId: string;
+    name: string;
+    tagline: string;
+    description: string;
+    flavor: string;
+    faction: string;
+    version: string;
+    tagsInput: string;
+    isUpdate: boolean;
+  } | null>(null);
+  const [publishingPack, setPublishingPack] = useState(false);
+
+  const [communityPacks, setCommunityPacks] = useState<CommunityPackSummary[]>(
+    [],
+  );
+  const [communityTotal, setCommunityTotal] = useState(0);
+  const [loadingCommunity, setLoadingCommunity] = useState(false);
+  const [communityQuery, setCommunityQuery] = useState("");
+  const [communityFaction, setCommunityFaction] = useState<
+    "all" | "horde" | "alliance"
+  >("all");
+  const [communityFlavorFilter, setCommunityFlavorFilter] = useState<
+    "client" | "all"
+  >("client");
+  const [communitySort, setCommunitySort] = useState<
+    "popular" | "recent" | "name"
+  >("popular");
+  const [communityMineOnly, setCommunityMineOnly] = useState(false);
 
   const [routePanelOpen, setRoutePanelOpen] = useState(false);
   const [buildPanelOpen, setBuildPanelOpen] = useState(false);
@@ -449,6 +547,7 @@ export function GuideView({
   const [copiedStepId, setCopiedStepId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const packFileInputRef = useRef<HTMLInputElement | null>(null);
   const lastSeenByCharRef = useRef<Record<string, number>>({});
   const pollInFlightRef = useRef(false);
 
@@ -460,6 +559,19 @@ export function GuideView({
     lastSeenByCharRef.current = next;
   }
 
+  async function reloadActiveGuideAndPacks() {
+    const [ds, st, ps] = await Promise.all([
+      api.getLevelingGuideDataset(),
+      api.getGuideState(activeClient, null),
+      api.listLevelingPacks(),
+    ]);
+    recordSeenTimestamps(st);
+    setDataset(ds);
+    setGuideState(st);
+    setPacksState(ps);
+    return { ds, st, ps };
+  }
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -467,12 +579,14 @@ export function GuideView({
     Promise.all([
       api.getLevelingGuideDataset(),
       api.getGuideState(activeClient, null),
+      api.listLevelingPacks().catch(() => null),
     ])
-      .then(([ds, st]) => {
+      .then(([ds, st, ps]) => {
         if (cancelled) return;
         recordSeenTimestamps(st);
         setDataset(ds);
         setGuideState(st);
+        if (ps) setPacksState(ps);
         if (st.syncNote) showToast(st.syncNote);
       })
       .catch((err) => {
@@ -810,19 +924,21 @@ export function GuideView({
     const prev = activeChar.settings ?? { race: "", class: "", start: "", spec: "" };
     const next: GuideRouteSettings = { ...prev, [field]: val };
     if (field === "race") {
+      const nextIsAlli = isAllianceRace(val);
+      const prevWasAlli = isAllianceRace(prev.race);
       if (!classAvailableForRace(val, next.class)) {
         next.class = "";
         next.start = "";
         next.spec = "";
       } else {
-        if (!next.start) {
-          next.start = val === "tauren" ? "tauren" : "durotar";
+        if (!next.start || nextIsAlli !== prevWasAlli) {
+          next.start = defaultStartForRace(val);
         }
         next.spec = normalizeSpecForClass(next.class, next.spec);
       }
     } else if (field === "class") {
       if (!next.start) {
-        next.start = next.race === "tauren" ? "tauren" : "durotar";
+        next.start = defaultStartForRace(next.race);
       }
       next.spec = normalizeSpecForClass(val, "");
     } else if (field === "start") {
@@ -968,6 +1084,373 @@ export function GuideView({
       showToast("Imported guide progress backup.");
     } catch (err) {
       showToast(String(err), true);
+    }
+  }
+
+  const activePackSummary: LevelingPackSummary | null = useMemo(() => {
+    if (!packsState) return null;
+    return (
+      packsState.packs.find((p) => p.id === packsState.activePackId) ??
+      packsState.packs.find((p) => p.isActive) ??
+      packsState.packs[0] ??
+      null
+    );
+  }, [packsState]);
+
+  async function refreshCommunityLevelingPacks() {
+    setLoadingCommunity(true);
+    try {
+      const res = await api.searchCommunityPacks({
+        kind: "leveling",
+        flavor:
+          communityFlavorFilter === "client" ? activeClient.flavor : null,
+        faction: communityFaction === "all" ? null : communityFaction,
+        query: communityQuery.trim(),
+        sort: communitySort,
+        mineOnly: communityMineOnly,
+      });
+      setCommunityPacks(res.packs);
+      setCommunityTotal(res.total);
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setLoadingCommunity(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!packsModalOpen || packsTab !== "community") return;
+    const t = setTimeout(() => {
+      void refreshCommunityLevelingPacks();
+    }, 180);
+    return () => clearTimeout(t);
+  }, [
+    packsModalOpen,
+    packsTab,
+    communityQuery,
+    communityFaction,
+    communityFlavorFilter,
+    communitySort,
+    communityMineOnly,
+    activeClient.flavor,
+    authStatus?.loggedIn,
+  ]);
+
+  function downloadJsonText(filename: string, jsonText: string) {
+    const blob = new Blob([jsonText], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  function handleDownloadStarterTemplateJson() {
+    const template = {
+      format: "liteforge-leveling-pack",
+      formatVersion: 1,
+      meta: {
+        id: `custom-${activeClient.flavor}-pack`,
+        name: `My ${activeClient.name} Leveling Pack`,
+        tagline: "Custom questing route with in-game LiteForge Companion HUD sync",
+        description:
+          "Edit chapters and steps in your favorite JSON editor, then import or upload under your Battle.net BattleTag.",
+        flavor: activeClient.flavor,
+        faction: "horde",
+        version: "1.0.0",
+        tags: [activeClient.flavor, "custom", "1-60"],
+        author: authStatus?.user?.battletag ?? "Community Author",
+      },
+      dataset: {
+        version: 1,
+        generatedAt: new Date().toISOString(),
+        chapters: [
+          {
+            id: "ch-opening",
+            title: "Chapter 1: Opening Hub (Lv 1–12)",
+            summary: "Starter zone loop and initial class training.",
+          },
+        ],
+        paths: [],
+        steps: [
+          {
+            id: "custom-0001",
+            chapter: "ch-opening",
+            section: "Valley of Trials (Lv 1–6)",
+            category: "accept",
+            secondaryCategories: [],
+            conditions: [],
+            text: "Accept Your Place In The World from Kaltunk.",
+            questId: 4641,
+            targetLevel: 1,
+            locations: [
+              {
+                name: "Kaltunk",
+                zone: "Durotar",
+                coordinates: [43.3, 68.5],
+                purpose: "Accept",
+              },
+            ],
+          },
+          {
+            id: "custom-0002",
+            chapter: "ch-opening",
+            section: "Valley of Trials (Lv 1–6)",
+            category: "turn-in",
+            secondaryCategories: ["accept"],
+            conditions: [],
+            text: "Turn in Your Place In The World to Gornek and accept Cutting Teeth.",
+            questIds: [4641],
+            targetLevel: 1,
+            locations: [
+              {
+                name: "Gornek",
+                zone: "Durotar",
+                coordinates: [42.1, 68.4],
+                purpose: "Turn in",
+              },
+            ],
+          },
+          {
+            id: "custom-0003",
+            chapter: "ch-opening",
+            section: "Valley of Trials (Lv 1–6)",
+            category: "objectives",
+            secondaryCategories: [],
+            conditions: [],
+            text: "Kill Mottled Boars around the compound to finish Cutting Teeth.",
+            questId: 788,
+            targetLevel: 2,
+            questObjectives: [
+              {
+                quest: "Cutting Teeth",
+                questId: 788,
+                action: "complete",
+                requirements: ["Slay 10 Mottled Boars"],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    downloadJsonText(
+      "liteforge-leveling-pack-template.json",
+      JSON.stringify(template, null, 2),
+    );
+    showToast("Downloaded starter Leveling Pack JSON template.");
+  }
+
+  async function handleExportPackJson(pack: LevelingPackSummary) {
+    setBusyPackAction(`export:${pack.id}`);
+    try {
+      const json = await api.exportLevelingPackJson(pack.id);
+      const safeName = pack.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      downloadJsonText(`${safeName || "leveling-pack"}-v${pack.version}.json`, json);
+      showToast(`Exported "${pack.name}" as JSON.`);
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setBusyPackAction(null);
+    }
+  }
+
+  async function handleCopyPackShareCode(pack: LevelingPackSummary) {
+    setBusyPackAction(`share:${pack.id}`);
+    try {
+      const code = await api.encodeLevelingPackShareCode(pack.id);
+      await navigator.clipboard.writeText(code);
+      showToast(`Copied LFG1 share code for "${pack.name}" to clipboard.`);
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setBusyPackAction(null);
+    }
+  }
+
+  async function handleActivateLevelingPack(pack: LevelingPackSummary) {
+    if (pack.isActive) return;
+    setBusyPackAction(`activate:${pack.id}`);
+    try {
+      await api.activateLevelingPack(activeClient, pack.id);
+      await reloadActiveGuideAndPacks();
+      showToast(
+        `Activated "${pack.name}" (${pack.stepCount.toLocaleString()} steps) & synced to LiteForge Companion.`,
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setBusyPackAction(null);
+    }
+  }
+
+  async function handleImportPackRaw(raw: string, activate: boolean) {
+    if (!raw.trim()) return;
+    setBusyPackAction("import");
+    try {
+      const summary = await api.importLevelingPackInput(
+        activeClient,
+        raw,
+        activate,
+      );
+      await reloadActiveGuideAndPacks();
+      setPastePackInput("");
+      setPastePackOpen(false);
+      showToast(
+        activate
+          ? `Imported & activated "${summary.name}" (${summary.stepCount.toLocaleString()} steps) — synced to Companion!`
+          : `Imported "${summary.name}" (${summary.stepCount.toLocaleString()} steps) to your pack library.`,
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setBusyPackAction(null);
+    }
+  }
+
+  async function handleImportPackFileChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      await handleImportPackRaw(raw, true);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  }
+
+  async function handleDeleteLocalPack(pack: LevelingPackSummary) {
+    if (pack.isBuiltin) return;
+    if (!confirm(`Delete local leveling pack "${pack.name}"?`)) return;
+    setBusyPackAction(`delete:${pack.id}`);
+    try {
+      await api.deleteLocalLevelingPack(activeClient, pack.id);
+      await reloadActiveGuideAndPacks();
+      showToast(`Deleted local pack "${pack.name}".`);
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setBusyPackAction(null);
+    }
+  }
+
+  function requestOpenPublishPack(pack: LevelingPackSummary) {
+    const isOwnUpdate =
+      !!pack.serverId &&
+      (!pack.author || pack.author === authStatus?.user?.battletag);
+    const draft = {
+      localPackId: pack.id,
+      name: pack.isBuiltin ? `${pack.name} (Community Edition)` : pack.name,
+      tagline: pack.tagline,
+      description: pack.description,
+      flavor: pack.flavor || activeClient.flavor,
+      faction: pack.faction || "horde",
+      version: pack.version || "1.0.0",
+      tagsInput:
+        pack.tags.length > 0
+          ? pack.tags.join(", ")
+          : `${activeClient.flavor}, ${pack.faction || "horde"}, leveling`,
+      isUpdate: isOwnUpdate,
+    };
+    if (!authStatus?.loggedIn) {
+      showToast("Sign in with Battle.net to upload leveling packs under your BattleTag.");
+      onRequestLogin(() => setPublishPackDraft(draft));
+      return;
+    }
+    setPublishPackDraft(draft);
+  }
+
+  async function handlePublishPackSubmit(e: Event) {
+    e.preventDefault();
+    if (!publishPackDraft || !publishPackDraft.name.trim()) return;
+    setPublishingPack(true);
+    try {
+      const tags = publishPackDraft.tagsInput
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const published = await api.publishLevelingPackToServer({
+        localPackId: publishPackDraft.localPackId,
+        name: publishPackDraft.name.trim(),
+        tagline: publishPackDraft.tagline.trim(),
+        description: publishPackDraft.description.trim(),
+        flavor: publishPackDraft.flavor,
+        faction: publishPackDraft.faction,
+        version: publishPackDraft.version.trim() || "1.0.0",
+        tags,
+      });
+      const ps = await api.listLevelingPacks();
+      setPacksState(ps);
+      setPublishPackDraft(null);
+      showToast(
+        `Published "${published.name}" (v${published.version}) under ${published.authorName}!`,
+      );
+      if (packsTab === "community") {
+        void refreshCommunityLevelingPacks();
+      }
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setPublishingPack(false);
+    }
+  }
+
+  async function handlePullCommunityLevelingPack(
+    cp: CommunityPackSummary,
+    activate: boolean,
+  ) {
+    setBusyPackAction(`pull:${cp.id}`);
+    try {
+      const saved = await api.pullCommunityLevelingPack(
+        activeClient,
+        cp.id,
+        activate,
+      );
+      await reloadActiveGuideAndPacks();
+      setCommunityPacks((prev) =>
+        prev.map((item) =>
+          item.id === cp.id
+            ? { ...item, downloads: item.downloads + 1 }
+            : item,
+        ),
+      );
+      showToast(
+        activate
+          ? `Pulled & activated "${saved.name}" by ${cp.authorName} — synced to LiteForge Companion!`
+          : `Pulled "${saved.name}" by ${cp.authorName} to My Packs.`,
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setBusyPackAction(null);
+    }
+  }
+
+  async function handleDeleteCommunityLevelingPack(cp: CommunityPackSummary) {
+    if (
+      !confirm(
+        `Delete "${cp.name}" from the community server? Existing local copies will stay intact.`,
+      )
+    ) {
+      return;
+    }
+    setBusyPackAction(`del-srv:${cp.id}`);
+    try {
+      await api.deleteCommunityPack(cp.id);
+      setCommunityPacks((prev) => prev.filter((item) => item.id !== cp.id));
+      setCommunityTotal((t) => Math.max(0, t - 1));
+      const ps = await api.listLevelingPacks().catch(() => null);
+      if (ps) setPacksState(ps);
+      showToast(`Deleted "${cp.name}" from community server.`);
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setBusyPackAction(null);
     }
   }
 
@@ -1379,10 +1862,26 @@ export function GuideView({
     <>
       <div class="stage-header">
         <div class="stage-title-group">
-          <h1 class="stage-title">Leveling Guide</h1>
+          <div class="title-line" style={{ flexWrap: "wrap", gap: "8px" }}>
+            <h1 class="stage-title">Leveling Guide</h1>
+            {activePackSummary && (
+              <button
+                type="button"
+                class="lfg-active-pack-chip"
+                onClick={() => setPacksModalOpen(true)}
+                title="Click to switch, build/export JSON, upload, or browse community Leveling Packs"
+              >
+                <PackageIcon />
+                <span>{activePackSummary.name}</span>
+                <span class="pill">v{activePackSummary.version}</span>
+              </button>
+            )}
+          </div>
           <div class="stage-subtitle">
-            WoW Forever 1–60 Route & Class Skill Planner • Synced with{" "}
-            <strong>{activeClient.name}</strong> & In-Game HUD
+            {activePackSummary && !activePackSummary.isBuiltin
+              ? `${activePackSummary.tagline || "Custom Leveling Pack"} • by ${activePackSummary.author} • Synced with `
+              : "WoW Forever 1–60 Route & Class Skill Planner • Synced with "}
+            <strong>{activeClient.name}</strong> &amp; In-Game HUD
           </div>
         </div>
         <div class="header-actions">
@@ -1403,6 +1902,19 @@ export function GuideView({
             </button>
           )}
           <button
+            class={packsModalOpen ? "primary" : ""}
+            onClick={() => setPacksModalOpen(true)}
+            title="Build/export JSON leveling packs, upload under your Battle.net login, or search community packs"
+          >
+            <PackageIcon />
+            <span>
+              Leveling Packs
+              {packsState && packsState.packs.length > 1
+                ? ` (${packsState.packs.length})`
+                : ""}
+            </span>
+          </button>
+          <button
             disabled={syncing}
             onClick={() => void handleSyncFromWow(true)}
             title="Read SavedVariables from WoW, auto-detect your current quest frontier, and push desktop changes"
@@ -1410,14 +1922,16 @@ export function GuideView({
             <RefreshIcon />
             <span>{syncing ? "Syncing…" : "Sync Companion"}</span>
           </button>
-          <button
-            disabled={refreshingGuide}
-            onClick={() => void handleRefreshUpstreamGuide()}
-            title="Fetch latest route data from rizzydoors.com/guide"
-          >
-            <DownloadIcon />
-            <span>{refreshingGuide ? "Updating…" : "Update Guide"}</span>
-          </button>
+          {(!activePackSummary || activePackSummary.isBuiltin) && (
+            <button
+              disabled={refreshingGuide}
+              onClick={() => void handleRefreshUpstreamGuide()}
+              title="Fetch latest route data from rizzydoors.com/guide"
+            >
+              <DownloadIcon />
+              <span>{refreshingGuide ? "Updating…" : "Update Guide"}</span>
+            </button>
+          )}
           <button
             onClick={() => setHelpOpen(true)}
             title="In-Game HUD & Leveling Guide Setup"
@@ -1657,7 +2171,7 @@ export function GuideView({
                     >
                       <span>
                         {ready
-                          ? `${choiceLabel(activeChar.settings!.race)} ${activeSpecPlan ? `${activeSpecPlan.shortName} ` : ""}${choiceLabel(activeChar.settings!.class)} · ${activeChar.settings!.start === "tauren" ? "Mulgore" : "Durotar"} ▾`
+                          ? `${choiceLabel(activeChar.settings!.race)} ${activeSpecPlan ? `${activeSpecPlan.shortName} ` : ""}${choiceLabel(activeChar.settings!.class)} · ${startRouteLabel(activeChar.settings!.start)} ▾`
                           : "Configure Route ▾"}
                       </span>
                     </button>
@@ -1823,6 +2337,15 @@ export function GuideView({
               {activeChar && (routePanelOpen || !ready) && (
                 <div class="lfg-route-setup">
                   {(() => {
+                    const packFaction = (
+                      activePackSummary?.faction ?? "horde"
+                    ).toLowerCase();
+                    const baseRaces: readonly string[] =
+                      packFaction === "alliance"
+                        ? ALLIANCE_RACES
+                        : packFaction === "all"
+                          ? ALL_RACES
+                          : HORDE_RACES;
                     const knownCls =
                       activeChar.settings?.class ||
                       (activeChar.live?.classFile &&
@@ -1832,9 +2355,11 @@ export function GuideView({
                     const filteredRaces =
                       !activeChar.settings?.race &&
                       knownCls &&
-                      RACES.some((r) => classAvailableForRace(r, knownCls))
-                        ? RACES.filter((r) => classAvailableForRace(r, knownCls))
-                        : RACES;
+                      baseRaces.some((r) => classAvailableForRace(r, knownCls))
+                        ? baseRaces.filter((r) =>
+                            classAvailableForRace(r, knownCls),
+                          )
+                        : baseRaces;
                     return (
                       <div class="lfg-choice-group">
                         <span class="lfg-choice-label">
@@ -1892,7 +2417,10 @@ export function GuideView({
                         3. Continuation Route (Levels 6–30 Leg, then 30–60 Unified)
                       </span>
                       <div class="lfg-choice-row">
-                        {STARTS.map((s) => (
+                        {(isAllianceRace(activeChar.settings?.race)
+                          ? ALLIANCE_STARTS
+                          : HORDE_STARTS
+                        ).map((s) => (
                           <button
                             type="button"
                             key={s}
@@ -1901,7 +2429,7 @@ export function GuideView({
                             }
                             onClick={() => void handleRouteField("start", s)}
                           >
-                            {s === "tauren" ? "Mulgore Route" : "Durotar Route"}
+                            {`${startRouteLabel(s)} Route`}
                           </button>
                         ))}
                       </div>
@@ -2922,6 +3450,690 @@ export function GuideView({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Leveling Packs Manager, JSON Builder & Community Directory Modal */}
+      {packsModalOpen && (
+        <div
+          class="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPacksModalOpen(false);
+          }}
+        >
+          <div
+            class="modal lfg-packs-modal"
+            style={{ maxWidth: "920px", width: "94vw" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  Leveling Packs — JSON Builder &amp; Community Directory
+                </h3>
+                <div class="meta" style={{ marginTop: "2px" }}>
+                  Build or customize JSON routes, sync any active pack directly
+                  into <code>LiteForgeCompanion</code> in-game, and publish or
+                  pull community packs under your Battle.net login
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  type="button"
+                  onClick={() => onRequestLogin()}
+                  title={
+                    authStatus?.loggedIn
+                      ? `Signed in as ${authStatus.user?.battletag}`
+                      : "Sign in with Blizzard Battle.net"
+                  }
+                >
+                  <UserIcon />
+                  <span>
+                    {authStatus?.loggedIn && authStatus.user
+                      ? authStatus.user.battletag
+                      : "Battle.net Sign In"}
+                  </span>
+                </button>
+                <button
+                  class="modal-close"
+                  onClick={() => setPacksModalOpen(false)}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            <div class="lfg-packs-toolbar">
+              <div class="segmented">
+                <button
+                  type="button"
+                  class={`seg-btn ${packsTab === "local" ? "active" : ""}`}
+                  onClick={() => setPacksTab("local")}
+                >
+                  <PackageIcon />
+                  <span>
+                    My Packs &amp; JSON ({packsState?.packs.length ?? 1})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class={`seg-btn ${packsTab === "community" ? "active" : ""}`}
+                  onClick={() => setPacksTab("community")}
+                >
+                  <GlobeIcon />
+                  <span>Community Directory</span>
+                </button>
+              </div>
+
+              {packsTab === "local" ? (
+                <div class="lfg-packs-actions">
+                  <input
+                    ref={packFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    hidden
+                    onChange={(e) => void handleImportPackFileChange(e)}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleDownloadStarterTemplateJson}
+                    title="Download a clean, commented JSON template to build a new leveling pack from scratch"
+                  >
+                    <DownloadIcon />
+                    <span>JSON Template</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => packFileInputRef.current?.click()}
+                    disabled={busyPackAction === "import"}
+                    title="Import a .json Leveling Pack file and activate it"
+                  >
+                    <UploadIcon />
+                    <span>Import .json File</span>
+                  </button>
+                  <button
+                    type="button"
+                    class={pastePackOpen ? "primary" : ""}
+                    onClick={() => setPastePackOpen((v) => !v)}
+                  >
+                    <ShareIcon />
+                    <span>Paste JSON / Code</span>
+                  </button>
+                </div>
+              ) : (
+                <div class="lfg-packs-filters">
+                  <div class="search-input-box compact">
+                    <SearchIcon />
+                    <input
+                      type="text"
+                      placeholder="Search leveling packs, BattleTag, faction, or tag..."
+                      value={communityQuery}
+                      onInput={(e) =>
+                        setCommunityQuery(e.currentTarget.value)
+                      }
+                    />
+                    {communityQuery && (
+                      <button
+                        type="button"
+                        class="search-clear"
+                        onClick={() => setCommunityQuery("")}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={communityFaction}
+                    onChange={(e) =>
+                      setCommunityFaction(
+                        e.currentTarget.value as "all" | "horde" | "alliance",
+                      )
+                    }
+                    title="Filter by faction"
+                  >
+                    <option value="all">All Factions</option>
+                    <option value="horde">Horde</option>
+                    <option value="alliance">Alliance</option>
+                  </select>
+                  <select
+                    value={communityFlavorFilter}
+                    onChange={(e) =>
+                      setCommunityFlavorFilter(
+                        e.currentTarget.value as "client" | "all",
+                      )
+                    }
+                    title="Filter by WoW flavor"
+                  >
+                    <option value="client">{activeClient.name}</option>
+                    <option value="all">All Flavors</option>
+                  </select>
+                  <select
+                    value={communitySort}
+                    onChange={(e) =>
+                      setCommunitySort(
+                        e.currentTarget.value as "popular" | "recent" | "name",
+                      )
+                    }
+                  >
+                    <option value="popular">Most Popular</option>
+                    <option value="recent">Recently Updated</option>
+                    <option value="name">Name (A–Z)</option>
+                  </select>
+                  {authStatus?.loggedIn && (
+                    <button
+                      type="button"
+                      class={communityMineOnly ? "active" : ""}
+                      onClick={() => setCommunityMineOnly((v) => !v)}
+                    >
+                      My Uploads
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void refreshCommunityLevelingPacks()}
+                    disabled={loadingCommunity}
+                    title="Refresh community directory"
+                  >
+                    <RefreshIcon />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {packsTab === "local" && pastePackOpen && (
+              <div class="lfg-paste-pack-box">
+                <label>
+                  Paste a Leveling Pack JSON document or an{" "}
+                  <code>LFG1:...</code> share code:
+                </label>
+                <textarea
+                  rows={4}
+                  placeholder='Paste {"format":"liteforge-leveling-pack", ...} JSON or LFG1:... share code here...'
+                  value={pastePackInput}
+                  onInput={(e) => setPastePackInput(e.currentTarget.value)}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setPastePackOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !pastePackInput.trim() || busyPackAction === "import"
+                    }
+                    onClick={() =>
+                      void handleImportPackRaw(pastePackInput, false)
+                    }
+                  >
+                    Save to Library
+                  </button>
+                  <button
+                    type="button"
+                    class="primary"
+                    disabled={
+                      !pastePackInput.trim() || busyPackAction === "import"
+                    }
+                    onClick={() =>
+                      void handleImportPackRaw(pastePackInput, true)
+                    }
+                  >
+                    {busyPackAction === "import"
+                      ? "Importing..."
+                      : "Import & Activate"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div class="lfg-packs-body">
+              {packsTab === "local" ? (
+                <div class="lfg-pack-list">
+                  {(packsState?.packs ?? []).map((pack) => {
+                    const isOwnServer =
+                      !!pack.serverId &&
+                      (!pack.author ||
+                        pack.author === authStatus?.user?.battletag);
+                    return (
+                      <div
+                        key={pack.id}
+                        class={`lfg-pack-card ${pack.isActive ? "is-active" : ""}`}
+                      >
+                        <div class="lfg-pack-card-main">
+                          <div class="title-line" style={{ flexWrap: "wrap" }}>
+                            <strong class="lfg-pack-name">{pack.name}</strong>
+                            <span class="pill">v{pack.version}</span>
+                            {pack.isActive && (
+                              <span class="pill ok">● Active &amp; Synced</span>
+                            )}
+                            {pack.isBuiltin && (
+                              <span class="pill">Official Built-in</span>
+                            )}
+                            {pack.serverId && (
+                              <span class="pill gold">Server Linked</span>
+                            )}
+                            <span class="pill">{pack.faction}</span>
+                            <span class="pill">
+                              {pack.stepCount.toLocaleString()} steps ·{" "}
+                              {pack.chapterCount} ch
+                            </span>
+                          </div>
+                          {pack.tagline && (
+                            <div class="lfg-pack-tagline">{pack.tagline}</div>
+                          )}
+                          {pack.description && (
+                            <div class="meta" style={{ marginTop: "3px" }}>
+                              {pack.description}
+                            </div>
+                          )}
+                          <div class="community-pack-meta" style={{ marginTop: "6px" }}>
+                            <span>
+                              by <strong>{pack.author}</strong>
+                            </span>
+                            <span>•</span>
+                            <span>{pack.flavor}</span>
+                            {pack.tags.map((t) => (
+                              <span class="pill" key={t}>
+                                #{t}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div class="lfg-pack-card-actions">
+                          {pack.isActive ? (
+                            <button type="button" disabled>
+                              <CheckIcon />
+                              <span>Active</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              class="primary"
+                              disabled={
+                                busyPackAction === `activate:${pack.id}`
+                              }
+                              onClick={() =>
+                                void handleActivateLevelingPack(pack)
+                              }
+                              title="Activate this route on desktop and compile it into LiteForgeCompanion in-game"
+                            >
+                              <span>
+                                {busyPackAction === `activate:${pack.id}`
+                                  ? "Activating..."
+                                  : "Activate"}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyPackAction === `export:${pack.id}`}
+                            onClick={() => void handleExportPackJson(pack)}
+                            title="Export full editable JSON file for this leveling pack"
+                          >
+                            <DownloadIcon />
+                            <span>Export JSON</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPackShareCode(pack)}
+                            title="Copy compressed LFG1 share code to clipboard"
+                          >
+                            <CopyIcon />
+                            <span>Share Code</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestOpenPublishPack(pack)}
+                            title={
+                              isOwnServer
+                                ? "Push an updated version of this leveling pack to the community server"
+                                : "Upload this leveling pack to the community server under your BattleTag"
+                            }
+                          >
+                            <UploadIcon />
+                            <span>
+                              {isOwnServer ? "Update Server" : "Upload"}
+                            </span>
+                          </button>
+                          {!pack.isBuiltin && (
+                            <button
+                              type="button"
+                              class="ghost"
+                              onClick={() => void handleDeleteLocalPack(pack)}
+                              title="Delete local copy of this leveling pack"
+                            >
+                              <TrashIcon />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : loadingCommunity && communityPacks.length === 0 ? (
+                <div class="empty-card">
+                  <GlobeIcon />
+                  <h4>Loading community leveling packs...</h4>
+                  <p>
+                    Searching routes uploaded to the LiteForge community server.
+                  </p>
+                </div>
+              ) : communityPacks.length === 0 ? (
+                <div class="empty-card">
+                  <GlobeIcon />
+                  <h4>No community leveling packs found</h4>
+                  <p>
+                    {communityQuery ||
+                    communityMineOnly ||
+                    communityFaction !== "all"
+                      ? "No packs matched your search filters. Try clearing your query or switching to All Factions / All Flavors."
+                      : "Export any pack as JSON, customize your route, and click Upload on the My Packs & JSON tab to share the first community pack under your BattleTag!"}
+                  </p>
+                  <button
+                    type="button"
+                    class="primary"
+                    onClick={() => setPacksTab("local")}
+                  >
+                    <UploadIcon />
+                    <span>Open My Packs &amp; JSON Builder</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div class="sv-summary" style={{ marginBottom: "10px" }}>
+                    <span>
+                      Showing <strong>{communityPacks.length}</strong> of{" "}
+                      <strong>{communityTotal}</strong> community leveling pack
+                      {communityTotal === 1 ? "" : "s"}
+                    </span>
+                    <span class="meta">
+                      Pull &amp; Activate compiles the pack directly into{" "}
+                      <code>LiteForgeCompanion</code> (<code>/reload</code> in
+                      WoW)
+                    </span>
+                  </div>
+                  <div class="lfg-pack-list">
+                    {communityPacks.map((cp) => {
+                      const isPulling = busyPackAction === `pull:${cp.id}`;
+                      const isDeleting = busyPackAction === `del-srv:${cp.id}`;
+                      return (
+                        <div
+                          key={cp.id}
+                          class={`lfg-pack-card ${cp.isOwner ? "is-owner" : ""}`}
+                        >
+                          <div class="lfg-pack-card-main">
+                            <div class="title-line" style={{ flexWrap: "wrap" }}>
+                              <strong class="lfg-pack-name">{cp.name}</strong>
+                              <span class="pill">v{cp.version}</span>
+                              {cp.isOwner && (
+                                <span class="pill gold">Your Upload</span>
+                              )}
+                              <span class="pill">{cp.faction}</span>
+                              <span class="pill">{cp.flavor}</span>
+                              <span class="pill">
+                                {cp.itemCount.toLocaleString()} steps
+                              </span>
+                            </div>
+                            {cp.tagline && (
+                              <div class="lfg-pack-tagline">{cp.tagline}</div>
+                            )}
+                            {cp.description && (
+                              <div class="meta" style={{ marginTop: "3px" }}>
+                                {cp.description}
+                              </div>
+                            )}
+                            <div
+                              class="community-pack-meta"
+                              style={{ marginTop: "6px" }}
+                            >
+                              <span>
+                                by <strong>{cp.authorName}</strong>
+                              </span>
+                              <span>•</span>
+                              <span>
+                                ↓ {cp.downloads.toLocaleString()} downloads
+                              </span>
+                              {cp.tags.map((t) => (
+                                <span class="pill" key={t}>
+                                  #{t}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div class="lfg-pack-card-actions">
+                            <button
+                              type="button"
+                              class="primary"
+                              disabled={isPulling}
+                              onClick={() =>
+                                void handlePullCommunityLevelingPack(cp, true)
+                              }
+                            >
+                              <DownloadIcon />
+                              <span>
+                                {isPulling ? "Pulling..." : "Pull & Activate"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isPulling}
+                              onClick={() =>
+                                void handlePullCommunityLevelingPack(cp, false)
+                              }
+                            >
+                              <span>Pull to Library</span>
+                            </button>
+                            {cp.isOwner && (
+                              <button
+                                type="button"
+                                class="ghost"
+                                disabled={isDeleting}
+                                onClick={() =>
+                                  void handleDeleteCommunityLevelingPack(cp)
+                                }
+                                title="Delete your pack from the community server"
+                              >
+                                <TrashIcon />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div class="modal-footer">
+              <span class="meta">
+                Per-character quest progress is saved separately for each
+                leveling pack so you can switch freely without losing progress.
+              </span>
+              <div class="spacer" />
+              <button onClick={() => setPacksModalOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Upload / Update Leveling Pack to Community Server Modal */}
+      {publishPackDraft && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setPublishPackDraft(null)}
+        >
+          <div
+            class="modal"
+            style={{ maxWidth: "540px", width: "92vw" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  {publishPackDraft.isUpdate
+                    ? "Update Leveling Pack on Server"
+                    : "Upload Leveling Pack to Server"}
+                </h3>
+                <div class="meta" style={{ marginTop: "2px" }}>
+                  Publishing under{" "}
+                  <strong>{authStatus?.user?.battletag ?? "BattleTag"}</strong>
+                </div>
+              </div>
+              <button
+                class="modal-close"
+                onClick={() => setPublishPackDraft(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handlePublishPackSubmit(e)}>
+              <div class="field">
+                <label>Pack Name</label>
+                <input
+                  type="text"
+                  required
+                  value={publishPackDraft.name}
+                  onInput={(e) =>
+                    setPublishPackDraft({
+                      ...publishPackDraft,
+                      name: e.currentTarget.value,
+                    })
+                  }
+                />
+              </div>
+              <div class="field">
+                <label>Tagline</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Alliance 1–60 Speedrun Route with early Lv 57 Mount Hyjal"
+                  value={publishPackDraft.tagline}
+                  onInput={(e) =>
+                    setPublishPackDraft({
+                      ...publishPackDraft,
+                      tagline: e.currentTarget.value,
+                    })
+                  }
+                />
+              </div>
+              <div class="field">
+                <label>Description / Route Notes (optional)</label>
+                <textarea
+                  rows={3}
+                  placeholder="Describe target classes, dungeon skips, gold-saving tips, or changelog..."
+                  value={publishPackDraft.description}
+                  onInput={(e) =>
+                    setPublishPackDraft({
+                      ...publishPackDraft,
+                      description: e.currentTarget.value,
+                    })
+                  }
+                />
+              </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr 120px",
+                  gap: "10px",
+                }}
+              >
+                <div class="field">
+                  <label>Faction</label>
+                  <select
+                    value={publishPackDraft.faction}
+                    onChange={(e) =>
+                      setPublishPackDraft({
+                        ...publishPackDraft,
+                        faction: e.currentTarget.value,
+                      })
+                    }
+                  >
+                    <option value="horde">Horde</option>
+                    <option value="alliance">Alliance</option>
+                    <option value="all">Both / Neutral</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>WoW Flavor</label>
+                  <select
+                    value={publishPackDraft.flavor}
+                    onChange={(e) =>
+                      setPublishPackDraft({
+                        ...publishPackDraft,
+                        flavor: e.currentTarget.value,
+                      })
+                    }
+                  >
+                    <option value="forever">WoW Forever</option>
+                    <option value="classic_era">Classic Era</option>
+                    <option value="anniversary">Anniversary</option>
+                    <option value="tbc">Burning Crusade</option>
+                    <option value="wrath">Wrath Classic</option>
+                    <option value="cata">Cataclysm Classic</option>
+                    <option value="mists">Mists Classic</option>
+                    <option value="retail">Retail</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Version</label>
+                  <input
+                    type="text"
+                    placeholder="1.0.0"
+                    value={publishPackDraft.version}
+                    onInput={(e) =>
+                      setPublishPackDraft({
+                        ...publishPackDraft,
+                        version: e.currentTarget.value,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+              <div class="field">
+                <label>Tags (comma-separated)</label>
+                <input
+                  type="text"
+                  placeholder="1-60, hyjal, speedrun, solo, gold-saver"
+                  value={publishPackDraft.tagsInput}
+                  onInput={(e) =>
+                    setPublishPackDraft({
+                      ...publishPackDraft,
+                      tagsInput: e.currentTarget.value,
+                    })
+                  }
+                />
+              </div>
+
+              <div class="modal-footer">
+                <div class="spacer" />
+                <button
+                  type="button"
+                  onClick={() => setPublishPackDraft(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="primary"
+                  disabled={publishingPack || !publishPackDraft.name.trim()}
+                >
+                  <UploadIcon />
+                  <span>
+                    {publishingPack
+                      ? "Uploading..."
+                      : publishPackDraft.isUpdate
+                        ? "Push Pack Update"
+                        : "Upload Leveling Pack"}
+                  </span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

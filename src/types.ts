@@ -134,6 +134,9 @@ export interface AppConfig {
   wclClientSecret?: string | null;
   wclLinkedCharacters?: WclLinkedCharacter[];
   wclRecentReports?: WclSavedReport[];
+  authSession?: LiteForgeAuthSession | null;
+  bnetClientId?: string | null;
+  bnetClientSecret?: string | null;
 }
 
 export interface MarketListItem {
@@ -154,6 +157,12 @@ export interface CustomAddonPack {
   tagline: string;
   flavor: WowFlavor;
   addons: ExportedAddonEntry[];
+  serverId?: string | null;
+  author?: string | null;
+  version?: string | null;
+  tags?: string[];
+  downloads?: number | null;
+  updatedAt?: number | null;
 }
 
 export interface BackupInfo {
@@ -731,7 +740,101 @@ export interface GuideStatePayload {
   companionGuideReady: boolean;
   guideSource: string;
   guideRevision: string;
+  activePackId?: string;
+  activePackName?: string;
   lastCharacterId: string | null;
   characters: GuideCharacterRecord[];
   syncNote?: string;
+}
+
+// ============================================================================
+// Battle.net OAuth Accounts & Community Addon / Leveling Packs
+// ============================================================================
+
+export interface LiteForgeAuthUser {
+  id: number;
+  bnetSub: string;
+  battletag: string;
+  createdAt: number;
+}
+
+export interface LiteForgeAuthSession {
+  token: string;
+  user: LiteForgeAuthUser;
+  loggedInAt: number;
+}
+
+export interface LiteForgeAuthStatus {
+  loggedIn: boolean;
+  user: LiteForgeAuthUser | null;
+  serverUrl: string;
+  serverBnetConfigured: boolean;
+  callbackUrl: string;
+  hasCustomBnetCreds: boolean;
+}
+
+export interface StartBnetOAuthPayload {
+  authorizeUrl: string;
+  pollToken: string;
+  callbackUrl: string;
+  expiresIn: number;
+}
+
+export interface BnetPollPayload {
+  status: "pending" | "complete" | "expired" | "error" | string;
+  auth?: LiteForgeAuthStatus | null;
+  error?: string | null;
+}
+
+export interface CommunityPackSummary {
+  id: string;
+  kind: "addon" | "leveling" | string;
+  slug: string;
+  authorUserId: number;
+  authorName: string;
+  name: string;
+  tagline: string;
+  description: string;
+  flavor: string;
+  faction: string;
+  version: string;
+  tags: string[];
+  itemCount: number;
+  downloads: number;
+  createdAt: number;
+  updatedAt: number;
+  isOwner: boolean;
+}
+
+export interface CommunityPackListPayload {
+  total: number;
+  packs: CommunityPackSummary[];
+}
+
+export interface CommunityPackDetailPayload {
+  pack: CommunityPackSummary;
+  payload: unknown;
+}
+
+export interface LevelingPackSummary {
+  id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  flavor: string;
+  faction: string;
+  version: string;
+  tags: string[];
+  author: string;
+  stepCount: number;
+  chapterCount: number;
+  isBuiltin: boolean;
+  isActive: boolean;
+  serverId?: string | null;
+  updatedAt: number;
+}
+
+export interface LevelingPacksState {
+  activePackId: string;
+  packs: LevelingPackSummary[];
 }

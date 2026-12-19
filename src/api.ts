@@ -24,12 +24,21 @@ import type {
   AppConfig,
   AvailableAppUpdate,
   BackupInfo,
+  BnetPollPayload,
+  CommunityPackDetailPayload,
+  CommunityPackListPayload,
+  CommunityPackSummary,
+  CustomAddonPack,
+  ExportedAddonEntry,
   ExportedAddonPack,
   GuideDataset,
   GuideRouteSettings,
   GuideStatePayload,
   InstalledAddonView,
   ItemCandlesResponse,
+  LevelingPackSummary,
+  LevelingPacksState,
+  LiteForgeAuthStatus,
   MarketListItem,
   MarketSnapshot,
   MarketSyncResult,
@@ -37,6 +46,7 @@ import type {
   ProviderKind,
   SavedVarItem,
   SearchResult,
+  StartBnetOAuthPayload,
   TradeskillSnapshot,
   WclAuthStatus,
   WclCharacterProfile,
@@ -380,6 +390,123 @@ export const api = {
   exportGuideBackup: () => invoke<string>("export_guide_backup"),
   importGuideBackup: (client: WowClient | null, rawJson: string) =>
     invoke<GuideStatePayload>("import_guide_backup", { client, rawJson }),
+  getLiteForgeAuthStatus: (verify = false) =>
+    invoke<LiteForgeAuthStatus>("get_liteforge_auth_status", { verify }),
+  startBnetOAuthLogin: (opts?: {
+    region?: string | null;
+    clientId?: string | null;
+    clientSecret?: string | null;
+  }) =>
+    invoke<StartBnetOAuthPayload>("start_bnet_oauth_login", {
+      region: opts?.region ?? null,
+      clientId: opts?.clientId ?? null,
+      clientSecret: opts?.clientSecret ?? null,
+    }),
+  pollBnetOAuthLogin: (pollToken: string) =>
+    invoke<BnetPollPayload>("poll_bnet_oauth_login", { pollToken }),
+  logoutLiteForgeAccount: () =>
+    invoke<LiteForgeAuthStatus>("logout_liteforge_account"),
+  searchCommunityPacks: (opts: {
+    kind?: "addon" | "leveling" | string | null;
+    flavor?: string | null;
+    faction?: string | null;
+    query?: string;
+    sort?: "popular" | "recent" | "name" | string;
+    mineOnly?: boolean;
+  }) =>
+    invoke<CommunityPackListPayload>("search_community_packs", {
+      kind: opts.kind ?? null,
+      flavor: opts.flavor ?? null,
+      faction: opts.faction ?? null,
+      query: opts.query ?? "",
+      sort: opts.sort ?? "popular",
+      mineOnly: opts.mineOnly ?? false,
+    }),
+  fetchCommunityPack: (packId: string, preview = false) =>
+    invoke<CommunityPackDetailPayload>("fetch_community_pack", {
+      packId,
+      preview,
+    }),
+  publishAddonPackToServer: (opts: {
+    localPackId?: string | null;
+    serverPackId?: string | null;
+    name: string;
+    tagline: string;
+    description?: string;
+    flavor: WowFlavor;
+    version?: string;
+    tags?: string[];
+    addons: ExportedAddonEntry[];
+  }) =>
+    invoke<CommunityPackSummary>("publish_addon_pack_to_server", {
+      localPackId: opts.localPackId ?? null,
+      serverPackId: opts.serverPackId ?? null,
+      name: opts.name,
+      tagline: opts.tagline,
+      description: opts.description ?? "",
+      flavor: opts.flavor,
+      version: opts.version ?? "1.0.0",
+      tags: opts.tags ?? [],
+      addons: opts.addons,
+    }),
+  pullCommunityAddonPack: (serverPackId: string) =>
+    invoke<CustomAddonPack>("pull_community_addon_pack", { serverPackId }),
+  publishLevelingPackToServer: (opts: {
+    localPackId: string;
+    name: string;
+    tagline: string;
+    description?: string;
+    flavor: string;
+    faction: string;
+    version?: string;
+    tags?: string[];
+  }) =>
+    invoke<CommunityPackSummary>("publish_leveling_pack_to_server", {
+      localPackId: opts.localPackId,
+      name: opts.name,
+      tagline: opts.tagline,
+      description: opts.description ?? "",
+      flavor: opts.flavor,
+      faction: opts.faction,
+      version: opts.version ?? "1.0.0",
+      tags: opts.tags ?? [],
+    }),
+  pullCommunityLevelingPack: (
+    client: WowClient | null,
+    serverPackId: string,
+    activate = true,
+  ) =>
+    invoke<LevelingPackSummary>("pull_community_leveling_pack", {
+      client,
+      serverPackId,
+      activate,
+    }),
+  deleteCommunityPack: (serverPackId: string) =>
+    invoke<void>("delete_community_pack", { serverPackId }),
+  listLevelingPacks: () => invoke<LevelingPacksState>("list_leveling_packs"),
+  activateLevelingPack: (client: WowClient | null, packId: string) =>
+    invoke<LevelingPacksState>("activate_leveling_pack", { client, packId }),
+  exportLevelingPackJson: (packId?: string | null) =>
+    invoke<string>("export_leveling_pack_json", { packId: packId ?? null }),
+  encodeLevelingPackShareCode: (packId?: string | null) =>
+    invoke<string>("encode_leveling_pack_share_code", {
+      packId: packId ?? null,
+    }),
+  importLevelingPackInput: (
+    client: WowClient | null,
+    rawInput: string,
+    activate = true,
+  ) =>
+    invoke<LevelingPackSummary>("import_leveling_pack_input", {
+      client,
+      rawInput,
+      activate,
+    }),
+  deleteLocalLevelingPack: (client: WowClient | null, packId: string) =>
+    invoke<LevelingPacksState>("delete_local_leveling_pack", {
+      client,
+      packId,
+    }),
   onTrayCheckUpdates: (cb: () => void) =>
     listen<void>("tray-check-updates", () => cb()).catch(() => () => {}),
   onAddonProgress: (cb: (ev: AddonProgressEvent) => void) =>

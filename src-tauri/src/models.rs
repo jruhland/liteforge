@@ -330,6 +330,12 @@ pub struct AppConfig {
     pub wcl_linked_characters: Vec<WclLinkedCharacter>,
     #[serde(default)]
     pub wcl_recent_reports: Vec<WclSavedReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_session: Option<LiteForgeAuthSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bnet_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bnet_client_secret: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -357,6 +363,9 @@ impl Default for AppConfig {
             wcl_client_secret: None,
             wcl_linked_characters: Vec::new(),
             wcl_recent_reports: Vec::new(),
+            auth_session: None,
+            bnet_client_id: None,
+            bnet_client_secret: None,
         }
     }
 }
@@ -387,6 +396,18 @@ pub struct CustomAddonPack {
     pub tagline: String,
     pub flavor: WowFlavor,
     pub addons: Vec<ExportedAddonEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1143,6 +1164,8 @@ pub struct GuideCharacterRecord {
 pub struct GuidePersistedState {
     pub version: u32,
     pub guide_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_pack_id: Option<String>,
     pub last_character_id: Option<String>,
     #[serde(default)]
     pub last_character_by_client: std::collections::HashMap<String, String>,
@@ -1154,6 +1177,7 @@ impl Default for GuidePersistedState {
         Self {
             version: 1,
             guide_id: "forever-session-1".to_string(),
+            active_pack_id: None,
             last_character_id: None,
             last_character_by_client: std::collections::HashMap::new(),
             characters: Vec::new(),
@@ -1168,8 +1192,186 @@ pub struct GuideStatePayload {
     pub companion_guide_ready: bool,
     pub guide_source: String,
     pub guide_revision: String,
+    #[serde(default)]
+    pub active_pack_id: String,
+    #[serde(default)]
+    pub active_pack_name: String,
     pub last_character_id: Option<String>,
     pub characters: Vec<GuideCharacterRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_note: Option<String>,
+}
+
+// ============================================================================
+// Battle.net OAuth Accounts & Community Addon / Leveling Packs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiteForgeAuthUser {
+    pub id: i64,
+    pub bnet_sub: String,
+    pub battletag: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiteForgeAuthSession {
+    pub token: String,
+    pub user: LiteForgeAuthUser,
+    pub logged_in_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiteForgeAuthStatus {
+    pub logged_in: bool,
+    pub user: Option<LiteForgeAuthUser>,
+    pub server_url: String,
+    pub server_bnet_configured: bool,
+    pub callback_url: String,
+    pub has_custom_bnet_creds: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartBnetOAuthPayload {
+    pub authorize_url: String,
+    pub poll_token: String,
+    pub callback_url: String,
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BnetPollPayload {
+    pub status: String,
+    #[serde(default)]
+    pub auth: Option<LiteForgeAuthStatus>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityPackSummary {
+    pub id: String,
+    pub kind: String,
+    pub slug: String,
+    pub author_user_id: i64,
+    pub author_name: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub flavor: String,
+    pub faction: String,
+    pub version: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub item_count: i64,
+    pub downloads: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub is_owner: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityPackListPayload {
+    pub total: i64,
+    pub packs: Vec<CommunityPackSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityPackDetailPayload {
+    pub pack: CommunityPackSummary,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelingPackMeta {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub tagline: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_leveling_flavor")]
+    pub flavor: String,
+    #[serde(default = "default_leveling_faction")]
+    pub faction: String,
+    #[serde(default = "default_leveling_version")]
+    pub version: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+fn default_leveling_flavor() -> String {
+    "forever".to_string()
+}
+
+fn default_leveling_faction() -> String {
+    "horde".to_string()
+}
+
+fn default_leveling_version() -> String {
+    "1.0.0".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelingPackFile {
+    #[serde(default = "default_leveling_pack_format")]
+    pub format: String,
+    #[serde(default = "default_leveling_format_version")]
+    pub format_version: u32,
+    pub pack: LevelingPackMeta,
+    pub dataset: GuideDataset,
+}
+
+fn default_leveling_pack_format() -> String {
+    "liteforge-leveling-pack".to_string()
+}
+
+fn default_leveling_format_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelingPackSummary {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub flavor: String,
+    pub faction: String,
+    pub version: String,
+    pub tags: Vec<String>,
+    pub author: String,
+    pub step_count: usize,
+    pub chapter_count: usize,
+    pub is_builtin: bool,
+    pub is_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelingPacksState {
+    pub active_pack_id: String,
+    pub packs: Vec<LevelingPackSummary>,
 }

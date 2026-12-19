@@ -182,11 +182,15 @@ local function isNotableCooldownRecipe(name)
 end
 
 local function normalizeRaceKey(raceFile, raceName)
-  local raw = string.lower(tostring(raceFile or raceName or ""))
+  local raw = string.lower(string.gsub(tostring(raceFile or raceName or ""), "%s+", ""))
   if raw == "tauren" then return "tauren" end
   if raw == "orc" then return "orc" end
   if raw == "troll" then return "troll" end
   if raw == "scourge" or raw == "undead" or raw == "forsaken" then return "undead" end
+  if raw == "human" then return "human" end
+  if raw == "dwarf" then return "dwarf" end
+  if raw == "nightelf" then return "nightelf" end
+  if raw == "gnome" then return "gnome" end
   return nil
 end
 
@@ -660,10 +664,21 @@ end
 -- ============================================================================
 
 local RACE_CLASSES = {
-  tauren = { druid = true, hunter = true, shaman = true, warrior = true },
-  orc    = { hunter = true, mage = true, rogue = true, shaman = true, warlock = true, warrior = true },
-  troll  = { hunter = true, mage = true, priest = true, rogue = true, shaman = true, warlock = true, warrior = true },
-  undead = { mage = true, paladin = true, priest = true, rogue = true, warlock = true, warrior = true },
+  tauren   = { druid = true, hunter = true, shaman = true, warrior = true },
+  orc      = { hunter = true, mage = true, rogue = true, shaman = true, warlock = true, warrior = true },
+  troll    = { hunter = true, mage = true, priest = true, rogue = true, shaman = true, warlock = true, warrior = true },
+  undead   = { mage = true, paladin = true, priest = true, rogue = true, warlock = true, warrior = true },
+  human    = { hunter = true, mage = true, paladin = true, priest = true, rogue = true, warlock = true, warrior = true },
+  dwarf    = { hunter = true, mage = true, paladin = true, priest = true, rogue = true, shaman = true, warlock = true, warrior = true },
+  nightelf = { druid = true, hunter = true, mage = true, priest = true, rogue = true, warrior = true },
+  gnome    = { hunter = true, mage = true, priest = true, rogue = true, warlock = true, warrior = true },
+}
+
+local ALLIANCE_RACES = {
+  human = "elwynn",
+  dwarf = "dunmorogh",
+  nightelf = "teldrassil",
+  gnome = "dunmorogh",
 }
 
 local DEFAULT_CLASS_SPECS = {
@@ -757,6 +772,9 @@ local function isRouteReady(settings)
   if type(settings) ~= "table" then return false end
   local r, c, s = settings.race, settings.class, settings.start
   if not r or not RACE_CLASSES[r] or not RACE_CLASSES[r][c] then return false end
+  if ALLIANCE_RACES[r] then
+    return type(s) == "string" and s ~= ""
+  end
   return s == "tauren" or s == "durotar"
 end
 
@@ -769,7 +787,7 @@ local function matchesAudience(aud, settings)
     end
     return false
   end
-  local leg = (settings.start == "tauren") and "mulgore" or "durotar"
+  local leg = (settings.start == "tauren") and "mulgore" or ((type(settings.start) == "string" and settings.start ~= "") and settings.start or "durotar")
   local effSpec = normalizeSpecForClass(settings.class, settings.spec)
   if aud.starts and not listContains(aud.starts, settings.start) then return false end
   if aud.legs and not listContains(aud.legs, leg) then return false end
@@ -1268,9 +1286,12 @@ local function inferRouteSettingsIfNeeded(rec)
   local cls = (RACE_CLASSES[race][rawCls] and rawCls) or nil
   if not cls then return end
 
-  local start = (type(cur) == "table" and (cur.start == "tauren" or cur.start == "durotar") and cur.start) or nil
+  local start = (type(cur) == "table" and type(cur.start) == "string" and cur.start ~= "" and (ALLIANCE_RACES[race] or cur.start == "tauren" or cur.start == "durotar") and cur.start) or nil
   if not start then
-    local mulgoreScore, durotarScore = 0, 0
+    if ALLIANCE_RACES[race] then
+      start = ALLIANCE_RACES[race]
+    else
+      local mulgoreScore, durotarScore = 0, 0
     local steps = LiteForgeGuideData.steps
     for i = 1, #steps do
       local st = steps[i]
@@ -1293,6 +1314,7 @@ local function inferRouteSettingsIfNeeded(rec)
       start = "tauren"
     else
       start = "durotar"
+    end
     end
   end
 

@@ -17,10 +17,12 @@ import {
   CompassIcon,
   CopyIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   FilterIcon,
   FlameIcon,
   FolderIcon,
   FolderPlusIcon,
+  GlobeIcon,
   GridIcon,
   HelpCircleIcon,
   ListIcon,
@@ -38,6 +40,8 @@ import {
   TrashIcon,
   TrendingUpIcon,
   UndoIcon,
+  UploadIcon,
+  UserIcon,
 } from "./icons";
 import { GuideView } from "./GuideView";
 import { ParsesView } from "./ParsesView";
@@ -49,10 +53,13 @@ import type {
   ApiKeyStatus,
   AppConfig,
   BackupInfo,
+  CommunityPackSummary,
   CustomAddonPack,
   CustomMarketList,
+  ExportedAddonEntry,
   InstalledAddonView,
   ItemCandlesResponse,
+  LiteForgeAuthStatus,
   MarketListItem,
   MarketSnapshot,
   ProviderKind,
@@ -61,6 +68,7 @@ import type {
   SearchResult,
   TradeskillSnapshot,
   WowClient,
+  WowFlavor,
 } from "./types";
 
 interface CategoryDef {
@@ -335,6 +343,52 @@ export function App() {
   >({});
   const [showImportPackModal, setShowImportPackModal] = useState(false);
   const [importPackCode, setImportPackCode] = useState("");
+  const [packsSubTab, setPacksSubTab] = useState<"local" | "community">(
+    "local",
+  );
+  const [communityAddonPacks, setCommunityAddonPacks] = useState<
+    CommunityPackSummary[]
+  >([]);
+  const [communityAddonTotal, setCommunityAddonTotal] = useState(0);
+  const [loadingCommunityAddons, setLoadingCommunityAddons] = useState(false);
+  const [communityAddonQuery, setCommunityAddonQuery] = useState("");
+  const [communityAddonFlavorFilter, setCommunityAddonFlavorFilter] = useState<
+    "client" | "all"
+  >("client");
+  const [communityAddonSort, setCommunityAddonSort] = useState<
+    "popular" | "recent" | "name"
+  >("popular");
+  const [communityAddonMineOnly, setCommunityAddonMineOnly] = useState(false);
+  const [busyCommunityPackId, setBusyCommunityPackId] = useState<string | null>(
+    null,
+  );
+  const [publishAddonDraft, setPublishAddonDraft] = useState<{
+    localPackId: string | null;
+    serverPackId: string | null;
+    name: string;
+    tagline: string;
+    description: string;
+    flavor: WowFlavor;
+    version: string;
+    tagsInput: string;
+    addons: ExportedAddonEntry[];
+  } | null>(null);
+  const [publishingAddonPack, setPublishingAddonPack] = useState(false);
+
+  const [authStatus, setAuthStatus] = useState<LiteForgeAuthStatus | null>(
+    null,
+  );
+  const [showBnetLoginModal, setShowBnetLoginModal] = useState(false);
+  const [bnetRegion, setBnetRegion] = useState<"us" | "cn">("us");
+  const [bnetCustomOpen, setBnetCustomOpen] = useState(false);
+  const [bnetClientIdDraft, setBnetClientIdDraft] = useState("");
+  const [bnetClientSecretDraft, setBnetClientSecretDraft] = useState("");
+  const [bnetOAuthPending, setBnetOAuthPending] = useState<{
+    pollToken: string;
+    authorizeUrl: string;
+  } | null>(null);
+  const [bnetStarting, setBnetStarting] = useState(false);
+  const [bnetError, setBnetError] = useState<string | null>(null);
 
   const [showShareModal, setShowShareModal] = useState(false);
   const [exportCode, setExportCode] = useState("");
@@ -614,6 +668,8 @@ export function App() {
       showImportPackModal ||
       showDoctorModal ||
       showShareModal ||
+      showBnetLoginModal ||
+      !!publishAddonDraft ||
       showNewListModal ||
       showAddItemModal ||
       !!backupConfirmAction ||
@@ -624,6 +680,11 @@ export function App() {
       if (e.key !== "Escape") return;
       if (showPalette) {
         setShowPalette(false);
+      } else if (showBnetLoginModal) {
+        setShowBnetLoginModal(false);
+        setBnetOAuthPending(null);
+      } else if (publishAddonDraft) {
+        setPublishAddonDraft(null);
       } else if (detailTarget) {
         setDetailTarget(null);
         setDetailData(null);
@@ -657,6 +718,8 @@ export function App() {
     showImportPackModal,
     showDoctorModal,
     showShareModal,
+    showBnetLoginModal,
+    publishAddonDraft,
     showNewListModal,
     showAddItemModal,
     backupConfirmAction,
@@ -829,7 +892,13 @@ export function App() {
         setMarketRulesetDraft(cfg.marketRuleset ?? "default");
         setWclClientIdDraft(cfg.wclClientId ?? "");
         setWclClientSecretDraft(cfg.wclClientSecret ?? "");
+        setBnetClientIdDraft(cfg.bnetClientId ?? "");
+        setBnetClientSecretDraft(cfg.bnetClientSecret ?? "");
         setApiKeyStatus(keyStat);
+        void api
+          .getLiteForgeAuthStatus(true)
+          .then((st) => setAuthStatus(st))
+          .catch(() => {});
         const ordered = orderClients(found, cfg.clientOrder ?? []);
         setClients(ordered);
 
@@ -1558,7 +1627,7 @@ export function App() {
     }
   }
 
-  async function handleSaveCustomPack(copyShareCode: boolean) {
+  async function handleSaveCustomPack(mode: "save" | "share" | "publish") {
     if (!activeClient || !config) return;
     const shareableAddons = installed.filter(
       (a) =>
@@ -1596,7 +1665,7 @@ export function App() {
     setNewPackTagline("");
     setNewPackExcluded({});
 
-    if (copyShareCode) {
+    if (mode === "share") {
       const code = await api.encodeAddonPack({
         version: 1,
         flavor: custom.flavor,
@@ -1606,8 +1675,279 @@ export function App() {
       });
       await navigator.clipboard.writeText(code);
       setStatusMsg(`Saved "${name}" and copied share code to clipboard`);
+    } else if (mode === "publish") {
+      requestOpenPublishAddonPack({
+        localPackId: custom.id,
+        serverPackId: null,
+        name: custom.name,
+        tagline: custom.tagline,
+        description: "",
+        flavor: custom.flavor,
+        version: "1.0.0",
+        tagsInput: `${custom.flavor}`,
+        addons: custom.addons,
+      });
     } else {
       setStatusMsg(`Saved custom pack "${name}"`);
+    }
+  }
+
+  const pendingAfterLoginRef = useRef<(() => void) | null>(null);
+
+  function requestBattleNetLogin(afterLogin?: () => void) {
+    if (afterLogin) {
+      pendingAfterLoginRef.current = afterLogin;
+    }
+    setBnetError(null);
+    void api
+      .getLiteForgeAuthStatus(false)
+      .then((st) => {
+        setAuthStatus(st);
+        if (!st.serverBnetConfigured && !bnetCustomOpen) {
+          setBnetCustomOpen(true);
+        }
+      })
+      .catch(() => {});
+    setShowBnetLoginModal(true);
+  }
+
+  function requestOpenPublishAddonPack(draft: {
+    localPackId: string | null;
+    serverPackId: string | null;
+    name: string;
+    tagline: string;
+    description: string;
+    flavor: WowFlavor;
+    version: string;
+    tagsInput: string;
+    addons: ExportedAddonEntry[];
+  }) {
+    if (!authStatus?.loggedIn) {
+      setStatusMsg("Sign in with Battle.net to publish packs under your BattleTag");
+      requestBattleNetLogin(() => setPublishAddonDraft(draft));
+      return;
+    }
+    setPublishAddonDraft(draft);
+  }
+
+  useEffect(() => {
+    if (!bnetOAuthPending) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.pollBnetOAuthLogin(bnetOAuthPending.pollToken);
+        if (cancelled) return;
+        if (res.status === "complete" && res.auth) {
+          setAuthStatus(res.auth);
+          setBnetOAuthPending(null);
+          setShowBnetLoginModal(false);
+          const freshCfg = await api.getConfig().catch(() => null);
+          if (freshCfg) setConfig(freshCfg);
+          setStatusMsg(
+            `Signed in with Battle.net as ${res.auth.user?.battletag ?? "Account"}`,
+          );
+          const nextFn = pendingAfterLoginRef.current;
+          pendingAfterLoginRef.current = null;
+          if (nextFn) nextFn();
+        } else if (res.status === "expired" || res.status === "error") {
+          setBnetOAuthPending(null);
+          setBnetError(
+            res.error || "Battle.net sign-in timed out. Please try again.",
+          );
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setBnetOAuthPending(null);
+          setBnetError(friendlyError(e));
+        }
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [bnetOAuthPending]);
+
+  async function handleStartBnetLogin() {
+    setBnetStarting(true);
+    setBnetError(null);
+    try {
+      const started = await api.startBnetOAuthLogin({
+        region: bnetRegion,
+        clientId: bnetClientIdDraft.trim() || null,
+        clientSecret: bnetClientSecretDraft.trim() || null,
+      });
+      setBnetOAuthPending({
+        pollToken: started.pollToken,
+        authorizeUrl: started.authorizeUrl,
+      });
+      await api.openExternal(started.authorizeUrl);
+    } catch (e) {
+      setBnetError(friendlyError(e));
+    } finally {
+      setBnetStarting(false);
+    }
+  }
+
+  async function handleLogoutBnet() {
+    setError(null);
+    try {
+      const st = await api.logoutLiteForgeAccount();
+      setAuthStatus(st);
+      setBnetOAuthPending(null);
+      const freshCfg = await api.getConfig().catch(() => null);
+      if (freshCfg) setConfig(freshCfg);
+      setStatusMsg("Signed out of Battle.net account");
+    } catch (e) {
+      setError(friendlyError(e));
+    }
+  }
+
+  async function refreshCommunityAddonPacks() {
+    setLoadingCommunityAddons(true);
+    try {
+      const res = await api.searchCommunityPacks({
+        kind: "addon",
+        flavor:
+          communityAddonFlavorFilter === "client"
+            ? activeClient?.flavor ?? null
+            : null,
+        query: communityAddonQuery.trim(),
+        sort: communityAddonSort,
+        mineOnly: communityAddonMineOnly,
+      });
+      setCommunityAddonPacks(res.packs);
+      setCommunityAddonTotal(res.total);
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setLoadingCommunityAddons(false);
+    }
+  }
+
+  useEffect(() => {
+    if (pageView !== "packs" || packsSubTab !== "community") return;
+    const t = setTimeout(() => {
+      void refreshCommunityAddonPacks();
+    }, 180);
+    return () => clearTimeout(t);
+  }, [
+    pageView,
+    packsSubTab,
+    communityAddonQuery,
+    communityAddonFlavorFilter,
+    communityAddonSort,
+    communityAddonMineOnly,
+    activeClient?.flavor,
+    authStatus?.loggedIn,
+  ]);
+
+  async function handlePublishAddonPackSubmit(e?: Event) {
+    e?.preventDefault();
+    if (!publishAddonDraft) return;
+    if (!publishAddonDraft.name.trim()) {
+      setError("Pack name is required.");
+      return;
+    }
+    setPublishingAddonPack(true);
+    setError(null);
+    try {
+      const tags = publishAddonDraft.tagsInput
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const summary = await api.publishAddonPackToServer({
+        localPackId: publishAddonDraft.localPackId,
+        serverPackId: publishAddonDraft.serverPackId,
+        name: publishAddonDraft.name.trim(),
+        tagline:
+          publishAddonDraft.tagline.trim() ||
+          `${plural(publishAddonDraft.addons.length, "addon")} for ${publishAddonDraft.flavor}`,
+        description: publishAddonDraft.description.trim(),
+        flavor: publishAddonDraft.flavor,
+        version: publishAddonDraft.version.trim() || "1.0.0",
+        tags,
+        addons: publishAddonDraft.addons,
+      });
+      const freshCfg = await api.getConfig();
+      setConfig(freshCfg);
+      setPublishAddonDraft(null);
+      setStatusMsg(
+        `Published "${summary.name}" (v${summary.version}) under ${summary.authorName}`,
+      );
+      if (packsSubTab === "community") {
+        void refreshCommunityAddonPacks();
+      }
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setPublishingAddonPack(false);
+    }
+  }
+
+  async function handlePullCommunityAddonPack(
+    cp: CommunityPackSummary,
+    installImmediately: boolean,
+  ) {
+    setBusyCommunityPackId(cp.id);
+    setError(null);
+    try {
+      const saved = await api.pullCommunityAddonPack(cp.id);
+      const freshCfg = await api.getConfig();
+      setConfig(freshCfg);
+      setCommunityAddonPacks((prev) =>
+        prev.map((item) =>
+          item.id === cp.id
+            ? { ...item, downloads: item.downloads + 1 }
+            : item,
+        ),
+      );
+      if (installImmediately && activeClient) {
+        await handleInstallPack({
+          id: saved.id,
+          name: saved.name,
+          tagline: saved.tagline,
+          badge: "Community",
+          recommendedFlavors: [saved.flavor],
+          addons: saved.addons.map((a) => ({
+            provider: a.provider,
+            externalId: a.externalId,
+            name: a.name,
+            role: providerLabel(a.provider),
+          })),
+        });
+      } else {
+        setStatusMsg(`Pulled "${saved.name}" by ${cp.authorName} to My Packs`);
+      }
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyCommunityPackId(null);
+    }
+  }
+
+  async function handleDeleteCommunityAddonPack(cp: CommunityPackSummary) {
+    setBusyCommunityPackId(cp.id);
+    setError(null);
+    try {
+      await api.deleteCommunityPack(cp.id);
+      setCommunityAddonPacks((prev) => prev.filter((item) => item.id !== cp.id));
+      setCommunityAddonTotal((t) => Math.max(0, t - 1));
+      if (config) {
+        const nextCfg: AppConfig = {
+          ...config,
+          customPacks: (config.customPacks ?? []).map((local) =>
+            local.serverId === cp.id ? { ...local, serverId: null } : local,
+          ),
+        };
+        await api.saveConfig(nextCfg);
+        setConfig(nextCfg);
+      }
+      setStatusMsg(`Deleted "${cp.name}" from community server`);
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyCommunityPackId(null);
     }
   }
 
@@ -2421,9 +2761,17 @@ export function App() {
     items.push(
       {
         id: "nav:packs",
-        label: "Browse Starter Packs",
+        label: "Browse Addon Packs & Community Directory",
         group: "Navigate",
         run: () => setPageView("packs"),
+      },
+      {
+        id: "act:bnet-auth",
+        label: authStatus?.loggedIn
+          ? `Battle.net Account (${authStatus.user?.battletag})`
+          : "Sign in with Blizzard Battle.net",
+        group: "Account",
+        run: () => requestBattleNetLogin(),
       },
       {
         id: "nav:savedvars",
@@ -2777,6 +3125,24 @@ export function App() {
         </nav>
 
         <div class="sidebar-footer">
+          <button
+            type="button"
+            class={`nav-item account-nav-item ${authStatus?.loggedIn ? "logged-in" : ""}`}
+            onClick={() => requestBattleNetLogin()}
+            title={
+              authStatus?.loggedIn
+                ? `Signed in with Battle.net as ${authStatus.user?.battletag}`
+                : "Sign in with Blizzard Battle.net to publish & sync community packs"
+            }
+          >
+            <UserIcon />
+            <span class="account-nav-label">
+              {authStatus?.loggedIn && authStatus.user
+                ? authStatus.user.battletag
+                : "Battle.net Sign In"}
+            </span>
+            {authStatus?.loggedIn && <span class="bnet-online-dot" />}
+          </button>
           <button
             class={`nav-item ${pageView === "backups" ? "active" : ""}`}
             onClick={() => {
@@ -3368,6 +3734,8 @@ export function App() {
         ) : pageView === "guide" && activeClient ? (
           <GuideView
             activeClient={activeClient}
+            authStatus={authStatus}
+            onRequestLogin={(afterLogin) => requestBattleNetLogin(afterLogin)}
             onInstallCompanion={async () => {
               await handleInstallCompanion();
             }}
@@ -4585,7 +4953,7 @@ export function App() {
                 class="stage-tab"
                 onClick={() => setPageView("packs")}
               >
-                Starter Packs
+                Addon Packs
               </button>
             </div>
 
@@ -4833,13 +5201,28 @@ export function App() {
               </div>
               <div class="header-actions">
                 <button
+                  onClick={() => requestBattleNetLogin()}
+                  title={
+                    authStatus?.loggedIn
+                      ? `Signed in as ${authStatus.user?.battletag}`
+                      : "Sign in with Battle.net to upload packs under your BattleTag"
+                  }
+                >
+                  <UserIcon />
+                  <span>
+                    {authStatus?.loggedIn && authStatus.user
+                      ? authStatus.user.battletag
+                      : "Battle.net Sign In"}
+                  </span>
+                </button>
+                <button
                   onClick={() => {
                     setImportPackCode("");
                     setShowImportPackModal(true);
                   }}
                 >
                   <DownloadIcon />
-                  <span>Import Pack</span>
+                  <span>Import Code</span>
                 </button>
                 <button
                   class="primary"
@@ -4873,157 +5256,460 @@ export function App() {
                 class="stage-tab active"
                 onClick={() => setPageView("packs")}
               >
-                Starter Packs
+                Addon Packs
               </button>
             </div>
 
+            <div class="packs-subbar">
+              <div class="segmented">
+                <button
+                  type="button"
+                  class={`seg-btn ${packsSubTab === "local" ? "active" : ""}`}
+                  onClick={() => setPacksSubTab("local")}
+                >
+                  My &amp; Starter Packs
+                </button>
+                <button
+                  type="button"
+                  class={`seg-btn ${packsSubTab === "community" ? "active" : ""}`}
+                  onClick={() => setPacksSubTab("community")}
+                >
+                  <GlobeIcon />
+                  <span>Community Directory</span>
+                </button>
+              </div>
+
+              {packsSubTab === "community" ? (
+                <div class="packs-subbar-filters">
+                  <div class="search-input-box compact">
+                    <SearchIcon />
+                    <input
+                      type="text"
+                      placeholder="Search community addon packs, BattleTag, or tag..."
+                      value={communityAddonQuery}
+                      onInput={(e) =>
+                        setCommunityAddonQuery(e.currentTarget.value)
+                      }
+                    />
+                    {communityAddonQuery && (
+                      <button
+                        type="button"
+                        class="search-clear"
+                        onClick={() => setCommunityAddonQuery("")}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={communityAddonFlavorFilter}
+                    onChange={(e) =>
+                      setCommunityAddonFlavorFilter(
+                        e.currentTarget.value as "client" | "all",
+                      )
+                    }
+                    title="Filter by WoW flavor"
+                  >
+                    <option value="client">{activeClient.name} Only</option>
+                    <option value="all">All WoW Flavors</option>
+                  </select>
+                  <select
+                    value={communityAddonSort}
+                    onChange={(e) =>
+                      setCommunityAddonSort(
+                        e.currentTarget.value as "popular" | "recent" | "name",
+                      )
+                    }
+                    title="Sort community packs"
+                  >
+                    <option value="popular">Most Popular</option>
+                    <option value="recent">Recently Updated</option>
+                    <option value="name">Name (A–Z)</option>
+                  </select>
+                  {authStatus?.loggedIn && (
+                    <button
+                      type="button"
+                      class={communityAddonMineOnly ? "active" : ""}
+                      onClick={() => setCommunityAddonMineOnly((v) => !v)}
+                    >
+                      My Uploads
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void refreshCommunityAddonPacks()}
+                    disabled={loadingCommunityAddons}
+                    title="Refresh community directory"
+                  >
+                    <RefreshIcon />
+                  </button>
+                </div>
+              ) : (
+                <span class="meta">
+                  Build a custom pack from your installed addons and upload it to
+                  the server under your Battle.net login
+                </span>
+              )}
+            </div>
+
             <div class="stage-content">
-              {(() => {
-                const visiblePacks = [
-                  ...(config?.customPacks ?? [])
-                    .filter((cp) => cp.flavor === activeClient.flavor)
-                    .map((cp) => ({
-                      id: cp.id,
-                      name: cp.name,
-                      tagline: cp.tagline,
-                      badge: "Custom",
-                      recommendedFlavors: [cp.flavor],
-                      isCustom: true,
-                      addons: cp.addons.map((a) => ({
-                        provider: a.provider,
-                        externalId: a.externalId,
-                        name: a.name,
-                        role: providerLabel(a.provider),
-                      })),
-                    })),
-                  ...STARTER_PACKS.filter((sp) =>
-                    sp.recommendedFlavors.includes(activeClient.flavor),
-                  ).map((sp) => ({ ...sp, isCustom: false })),
-                ];
-
-                if (visiblePacks.length === 0) {
-                  return (
-                    <div class="empty-card">
-                      <PackageIcon />
-                      <h4>No starter packs for {activeClient.name} yet</h4>
-                      <p>
-                        Create a custom pack from your installed addons or
-                        import a friend's share code.
-                      </p>
+              {packsSubTab === "community" ? (
+                loadingCommunityAddons && communityAddonPacks.length === 0 ? (
+                  <div class="empty-card">
+                    <GlobeIcon />
+                    <h4>Loading community addon packs...</h4>
+                    <p>
+                      Fetching shared addon loadouts from the LiteForge community
+                      directory.
+                    </p>
+                  </div>
+                ) : communityAddonPacks.length === 0 ? (
+                  <div class="empty-card">
+                    <GlobeIcon />
+                    <h4>No community addon packs found</h4>
+                    <p>
+                      {communityAddonQuery || communityAddonMineOnly
+                        ? "No packs matched your current search filters. Try clearing your query or switching to All WoW Flavors."
+                        : `Be the first to publish an addon pack for ${activeClient.name}! Click Create Pack above to build and upload one under your BattleTag.`}
+                    </p>
+                    <button
+                      class="primary"
+                      onClick={() => {
+                        setNewPackName(`${activeClient.name} Setup`);
+                        setNewPackTagline("");
+                        setNewPackExcluded({});
+                        setShowCreatePackModal(true);
+                      }}
+                    >
+                      <UploadIcon />
+                      <span>Create &amp; Upload Pack</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div class="sv-summary" style={{ marginBottom: "12px" }}>
+                      <span>
+                        Showing <strong>{communityAddonPacks.length}</strong> of{" "}
+                        <strong>{communityAddonTotal}</strong> community addon
+                        pack{communityAddonTotal === 1 ? "" : "s"}
+                      </span>
+                      <span class="meta">
+                        Pull a pack to inspect its addons locally, or Pull &amp;
+                        Install in one click
+                      </span>
                     </div>
-                  );
-                }
-
-                return (
-                  <div class="packs-grid">
-                    {visiblePacks.map((pack) => {
-                      const selectedCount = pack.addons.filter((addon) => {
-                        const k = `${pack.id}:${addon.externalId}`;
-                        const already = isPackAddonInstalled(
-                          addon.provider,
-                          addon.externalId,
+                    <div class="packs-grid">
+                      {communityAddonPacks.map((cp) => {
+                        const isBusy = busyCommunityPackId === cp.id;
+                        const alreadyPulled = (config?.customPacks ?? []).some(
+                          (local) => local.serverId === cp.id,
                         );
-                        return packSkipped[k] !== undefined
-                          ? !packSkipped[k]
-                          : !already;
-                      }).length;
-                      const isBusyPack = installingPackId === pack.id;
-
-                      return (
-                        <div
-                          class={`pack-card ${pack.isCustom ? "recommended" : ""}`}
-                          key={pack.id}
-                        >
-                          <div class="pack-head">
-                            <div>
-                              <h3 class="pack-title">{pack.name}</h3>
-                              <p class="pack-tagline">{pack.tagline}</p>
-                            </div>
-                            <span
-                              class={`pill ${pack.isCustom ? "gold" : ""}`}
-                            >
-                              {pack.isCustom ? "Custom" : pack.badge}
-                            </span>
-                          </div>
-
-                          <div class="pack-addon-list">
-                            {pack.addons.map((addon) => {
-                              const k = `${pack.id}:${addon.externalId}`;
-                              const already = isPackAddonInstalled(
-                                addon.provider,
-                                addon.externalId,
-                              );
-                              const checked =
-                                packSkipped[k] !== undefined
-                                  ? !packSkipped[k]
-                                  : !already;
-                              return (
-                                <label class="pack-addon-row" key={k}>
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    disabled={isBusyPack}
-                                    onChange={(e) =>
-                                      setPackSkipped((prev) => ({
-                                        ...prev,
-                                        [k]: !e.currentTarget.checked,
-                                      }))
-                                    }
-                                  />
-                                  <span>{addon.name}</span>
-                                  {already && (
-                                    <span class="pill ok">Installed</span>
+                        return (
+                          <div
+                            class={`pack-card ${cp.isOwner ? "recommended" : ""}`}
+                            key={cp.id}
+                          >
+                            <div class="pack-head">
+                              <div>
+                                <div class="title-line" style={{ flexWrap: "wrap" }}>
+                                  <h3 class="pack-title">{cp.name}</h3>
+                                  <span class="pill">v{cp.version}</span>
+                                  {cp.isOwner && (
+                                    <span class="pill gold">Your Pack</span>
                                   )}
-                                  <span class="pack-addon-role">
-                                    {addon.role}
-                                  </span>
-                                </label>
-                              );
-                            })}
-                          </div>
+                                </div>
+                                <p class="pack-tagline">{cp.tagline}</p>
+                              </div>
+                              <span class="pill">
+                                {plural(cp.itemCount, "addon")}
+                              </span>
+                            </div>
 
-                          <div class="pack-footer">
-                            <div class="actions">
+                            {cp.description && (
+                              <p class="community-pack-desc">{cp.description}</p>
+                            )}
+
+                            <div class="community-pack-meta">
+                              <span>
+                                by <strong>{cp.authorName}</strong>
+                              </span>
+                              <span>•</span>
+                              <span>{cp.flavor}</span>
+                              <span>•</span>
+                              <span>↓ {cp.downloads.toLocaleString()}</span>
+                              {cp.updatedAt > 0 && (
+                                <>
+                                  <span>•</span>
+                                  <span>
+                                    {formatUpdated(`ms:${cp.updatedAt * 1000}`)}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            {cp.tags.length > 0 && (
+                              <div class="community-pack-tags">
+                                {cp.tags.map((tag) => (
+                                  <span class="pill" key={tag}>
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            <div class="pack-footer">
+                              <div class="actions">
+                                <button
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handlePullCommunityAddonPack(cp, false)
+                                  }
+                                  title="Save a copy to My & Starter Packs so you can customize checkboxes"
+                                >
+                                  <DownloadIcon />
+                                  <span>
+                                    {alreadyPulled ? "Sync Copy" : "Pull Pack"}
+                                  </span>
+                                </button>
+                                {cp.isOwner && (
+                                  <button
+                                    class="ghost"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleDeleteCommunityAddonPack(cp)
+                                    }
+                                    title="Delete your pack from the community server"
+                                  >
+                                    <TrashIcon />
+                                  </button>
+                                )}
+                              </div>
                               <button
-                                class="ghost"
-                                onClick={() => void handleSharePack(pack)}
-                                title="Copy share code for this pack"
+                                class="primary"
+                                disabled={isBusy || installingPackId !== null}
+                                onClick={() =>
+                                  void handlePullCommunityAddonPack(cp, true)
+                                }
                               >
-                                <ShareIcon />
-                                <span>Share</span>
+                                {isBusy ? "Pulling..." : "Pull & Install"}
                               </button>
-                              {pack.isCustom && (
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )
+              ) : (
+                (() => {
+                  const visiblePacks = [
+                    ...(config?.customPacks ?? [])
+                      .filter((cp) => cp.flavor === activeClient.flavor)
+                      .map((cp) => ({
+                        id: cp.id,
+                        name: cp.name,
+                        tagline: cp.tagline,
+                        badge: cp.serverId ? "Synced" : "Custom",
+                        recommendedFlavors: [cp.flavor],
+                        isCustom: true,
+                        serverId: cp.serverId ?? null,
+                        author: cp.author ?? null,
+                        version: cp.version ?? "1.0.0",
+                        tags: cp.tags ?? [],
+                        addons: cp.addons.map((a) => ({
+                          provider: a.provider,
+                          externalId: a.externalId,
+                          name: a.name,
+                          role: providerLabel(a.provider),
+                        })),
+                      })),
+                    ...STARTER_PACKS.filter((sp) =>
+                      sp.recommendedFlavors.includes(activeClient.flavor),
+                    ).map((sp) => ({
+                      ...sp,
+                      isCustom: false,
+                      serverId: null as string | null,
+                      author: null as string | null,
+                      version: "1.0.0",
+                      tags: [] as string[],
+                    })),
+                  ];
+
+                  if (visiblePacks.length === 0) {
+                    return (
+                      <div class="empty-card">
+                        <PackageIcon />
+                        <h4>No starter packs for {activeClient.name} yet</h4>
+                        <p>
+                          Create a custom pack from your installed addons, browse
+                          the Community Directory, or import a friend's share
+                          code.
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div class="packs-grid">
+                      {visiblePacks.map((pack) => {
+                        const selectedCount = pack.addons.filter((addon) => {
+                          const k = `${pack.id}:${addon.externalId}`;
+                          const already = isPackAddonInstalled(
+                            addon.provider,
+                            addon.externalId,
+                          );
+                          return packSkipped[k] !== undefined
+                            ? !packSkipped[k]
+                            : !already;
+                        }).length;
+                        const isBusyPack = installingPackId === pack.id;
+                        const isOwnServerPack =
+                          !!pack.serverId &&
+                          (!pack.author ||
+                            pack.author === authStatus?.user?.battletag);
+
+                        return (
+                          <div
+                            class={`pack-card ${pack.isCustom ? "recommended" : ""}`}
+                            key={pack.id}
+                          >
+                            <div class="pack-head">
+                              <div>
+                                <div class="title-line" style={{ flexWrap: "wrap" }}>
+                                  <h3 class="pack-title">{pack.name}</h3>
+                                  {pack.isCustom && pack.version && (
+                                    <span class="pill">v{pack.version}</span>
+                                  )}
+                                </div>
+                                <p class="pack-tagline">
+                                  {pack.tagline}
+                                  {pack.author ? ` • by ${pack.author}` : ""}
+                                </p>
+                              </div>
+                              <span
+                                class={`pill ${pack.isCustom ? "gold" : ""}`}
+                              >
+                                {pack.badge}
+                              </span>
+                            </div>
+
+                            <div class="pack-addon-list">
+                              {pack.addons.map((addon) => {
+                                const k = `${pack.id}:${addon.externalId}`;
+                                const already = isPackAddonInstalled(
+                                  addon.provider,
+                                  addon.externalId,
+                                );
+                                const checked =
+                                  packSkipped[k] !== undefined
+                                    ? !packSkipped[k]
+                                    : !already;
+                                return (
+                                  <label class="pack-addon-row" key={k}>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={isBusyPack}
+                                      onChange={(e) =>
+                                        setPackSkipped((prev) => ({
+                                          ...prev,
+                                          [k]: !e.currentTarget.checked,
+                                        }))
+                                      }
+                                    />
+                                    <span>{addon.name}</span>
+                                    {already && (
+                                      <span class="pill ok">Installed</span>
+                                    )}
+                                    <span class="pack-addon-role">
+                                      {addon.role}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+
+                            <div class="pack-footer">
+                              <div class="actions">
                                 <button
                                   class="ghost"
                                   onClick={() =>
-                                    void handleDeleteCustomPack(pack.id)
+                                    requestOpenPublishAddonPack({
+                                      localPackId: pack.isCustom
+                                        ? pack.id
+                                        : null,
+                                      serverPackId: isOwnServerPack
+                                        ? pack.serverId
+                                        : null,
+                                      name: pack.name,
+                                      tagline: pack.tagline,
+                                      description: "",
+                                      flavor: activeClient.flavor,
+                                      version: pack.version || "1.0.0",
+                                      tagsInput:
+                                        pack.tags.length > 0
+                                          ? pack.tags.join(", ")
+                                          : activeClient.flavor,
+                                      addons: pack.addons.map((a) => ({
+                                        provider: a.provider,
+                                        externalId: a.externalId,
+                                        name: a.name,
+                                      })),
+                                    })
                                   }
-                                  title="Delete custom pack"
+                                  title={
+                                    isOwnServerPack
+                                      ? "Push an updated version of this pack to the community server"
+                                      : "Upload this addon pack to the community server under your BattleTag"
+                                  }
                                 >
-                                  <TrashIcon />
+                                  <UploadIcon />
+                                  <span>
+                                    {isOwnServerPack ? "Update" : "Upload"}
+                                  </span>
                                 </button>
-                              )}
+                                <button
+                                  class="ghost"
+                                  onClick={() => void handleSharePack(pack)}
+                                  title="Copy offline share code for this pack"
+                                >
+                                  <ShareIcon />
+                                  <span>Code</span>
+                                </button>
+                                {pack.isCustom && (
+                                  <button
+                                    class="ghost"
+                                    onClick={() =>
+                                      void handleDeleteCustomPack(pack.id)
+                                    }
+                                    title="Delete local custom pack"
+                                  >
+                                    <TrashIcon />
+                                  </button>
+                                )}
+                              </div>
+                              <button
+                                class="primary"
+                                disabled={
+                                  selectedCount === 0 ||
+                                  installingPackId !== null
+                                }
+                                onClick={() => void handleInstallPack(pack)}
+                              >
+                                {isBusyPack
+                                  ? "Installing..."
+                                  : selectedCount === 0
+                                    ? "All Installed"
+                                    : `Install Selected (${selectedCount})`}
+                              </button>
                             </div>
-                            <button
-                              class="primary"
-                              disabled={
-                                selectedCount === 0 || installingPackId !== null
-                              }
-                              onClick={() => void handleInstallPack(pack)}
-                            >
-                              {isBusyPack
-                                ? "Installing..."
-                                : selectedCount === 0
-                                  ? "All Installed"
-                                  : `Install Selected (${selectedCount})`}
-                            </button>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
+                        );
+                      })}
+                    </div>
+                  );
+                })()
+              )}
             </div>
           </>
         ) : (
@@ -5056,7 +5742,7 @@ export function App() {
                 class="stage-tab"
                 onClick={() => setPageView("packs")}
               >
-                Starter Packs
+                Addon Packs
               </button>
             </div>
 
@@ -5721,14 +6407,18 @@ export function App() {
               <button onClick={() => setShowCreatePackModal(false)}>
                 Cancel
               </button>
-              <button onClick={() => void handleSaveCustomPack(false)}>
-                Save Pack
+              <button onClick={() => void handleSaveCustomPack("save")}>
+                Save Local
+              </button>
+              <button onClick={() => void handleSaveCustomPack("share")}>
+                Save &amp; Copy Code
               </button>
               <button
                 class="primary"
-                onClick={() => void handleSaveCustomPack(true)}
+                onClick={() => void handleSaveCustomPack("publish")}
               >
-                Save &amp; Copy Share Code
+                <UploadIcon />
+                <span>Save &amp; Upload to Server</span>
               </button>
             </div>
           </div>
@@ -6560,6 +7250,381 @@ export function App() {
                     : "Install"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Blizzard Battle.net OAuth Account Modal */}
+      {showBnetLoginModal && (
+        <div
+          class="modal-backdrop"
+          onClick={() => {
+            setShowBnetLoginModal(false);
+            setBnetOAuthPending(null);
+          }}
+        >
+          <div
+            class="modal"
+            style={{ maxWidth: "500px", width: "92vw" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <div class="title-line">
+                <UserIcon />
+                <h3 style={{ margin: 0 }}>Blizzard Battle.net Account</h3>
+              </div>
+              <button
+                class="modal-close"
+                onClick={() => {
+                  setShowBnetLoginModal(false);
+                  setBnetOAuthPending(null);
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {authStatus?.loggedIn && authStatus.user ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                <div class="bnet-account-card">
+                  <div>
+                    <div class="bnet-battletag">{authStatus.user.battletag}</div>
+                    <div class="meta">
+                      Connected to <code>{authStatus.serverUrl}</code>
+                    </div>
+                  </div>
+                  <span class="pill ok">Verified BattleTag</span>
+                </div>
+                <p class="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                  Your published Leveling Packs, Addon Packs, and community
+                  Auction House market uploads are linked to{" "}
+                  <strong>{authStatus.user.battletag}</strong> so you can update
+                  or delete your uploads from any machine.
+                </p>
+                <div class="modal-footer">
+                  <button
+                    class="danger"
+                    onClick={() => void handleLogoutBnet()}
+                  >
+                    Sign Out
+                  </button>
+                  <div class="spacer" />
+                  <button onClick={() => setShowBnetLoginModal(false)}>
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                <p class="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                  Sign in with Blizzard Battle.net OAuth 2.0 to publish, update,
+                  and manage community <strong>Leveling Packs</strong> and{" "}
+                  <strong>Addon Packs</strong> under your verified BattleTag.
+                </p>
+
+                {bnetError && (
+                  <div class="banner error" style={{ margin: 0 }}>
+                    <span>{bnetError}</span>
+                  </div>
+                )}
+
+                <div class="field">
+                  <label>Battle.net Region</label>
+                  <select
+                    value={bnetRegion}
+                    disabled={!!bnetOAuthPending}
+                    onChange={(e) =>
+                      setBnetRegion(e.currentTarget.value as "us" | "cn")
+                    }
+                  >
+                    <option value="us">Global (Americas / Europe / Korea / Taiwan)</option>
+                    <option value="cn">China (oauth.battlenet.com.cn)</option>
+                  </select>
+                </div>
+
+                {(!authStatus?.serverBnetConfigured || bnetCustomOpen) ? (
+                  <div class="bnet-custom-box">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "8px",
+                      }}
+                    >
+                      <strong style={{ fontSize: "12px" }}>
+                        Battle.net OAuth API Client
+                      </strong>
+                      {authStatus?.serverBnetConfigured && (
+                        <button
+                          type="button"
+                          class="ghost"
+                          onClick={() => setBnetCustomOpen(false)}
+                        >
+                          Hide
+                        </button>
+                      )}
+                    </div>
+                    <p class="meta" style={{ margin: "4px 0 8px", lineHeight: 1.45 }}>
+                      Create a free client at{" "}
+                      <button
+                        type="button"
+                        class="inline-link-btn"
+                        onClick={() =>
+                          api.openExternal(
+                            "https://develop.battle.net/access/clients",
+                          )
+                        }
+                      >
+                        develop.battle.net/access/clients <ExternalLinkIcon />
+                      </button>{" "}
+                      with Redirect URL:
+                    </p>
+                    <div class="bnet-copy-row">
+                      <code>
+                        {authStatus?.callbackUrl ??
+                          "https://liteforge-market.fly.dev/api/v1/auth/bnet/callback"}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(
+                            authStatus?.callbackUrl ??
+                              "https://liteforge-market.fly.dev/api/v1/auth/bnet/callback",
+                          );
+                          setStatusMsg("Copied Redirect URL to clipboard");
+                        }}
+                      >
+                        <CopyIcon />
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <div class="field" style={{ marginTop: "8px" }}>
+                      <label>Battle.net Client ID</label>
+                      <input
+                        type="text"
+                        placeholder="Paste Battle.net OAuth Client ID..."
+                        value={bnetClientIdDraft}
+                        onInput={(e) =>
+                          setBnetClientIdDraft(e.currentTarget.value)
+                        }
+                      />
+                    </div>
+                    <div class="field">
+                      <label>Battle.net Client Secret</label>
+                      <input
+                        type="password"
+                        placeholder="Paste Battle.net OAuth Client Secret..."
+                        value={bnetClientSecretDraft}
+                        onInput={(e) =>
+                          setBnetClientSecretDraft(e.currentTarget.value)
+                        }
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <button
+                      type="button"
+                      class="ghost"
+                      onClick={() => setBnetCustomOpen(true)}
+                      style={{ fontSize: "12px", padding: "4px 8px" }}
+                    >
+                      Use custom Battle.net API Client credentials...
+                    </button>
+                  </div>
+                )}
+
+                {bnetOAuthPending ? (
+                  <div class="bnet-pending-box">
+                    <div style={{ fontWeight: 600, fontSize: "13px" }}>
+                      Waiting for Battle.net authorization in your browser...
+                    </div>
+                    <div class="meta">
+                      Approve the sign-in request on Battle.net and this window
+                      will connect automatically.
+                    </div>
+                    <div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          api.openExternal(bnetOAuthPending.authorizeUrl)
+                        }
+                      >
+                        <ExternalLinkIcon />
+                        <span>Re-open Browser</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="ghost"
+                        onClick={() => setBnetOAuthPending(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div class="modal-footer">
+                    <div class="spacer" />
+                    <button
+                      type="button"
+                      onClick={() => setShowBnetLoginModal(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="primary"
+                      disabled={bnetStarting}
+                      onClick={() => void handleStartBnetLogin()}
+                    >
+                      <UserIcon />
+                      <span>
+                        {bnetStarting
+                          ? "Opening Battle.net..."
+                          : "Sign in with Battle.net"}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Publish Addon Pack to Community Server Modal */}
+      {publishAddonDraft && (
+        <div
+          class="modal-backdrop"
+          onClick={() => setPublishAddonDraft(null)}
+        >
+          <div
+            class="modal"
+            style={{ maxWidth: "520px", width: "92vw" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="modal-head">
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  {publishAddonDraft.serverPackId
+                    ? "Update Addon Pack on Server"
+                    : "Upload Addon Pack to Server"}
+                </h3>
+                <div class="meta" style={{ marginTop: "2px" }}>
+                  Publishing as{" "}
+                  <strong>{authStatus?.user?.battletag ?? "BattleTag"}</strong>{" "}
+                  • {plural(publishAddonDraft.addons.length, "addon")}
+                </div>
+              </div>
+              <button
+                class="modal-close"
+                onClick={() => setPublishAddonDraft(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handlePublishAddonPackSubmit(e)}>
+              <div class="field">
+                <label>Pack Name</label>
+                <input
+                  type="text"
+                  required
+                  value={publishAddonDraft.name}
+                  onInput={(e) =>
+                    setPublishAddonDraft({
+                      ...publishAddonDraft,
+                      name: e.currentTarget.value,
+                    })
+                  }
+                />
+              </div>
+              <div class="field">
+                <label>Short Tagline</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Clean WoW Forever raid & leveling UI essentials"
+                  value={publishAddonDraft.tagline}
+                  onInput={(e) =>
+                    setPublishAddonDraft({
+                      ...publishAddonDraft,
+                      tagline: e.currentTarget.value,
+                    })
+                  }
+                />
+              </div>
+              <div class="field">
+                <label>Description / Setup Notes (optional)</label>
+                <textarea
+                  rows={3}
+                  placeholder="Optional notes on included addons, slash commands, or intended role..."
+                  value={publishAddonDraft.description}
+                  onInput={(e) =>
+                    setPublishAddonDraft({
+                      ...publishAddonDraft,
+                      description: e.currentTarget.value,
+                    })
+                  }
+                />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "140px 1fr", gap: "10px" }}>
+                <div class="field">
+                  <label>Version</label>
+                  <input
+                    type="text"
+                    placeholder="1.0.0"
+                    value={publishAddonDraft.version}
+                    onInput={(e) =>
+                      setPublishAddonDraft({
+                        ...publishAddonDraft,
+                        version: e.currentTarget.value,
+                      })
+                    }
+                  />
+                </div>
+                <div class="field">
+                  <label>Tags (comma-separated)</label>
+                  <input
+                    type="text"
+                    placeholder="raiding, leveling, forever, minimal"
+                    value={publishAddonDraft.tagsInput}
+                    onInput={(e) =>
+                      setPublishAddonDraft({
+                        ...publishAddonDraft,
+                        tagsInput: e.currentTarget.value,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div class="modal-footer">
+                <div class="spacer" />
+                <button
+                  type="button"
+                  onClick={() => setPublishAddonDraft(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="primary"
+                  disabled={
+                    publishingAddonPack || !publishAddonDraft.name.trim()
+                  }
+                >
+                  <UploadIcon />
+                  <span>
+                    {publishingAddonPack
+                      ? "Uploading..."
+                      : publishAddonDraft.serverPackId
+                        ? "Push Pack Update"
+                        : "Upload Pack"}
+                  </span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

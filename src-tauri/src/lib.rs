@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod community;
 pub mod companion;
 pub mod deeplink;
 pub mod discovery;
@@ -17,11 +18,13 @@ pub mod wcl;
 use base64::Engine;
 use futures_util::StreamExt;
 use models::{
-    AddonDetails, AddonHealthIssue, AddonProgressEvent, ApiKeyStatus, AppConfig,
+    AddonDetails, AddonHealthIssue, AddonProgressEvent, ApiKeyStatus, AppConfig, BnetPollPayload,
+    CommunityPackDetailPayload, CommunityPackListPayload, CommunityPackSummary, CustomAddonPack,
     ExportedAddonEntry, ExportedAddonPack, GuideDataset, GuideRouteSettings, GuideStatePayload,
-    InstalledAddonView, MarketSnapshot, ProviderKind, ReleaseChannel, SavedVarItem, SearchResult,
-    TrackedAddon, TradeskillSnapshot, UpdateStatus, WclAuthStatus, WclCharacterProfile,
-    WclReportAnalysis, WclSavedReport, WowClient, WowFlavor, WtfCharacter,
+    InstalledAddonView, LevelingPackSummary, LevelingPacksState, LiteForgeAuthStatus,
+    MarketSnapshot, ProviderKind, ReleaseChannel, SavedVarItem, SearchResult,
+    StartBnetOAuthPayload, TrackedAddon, TradeskillSnapshot, UpdateStatus, WclAuthStatus,
+    WclCharacterProfile, WclReportAnalysis, WclSavedReport, WowClient, WowFlavor, WtfCharacter,
 };
 use providers::curseforge::{self, CurseForgeClient, ProxiedCfKey};
 use providers::github_catalog;
@@ -2444,6 +2447,7 @@ async fn sync_market_to_server(
         server_url,
         &cfg.market_region,
         &cfg.market_ruleset,
+        cfg.auth_session.as_ref(),
     )
     .await
 }
@@ -3074,6 +3078,225 @@ fn import_guide_backup(
         .import_backup_json(&state.store, client.as_ref(), &raw_json)
 }
 
+// ============================================================================
+// Battle.net OAuth Account & Community Packs (Addon Packs + Leveling Packs)
+// ============================================================================
+
+#[tauri::command]
+async fn get_liteforge_auth_status(
+    state: State<'_, AppState>,
+    verify: bool,
+) -> Result<LiteForgeAuthStatus, String> {
+    Ok(community::get_auth_status(&state.http, &state.store, verify).await)
+}
+
+#[tauri::command]
+async fn start_bnet_oauth_login(
+    state: State<'_, AppState>,
+    region: Option<String>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<StartBnetOAuthPayload, String> {
+    community::start_bnet_oauth(&state.http, &state.store, region, client_id, client_secret).await
+}
+
+#[tauri::command]
+async fn poll_bnet_oauth_login(
+    state: State<'_, AppState>,
+    poll_token: String,
+) -> Result<BnetPollPayload, String> {
+    community::poll_bnet_oauth(&state.http, &state.store, &poll_token).await
+}
+
+#[tauri::command]
+async fn logout_liteforge_account(
+    state: State<'_, AppState>,
+) -> Result<LiteForgeAuthStatus, String> {
+    community::logout_account(&state.http, &state.store).await
+}
+
+#[tauri::command]
+async fn search_community_packs(
+    state: State<'_, AppState>,
+    kind: Option<String>,
+    flavor: Option<String>,
+    faction: Option<String>,
+    query: String,
+    sort: String,
+    mine_only: bool,
+) -> Result<CommunityPackListPayload, String> {
+    community::search_community_packs(
+        &state.http,
+        &state.store,
+        kind,
+        flavor,
+        faction,
+        query,
+        sort,
+        mine_only,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn fetch_community_pack(
+    state: State<'_, AppState>,
+    pack_id: String,
+    preview: bool,
+) -> Result<CommunityPackDetailPayload, String> {
+    community::fetch_community_pack(&state.http, &state.store, &pack_id, preview).await
+}
+
+#[tauri::command]
+async fn publish_addon_pack_to_server(
+    state: State<'_, AppState>,
+    local_pack_id: Option<String>,
+    server_pack_id: Option<String>,
+    name: String,
+    tagline: String,
+    description: String,
+    flavor: WowFlavor,
+    version: String,
+    tags: Vec<String>,
+    addons: Vec<ExportedAddonEntry>,
+) -> Result<CommunityPackSummary, String> {
+    community::publish_addon_pack(
+        &state.http,
+        &state.store,
+        local_pack_id,
+        server_pack_id,
+        name,
+        tagline,
+        description,
+        flavor,
+        version,
+        tags,
+        addons,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn pull_community_addon_pack(
+    state: State<'_, AppState>,
+    server_pack_id: String,
+) -> Result<CustomAddonPack, String> {
+    community::pull_community_addon_pack(&state.http, &state.store, &server_pack_id).await
+}
+
+#[tauri::command]
+async fn publish_leveling_pack_to_server(
+    state: State<'_, AppState>,
+    local_pack_id: String,
+    name: String,
+    tagline: String,
+    description: String,
+    flavor: String,
+    faction: String,
+    version: String,
+    tags: Vec<String>,
+) -> Result<CommunityPackSummary, String> {
+    community::publish_leveling_pack(
+        &state.http,
+        &state.store,
+        &state.guide,
+        local_pack_id,
+        name,
+        tagline,
+        description,
+        flavor,
+        faction,
+        version,
+        tags,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn pull_community_leveling_pack(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    server_pack_id: String,
+    activate: bool,
+) -> Result<LevelingPackSummary, String> {
+    community::pull_community_leveling_pack(
+        &state.http,
+        &state.store,
+        &state.guide,
+        client.as_ref(),
+        &server_pack_id,
+        activate,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn delete_community_pack(
+    state: State<'_, AppState>,
+    server_pack_id: String,
+) -> Result<(), String> {
+    community::delete_server_pack(&state.http, &state.store, &server_pack_id).await
+}
+
+#[tauri::command]
+fn list_leveling_packs(state: State<'_, AppState>) -> LevelingPacksState {
+    state.guide.list_packs(&state.store)
+}
+
+#[tauri::command]
+fn activate_leveling_pack(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    pack_id: String,
+) -> Result<LevelingPacksState, String> {
+    state
+        .guide
+        .activate_pack(&state.store, client.as_ref(), &pack_id)
+}
+
+#[tauri::command]
+fn export_leveling_pack_json(
+    state: State<'_, AppState>,
+    pack_id: Option<String>,
+) -> Result<String, String> {
+    state
+        .guide
+        .export_pack_json(&state.store, pack_id.as_deref())
+}
+
+#[tauri::command]
+fn encode_leveling_pack_share_code(
+    state: State<'_, AppState>,
+    pack_id: Option<String>,
+) -> Result<String, String> {
+    state
+        .guide
+        .encode_pack_share_code(&state.store, pack_id.as_deref())
+}
+
+#[tauri::command]
+fn import_leveling_pack_input(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    raw_input: String,
+    activate: bool,
+) -> Result<LevelingPackSummary, String> {
+    state
+        .guide
+        .import_pack_input(&state.store, client.as_ref(), &raw_input, activate)
+}
+
+#[tauri::command]
+fn delete_local_leveling_pack(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    pack_id: String,
+) -> Result<LevelingPacksState, String> {
+    state
+        .guide
+        .delete_local_pack(&state.store, client.as_ref(), &pack_id)
+}
+
 fn versions_look_same(installed: &str, remote: &str) -> bool {
     let a = installed
         .trim()
@@ -3290,6 +3513,23 @@ pub fn run() {
             catch_up_guide_by_level,
             export_guide_backup,
             import_guide_backup,
+            get_liteforge_auth_status,
+            start_bnet_oauth_login,
+            poll_bnet_oauth_login,
+            logout_liteforge_account,
+            search_community_packs,
+            fetch_community_pack,
+            publish_addon_pack_to_server,
+            pull_community_addon_pack,
+            publish_leveling_pack_to_server,
+            pull_community_leveling_pack,
+            delete_community_pack,
+            list_leveling_packs,
+            activate_leveling_pack,
+            export_leveling_pack_json,
+            encode_leveling_pack_share_code,
+            import_leveling_pack_input,
+            delete_local_leveling_pack,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LiteForge")

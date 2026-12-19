@@ -18,14 +18,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
+mod packs_auth;
+
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
-const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;   // 8 MB body limit
+const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;  // 12 MB body limit
 // Auctionator day 0 epoch = 2020-01-01 00:00:00 UTC (Unix timestamp 1577836800)
 const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
 
-struct AppState {
-    db: Mutex<Connection>,
-    backups_dir: PathBuf,
+pub(crate) struct AppState {
+    pub(crate) db: Mutex<Connection>,
+    pub(crate) backups_dir: PathBuf,
+    pub(crate) http: reqwest::Client,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,14 +157,14 @@ struct RealmMarketResponse {
     items: Vec<ServerMarketItem>,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
 
-fn sanitize_part(s: &str, max_len: usize) -> String {
+pub(crate) fn sanitize_part(s: &str, max_len: usize) -> String {
     let cleaned: String = s
         .trim()
         .to_ascii_lowercase()
@@ -253,6 +256,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
         "ALTER TABLE uploads_log ADD COLUMN uploader TEXT NOT NULL DEFAULT 'anonymous'",
         [],
     );
+    packs_auth::init_auth_and_packs_tables(&conn)?;
     Ok(conn)
 }
 
@@ -429,10 +433,18 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let uploads: i64 = db
         .query_row("SELECT COUNT(*) FROM uploads_log", [], |r| r.get(0))
         .unwrap_or(0);
+    let packs: i64 = db
+        .query_row("SELECT COUNT(*) FROM community_packs", [], |r| r.get(0))
+        .unwrap_or(0);
+    let users: i64 = db
+        .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+        .unwrap_or(0);
     Json(serde_json::json!({
         "ok": true,
         "candles": candles,
         "uploads": uploads,
+        "packs": packs,
+        "users": users,
     }))
 }
 
@@ -464,7 +476,7 @@ async fn upload_scan(
         body.to_vec()
     };
 
-    let payload: UploadPayload = match serde_json::from_slice(&json_bytes) {
+    let mut payload: UploadPayload = match serde_json::from_slice(&json_bytes) {
         Ok(p) => p,
         Err(e) => {
             return (
@@ -502,6 +514,9 @@ async fn upload_scan(
     };
 
     let mut db = state.db.lock().unwrap();
+    if let Some(authed) = packs_auth::authenticate_headers(&db, &headers) {
+        payload.uploader = Some(authed.battletag);
+    }
     match upsert_payload(&mut db, &payload, &backup_rel, ts) {
         Ok((accepted, day)) => (
             StatusCode::OK,
@@ -974,9 +989,15 @@ async fn main() {
     fs::create_dir_all(&backups_dir).expect("failed to create backups directory");
 
     let conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("LiteForgeServer/0.29")
+        .build()
+        .expect("failed to build HTTP client");
     let state = Arc::new(AppState {
         db: Mutex::new(conn),
         backups_dir,
+        http,
     });
 
     let cors = CorsLayer::new()
@@ -993,6 +1014,20 @@ async fn main() {
         .route("/api/v1/candles", get(get_batch_candles))
         .route("/api/v1/item/{item_id}/candles", get(get_single_item_candles))
         .route("/api/v1/realms", get(list_realms))
+        .route("/api/v1/auth/config", get(packs_auth::get_auth_config))
+        .route("/api/v1/auth/bnet/start", post(packs_auth::start_bnet_oauth))
+        .route("/api/v1/auth/bnet/callback", get(packs_auth::bnet_oauth_callback))
+        .route("/api/v1/auth/bnet/poll", get(packs_auth::poll_bnet_oauth))
+        .route("/api/v1/auth/me", get(packs_auth::get_auth_me))
+        .route("/api/v1/auth/logout", post(packs_auth::logout_auth))
+        .route(
+            "/api/v1/packs",
+            get(packs_auth::list_community_packs).post(packs_auth::publish_community_pack),
+        )
+        .route(
+            "/api/v1/packs/{pack_id}",
+            get(packs_auth::get_community_pack).delete(packs_auth::delete_community_pack),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES))
         .layer(cors)
         .with_state(state);
