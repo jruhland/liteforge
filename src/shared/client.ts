@@ -58,6 +58,15 @@ export function loadWebAuthSession(): SharedAuthSession | null {
   return null;
 }
 
+export function syncWebCookieUser(user: SharedAuthUser | null) {
+  if (!user) return;
+  const cur = loadWebAuthSession();
+  saveWebAuthSession({
+    token: cur?.token || "cookie",
+    user,
+  });
+}
+
 function saveWebAuthSession(sess: SharedAuthSession | null) {
   if (isTauriDesktop() || typeof window === "undefined" || typeof window.localStorage === "undefined") return;
   try {
@@ -659,7 +668,8 @@ export const sharedClient = {
     visibility?: ShareVisibility;
     guildId?: number | null;
   }): Promise<LogUploadResponse> {
-    const webSess = loadWebAuthSession();
+    const webSess =
+      loadWebAuthSession() ?? (await this.verifyWebAuthSession());
     if (!webSess?.user) {
       throw new Error("Sign in with Battle.net first to upload combat logs.");
     }

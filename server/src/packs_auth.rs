@@ -44,7 +44,7 @@ pub struct ServerLoginPageQuery {
     pub app_callback: Option<String>,
     #[serde(default)]
     pub state: Option<String>,
-    #[serde(default, alias = "return_to")]
+    #[serde(default, alias = "return_to", alias = "next")]
     pub return_to: Option<String>,
     #[serde(default)]
     pub force: Option<bool>,
@@ -775,23 +775,24 @@ pub async fn serve_bnet_login_page(
     };
 
     let action_block = if configured {
+        let authorize_href = append_query_params(
+            "/api/v1/auth/bnet/authorize",
+            &[
+                ("app_callback", &app_cb),
+                ("state", &app_state),
+                ("return_to", &return_to),
+            ],
+        );
         format!(
-            r##"<form method="GET" action="/api/v1/auth/bnet/authorize">
-        <input type="hidden" name="app_callback" value="{app_cb}" />
-        <input type="hidden" name="state" value="{app_state}" />
-        <input type="hidden" name="return_to" value="{return_to}" />
-        <button type="submit" class="btn-bnet">
+            r##"<a href="{authorize_href}" class="btn-bnet">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"/>
             <path d="M3.6 9h16.8M3.6 15h16.8"/>
             <path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18z"/>
           </svg>
           <span>Continue with Battle.net</span>
-        </button>
-      </form>"##,
-            app_cb = esc(&app_cb),
-            app_state = esc(&app_state),
-            return_to = esc(&return_to),
+        </a>"##,
+            authorize_href = esc(&authorize_href),
         )
     } else {
         r#"<button type="button" class="btn-bnet" disabled style="opacity:0.5;cursor:not-allowed;">Battle.net Unavailable</button>"#.to_string()
@@ -849,6 +850,7 @@ pub async fn serve_bnet_login_page(
       border: 1px solid rgba(255, 255, 255, 0.14);
       background: linear-gradient(180deg, #009dff 0%, #0074e0 100%);
       color: #ffffff;
+      text-decoration: none;
       font-weight: 700;
       font-size: 14.5px;
       cursor: pointer;
@@ -1100,12 +1102,18 @@ fn render_oauth_result_html(
     let deep_link_block = if let Some(dl) = deep_link_url {
         let escaped_dl = esc(dl);
         let js_dl = serde_json::to_string(dl).unwrap_or_else(|_| "\"/\"".to_string());
+        let btn_label = if dl.starts_with('/') {
+            "Continue to LiteForge"
+        } else {
+            "Return to LiteForge App"
+        };
         format!(
             r#"<div style="margin-top:18px;">
-      <a href="{dl_html}" style="display:inline-block;padding:10px 18px;border-radius:9px;background:#0074e0;color:#fff;text-decoration:none;font-weight:700;font-size:13.5px;">Return to LiteForge App</a>
+      <a href="{dl_html}" style="display:inline-block;padding:10px 18px;border-radius:9px;background:#0074e0;color:#fff;text-decoration:none;font-weight:700;font-size:13.5px;">{btn_label}</a>
     </div>
     <script nonce="{nonce}">window.location.replace({dl_js});</script>"#,
             dl_html = escaped_dl,
+            btn_label = btn_label,
             nonce = nonce,
             dl_js = js_dl
         )
@@ -1382,12 +1390,20 @@ pub async fn bnet_oauth_callback(
                     .into_response();
             }
 
-            // 2. Web App redirect on our server (when return_to was captured via `/auth/login`)
+            // 2. Web App redirect on our server (when return_to was captured via `/auth/login`).
+            // Render a 200 OK first-party HTML document with `Set-Cookie` before jumping via
+            // `window.location.replace` so Safari ITP & strict cookie browsers persist `lf_session`
+            // cleanly outside the cross-site `battle.net` redirect chain.
             if let Some(ret) = return_to.as_deref() {
                 let safe_ret = validate_web_return_to(Some(ret));
                 return (
                     [(header::SET_COOKIE, set_cookie)],
-                    Redirect::to(&safe_ret),
+                    render_oauth_result_html(
+                        true,
+                        &format!("Signed in as {}", user.battletag),
+                        "Completing sign-in and returning to LiteForge...",
+                        Some(&safe_ret),
+                    ),
                 )
                     .into_response();
             }

@@ -31,9 +31,9 @@ pub const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 pub const PERMISSIONS_POLICY_VALUE: &str =
     "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
 
-const SPA_CSP_HTTPS: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net http://127.0.0.1:* http://localhost:*; upgrade-insecure-requests";
+const SPA_CSP_HTTPS: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*; upgrade-insecure-requests";
 
-const SPA_CSP_DEV_HTTP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net http://127.0.0.1:* http://localhost:*";
+const SPA_CSP_DEV_HTTP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*";
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -172,11 +172,11 @@ pub fn build_spa_csp(is_https: bool) -> &'static str {
 pub fn build_spa_csp_with_nonce(is_https: bool, nonce: &str) -> String {
     if is_https {
         format!(
-            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net http://127.0.0.1:* http://localhost:*; upgrade-insecure-requests"
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*; upgrade-insecure-requests"
         )
     } else {
         format!(
-            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net http://127.0.0.1:* http://localhost:*"
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://liteforge-market.fly.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*"
         )
     }
 }
@@ -757,7 +757,7 @@ mod tests {
         assert!(csp.contains("style-src 'self' 'unsafe-inline'"));
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(csp.contains("upgrade-insecure-requests"));
-        assert!(csp.contains("form-action 'self' https://oauth.battle.net"));
+        assert!(csp.contains("form-action 'self' https://oauth.battle.net https://*.battle.net"));
         assert_eq!(h.get(header::STRICT_TRANSPORT_SECURITY).unwrap(), HSTS_HEADER_VALUE);
         assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
         assert_eq!(h.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");

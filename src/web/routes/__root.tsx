@@ -24,7 +24,11 @@ import {
   ShieldIcon,
   UserIcon,
 } from "../../icons";
-import { loadWebAuthSession, sharedClient } from "../../shared/client";
+import {
+  loadWebAuthSession,
+  sharedClient,
+  syncWebCookieUser,
+} from "../../shared/client";
 import {
   flavorToSlug,
   GAME_FLAVORS,
@@ -345,7 +349,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
           showToast(String(err), true);
           syncCookieOrLocalSession();
         });
-    } else if (!ssrUser) {
+    } else if (ssrUser) {
+      syncWebCookieUser(ssrUser);
+      setWebSession((prev) => prev ?? { token: "cookie", user: ssrUser });
+    } else {
       syncCookieOrLocalSession();
     }
 
