@@ -196,7 +196,7 @@ pub struct CodexQuestRef {
     pub faction: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexItemRef {
     pub id: i64,
@@ -209,7 +209,7 @@ pub struct CodexItemRef {
     pub icon: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexDropSource {
     pub npc_id: i64,
@@ -221,11 +221,23 @@ pub struct CodexDropSource {
     pub drop_count: i64,
     pub kill_samples: i64,
     pub drop_pct: Option<f64>,
+    #[serde(default)]
+    pub drop_pct_ci_low: Option<f64>,
+    #[serde(default)]
+    pub drop_pct_ci_high: Option<f64>,
+    #[serde(default)]
+    pub confidence_label: String,
+    #[serde(default)]
+    pub is_quest_only: bool,
+    #[serde(default)]
+    pub quest_drop_count: i64,
+    #[serde(default)]
+    pub quest_kill_samples: i64,
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexObjectDropSource {
     pub object_id: i64,
@@ -235,11 +247,23 @@ pub struct CodexObjectDropSource {
     pub drop_count: i64,
     pub open_samples: i64,
     pub drop_pct: Option<f64>,
+    #[serde(default)]
+    pub drop_pct_ci_low: Option<f64>,
+    #[serde(default)]
+    pub drop_pct_ci_high: Option<f64>,
+    #[serde(default)]
+    pub confidence_label: String,
+    #[serde(default)]
+    pub is_quest_only: bool,
+    #[serde(default)]
+    pub quest_drop_count: i64,
+    #[serde(default)]
+    pub quest_open_samples: i64,
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexNpcLootRow {
     pub item_id: i64,
@@ -253,9 +277,69 @@ pub struct CodexNpcLootRow {
     pub icon: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_copper: Option<i64>,
+    #[serde(default)]
+    pub sell_copper: i64,
     pub drop_count: i64,
     pub kill_samples: i64,
     pub drop_pct: Option<f64>,
+    #[serde(default)]
+    pub drop_pct_ci_low: Option<f64>,
+    #[serde(default)]
+    pub drop_pct_ci_high: Option<f64>,
+    #[serde(default)]
+    pub confidence_label: String,
+    #[serde(default)]
+    pub is_quest_only: bool,
+    #[serde(default)]
+    pub quest_drop_count: i64,
+    #[serde(default)]
+    pub quest_kill_samples: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexRecipeReagent {
+    pub item_id: i64,
+    pub name: String,
+    pub quality: i64,
+    pub icon: String,
+    pub count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_copper: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexRecipeSummary {
+    pub spell_id: i64,
+    pub name: String,
+    pub profession: String,
+    pub output_item_id: i64,
+    pub output_name: String,
+    pub output_quality: i64,
+    pub output_icon: String,
+    pub output_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_market_copper: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub craft_cost_copper: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profit_copper: Option<i64>,
+    pub reagents: Vec<CodexRecipeReagent>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexQuestChainStep {
+    pub id: i64,
+    pub name: String,
+    pub req_level: i64,
+    pub quest_level: i64,
+    pub zone_name: String,
+    pub xp_reward: i64,
+    pub money_copper: i64,
+    pub is_current: bool,
+    pub reward_items: Vec<CodexItemRef>,
 }
 
 #[derive(Debug, Serialize)]
@@ -394,6 +478,10 @@ pub struct CodexItemDetail {
     pub dropped_by: Vec<CodexDropSource>,
     pub contained_in: Vec<CodexObjectDropSource>,
     pub sold_by: Vec<CodexVendorSource>,
+    #[serde(default)]
+    pub crafted_by: Vec<CodexRecipeSummary>,
+    #[serde(default)]
+    pub reagent_for: Vec<CodexRecipeSummary>,
     pub comments: Vec<CodexComment>,
 }
 
@@ -422,6 +510,12 @@ pub struct CodexQuestDetail {
     pub end_objects: Vec<CodexObjectRef>,
     pub pre_quests: Vec<CodexQuestRef>,
     pub next_quest: Option<CodexQuestRef>,
+    #[serde(default)]
+    pub chain: Vec<CodexQuestChainStep>,
+    #[serde(default)]
+    pub chain_total_xp: i64,
+    #[serde(default)]
+    pub chain_total_copper: i64,
     pub reward_items: Vec<CodexItemRef>,
     pub choice_items: Vec<CodexItemRef>,
     pub comments: Vec<CodexComment>,
@@ -447,6 +541,8 @@ pub struct CodexNpcDetail {
     pub spawns: Vec<CodexSpawnPin>,
     pub faction: String,
     pub kill_samples: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_value_copper: Option<i64>,
     pub is_custom_forever: bool,
     pub crowdsourced: bool,
     pub loot: Vec<CodexNpcLootRow>,
@@ -468,6 +564,8 @@ pub struct CodexObjectDetail {
     pub x: f64,
     pub y: f64,
     pub open_samples: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_value_copper: Option<i64>,
     pub spawns: Vec<CodexSpawnPin>,
     pub is_custom_forever: bool,
     pub loot: Vec<CodexNpcLootRow>,
@@ -613,7 +711,11 @@ pub struct CodexIngestNpc {
     #[serde(default)]
     pub kill_delta: i64,
     #[serde(default)]
+    pub quest_kill_delta: i64,
+    #[serde(default)]
     pub drop_deltas: HashMap<String, i64>,
+    #[serde(default)]
+    pub quest_drop_deltas: HashMap<String, i64>,
     #[serde(default)]
     pub vendor_prices: HashMap<String, i64>,
 }
@@ -637,7 +739,11 @@ pub struct CodexIngestObject {
     #[serde(default)]
     pub open_delta: i64,
     #[serde(default)]
+    pub quest_open_delta: i64,
+    #[serde(default)]
     pub drop_deltas: HashMap<String, i64>,
+    #[serde(default)]
+    pub quest_drop_deltas: HashMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1326,9 +1432,44 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
             updated_at   INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (flavor, zone_key)
         );
+
+        CREATE TABLE IF NOT EXISTS codex_recipes (
+            flavor          TEXT NOT NULL,
+            spell_id        INTEGER NOT NULL,
+            name            TEXT NOT NULL,
+            profession      TEXT NOT NULL DEFAULT '',
+            output_item_id  INTEGER NOT NULL DEFAULT 0,
+            output_count    INTEGER NOT NULL DEFAULT 1,
+            updated_at      INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (flavor, spell_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_codex_recipes_output
+            ON codex_recipes (flavor, output_item_id);
+
+        CREATE TABLE IF NOT EXISTS codex_recipe_reagents (
+            flavor      TEXT NOT NULL,
+            spell_id    INTEGER NOT NULL,
+            item_id     INTEGER NOT NULL,
+            count       INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (flavor, spell_id, item_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_codex_recipe_reagents_item
+            ON codex_recipe_reagents (flavor, item_id);
         ",
     )?;
     // Safe migrations for existing Codex databases
+    for col_sql in [
+        "ALTER TABLE codex_npc_drops ADD COLUMN quest_drop_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_npc_drops ADD COLUMN quest_kill_samples INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_npc_drops ADD COLUMN is_quest_only INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_object_drops ADD COLUMN quest_drop_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_object_drops ADD COLUMN quest_open_samples INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_object_drops ADD COLUMN is_quest_only INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_npcs ADD COLUMN quest_kill_samples INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_objects ADD COLUMN quest_open_samples INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = conn.execute(col_sql, []);
+    }
     let _ = conn.execute(
         "ALTER TABLE codex_contributions ADD COLUMN batch_sha256 TEXT NOT NULL DEFAULT ''",
         [],
@@ -1989,8 +2130,9 @@ pub fn ingest_codex_payload_with_hash(
         let x = npc.x.unwrap_or(0.0).clamp(0.0, 100.0);
         let y = npc.y.unwrap_or(0.0).clamp(0.0, 100.0);
         let kill_delta = npc.kill_delta.clamp(0, 5000);
+        let quest_kill_delta = npc.quest_kill_delta.clamp(0, 5000);
 
-        if !clean_name.is_empty() || kill_delta > 0 {
+        if !clean_name.is_empty() || kill_delta > 0 || quest_kill_delta > 0 {
             let fallback_name = if clean_name.is_empty() {
                 format!("NPC #{}", npc.id)
             } else {
@@ -2001,8 +2143,8 @@ pub fn ingest_codex_payload_with_hash(
                 "INSERT INTO codex_npcs (
                     flavor, npc_id, name, name_lower, sub_name, creature_type, max_health,
                     min_level, max_level, rank, zone_name, x, y, faction,
-                    kill_samples, crowdsourced, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?16)
+                    kill_samples, quest_kill_samples, crowdsourced, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?19, 1, ?16)
                  ON CONFLICT(flavor, npc_id) DO UPDATE SET
                     name = CASE WHEN ?17 != '' THEN ?17 ELSE codex_npcs.name END,
                     name_lower = CASE WHEN ?18 != '' THEN ?18 ELSE codex_npcs.name_lower END,
@@ -2021,6 +2163,7 @@ pub fn ingest_codex_payload_with_hash(
                     y = CASE WHEN excluded.y > 0 THEN excluded.y ELSE codex_npcs.y END,
                     faction = CASE WHEN excluded.faction != '' THEN excluded.faction ELSE codex_npcs.faction END,
                     kill_samples = codex_npcs.kill_samples + excluded.kill_samples,
+                    quest_kill_samples = codex_npcs.quest_kill_samples + excluded.quest_kill_samples,
                     crowdsourced = 1,
                     updated_at = excluded.updated_at",
                 params![
@@ -2041,7 +2184,8 @@ pub fn ingest_codex_payload_with_hash(
                     kill_delta,
                     now,
                     clean_name,
-                    lower
+                    lower,
+                    quest_kill_delta
                 ],
             )?;
             npcs_upserted += 1;
@@ -2069,14 +2213,24 @@ pub fn ingest_codex_payload_with_hash(
                 continue;
             };
             let clean_delta = (*delta).clamp(0, 5000);
+            let q_delta = npc
+                .quest_drop_deltas
+                .get(item_key)
+                .copied()
+                .unwrap_or(0)
+                .clamp(0, clean_delta);
             if item_id > 0 && clean_delta > 0 {
                 tx.execute(
-                    "INSERT INTO codex_npc_drops (flavor, npc_id, item_id, drop_count, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO codex_npc_drops (
+                        flavor, npc_id, item_id, drop_count, quest_drop_count,
+                        quest_kill_samples, is_quest_only, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
                      ON CONFLICT(flavor, npc_id, item_id) DO UPDATE SET
                         drop_count = codex_npc_drops.drop_count + excluded.drop_count,
+                        quest_drop_count = codex_npc_drops.quest_drop_count + excluded.quest_drop_count,
+                        quest_kill_samples = codex_npc_drops.quest_kill_samples + excluded.quest_kill_samples,
                         updated_at = excluded.updated_at",
-                    params![flavor, npc.id, item_id, clean_delta, now],
+                    params![flavor, npc.id, item_id, clean_delta, q_delta, quest_kill_delta, now],
                 )?;
                 drop_samples_added += clean_delta;
             }
@@ -2165,19 +2319,30 @@ pub fn ingest_codex_payload_with_hash(
             }
         }
 
+        let quest_open_delta = obj.quest_open_delta.clamp(0, 10_000);
         for (item_key, delta) in obj.drop_deltas.iter().take(64) {
             let Ok(item_id) = item_key.parse::<i64>() else {
                 continue;
             };
             let clean_delta = (*delta).clamp(0, 5000);
+            let q_delta = obj
+                .quest_drop_deltas
+                .get(item_key)
+                .copied()
+                .unwrap_or(0)
+                .clamp(0, clean_delta);
             if item_id > 0 && clean_delta > 0 {
                 tx.execute(
-                    "INSERT INTO codex_object_drops (flavor, object_id, item_id, drop_count, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO codex_object_drops (
+                        flavor, object_id, item_id, drop_count, quest_drop_count,
+                        quest_open_samples, is_quest_only, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
                      ON CONFLICT(flavor, object_id, item_id) DO UPDATE SET
                         drop_count = codex_object_drops.drop_count + excluded.drop_count,
+                        quest_drop_count = codex_object_drops.quest_drop_count + excluded.quest_drop_count,
+                        quest_open_samples = codex_object_drops.quest_open_samples + excluded.quest_open_samples,
                         updated_at = excluded.updated_at",
-                    params![flavor, obj.id, item_id, clean_delta, now],
+                    params![flavor, obj.id, item_id, clean_delta, q_delta, quest_open_delta, now],
                 )?;
                 drop_samples_added += clean_delta;
             }
@@ -3265,6 +3430,379 @@ fn populate_viewer_votes(conn: &Connection, comments: &mut [CodexComment], viewe
     }
 }
 
+/// Wilson 95% score interval for a binomial drop rate `successes / trials`.
+/// Returns `(pct, ci_low_pct, ci_high_pct, confidence_label)`.
+pub fn wilson_drop_ci_95(
+    successes: i64,
+    trials: i64,
+) -> (Option<f64>, Option<f64>, Option<f64>, String) {
+    if trials <= 0 || successes < 0 {
+        return (None, None, None, "Unverified".to_string());
+    }
+    let n = trials as f64;
+    let k = (successes.min(trials)) as f64;
+    let p = k / n;
+    let z = 1.96_f64;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let half = (z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt()) / denom;
+    let lo = ((center - half).max(0.0) * 1000.0).round() / 10.0;
+    let hi = ((center + half).min(1.0) * 1000.0).round() / 10.0;
+    let pct = (p * 1000.0).round().min(1000.0) / 10.0;
+    let label = if trials >= 200 {
+        "Verified"
+    } else if trials >= 50 {
+        "High"
+    } else if trials >= 15 {
+        "Moderate"
+    } else {
+        "Low"
+    };
+    (Some(pct), Some(lo), Some(hi), label.to_string())
+}
+
+/// Computes the effective drop rate & confidence interval.
+/// Quest-only items (`item_class == 12` or `is_quest_only_flag != 0` or exclusively dropped on-quest)
+/// use `quest_drop_count / quest_samples` when on-quest samples exist so non-quest kills do not dilute them.
+pub fn compute_drop_stats(
+    item_class: i64,
+    drop_count: i64,
+    total_samples: i64,
+    quest_drop_count: i64,
+    quest_samples: i64,
+    is_quest_only_flag: i64,
+) -> (bool, Option<f64>, Option<f64>, Option<f64>, String) {
+    let is_quest_only = item_class == 12
+        || is_quest_only_flag != 0
+        || (quest_drop_count > 0 && drop_count == quest_drop_count && quest_samples > 0);
+    if is_quest_only && quest_drop_count > 0 && quest_samples > 0 {
+        let (pct, lo, hi, lbl) = wilson_drop_ci_95(quest_drop_count, quest_samples);
+        (true, pct, lo, hi, lbl)
+    } else {
+        let (pct, lo, hi, lbl) = wilson_drop_ci_95(drop_count, total_samples);
+        (is_quest_only, pct, lo, hi, lbl)
+    }
+}
+
+fn load_quest_chain_step(
+    conn: &Connection,
+    flavor: &str,
+    quest_id: i64,
+    is_current: bool,
+) -> Option<CodexQuestChainStep> {
+    let row = conn
+        .query_row(
+            "SELECT name, req_level, quest_level, zone_name, xp_reward, money_copper
+             FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
+            params![flavor, quest_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    let reward_ids: Vec<i64> = conn
+        .prepare(
+            "SELECT item_id FROM codex_quest_items
+             WHERE flavor = ?1 AND quest_id = ?2 AND role IN ('reward', 'choice')
+             LIMIT 6",
+        )
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![flavor, quest_id], |r| r.get::<_, i64>(0))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default();
+    let reward_items = reward_ids
+        .into_iter()
+        .filter_map(|id| load_item_ref(conn, flavor, id))
+        .collect();
+    Some(CodexQuestChainStep {
+        id: quest_id,
+        name: row.0,
+        req_level: row.1,
+        quest_level: row.2,
+        zone_name: row.3,
+        xp_reward: row.4,
+        money_copper: row.5,
+        is_current,
+        reward_items,
+    })
+}
+
+fn build_quest_chain(
+    conn: &Connection,
+    flavor: &str,
+    current_quest_id: i64,
+) -> (Vec<CodexQuestChainStep>, i64, i64) {
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(current_quest_id);
+
+    // Walk backward via pre_quests_json (up to 8 hops)
+    let mut back_ids: Vec<i64> = Vec::new();
+    let mut cursor = current_quest_id;
+    for _ in 0..8 {
+        let pre_json: Option<String> = conn
+            .query_row(
+                "SELECT pre_quests_json FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
+                params![flavor, cursor],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let pre_ids: Vec<i64> = pre_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let Some(prev_id) = pre_ids
+            .into_iter()
+            .find(|id| *id > 0 && !visited.contains(id))
+        else {
+            break;
+        };
+        if !conn
+            .query_row(
+                "SELECT 1 FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
+                params![flavor, prev_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            break;
+        }
+        visited.insert(prev_id);
+        back_ids.push(prev_id);
+        cursor = prev_id;
+    }
+    back_ids.reverse();
+
+    // Walk forward via next_quest_id (up to 8 hops)
+    let mut fwd_ids: Vec<i64> = Vec::new();
+    let mut cursor = current_quest_id;
+    for _ in 0..8 {
+        let next_id: Option<i64> = conn
+            .query_row(
+                "SELECT next_quest_id FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
+                params![flavor, cursor],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .filter(|id| *id > 0);
+        let Some(nid) = next_id else {
+            break;
+        };
+        if visited.contains(&nid) {
+            break;
+        }
+        if !conn
+            .query_row(
+                "SELECT 1 FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
+                params![flavor, nid],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            break;
+        }
+        visited.insert(nid);
+        fwd_ids.push(nid);
+        cursor = nid;
+    }
+
+    if back_ids.is_empty() && fwd_ids.is_empty() {
+        return (Vec::new(), 0, 0);
+    }
+
+    let mut ordered_ids = Vec::with_capacity(back_ids.len() + 1 + fwd_ids.len());
+    ordered_ids.extend(back_ids);
+    ordered_ids.push(current_quest_id);
+    ordered_ids.extend(fwd_ids);
+
+    let mut chain = Vec::with_capacity(ordered_ids.len());
+    let mut total_xp = 0i64;
+    let mut total_copper = 0i64;
+    for qid in ordered_ids {
+        if let Some(step) = load_quest_chain_step(conn, flavor, qid, qid == current_quest_id) {
+            total_xp += step.xp_reward.max(0);
+            total_copper += step.money_copper.max(0);
+            chain.push(step);
+        }
+    }
+    (chain, total_xp, total_copper)
+}
+
+fn load_recipe_summary(
+    codex_conn: &Connection,
+    market_conn: Option<&Connection>,
+    flavor: &str,
+    spell_id: i64,
+    name: String,
+    profession: String,
+    output_item_id: i64,
+    output_count: i64,
+) -> CodexRecipeSummary {
+    let out_item = load_item_ref(codex_conn, flavor, output_item_id);
+    let mut reagents = Vec::new();
+    let mut reagent_ids = vec![output_item_id];
+    if let Ok(mut stmt) = codex_conn.prepare(
+        "SELECT r.item_id, COALESCE(i.name, 'Item #' || r.item_id), COALESCE(i.quality, 1),
+                COALESCE(i.icon, ''), r.count
+         FROM codex_recipe_reagents r
+         LEFT JOIN codex_items i ON i.flavor = r.flavor AND i.item_id = r.item_id
+         WHERE r.flavor = ?1 AND r.spell_id = ?2
+         ORDER BY r.count DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![flavor, spell_id], |r| {
+            let iid: i64 = r.get(0)?;
+            reagent_ids.push(iid);
+            Ok(CodexRecipeReagent {
+                item_id: iid,
+                name: r.get(1)?,
+                quality: r.get(2)?,
+                icon: normalize_wow_icon_slug(&r.get::<_, String>(3)?),
+                count: r.get(4)?,
+                unit_copper: None,
+            })
+        }) {
+            reagents = rows.flatten().collect();
+        }
+    }
+
+    let prices = market_conn
+        .map(|mconn| lookup_latest_market_prices(mconn, flavor, &reagent_ids))
+        .unwrap_or_default();
+
+    let output_market_copper = prices.get(&output_item_id).copied();
+    let mut total_cost = 0i64;
+    let mut all_priced = !reagents.is_empty();
+    for rg in reagents.iter_mut() {
+        if let Some(&u) = prices.get(&rg.item_id) {
+            rg.unit_copper = Some(u);
+            total_cost += u * rg.count.max(1);
+        } else {
+            all_priced = false;
+        }
+    }
+    let craft_cost_copper = if all_priced && total_cost > 0 {
+        Some(total_cost)
+    } else {
+        None
+    };
+    let profit_copper = match (output_market_copper, craft_cost_copper) {
+        (Some(out_p), Some(cost)) => Some(out_p * output_count.max(1) - cost),
+        _ => None,
+    };
+
+    CodexRecipeSummary {
+        spell_id,
+        name,
+        profession,
+        output_item_id,
+        output_name: out_item
+            .as_ref()
+            .map(|i| i.name.clone())
+            .unwrap_or_else(|| format!("Item #{}", output_item_id)),
+        output_quality: out_item.as_ref().map(|i| i.quality).unwrap_or(1),
+        output_icon: out_item.as_ref().map(|i| i.icon.clone()).unwrap_or_default(),
+        output_count: output_count.max(1),
+        output_market_copper,
+        craft_cost_copper,
+        profit_copper,
+        reagents,
+    }
+}
+
+fn query_item_recipes(
+    codex_conn: &Connection,
+    market_conn: Option<&Connection>,
+    flavor: &str,
+    item_id: i64,
+) -> (Vec<CodexRecipeSummary>, Vec<CodexRecipeSummary>) {
+    let mut crafted_by = Vec::new();
+    if let Ok(mut stmt) = codex_conn.prepare(
+        "SELECT spell_id, name, profession, output_item_id, output_count
+         FROM codex_recipes
+         WHERE flavor = ?1 AND output_item_id = ?2
+         LIMIT 12",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        }) {
+            for (sid, nm, prof, oid, ocnt) in rows.flatten() {
+                crafted_by.push(load_recipe_summary(
+                    codex_conn,
+                    market_conn,
+                    flavor,
+                    sid,
+                    nm,
+                    prof,
+                    oid,
+                    ocnt,
+                ));
+            }
+        }
+    }
+
+    let mut reagent_for = Vec::new();
+    if let Ok(mut stmt) = codex_conn.prepare(
+        "SELECT r.spell_id, r.name, r.profession, r.output_item_id, r.output_count
+         FROM codex_recipe_reagents rg
+         JOIN codex_recipes r ON r.flavor = rg.flavor AND r.spell_id = rg.spell_id
+         WHERE rg.flavor = ?1 AND rg.item_id = ?2
+         LIMIT 20",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        }) {
+            for (sid, nm, prof, oid, ocnt) in rows.flatten() {
+                reagent_for.push(load_recipe_summary(
+                    codex_conn,
+                    market_conn,
+                    flavor,
+                    sid,
+                    nm,
+                    prof,
+                    oid,
+                    ocnt,
+                ));
+            }
+        }
+    }
+
+    (crafted_by, reagent_for)
+}
+
 pub fn query_item_detail(
     conn: &Connection,
     market_conn: Option<&Connection>,
@@ -3326,11 +3864,14 @@ pub fn query_item_detail(
     // Join latest Market AH candles & multi-realm prices from persistent market.db if available
     let market = market_conn.and_then(|mconn| query_codex_item_market_summary(mconn, flavor, item_id));
 
+    let item_class = row.4;
     let mut dropped_by = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
         "SELECT d.npc_id, COALESCE(n.name, 'NPC #' || d.npc_id), COALESCE(n.zone_name, ''),
                 COALESCE(n.min_level, 0), COALESCE(n.max_level, 0), COALESCE(n.rank, 0),
-                d.drop_count, COALESCE(n.kill_samples, 0), COALESCE(n.x, 0), COALESCE(n.y, 0)
+                d.drop_count, COALESCE(n.kill_samples, 0), COALESCE(n.x, 0), COALESCE(n.y, 0),
+                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_kill_samples, 0),
+                COALESCE(d.is_quest_only, 0)
          FROM codex_npc_drops d
          LEFT JOIN codex_npcs n ON n.flavor = d.flavor AND n.npc_id = d.npc_id
          WHERE d.flavor = ?1 AND d.item_id = ?2
@@ -3340,16 +3881,18 @@ pub fn query_item_detail(
         if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
             let drop_count: i64 = r.get(6)?;
             let kill_samples: i64 = r.get(7)?;
-            let drop_pct = if drop_count > 0 && kill_samples > 0 {
-                Some(
-                    ((drop_count as f64 / kill_samples as f64) * 1000.0)
-                        .round()
-                        .min(1000.0)
-                        / 10.0,
-                )
-            } else {
-                None
-            };
+            let quest_drop_count: i64 = r.get(10)?;
+            let quest_kill_samples: i64 = r.get(11)?;
+            let is_q_flag: i64 = r.get(12)?;
+            let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
+                compute_drop_stats(
+                    item_class,
+                    drop_count,
+                    kill_samples,
+                    quest_drop_count,
+                    quest_kill_samples,
+                    is_q_flag,
+                );
             Ok(CodexDropSource {
                 npc_id: r.get(0)?,
                 npc_name: r.get(1)?,
@@ -3360,6 +3903,12 @@ pub fn query_item_detail(
                 drop_count,
                 kill_samples,
                 drop_pct,
+                drop_pct_ci_low,
+                drop_pct_ci_high,
+                confidence_label,
+                is_quest_only,
+                quest_drop_count,
+                quest_kill_samples,
                 x: r.get(8)?,
                 y: r.get(9)?,
             })
@@ -3372,7 +3921,9 @@ pub fn query_item_detail(
     if let Ok(mut stmt) = conn.prepare(
         "SELECT d.object_id, COALESCE(o.name, 'Object #' || d.object_id), COALESCE(o.object_type, 'object'),
                 COALESCE(o.zone_name, ''), d.drop_count, COALESCE(o.open_samples, 0),
-                COALESCE(o.x, 0), COALESCE(o.y, 0)
+                COALESCE(o.x, 0), COALESCE(o.y, 0),
+                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_open_samples, 0),
+                COALESCE(d.is_quest_only, 0)
          FROM codex_object_drops d
          LEFT JOIN codex_objects o ON o.flavor = d.flavor AND o.object_id = d.object_id
          WHERE d.flavor = ?1 AND d.item_id = ?2
@@ -3382,16 +3933,18 @@ pub fn query_item_detail(
         if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
             let drop_count: i64 = r.get(4)?;
             let open_samples: i64 = r.get(5)?;
-            let drop_pct = if drop_count > 0 && open_samples > 0 {
-                Some(
-                    ((drop_count as f64 / open_samples as f64) * 1000.0)
-                        .round()
-                        .min(1000.0)
-                        / 10.0,
-                )
-            } else {
-                None
-            };
+            let quest_drop_count: i64 = r.get(8)?;
+            let quest_open_samples: i64 = r.get(9)?;
+            let is_q_flag: i64 = r.get(10)?;
+            let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
+                compute_drop_stats(
+                    item_class,
+                    drop_count,
+                    open_samples,
+                    quest_drop_count,
+                    quest_open_samples,
+                    is_q_flag,
+                );
             Ok(CodexObjectDropSource {
                 object_id: r.get(0)?,
                 object_name: r.get(1)?,
@@ -3400,6 +3953,12 @@ pub fn query_item_detail(
                 drop_count,
                 open_samples,
                 drop_pct,
+                drop_pct_ci_low,
+                drop_pct_ci_high,
+                confidence_label,
+                is_quest_only,
+                quest_drop_count,
+                quest_open_samples,
                 x: r.get(6)?,
                 y: r.get(7)?,
             })
@@ -3436,6 +3995,7 @@ pub fn query_item_detail(
         }
     }
 
+    let (crafted_by, reagent_for) = query_item_recipes(conn, market_conn, flavor, item_id);
     let comments = query_entity_comments(conn, flavor, "item", item_id);
 
     Some(CodexItemDetail {
@@ -3462,6 +4022,8 @@ pub fn query_item_detail(
         dropped_by,
         contained_in,
         sold_by,
+        crafted_by,
+        reagent_for,
         comments,
     })
 }
@@ -3539,6 +4101,7 @@ pub fn query_quest_detail(
     } else {
         None
     };
+    let (chain, chain_total_xp, chain_total_copper) = build_quest_chain(conn, flavor, quest_id);
     let comments = query_entity_comments(conn, flavor, "quest", quest_id);
 
     Some(CodexQuestDetail {
@@ -3580,6 +4143,9 @@ pub fn query_quest_detail(
             .filter_map(|id| load_quest_ref(conn, flavor, id))
             .collect(),
         next_quest,
+        chain,
+        chain_total_xp,
+        chain_total_copper,
         reward_items: reward_ids
             .into_iter()
             .filter_map(|id| load_item_ref(conn, flavor, id))
@@ -3645,7 +4211,10 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
     if let Ok(mut stmt) = conn.prepare(
         "SELECT d.item_id, COALESCE(i.name, 'Item #' || d.item_id), COALESCE(i.quality, 1),
                 COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count
+                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count,
+                COALESCE(i.item_class, 0), COALESCE(i.sell_copper, 0),
+                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_kill_samples, 0),
+                COALESCE(d.is_quest_only, 0)
          FROM codex_npc_drops d
          LEFT JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
          WHERE d.flavor = ?1 AND d.npc_id = ?2
@@ -3655,16 +4224,20 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
         if let Ok(rows) = stmt.query_map(params![flavor, npc_id], |r| {
             let raw_icon: String = r.get(7)?;
             let drop_count: i64 = r.get(8)?;
-            let drop_pct = if drop_count > 0 && kill_samples > 0 {
-                Some(
-                    ((drop_count as f64 / kill_samples as f64) * 1000.0)
-                        .round()
-                        .min(1000.0)
-                        / 10.0,
-                )
-            } else {
-                None
-            };
+            let item_class: i64 = r.get(9)?;
+            let sell_copper: i64 = r.get(10)?;
+            let quest_drop_count: i64 = r.get(11)?;
+            let quest_kill_samples: i64 = r.get(12)?;
+            let is_q_flag: i64 = r.get(13)?;
+            let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
+                compute_drop_stats(
+                    item_class,
+                    drop_count,
+                    kill_samples,
+                    quest_drop_count,
+                    quest_kill_samples,
+                    is_q_flag,
+                );
             Ok(CodexNpcLootRow {
                 item_id: r.get(0)?,
                 item_name: r.get(1)?,
@@ -3675,9 +4248,16 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
                 subtype_label: r.get(6)?,
                 icon: normalize_wow_icon_slug(&raw_icon),
                 market_copper: None,
+                sell_copper,
                 drop_count,
                 kill_samples,
                 drop_pct,
+                drop_pct_ci_low,
+                drop_pct_ci_high,
+                confidence_label,
+                is_quest_only,
+                quest_drop_count,
+                quest_kill_samples,
             })
         }) {
             loot = rows.flatten().collect();
@@ -3753,6 +4333,7 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
         spawns,
         faction: npc_faction_label(&row.11),
         kill_samples,
+        avg_value_copper: None,
         crowdsourced: row.13 != 0,
         loot,
         vendor_items,
@@ -3816,7 +4397,10 @@ pub fn query_object_detail(
     if let Ok(mut stmt) = conn.prepare(
         "SELECT d.item_id, COALESCE(i.name, 'Item #' || d.item_id), COALESCE(i.quality, 1),
                 COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count
+                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count,
+                COALESCE(i.item_class, 0), COALESCE(i.sell_copper, 0),
+                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_open_samples, 0),
+                COALESCE(d.is_quest_only, 0)
          FROM codex_object_drops d
          LEFT JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
          WHERE d.flavor = ?1 AND d.object_id = ?2
@@ -3826,16 +4410,20 @@ pub fn query_object_detail(
         if let Ok(rows) = stmt.query_map(params![flavor, object_id], |r| {
             let raw_icon: String = r.get(7)?;
             let drop_count: i64 = r.get(8)?;
-            let drop_pct = if drop_count > 0 && open_samples > 0 {
-                Some(
-                    ((drop_count as f64 / open_samples as f64) * 1000.0)
-                        .round()
-                        .min(1000.0)
-                        / 10.0,
-                )
-            } else {
-                None
-            };
+            let item_class: i64 = r.get(9)?;
+            let sell_copper: i64 = r.get(10)?;
+            let quest_drop_count: i64 = r.get(11)?;
+            let quest_open_samples: i64 = r.get(12)?;
+            let is_q_flag: i64 = r.get(13)?;
+            let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
+                compute_drop_stats(
+                    item_class,
+                    drop_count,
+                    open_samples,
+                    quest_drop_count,
+                    quest_open_samples,
+                    is_q_flag,
+                );
             Ok(CodexNpcLootRow {
                 item_id: r.get(0)?,
                 item_name: r.get(1)?,
@@ -3846,9 +4434,16 @@ pub fn query_object_detail(
                 subtype_label: r.get(6)?,
                 icon: normalize_wow_icon_slug(&raw_icon),
                 market_copper: None,
+                sell_copper,
                 drop_count,
                 kill_samples: open_samples,
                 drop_pct,
+                drop_pct_ci_low,
+                drop_pct_ci_high,
+                confidence_label,
+                is_quest_only,
+                quest_drop_count,
+                quest_kill_samples: quest_open_samples,
             })
         }) {
             loot = rows.flatten().collect();
@@ -3887,6 +4482,7 @@ pub fn query_object_detail(
         x: row.4,
         y: row.5,
         open_samples,
+        avg_value_copper: None,
         spawns,
         loot,
         starts_quests: qs_ids
@@ -4262,9 +4858,23 @@ pub async fn get_codex_npc(
     let _ = viewer_uid;
     match detail_opt {
         Some(mut detail) => {
+            let mut ev_sum = 0.0_f64;
             for l in detail.loot.iter_mut() {
                 l.market_copper = market_prices.get(&l.item_id).copied();
+                if !l.is_quest_only {
+                    if let Some(pct) = l.drop_pct {
+                        let unit_val = l.market_copper.unwrap_or(0).max(l.sell_copper);
+                        if unit_val > 0 {
+                            ev_sum += (pct / 100.0) * (unit_val as f64);
+                        }
+                    }
+                }
             }
+            detail.avg_value_copper = if ev_sum > 0.0 {
+                Some(ev_sum.round() as i64)
+            } else {
+                None
+            };
             for v in detail.vendor_items.iter_mut() {
                 v.market_copper = market_prices.get(&v.item_id).copied();
             }
@@ -4293,9 +4903,23 @@ pub async fn get_codex_object(
             populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
             let ids: Vec<i64> = detail.loot.iter().map(|l| l.item_id).collect();
             let prices = lookup_latest_market_prices(&market_db, &flavor, &ids);
+            let mut ev_sum = 0.0_f64;
             for l in detail.loot.iter_mut() {
                 l.market_copper = prices.get(&l.item_id).copied();
+                if !l.is_quest_only {
+                    if let Some(pct) = l.drop_pct {
+                        let unit_val = l.market_copper.unwrap_or(0).max(l.sell_copper);
+                        if unit_val > 0 {
+                            ev_sum += (pct / 100.0) * (unit_val as f64);
+                        }
+                    }
+                }
             }
+            detail.avg_value_copper = if ev_sum > 0.0 {
+                Some(ev_sum.round() as i64)
+            } else {
+                None
+            };
             (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
         }
         None => (
@@ -6812,5 +7436,49 @@ mod tests {
         assert_eq!(zov.pins.len(), 1);
         assert_eq!(zov.pins[0].category, "boss");
         assert!((zov.pins[0].x - 52.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn wilson_ci_quest_only_drop_isolation_and_quest_chain_totals() {
+        // 1. Wilson 95% CI sanity + confidence tiers
+        let (is_q, pct, lo, hi, label) = compute_drop_stats(0, 10, 50, 0, 0, 0);
+        assert!(!is_q);
+        let (pct, lo, hi) = (pct.unwrap(), lo.unwrap(), hi.unwrap());
+        assert!((pct - 20.0).abs() < 0.1);
+        assert!(lo < pct && hi > pct);
+        assert_eq!(label, "High");
+
+        // 2. Quest-only drop isolates on-quest denominator (non-quest kills do NOT dilute it)
+        let (q_only, q_pct, q_lo, q_hi, q_label) = compute_drop_stats(
+            12,  // item_class == Quest
+            18,  // total drops
+            200, // total kills (180 off-quest kills!)
+            18,  // on-quest drops
+            24,  // on-quest kills
+            1,
+        );
+        assert!(q_only);
+        let (q_pct, q_lo, q_hi) = (q_pct.unwrap(), q_lo.unwrap(), q_hi.unwrap());
+        assert!((q_pct - 75.0).abs() < 0.1);
+        assert!(q_lo < q_pct && q_hi > q_pct);
+        assert_eq!(q_label, "Moderate");
+
+        // 3. Multi-step quest chain builder with totals & cycle protection
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_codex_tables(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO codex_quests (flavor, quest_id, name, name_lower, req_level, quest_level, xp_reward, money_copper, pre_quests_json, next_quest_id, updated_at)
+             VALUES
+               ('forever', 100, 'Part One', 'part one', 50, 52, 5000, 12000, '[]', 101, 1000),
+               ('forever', 101, 'Part Two', 'part two', 50, 54, 7500, 18000, '[100]', 102, 1000),
+               ('forever', 102, 'Part Three', 'part three', 50, 56, 10000, 25000, '[101]', 100, 1000);",
+        )
+        .unwrap();
+        let (chain, total_xp, total_copper) = build_quest_chain(&conn, "forever", 101);
+        assert_eq!(chain.len(), 3);
+        assert_eq!(chain.iter().map(|s| s.id).collect::<Vec<_>>(), vec![100, 101, 102]);
+        assert!(chain[1].is_current);
+        assert_eq!(total_xp, 22500);
+        assert_eq!(total_copper, 55000);
     }
 }

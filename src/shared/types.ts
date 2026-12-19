@@ -127,6 +127,12 @@ export interface CodexDropSource {
   dropCount: number;
   killSamples: number;
   dropPct: number | null;
+  dropPctCiLow?: number | null;
+  dropPctCiHigh?: number | null;
+  confidenceLabel?: string;
+  isQuestOnly?: boolean;
+  questDropCount?: number;
+  questKillSamples?: number;
   x: number;
   y: number;
 }
@@ -141,9 +147,52 @@ export interface CodexNpcLootRow {
   subtypeLabel: string;
   icon?: string;
   marketCopper?: number;
+  sellCopper?: number;
   dropCount: number;
   killSamples: number;
   dropPct: number | null;
+  dropPctCiLow?: number | null;
+  dropPctCiHigh?: number | null;
+  confidenceLabel?: string;
+  isQuestOnly?: boolean;
+  questDropCount?: number;
+  questKillSamples?: number;
+}
+
+export interface CodexRecipeReagent {
+  itemId: number;
+  name: string;
+  quality: number;
+  icon: string;
+  count: number;
+  unitCopper?: number;
+}
+
+export interface CodexRecipeSummary {
+  spellId: number;
+  name: string;
+  profession: string;
+  outputItemId: number;
+  outputName: string;
+  outputQuality: number;
+  outputIcon: string;
+  outputCount: number;
+  outputMarketCopper?: number;
+  craftCostCopper?: number;
+  profitCopper?: number;
+  reagents: CodexRecipeReagent[];
+}
+
+export interface CodexQuestChainStep {
+  id: number;
+  name: string;
+  reqLevel: number;
+  questLevel: number;
+  zoneName: string;
+  xpReward: number;
+  moneyCopper: number;
+  isCurrent: boolean;
+  rewardItems: CodexItemRef[];
 }
 
 export interface CodexVendorSource {
@@ -236,6 +285,12 @@ export interface CodexObjectDropSource {
   dropCount: number;
   openSamples: number;
   dropPct: number | null;
+  dropPctCiLow?: number | null;
+  dropPctCiHigh?: number | null;
+  confidenceLabel?: string;
+  isQuestOnly?: boolean;
+  questDropCount?: number;
+  questOpenSamples?: number;
   x: number;
   y: number;
 }
@@ -264,6 +319,8 @@ export interface CodexItemDetail {
   droppedBy: CodexDropSource[];
   containedIn?: CodexObjectDropSource[];
   soldBy: CodexVendorSource[];
+  craftedBy?: CodexRecipeSummary[];
+  reagentFor?: CodexRecipeSummary[];
   comments?: CodexComment[];
 }
 
@@ -290,6 +347,9 @@ export interface CodexQuestDetail {
   endObjects?: CodexObjectRef[];
   preQuests: CodexQuestRef[];
   nextQuest: CodexQuestRef | null;
+  chain?: CodexQuestChainStep[];
+  chainTotalXp?: number;
+  chainTotalCopper?: number;
   rewardItems: CodexItemRef[];
   choiceItems: CodexItemRef[];
   comments?: CodexComment[];
@@ -313,6 +373,7 @@ export interface CodexNpcDetail {
   spawns?: CodexSpawnPin[];
   faction: string;
   killSamples: number;
+  avgValueCopper?: number;
   isCustomForever: boolean;
   crowdsourced: boolean;
   loot: CodexNpcLootRow[];
@@ -332,6 +393,7 @@ export interface CodexObjectDetail {
   x: number;
   y: number;
   openSamples?: number;
+  avgValueCopper?: number;
   spawns?: CodexSpawnPin[];
   isCustomForever: boolean;
   loot?: CodexNpcLootRow[];
