@@ -689,50 +689,49 @@ fn bnet_quality_to_i64(q: &str) -> i64 {
     }
 }
 
-pub fn spawn_user_bnet_character_sync(state: Arc<AppState>, user_id: i64) {
-    tokio::spawn(async move {
-        let _ = sync_user_characters_from_bnet(&state, user_id).await;
-    });
-}
-
 pub async fn sync_user_characters_from_bnet(
     state: &Arc<AppState>,
     user_id: i64,
 ) -> Result<usize, String> {
-    let (battletag, bnet_token, token_exp) = {
+    let (battletag, bnet_token, token_exp, token_scope) = {
         let db = state.db.lock().expect("db mutex poisoned");
-        let row: Option<(String, Option<String>, i64)> = db
+        let row: Option<(String, Option<String>, i64, String)> = db
             .query_row(
-                "SELECT battletag, bnet_access_token, COALESCE(bnet_token_expires_at, 0)
+                "SELECT battletag, bnet_access_token, COALESCE(bnet_token_expires_at, 0), COALESCE(bnet_token_scope, '')
                  FROM users WHERE id = ?1",
                 params![user_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .unwrap_or(None);
-        let Some((bt, tok, exp)) = row else {
+        let Some((bt, tok, exp, scope)) = row else {
             return Err("User account not found.".to_string());
         };
         let Some(clean_tok) = tok.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
             return Err("REAUTH_REQUIRED".to_string());
         };
-        (bt, clean_tok, exp)
+        (bt, clean_tok, exp, scope)
     };
 
     let now = now_secs() as i64;
-    if token_exp > 0 && token_exp < now {
+    if (token_exp > 0 && token_exp < now) || !token_scope.contains("wow.profile") {
         return Err("REAUTH_REQUIRED".to_string());
     }
 
-    // Query Official Blizzard WoW Account Profile endpoints across Classic Era, Progression Classic, and Retail
+    // Query Official Blizzard WoW Account Profile endpoints across Americas & Europe
     let namespaces = [
-        ("profile-classic1x-us", "classic_era"),
-        ("profile-classic-us", "classic"),
-        ("profile-us", "retail"),
+        ("https://us.api.blizzard.com", "us", "profile-classic1x-us", "classic_era"),
+        ("https://us.api.blizzard.com", "us", "profile-classic-us", "classic"),
+        ("https://us.api.blizzard.com", "us", "profile-us", "retail"),
+        ("https://eu.api.blizzard.com", "eu", "profile-classic1x-eu", "classic_era"),
+        ("https://eu.api.blizzard.com", "eu", "profile-classic-eu", "classic"),
+        ("https://eu.api.blizzard.com", "eu", "profile-eu", "retail"),
     ];
 
     #[derive(Clone)]
     struct DiscoveredBnetChar {
+        api_host: &'static str,
+        region: &'static str,
         profile_ns: &'static str,
         flavor: &'static str,
         name: String,
@@ -748,10 +747,10 @@ pub async fn sync_user_characters_from_bnet(
     let mut saw_auth_rejection = false;
     let mut succeeded_any_profile_call = false;
 
-    for (profile_ns, flavor) in namespaces {
+    for (api_host, region, profile_ns, flavor) in namespaces {
         let url = format!(
-            "https://us.api.blizzard.com/profile/user/wow?namespace={}&locale=en_US",
-            profile_ns
+            "{}/profile/user/wow?namespace={}&locale=en_US",
+            api_host, profile_ns
         );
         let Ok(resp) = state
             .http
@@ -820,6 +819,8 @@ pub async fn sync_user_characters_from_bnet(
                     .unwrap_or("")
                     .to_string();
                 discovered.push(DiscoveredBnetChar {
+                    api_host,
+                    region,
                     profile_ns,
                     flavor,
                     name,
@@ -835,6 +836,11 @@ pub async fn sync_user_characters_from_bnet(
     }
 
     if !succeeded_any_profile_call && saw_auth_rejection {
+        let db = state.db.lock().expect("db mutex poisoned");
+        let _ = db.execute(
+            "UPDATE users SET bnet_access_token = NULL, bnet_token_scope = '' WHERE id = ?1",
+            params![user_id],
+        );
         return Err("REAUTH_REQUIRED".to_string());
     }
 
@@ -846,7 +852,8 @@ pub async fn sync_user_characters_from_bnet(
     for dc in discovered {
         let char_lower = dc.name.to_lowercase();
         let base_char_url = format!(
-            "https://us.api.blizzard.com/profile/wow/character/{}/{}",
+            "{}/profile/wow/character/{}/{}",
+            dc.api_host,
             dc.realm_slug,
             packs_auth::url_encode(&char_lower)
         );
@@ -854,7 +861,7 @@ pub async fn sync_user_characters_from_bnet(
         let mut incoming = IncomingSyncCharacter {
             name: dc.name.clone(),
             realm: dc.realm_name.clone(),
-            region: Some("us".to_string()),
+            region: Some(dc.region.to_string()),
             level: Some(dc.level),
             race: Some(dc.race.clone()),
             class_name: Some(dc.class_name.clone()),

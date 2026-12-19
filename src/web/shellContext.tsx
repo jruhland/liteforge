@@ -36,6 +36,8 @@ export interface WebShellContextValue {
   setActiveFlavor: (flavor: string) => void;
   webSession: SharedAuthSession | null;
   setWebSession: (sess: SharedAuthSession | null) => void;
+  hasBnetProfileScope: boolean;
+  requestBnetProfileScope: () => void;
   myArmoryChars: ArmoryCharacterSummary[];
   setMyArmoryChars: (chars: ArmoryCharacterSummary[]) => void;
   plannerSeed: PlannerDraftSeed | null;
@@ -49,6 +51,8 @@ export const WebShellContext = createContext<WebShellContextValue>({
   setActiveFlavor: () => {},
   webSession: null,
   setWebSession: () => {},
+  hasBnetProfileScope: true,
+  requestBnetProfileScope: () => {},
   myArmoryChars: [],
   setMyArmoryChars: () => {},
   plannerSeed: null,

@@ -38,6 +38,8 @@ function ArmoryIndexRouteComponent() {
     activeFlavor,
     setActiveFlavor,
     webSession,
+    hasBnetProfileScope,
+    requestBnetProfileScope,
     setMyArmoryChars,
     setPlannerSeed,
   } = useWebShell();
@@ -54,9 +56,11 @@ function ArmoryIndexRouteComponent() {
       flavor={effectiveFlavor}
       mode="hub"
       authUser={webSession?.user ?? null}
+      hasBnetProfileScope={hasBnetProfileScope}
       onRequestSignIn={() => {
         if (typeof window !== "undefined") window.location.href = loginUrl;
       }}
+      onRequestBnetProfileScope={requestBnetProfileScope}
       onCharactersSynced={(chars) => setMyArmoryChars(chars)}
       onFlavorChange={(nextFl) => {
         setActiveFlavor(nextFl);

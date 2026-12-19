@@ -1871,6 +1871,37 @@ export function App() {
   }
 
   const pendingAfterLoginRef = useRef<(() => void) | null>(null);
+  const [desktopHasBnetProfileScope, setDesktopHasBnetProfileScope] =
+    useState<boolean>(true);
+  const [desktopScopeBannerDismissed, setDesktopScopeBannerDismissed] =
+    useState<boolean>(false);
+
+  useEffect(() => {
+    if (!authStatus?.loggedIn || !authStatus.user?.id) {
+      setDesktopHasBnetProfileScope(true);
+      setDesktopScopeBannerDismissed(false);
+      return;
+    }
+    let cancelled = false;
+    void sharedClient
+      .getMyArmoryCharacters()
+      .then((res) => {
+        if (!cancelled && typeof res.hasBnetProfileScope === "boolean") {
+          setDesktopHasBnetProfileScope(res.hasBnetProfileScope);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus?.loggedIn, authStatus?.user?.id]);
+
+  function requestBattleNetScopeUpgrade() {
+    setBnetError(null);
+    if (!bnetStarting) {
+      void handleStartBnetLogin();
+    }
+  }
 
   function requestBattleNetLogin(afterLogin?: () => void) {
     if (typeof afterLogin === "function") {
@@ -1911,6 +1942,14 @@ export function App() {
     setAuthStatus(st);
     setBnetOAuthPending(null);
     setShowBnetLoginModal(false);
+    void sharedClient
+      .getMyArmoryCharacters()
+      .then((res) => {
+        if (typeof res.hasBnetProfileScope === "boolean") {
+          setDesktopHasBnetProfileScope(res.hasBnetProfileScope);
+        }
+      })
+      .catch(() => {});
     void api
       .getConfig()
       .then((freshCfg) => {
@@ -3460,6 +3499,44 @@ export function App() {
       </aside>
 
       <main className="main-stage">
+        {authStatus?.loggedIn &&
+          !desktopHasBnetProfileScope &&
+          !desktopScopeBannerDismissed && (
+            <div
+              className="lf-topbar-scope-banner desktop"
+              role="region"
+              aria-label="Battle.net WoW Profile authorization"
+            >
+              <div className="lf-topbar-scope-inner">
+                <div className="lf-topbar-scope-msg">
+                  <span className="lf-topbar-scope-dot" aria-hidden="true" />
+                  <span>
+                    Grant Battle.net <strong>WoW Profile</strong> access once to
+                    auto-sync your characters to Armory.
+                  </span>
+                </div>
+                <div className="lf-topbar-scope-actions">
+                  <button
+                    type="button"
+                    className="lf-topbar-scope-cta"
+                    disabled={bnetStarting}
+                    onClick={() => requestBattleNetScopeUpgrade()}
+                  >
+                    {bnetStarting ? "Opening Battle.net…" : "Authorize WoW Profile →"}
+                  </button>
+                  <button
+                    type="button"
+                    className="lf-topbar-scope-close"
+                    onClick={() => setDesktopScopeBannerDismissed(true)}
+                    aria-label="Dismiss WoW Profile banner"
+                    title="Dismiss"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         {appUpdate && (
           <div className="update-banner">
             <span>
@@ -4372,7 +4449,9 @@ export function App() {
                       }
                     : null
                 }
+                hasBnetProfileScope={desktopHasBnetProfileScope}
                 onRequestSignIn={() => requestBattleNetLogin()}
+                onRequestBnetProfileScope={() => requestBattleNetScopeUpgrade()}
                 onFlavorChange={(fl) =>
                   setDesktopArmoryState((prev) => ({ ...prev, flavor: fl }))
                 }

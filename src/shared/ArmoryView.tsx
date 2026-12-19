@@ -64,7 +64,9 @@ export interface ArmoryViewProps {
   buildCode?: string;
   initialPlannerSeed?: PlannerDraftSeed | null;
   authUser?: SharedAuthUser | null;
+  hasBnetProfileScope?: boolean;
   onRequestSignIn?: () => void;
+  onRequestBnetProfileScope?: () => void;
   onFlavorChange?: (nextFlavor: string) => void;
   onNavigateCharacter?: (flavor: string, realmSlug: string, name: string) => void;
   onNavigateBuild?: (flavor: string, code: string) => void;
@@ -1116,7 +1118,9 @@ export function ArmoryView({
   buildCode,
   initialPlannerSeed = null,
   authUser = null,
+  hasBnetProfileScope,
   onRequestSignIn,
+  onRequestBnetProfileScope,
   onFlavorChange,
   onNavigateCharacter,
   onNavigateBuild,
@@ -1141,10 +1145,7 @@ export function ArmoryView({
   const [classFilter, setClassFilter] = useState("");
   const [hubLoading, setHubLoading] = useState(false);
   const [syncingBnet, setSyncingBnet] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<{
-    text: string;
-    requiresReauth?: boolean;
-  } | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   // Character detail state
   const [charDetail, setCharDetail] = useState<ArmoryCharacterDetail | null>(
@@ -1383,33 +1384,29 @@ export function ArmoryView({
       onRequestSignIn?.();
       return;
     }
+    if (hasBnetProfileScope === false && onRequestBnetProfileScope) {
+      onRequestBnetProfileScope();
+      return;
+    }
     setSyncingBnet(true);
     setSyncNotice(null);
     try {
       const res = await sharedClient.syncBnetCharacters();
       if (res.requiresReauth) {
-        setSyncNotice({
-          text:
-            res.message ||
-            "Authorize Battle.net WoW Profile access once to import your characters directly.",
-          requiresReauth: true,
-        });
-      } else {
-        if (res.characters) {
-          setMyChars(res.characters);
-          onCharactersSynced?.(res.characters);
-        }
-        setSyncNotice({
-          text:
-            res.syncedCount > 0
-              ? `Synced ${res.syncedCount} character${res.syncedCount === 1 ? "" : "s"} from Battle.net!`
-              : "Battle.net sync complete (0 new official characters returned; WoW Forever characters sync automatically via LiteForge Companion).",
-        });
+        (onRequestBnetProfileScope ?? onRequestSignIn)?.();
+        return;
       }
+      if (res.characters) {
+        setMyChars(res.characters);
+        onCharactersSynced?.(res.characters);
+      }
+      setSyncNotice(
+        res.syncedCount > 0
+          ? `Synced ${res.syncedCount} character${res.syncedCount === 1 ? "" : "s"} from Battle.net!`
+          : "Battle.net sync complete (0 new official characters returned; WoW Forever characters sync automatically via LiteForge Companion).",
+      );
     } catch (e) {
-      setSyncNotice({
-        text: e instanceof Error ? e.message : String(e),
-      });
+      setSyncNotice(e instanceof Error ? e.message : String(e));
     } finally {
       setSyncingBnet(false);
     }
@@ -2287,16 +2284,7 @@ export function ArmoryView({
 
       {syncNotice ? (
         <div className="lf-armory-alert info">
-          <span>{syncNotice.text}</span>
-          {syncNotice.requiresReauth && onRequestSignIn ? (
-            <button
-              type="button"
-              className="lf-btn-primary lf-btn-xs"
-              onClick={onRequestSignIn}
-            >
-              Authorize WoW Profile Scope →
-            </button>
-          ) : null}
+          <span>{syncNotice}</span>
         </div>
       ) : null}
 

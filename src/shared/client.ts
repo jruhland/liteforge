@@ -1159,9 +1159,15 @@ export const sharedClient = {
   // Hosted Server Battle.net Auth Helpers (Web SPA)
   // ==========================================================================
 
-  getWebServerLoginUrl(returnToPath = "/"): string {
+  getWebServerLoginUrl(returnToPath = "/", force = false): string {
     const safeReturn = returnToPath.startsWith("/") ? returnToPath : "/";
-    return `${resolveApiBase()}/auth/login?return_to=${encodeURIComponent(safeReturn)}`;
+    const forceParam = force ? "&force=1" : "";
+    return `${resolveApiBase()}/auth/login?return_to=${encodeURIComponent(safeReturn)}${forceParam}`;
+  },
+
+  getWebBnetAuthorizeUrl(returnToPath = "/"): string {
+    const safeReturn = returnToPath.startsWith("/") ? returnToPath : "/";
+    return `${resolveApiBase()}/api/v1/auth/bnet/authorize?return_to=${encodeURIComponent(safeReturn)}`;
   },
 
   async exchangeWebAuthCode(code: string): Promise<SharedAuthSession> {

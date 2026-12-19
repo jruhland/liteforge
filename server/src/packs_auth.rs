@@ -27,6 +27,8 @@ pub struct AuthUser {
     pub bnet_sub: String,
     pub battletag: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub has_wow_profile_scope: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,7 +49,16 @@ pub struct ServerLoginPageQuery {
     #[serde(default, alias = "return_to", alias = "next")]
     pub return_to: Option<String>,
     #[serde(default)]
-    pub force: Option<bool>,
+    pub force: Option<String>,
+}
+
+impl ServerLoginPageQuery {
+    pub fn force_reauth(&self) -> bool {
+        matches!(
+            self.force.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+            Some("1" | "true" | "yes")
+        )
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -625,7 +636,11 @@ pub fn create_session_for_user(
 pub fn authenticate_token(conn: &Connection, raw_token: &str, now: u64) -> Option<AuthUser> {
     let hash = sha256_hex(raw_token);
     conn.query_row(
-        "SELECT u.id, u.bnet_sub, u.battletag, u.created_at
+        "SELECT u.id, u.bnet_sub, u.battletag, u.created_at,
+                CASE WHEN u.bnet_access_token IS NOT NULL AND u.bnet_access_token != ''
+                          AND (COALESCE(u.bnet_token_expires_at, 0) = 0 OR u.bnet_token_expires_at > ?2)
+                          AND COALESCE(u.bnet_token_scope, '') LIKE '%wow.profile%'
+                     THEN 1 ELSE 0 END
          FROM sessions s
          JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ?1 AND s.expires_at > ?2",
@@ -636,6 +651,7 @@ pub fn authenticate_token(conn: &Connection, raw_token: &str, now: u64) -> Optio
                 bnet_sub: r.get(1)?,
                 battletag: r.get(2)?,
                 created_at: r.get(3)?,
+                has_wow_profile_scope: r.get::<_, i64>(4).unwrap_or(0) != 0,
             })
         },
     )
@@ -686,14 +702,20 @@ pub fn upsert_bnet_user_and_session(
 
     let user: AuthUser = conn
         .query_row(
-            "SELECT id, bnet_sub, battletag, created_at FROM users WHERE bnet_sub = ?1",
-            params![clean_sub],
+            "SELECT id, bnet_sub, battletag, created_at,
+                    CASE WHEN bnet_access_token IS NOT NULL AND bnet_access_token != ''
+                              AND (COALESCE(bnet_token_expires_at, 0) = 0 OR bnet_token_expires_at > ?2)
+                              AND COALESCE(bnet_token_scope, '') LIKE '%wow.profile%'
+                         THEN 1 ELSE 0 END
+             FROM users WHERE bnet_sub = ?1",
+            params![clean_sub, now as i64],
             |r| {
                 Ok(AuthUser {
                     id: r.get(0)?,
                     bnet_sub: r.get(1)?,
                     battletag: r.get(2)?,
                     created_at: r.get(3)?,
+                    has_wow_profile_scope: r.get::<_, i64>(4).unwrap_or(0) != 0,
                 })
             },
         )
@@ -742,36 +764,57 @@ pub async fn serve_bnet_login_page(
         .collect::<String>();
     let return_to = validate_web_return_to(q.return_to.as_deref());
 
-    // Instant SSO: if the browser already has a valid `lf_session` cookie on this server,
-    // complete Desktop or Web sign-in immediately without prompting again!
-    if !q.force.unwrap_or(false) {
+    let authorize_href = append_query_params(
+        "/api/v1/auth/bnet/authorize",
+        &[
+            ("app_callback", &app_cb),
+            ("state", &app_state),
+            ("return_to", &return_to),
+        ],
+    );
+
+    // Instant SSO vs. Direct Scope Upgrade:
+    // - If the browser already has a valid `lf_session` cookie AND already holds an active
+    //   `wow.profile` Battle.net token (and `force` was not requested), complete SSO immediately.
+    // - If the browser has a valid `lf_session` cookie WITHOUT `wow.profile` scope (or `force=1`),
+    //   jump straight to `/api/v1/auth/bnet/authorize` so re-authorization works in 1 click
+    //   instead of bouncing back to `return_to` in a no-op SSO loop.
+    {
         let now = now_secs();
-        let sso_outcome = {
+        let existing_user = {
             let db = state.db.lock().unwrap();
-            authenticate_headers(&db, &headers).and_then(|user| {
-                if !app_cb.is_empty() {
-                    let desktop_tok = create_session_for_user(&db, user.id, now).ok()?;
-                    let ex_code = issue_one_time_exchange_code(&db, &desktop_tok, now).ok()?;
-                    Some((user, Some(ex_code)))
-                } else {
-                    Some((user, None))
-                }
-            })
+            authenticate_headers(&db, &headers)
         };
 
-        if let Some((user, maybe_ex_code)) = sso_outcome {
-            if let Some(ex_code) = maybe_ex_code {
-                let target =
-                    append_query_params(&app_cb, &[("code", &ex_code), ("state", &app_state)]);
-                return render_oauth_result_html(
-                    true,
-                    &format!("Signed in as {}", user.battletag),
-                    "Signing you into LiteForge Desktop automatically...",
-                    Some(&target),
-                )
-                .into_response();
+        if let Some(user) = existing_user {
+            if !q.force_reauth() && user.has_wow_profile_scope {
+                if !app_cb.is_empty() {
+                    let maybe_ex_code = {
+                        let db = state.db.lock().unwrap();
+                        create_session_for_user(&db, user.id, now)
+                            .ok()
+                            .and_then(|tok| issue_one_time_exchange_code(&db, &tok, now).ok())
+                    };
+                    if let Some(ex_code) = maybe_ex_code {
+                        let target = append_query_params(
+                            &app_cb,
+                            &[("code", &ex_code), ("state", &app_state)],
+                        );
+                        return render_oauth_result_html(
+                            true,
+                            &format!("Signed in as {}", user.battletag),
+                            "Signing you into LiteForge Desktop automatically...",
+                            Some(&target),
+                        )
+                        .into_response();
+                    }
+                }
+                return Redirect::to(&return_to).into_response();
             }
-            return Redirect::to(&return_to).into_response();
+
+            if configured {
+                return Redirect::to(&authorize_href).into_response();
+            }
         }
     }
 
@@ -783,14 +826,6 @@ pub async fn serve_bnet_login_page(
     };
 
     let action_block = if configured {
-        let authorize_href = append_query_params(
-            "/api/v1/auth/bnet/authorize",
-            &[
-                ("app_callback", &app_cb),
-                ("state", &app_state),
-                ("return_to", &return_to),
-            ],
-        );
         format!(
             r##"<a href="{authorize_href}" class="btn-bnet">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1387,14 +1422,28 @@ pub async fn bnet_oauth_callback(
                 let ex_code = issue_one_time_exchange_code(&db, &primary_token, now_done)?;
                 // Mint an independent browser cookie session so signing out on Web doesn't revoke Desktop (or vice versa)
                 let web_cookie_tok = create_session_for_user(&db, user.id, now_done)?;
-                Ok((user, ex_code, web_cookie_tok))
+                let mut authed_user = user;
+                authed_user.has_wow_profile_scope = token_scope.contains("wow.profile");
+                Ok((authed_user, ex_code, web_cookie_tok))
             },
         )
     };
 
     match session_result {
         Ok((user, exchange_code, web_cookie_tok)) => {
-            crate::armory::spawn_user_bnet_character_sync(state.clone(), user.id);
+            if user.has_wow_profile_scope {
+                let sync_state = state.clone();
+                let uid = user.id;
+                // Wait up to 3.5s so characters are already imported before redirecting back;
+                // if Blizzard takes longer, the spawned task continues running in the background.
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(3500),
+                    tokio::spawn(async move {
+                        let _ = crate::armory::sync_user_characters_from_bnet(&sync_state, uid).await;
+                    }),
+                )
+                .await;
+            }
             let set_cookie = build_session_set_cookie(&headers, &web_cookie_tok);
 
             // 1. Desktop App Callback URL (`http://127.0.0.1:<port>/auth/callback` or `liteforge://auth/callback`)
@@ -2895,5 +2944,28 @@ mod tests {
         assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, Some(u2.id)).is_ok());
         assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, Some(u3.id)).is_err());
         assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, None).is_err());
+
+        // Verify `has_wow_profile_scope` tracks unexpired `wow.profile` tokens accurately
+        let authed_before = authenticate_headers(&conn, &cookie_headers).unwrap();
+        assert!(
+            !authed_before.has_wow_profile_scope,
+            "user without wow.profile token reports has_wow_profile_scope = false"
+        );
+        conn.execute(
+            "UPDATE users SET bnet_access_token = 'bnet_tok_123', bnet_token_expires_at = ?1, bnet_token_scope = 'wow.profile openid' WHERE id = ?2",
+            params![(now_live + 3600) as i64, u1.id],
+        )
+        .unwrap();
+        let authed_after = authenticate_headers(&conn, &cookie_headers).unwrap();
+        assert!(
+            authed_after.has_wow_profile_scope,
+            "user with active wow.profile token reports has_wow_profile_scope = true"
+        );
+
+        let q_force = ServerLoginPageQuery {
+            force: Some("1".into()),
+            ..Default::default()
+        };
+        assert!(q_force.force_reauth());
     }
 }

@@ -250,6 +250,18 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const [webSession, setWebSession] = useState<SharedAuthSession | null>(() =>
     ssrUser ? { token: "cookie", user: ssrUser } : loadWebAuthSession(),
   );
+  const [hasBnetProfileScope, setHasBnetProfileScope] = useState<boolean>(() => {
+    if (typeof ssrUser?.hasWowProfileScope === "boolean") {
+      return ssrUser.hasWowProfileScope;
+    }
+    const cached = loadWebAuthSession();
+    if (typeof cached?.user?.hasWowProfileScope === "boolean") {
+      return cached.user.hasWowProfileScope;
+    }
+    return true;
+  });
+  const [scopeBannerDismissed, setScopeBannerDismissed] =
+    useState<boolean>(false);
   const [myArmoryChars, setMyArmoryChars] = useState<ArmoryCharacterSummary[]>(
     [],
   );
@@ -387,9 +399,12 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const syncCookieOrLocalSession = () => {
-      void sharedClient
-        .verifyWebAuthSession()
-        .then((fresh) => setWebSession(fresh));
+      void sharedClient.verifyWebAuthSession().then((fresh) => {
+        setWebSession(fresh);
+        if (typeof fresh?.user?.hasWowProfileScope === "boolean") {
+          setHasBnetProfileScope(fresh.user.hasWowProfileScope);
+        }
+      });
     };
 
     const url = new URL(window.location.href);
@@ -401,6 +416,9 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         .exchangeWebAuthCode(authCode)
         .then((sess) => {
           setWebSession(sess);
+          if (typeof sess.user.hasWowProfileScope === "boolean") {
+            setHasBnetProfileScope(sess.user.hasWowProfileScope);
+          }
           showToast(`Signed in as ${formatPublicHandle(sess.user.battletag)}`);
         })
         .catch((err) => {
@@ -409,7 +427,13 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         });
     } else if (ssrUser) {
       syncWebCookieUser(ssrUser);
-      setWebSession((prev) => prev ?? { token: "cookie", user: ssrUser });
+      setWebSession((prev) => ({
+        token: prev?.token || "cookie",
+        user: ssrUser,
+      }));
+      if (typeof ssrUser.hasWowProfileScope === "boolean") {
+        setHasBnetProfileScope(ssrUser.hasWowProfileScope);
+      }
     } else {
       syncCookieOrLocalSession();
     }
@@ -468,7 +492,47 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     topSection === "npc" ||
     topSection === "object";
 
-  const loginUrl = sharedClient.getWebServerLoginUrl(location.pathname || "/");
+  const returnToPath =
+    location.href && location.href.startsWith("/")
+      ? location.href
+      : location.pathname || "/";
+  const loginUrl = sharedClient.getWebServerLoginUrl(returnToPath);
+  const bnetAuthorizeUrl = sharedClient.getWebBnetAuthorizeUrl(returnToPath);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !webSession?.user?.id) {
+      setScopeBannerDismissed(false);
+      return;
+    }
+    try {
+      const key = `lf_hide_wow_scope_banner_${webSession.user.id}`;
+      setScopeBannerDismissed(window.sessionStorage.getItem(key) === "1");
+    } catch {
+      setScopeBannerDismissed(false);
+    }
+  }, [webSession?.user?.id]);
+
+  function dismissScopeBanner() {
+    setScopeBannerDismissed(true);
+    if (typeof window !== "undefined" && webSession?.user?.id) {
+      try {
+        window.sessionStorage.setItem(
+          `lf_hide_wow_scope_banner_${webSession.user.id}`,
+          "1",
+        );
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function requestBnetProfileScope() {
+    setHasBnetProfileScope(false);
+    setScopeBannerDismissed(false);
+    if (typeof window !== "undefined") {
+      window.location.href = bnetAuthorizeUrl;
+    }
+  }
 
   useEffect(() => {
     if (!webSession?.user?.id) {
@@ -479,7 +543,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     void sharedClient
       .getMyArmoryCharacters()
       .then((res) => {
-        if (!cancelled) setMyArmoryChars(res.characters || []);
+        if (cancelled) return;
+        setMyArmoryChars(res.characters || []);
+        if (typeof res.hasBnetProfileScope === "boolean") {
+          setHasBnetProfileScope(res.hasBnetProfileScope);
+        }
       })
       .catch(() => {});
     return () => {
@@ -489,15 +557,18 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
   async function handleDropdownSyncCharacters() {
     if (!webSession) return;
+    if (!hasBnetProfileScope) {
+      requestBnetProfileScope();
+      return;
+    }
     setSyncingDropdownChars(true);
     try {
       const res = await sharedClient.syncBnetCharacters();
       if (res.requiresReauth) {
-        if (typeof window !== "undefined") {
-          window.location.href = loginUrl;
-        }
+        requestBnetProfileScope();
         return;
       }
+      setHasBnetProfileScope(true);
       if (res.characters) {
         setMyArmoryChars(res.characters);
       }
@@ -523,6 +594,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
       },
       webSession,
       setWebSession,
+      hasBnetProfileScope,
+      requestBnetProfileScope,
       myArmoryChars,
       setMyArmoryChars,
       plannerSeed,
@@ -530,7 +603,14 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
       openGuildsModal: () => setGuildsOpen(true),
       showToast,
     }),
-    [activeFlavor, webSession, myArmoryChars, plannerSeed],
+    [
+      activeFlavor,
+      webSession,
+      hasBnetProfileScope,
+      bnetAuthorizeUrl,
+      myArmoryChars,
+      plannerSeed,
+    ],
   );
 
   return (
@@ -789,14 +869,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
                       <div className="lf-dropdown-armory-head">
                         <span>My Characters ({myArmoryChars.length})</span>
-                        <button
-                          type="button"
-                          className="lf-dropdown-sync-btn"
-                          disabled={syncingDropdownChars}
-                          onClick={() => void handleDropdownSyncCharacters()}
-                        >
-                          {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
-                        </button>
+                        {hasBnetProfileScope ? (
+                          <button
+                            type="button"
+                            className="lf-dropdown-sync-btn"
+                            disabled={syncingDropdownChars}
+                            onClick={() => void handleDropdownSyncCharacters()}
+                          >
+                            {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
+                          </button>
+                        ) : (
+                          <a
+                            href={bnetAuthorizeUrl}
+                            className="lf-dropdown-sync-btn"
+                          >
+                            Authorize BNet →
+                          </a>
+                        )}
                       </div>
 
                       {myArmoryChars.length > 0 ? (
@@ -1002,6 +1091,38 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               Addons
             </Link>
           </nav>
+
+          {webSession && !hasBnetProfileScope && !scopeBannerDismissed && (
+            <div
+              className="lf-topbar-scope-banner"
+              role="region"
+              aria-label="Battle.net WoW Profile authorization"
+            >
+              <div className="lf-topbar-scope-inner">
+                <div className="lf-topbar-scope-msg">
+                  <span className="lf-topbar-scope-dot" aria-hidden="true" />
+                  <span>
+                    Grant Battle.net <strong>WoW Profile</strong> access once to
+                    auto-sync your characters to Armory.
+                  </span>
+                </div>
+                <div className="lf-topbar-scope-actions">
+                  <a href={bnetAuthorizeUrl} className="lf-topbar-scope-cta">
+                    Authorize WoW Profile →
+                  </a>
+                  <button
+                    type="button"
+                    className="lf-topbar-scope-close"
+                    onClick={dismissScopeBanner}
+                    aria-label="Dismiss WoW Profile banner"
+                    title="Dismiss"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </header>
 
         {/* MAIN WEBSITE CONTENT */}
@@ -1073,14 +1194,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               <div className="lf-mobile-sheet-list">
                 <div className="lf-dropdown-armory-head">
                   <span>My Characters ({myArmoryChars.length})</span>
-                  <button
-                    type="button"
-                    className="lf-dropdown-sync-btn"
-                    disabled={syncingDropdownChars}
-                    onClick={() => void handleDropdownSyncCharacters()}
-                  >
-                    {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
-                  </button>
+                  {hasBnetProfileScope ? (
+                    <button
+                      type="button"
+                      className="lf-dropdown-sync-btn"
+                      disabled={syncingDropdownChars}
+                      onClick={() => void handleDropdownSyncCharacters()}
+                    >
+                      {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
+                    </button>
+                  ) : (
+                    <a
+                      href={bnetAuthorizeUrl}
+                      className="lf-dropdown-sync-btn"
+                    >
+                      Authorize BNet →
+                    </a>
+                  )}
                 </div>
 
                 {myArmoryChars.length > 0 ? (

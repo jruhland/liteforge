@@ -500,6 +500,7 @@ export interface SharedAuthUser {
   bnetSub: string;
   battletag: string;
   createdAt: number;
+  hasWowProfileScope?: boolean;
 }
 
 export interface SharedAuthSession {
