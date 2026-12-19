@@ -1,16 +1,18 @@
-import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link } from "@tanstack/react-router";
+import { useEffect, useMemo, useState } from "react";
 import { ExternalLinkIcon, SearchIcon } from "../icons";
+import { CopperPrice } from "../marketHelpers";
 import { sharedClient } from "./client";
-import { flavorToSlug, getFlavorInfo, normalizeGameFlavor } from "./flavors";
+import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
 import type {
   CodexSearchHit,
   LogReportListItem,
   NewsPostSummary,
   WebCommunityPackSummary,
+  WebRealmMarketItem,
 } from "./types";
 import { qualityHex } from "./ui";
-import { WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
+import { WowIcon, WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
 
 export interface WebNewsHomeInitialData {
   flavor: string;
@@ -18,6 +20,16 @@ export interface WebNewsHomeInitialData {
   codexHighlights: CodexSearchHit[];
   recentReports: LogReportListItem[];
   topPacks: WebCommunityPackSummary[];
+}
+
+interface MarketMoverItem {
+  id: number;
+  name: string;
+  icon: string;
+  quality: number;
+  priceCopper: number;
+  deltaPct: number;
+  typeLabel?: string;
 }
 
 const BADGE_FILTERS = [
@@ -51,6 +63,38 @@ function badgeClassName(badge: string): string {
   return "blue";
 }
 
+function computeTopMarketMovers(
+  items: WebRealmMarketItem[],
+  limit = 6,
+): MarketMoverItem[] {
+  const scored: MarketMoverItem[] = [];
+  for (const it of items) {
+    if (!it.name || it.name.startsWith("Item #") || !it.c || it.c <= 0) {
+      continue;
+    }
+    const candles = it.candles ?? [];
+    if (candles.length < 2) continue;
+    const prev = candles[candles.length - 2]?.[3] || candles[0]?.[3] || 0;
+    const curr = it.c;
+    if (prev <= 0 || curr === prev) continue;
+    const pct = ((curr - prev) / prev) * 100;
+    if (!Number.isFinite(pct) || Math.abs(pct) < 2 || Math.abs(pct) > 600) {
+      continue;
+    }
+    scored.push({
+      id: it.id,
+      name: it.name,
+      icon: it.icon || "",
+      quality: it.quality ?? 1,
+      priceCopper: curr,
+      deltaPct: pct,
+      typeLabel: it.typeLabel,
+    });
+  }
+  scored.sort((a, b) => Math.abs(b.deltaPct) - Math.abs(a.deltaPct));
+  return scored.slice(0, limit);
+}
+
 export function WebNewsHomeView(props: {
   activeFlavor: string;
   initialData: WebNewsHomeInitialData;
@@ -59,7 +103,6 @@ export function WebNewsHomeView(props: {
     props.activeFlavor || props.initialData.flavor,
   );
   const flInfo = getFlavorInfo(flavor);
-  const navigate = useNavigate();
 
   const [posts, setPosts] = useState<NewsPostSummary[]>(
     () => props.initialData.posts,
@@ -73,9 +116,9 @@ export function WebNewsHomeView(props: {
   const [topPacks, setTopPacks] = useState<WebCommunityPackSummary[]>(
     () => props.initialData.topPacks,
   );
+  const [marketMovers, setMarketMovers] = useState<MarketMoverItem[]>([]);
   const [activeBadge, setActiveBadge] = useState<string>("all");
   const [newsFilter, setNewsFilter] = useState<string>("");
-  const [railCodexQuery, setRailCodexQuery] = useState<string>("");
   const [loadingFlavor, setLoadingFlavor] = useState(false);
 
   useEffect(() => {
@@ -119,6 +162,34 @@ export function WebNewsHomeView(props: {
     };
   }, [flavor, props.initialData]);
 
+  // Client-side lightweight Market Movers fetch (keeps SSR TTFB ultra fast)
+  useEffect(() => {
+    let cancelled = false;
+    setMarketMovers([]);
+    void sharedClient
+      .listRealms()
+      .then((realms) => {
+        if (cancelled || realms.length === 0) return null;
+        const target = realms.find((r) => r.flavor === flavor) ?? realms[0];
+        if (!target) return null;
+        return sharedClient.getRealmMarket({
+          flavor: target.flavor,
+          region: target.region,
+          ruleset: target.ruleset,
+          realm: target.realm,
+          days: 7,
+        });
+      })
+      .then((snap) => {
+        if (cancelled || !snap?.items) return;
+        setMarketMovers(computeTopMarketMovers(snap.items, 6));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [flavor]);
+
   const filteredPosts = useMemo(() => {
     const q = newsFilter.trim().toLowerCase();
     return posts.filter((p) => {
@@ -141,23 +212,15 @@ export function WebNewsHomeView(props: {
   }, [posts, activeBadge, newsFilter]);
 
   const leadPost = filteredPosts[0] ?? null;
-  const wirePosts = filteredPosts.slice(1);
-
-  function handleRailCodexSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    void navigate({
-      to: "/{-$flavor}/codex",
-      params: { flavor: flavorToSlug(flavor) },
-      search: railCodexQuery.trim() ? { q: railCodexQuery.trim() } : {},
-    });
-  }
+  const spotlightPosts = filteredPosts.slice(1, 3);
+  const feedPosts = filteredPosts.slice(3);
 
   return (
     <div className="lf-news-page">
-      {/* Edition Context Strip */}
+      {/* Edition Context Header */}
       <div className="lf-ed-subbar">
         <div className="lf-ed-edition-title">
-          <span className="lf-ed-kicker">Official Blue Tracker</span>
+          <span className="lf-ed-kicker">Blue Posts &amp; Patch Notes</span>
           <h1>{flInfo.label}</h1>
           <span className="lf-ed-patch-label">Patch {flInfo.patchTag}</span>
         </div>
@@ -180,7 +243,7 @@ export function WebNewsHomeView(props: {
             <SearchIcon />
             <input
               type="text"
-              placeholder="Filter dispatches…"
+              placeholder="Search news…"
               value={newsFilter}
               onChange={(e) => setNewsFilter(e.currentTarget.value)}
             />
@@ -188,28 +251,88 @@ export function WebNewsHomeView(props: {
         </div>
       </div>
 
-      {/* Asymmetric 2-Column Editorial & Reference Grid */}
+      {/* Live Market Movers Pulse Strip */}
+      {marketMovers.length > 0 && (
+        <div className="lf-pulse-strip" aria-label="Live market movers">
+          <span className="lf-pulse-label">
+            <span className="lf-pulse-dot" aria-hidden="true" />
+            AH Movers
+          </span>
+          {marketMovers.map((mv) => {
+            const up = mv.deltaPct >= 0;
+            return (
+              <Link
+                key={mv.id}
+                to="/{-$flavor}/market"
+                params={{ flavor: flInfo.slug }}
+                search={{ q: mv.name, item: mv.id }}
+                preload="intent"
+                className="lf-pulse-chip"
+              >
+                <WowItemTrigger
+                  itemId={mv.id}
+                  flavor={flavor}
+                  showIcon
+                  iconSize={20}
+                  seed={{
+                    name: mv.name,
+                    quality: mv.quality,
+                    icon: mv.icon,
+                    typeLabel: mv.typeLabel,
+                    marketCopper: mv.priceCopper,
+                  }}
+                >
+                  <span style={{ color: qualityHex(mv.quality) }}>
+                    {mv.name}
+                  </span>
+                </WowItemTrigger>
+                <span className={`lf-mover-delta ${up ? "up" : "down"}`}>
+                  {up ? "+" : ""}
+                  {mv.deltaPct.toFixed(0)}%
+                </span>
+              </Link>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Asymmetric 2-Column Consumer News & Reference Grid */}
       <div className="lf-news-layout">
-        {/* Primary Column: Lead Dispatch + Chronological Blue Wire */}
         <div className="lf-news-main">
           {loadingFlavor ? (
-            <div style={{ padding: "24px 0", color: "var(--web-ink-muted)" }}>
-              Loading {flInfo.label} dispatches…
+            <div style={{ padding: "36px 0", color: "var(--web-ink-muted)" }}>
+              Loading {flInfo.label} news…
             </div>
           ) : !leadPost ? (
-            <div style={{ padding: "32px 0" }}>
-              <h3 style={{ margin: "0 0 6px", fontSize: "16px" }}>
-                No dispatches match the active filter
+            <div className="lf-rail-module" style={{ padding: "32px 24px" }}>
+              <h3 style={{ margin: "0 0 6px", fontSize: "17px" }}>
+                No posts match your filter
               </h3>
-              <p className="meta" style={{ margin: 0 }}>
-                Clear the search filter or switch editions in the masthead.
+              <p className="meta" style={{ margin: "0 0 12px" }}>
+                Try clearing the search box or switching editions at the top.
               </p>
+              <button
+                type="button"
+                className="lf-rail-empty-cta"
+                style={{ width: "fit-content", cursor: "pointer" }}
+                onClick={() => {
+                  setActiveBadge("all");
+                  setNewsFilter("");
+                }}
+              >
+                Show all {flInfo.shortLabel} news
+              </button>
             </div>
           ) : (
             <>
-              {/* Lead Editorial Dispatch */}
-              <article className="lf-ed-lead">
+              {/* Featured Lead Story Hero Card */}
+              <article
+                className={`lf-ed-lead ${badgeClassName(leadPost.badge)}`}
+              >
                 <div className="lf-blue-meta-top">
+                  {leadPost.isPinned && (
+                    <span className="lf-pinned-pill">Pinned</span>
+                  )}
                   <span
                     className={`lf-blue-badge ${badgeClassName(leadPost.badge)}`}
                   >
@@ -217,8 +340,13 @@ export function WebNewsHomeView(props: {
                   </span>
                   <span className="lf-blue-cat">{leadPost.categoryLabel}</span>
                   <span className="lf-blue-time">
-                    {fmtWireDate(leadPost.publishedAt)}
+                    · {fmtWireDate(leadPost.publishedAt)}
                   </span>
+                  {leadPost.replyCount > 0 && (
+                    <span className="lf-blue-time">
+                      · {leadPost.replyCount.toLocaleString()} replies
+                    </span>
+                  )}
                 </div>
 
                 <h2 className="lf-ed-lead-title">
@@ -262,7 +390,7 @@ export function WebNewsHomeView(props: {
                       preload="intent"
                       className="lf-blue-read-btn"
                     >
-                      Read Dispatch →
+                      Read post →
                     </Link>
                     <a
                       href={leadPost.sourceUrl}
@@ -278,72 +406,143 @@ export function WebNewsHomeView(props: {
                 </div>
               </article>
 
-              {/* Chronological Rule-Separated Blue Wire */}
-              <div className="lf-ed-wire">
-                {wirePosts.map((post) => (
-                  <article key={post.postId} className="lf-ed-wire-item">
-                    <div className="lf-ed-wire-aside">
-                      <span className="lf-ed-wire-date">
-                        {fmtWireDate(post.publishedAt)}
-                      </span>
-                      <span
-                        className={`lf-blue-badge ${badgeClassName(post.badge)}`}
+              {/* 2-Card Secondary Spotlight Row */}
+              {spotlightPosts.length > 0 && (
+                <div className="lf-news-spotlight-grid">
+                  {spotlightPosts.map((post) => {
+                    const bCls = badgeClassName(post.badge);
+                    return (
+                      <article
+                        key={post.postId}
+                        className={`lf-news-spot-card ${bCls}`}
                       >
-                        {post.badge}
-                      </span>
-                    </div>
-
-                    <div className="lf-ed-wire-body">
-                      <h3 className="lf-ed-wire-title">
-                        <Link
-                          to="/{-$flavor}/news/$slug"
-                          params={{ flavor: flInfo.slug, slug: post.slug }}
-                          preload="intent"
-                        >
-                          {post.title}
-                        </Link>
-                      </h3>
-
-                      <p className="lf-ed-wire-excerpt">{post.excerpt}</p>
-
-                      <div className="lf-ed-wire-foot">
-                        <span className="lf-ed-wire-author">
-                          {post.authorName}
-                        </span>
-                        <span>·</span>
-                        <span>{post.categoryLabel}</span>
-                        {post.replyCount > 0 && (
-                          <>
-                            <span>·</span>
-                            <span>
-                              {post.replyCount.toLocaleString()} replies
+                        <div>
+                          <div className="lf-blue-meta-top">
+                            {post.isPinned && (
+                              <span className="lf-pinned-pill">Pinned</span>
+                            )}
+                            <span className={`lf-blue-badge ${bCls}`}>
+                              {post.badge}
                             </span>
-                          </>
-                        )}
-                        <Link
-                          to="/{-$flavor}/news/$slug"
-                          params={{ flavor: flInfo.slug, slug: post.slug }}
-                          preload="intent"
-                          className="lf-ed-wire-more"
+                            <span className="lf-blue-time">
+                              {fmtWireDate(post.publishedAt)}
+                            </span>
+                          </div>
+                          <h3 className="lf-news-spot-title">
+                            <Link
+                              to="/{-$flavor}/news/$slug"
+                              params={{ flavor: flInfo.slug, slug: post.slug }}
+                              preload="intent"
+                            >
+                              {post.title}
+                            </Link>
+                          </h3>
+                          <p className="lf-news-spot-excerpt">{post.excerpt}</p>
+                        </div>
+
+                        <div className="lf-news-spot-foot">
+                          <span className="lf-ed-wire-author">
+                            {post.authorName}
+                          </span>
+                          <Link
+                            to="/{-$flavor}/news/$slug"
+                            params={{ flavor: flInfo.slug, slug: post.slug }}
+                            preload="intent"
+                            className="lf-ed-wire-more"
+                          >
+                            Read →
+                          </Link>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Scannable Blue Feed */}
+              {feedPosts.length > 0 && (
+                <>
+                  <div className="lf-news-feed-head">
+                    <span>More Updates</span>
+                    <span>{feedPosts.length} posts</span>
+                  </div>
+                  <div className="lf-ed-wire">
+                    {feedPosts.map((post) => {
+                      const bCls = badgeClassName(post.badge);
+                      return (
+                        <article
+                          key={post.postId}
+                          className={`lf-ed-wire-item ${bCls} ${post.isPinned ? "pinned" : ""}`}
                         >
-                          Full post →
-                        </Link>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
+                          <div className="lf-ed-wire-aside">
+                            <span className="lf-ed-wire-date">
+                              {fmtWireDate(post.publishedAt)}
+                            </span>
+                            <span className={`lf-blue-badge ${bCls}`}>
+                              {post.badge}
+                            </span>
+                          </div>
+
+                          <div className="lf-ed-wire-body">
+                            <h3 className="lf-ed-wire-title">
+                              <Link
+                                to="/{-$flavor}/news/$slug"
+                                params={{
+                                  flavor: flInfo.slug,
+                                  slug: post.slug,
+                                }}
+                                preload="intent"
+                              >
+                                {post.title}
+                              </Link>
+                            </h3>
+
+                            <p className="lf-ed-wire-excerpt">{post.excerpt}</p>
+
+                            <div className="lf-ed-wire-foot">
+                              <span className="lf-ed-wire-author">
+                                {post.authorName}
+                              </span>
+                              <span>·</span>
+                              <span>{post.categoryLabel}</span>
+                              {post.replyCount > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {post.replyCount.toLocaleString()} replies
+                                  </span>
+                                </>
+                              )}
+                              <Link
+                                to="/{-$flavor}/news/$slug"
+                                params={{
+                                  flavor: flInfo.slug,
+                                  slug: post.slug,
+                                }}
+                                preload="intent"
+                                className="lf-ed-wire-more"
+                              >
+                                Read post →
+                              </Link>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>
 
-        {/* Right Architectural Reference Rail */}
+        {/* Right Reference Rail (Elevated Cards, Zero Duplicate Search) */}
         <aside className="lf-news-rail">
-          {/* Module 1: Codex Encyclopedia Lookup & Section Matrix */}
+          {/* Module 1: Explore Codex Shortcuts (Working ?kind= filters!) */}
           <div className="lf-rail-module">
             <div className="lf-rail-header">
               <span className="lf-rail-kicker">
-                {flInfo.shortLabel} Codex Reference
+                Explore {flInfo.shortLabel}
               </span>
               <Link
                 to="/{-$flavor}/codex"
@@ -351,55 +550,49 @@ export function WebNewsHomeView(props: {
                 preload="intent"
                 className="lf-rail-link"
               >
-                Full Index →
+                All →
               </Link>
             </div>
-
-            <form className="lf-rail-search" onSubmit={handleRailCodexSubmit}>
-              <input
-                type="text"
-                placeholder="Item, spell, quest, NPC, or #ID…"
-                value={railCodexQuery}
-                onChange={(e) => setRailCodexQuery(e.currentTarget.value)}
-              />
-              <button type="submit">Find</button>
-            </form>
 
             <div className="lf-rail-index-grid">
               <Link
                 to="/{-$flavor}/codex"
                 params={{ flavor: flInfo.slug }}
+                search={{ kind: "item" }}
                 preload="intent"
                 className="lf-rail-index-cell"
               >
-                <span>Items &amp; Loot</span>
+                <span>⚔ Items</span>
                 <span className="lf-footer-meta">→</span>
               </Link>
               <Link
                 to="/{-$flavor}/codex"
                 params={{ flavor: flInfo.slug }}
+                search={{ kind: "quest" }}
                 preload="intent"
                 className="lf-rail-index-cell"
               >
-                <span>Quests &amp; Chains</span>
+                <span>! Quests</span>
                 <span className="lf-footer-meta">→</span>
               </Link>
               <Link
                 to="/{-$flavor}/codex"
                 params={{ flavor: flInfo.slug }}
+                search={{ kind: "npc" }}
                 preload="intent"
                 className="lf-rail-index-cell"
               >
-                <span>NPCs &amp; Spawns</span>
+                <span>☠ NPCs</span>
                 <span className="lf-footer-meta">→</span>
               </Link>
               <Link
                 to="/{-$flavor}/codex"
                 params={{ flavor: flInfo.slug }}
+                search={{ kind: "spell" }}
                 preload="intent"
                 className="lf-rail-index-cell"
               >
-                <span>Spells &amp; Ranks</span>
+                <span>✦ Spells</span>
                 <span className="lf-footer-meta">→</span>
               </Link>
               <Link
@@ -408,37 +601,102 @@ export function WebNewsHomeView(props: {
                 preload="intent"
                 className="lf-rail-index-cell"
               >
-                <span>AH Market</span>
+                <span>$ Market</span>
                 <span className="lf-footer-meta">→</span>
               </Link>
               <Link
-                to="/{-$flavor}/logs"
+                to="/{-$flavor}/armory"
                 params={{ flavor: flInfo.slug }}
                 preload="intent"
                 className="lf-rail-index-cell"
               >
-                <span>Raid Logs</span>
+                <span>⛨ Armory</span>
                 <span className="lf-footer-meta">→</span>
               </Link>
             </div>
           </div>
 
-          {/* Module 2: Verified Codex Entries */}
+          {/* Module 2: Top Market Movers */}
+          {marketMovers.length > 0 && (
+            <div className="lf-rail-module">
+              <div className="lf-rail-header">
+                <span className="lf-rail-kicker">Top Market Movers</span>
+                <Link
+                  to="/{-$flavor}/market"
+                  params={{ flavor: flInfo.slug }}
+                  preload="intent"
+                  className="lf-rail-link"
+                >
+                  Market →
+                </Link>
+              </div>
+              <div className="lf-rail-list">
+                {marketMovers.slice(0, 5).map((mv) => {
+                  const up = mv.deltaPct >= 0;
+                  return (
+                    <Link
+                      key={mv.id}
+                      to="/{-$flavor}/market"
+                      params={{ flavor: flInfo.slug }}
+                      search={{ q: mv.name, item: mv.id }}
+                      preload="intent"
+                      className="lf-rail-row"
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          minWidth: 0,
+                        }}
+                      >
+                        <WowIcon
+                          icon={mv.icon}
+                          quality={mv.quality}
+                          size={26}
+                          alt={mv.name}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            className="lf-rail-row-title"
+                            style={{ color: qualityHex(mv.quality) }}
+                          >
+                            {mv.name}
+                          </div>
+                          <div className="lf-rail-row-meta">
+                            <CopperPrice copper={mv.priceCopper} />
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`lf-mover-delta ${up ? "up" : "down"}`}
+                      >
+                        {up ? "+" : ""}
+                        {mv.deltaPct.toFixed(0)}%
+                      </span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Module 3: Trending in Codex */}
           {codexHighlights.length > 0 && (
             <div className="lf-rail-module">
               <div className="lf-rail-header">
-                <span className="lf-rail-kicker">Latest Indexed Entries</span>
+                <span className="lf-rail-kicker">Trending in Codex</span>
                 <Link
                   to="/{-$flavor}/codex"
                   params={{ flavor: flInfo.slug }}
                   preload="intent"
                   className="lf-rail-link"
                 >
-                  Browse
+                  Browse →
                 </Link>
               </div>
               <div className="lf-rail-list">
-                {codexHighlights.slice(0, 8).map((hit) => (
+                {codexHighlights.slice(0, 6).map((hit) => (
                   <Link
                     key={`${hit.kind}-${hit.id}`}
                     to="/{-$flavor}/codex/$kind/$id"
@@ -495,7 +753,7 @@ export function WebNewsHomeView(props: {
                       )}
                     </div>
                     <span className="lf-rail-row-meta">
-                      {hit.kind.toUpperCase()} #{hit.id}
+                      {hit.kind.toUpperCase()}
                     </span>
                   </Link>
                 ))}
@@ -503,7 +761,7 @@ export function WebNewsHomeView(props: {
             </div>
           )}
 
-          {/* Module 3: Public Raid Reports (Zero Uploader BattleTags) */}
+          {/* Module 4: Recent Raid Logs (Zero Uploader BattleTags) */}
           <div className="lf-rail-module">
             <div className="lf-rail-header">
               <span className="lf-rail-kicker">Recent Raid Logs</span>
@@ -517,10 +775,20 @@ export function WebNewsHomeView(props: {
               </Link>
             </div>
             {recentReports.length === 0 ? (
-              <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
-                Analyze boss kills, deaths, auras, and Raid Coach timelines with
-                public, guild, or private log reports.
-              </p>
+              <div>
+                <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                  Track boss kills, deaths, and parses with public, guild, or
+                  private combat logs.
+                </p>
+                <Link
+                  to="/{-$flavor}/logs"
+                  params={{ flavor: flInfo.slug }}
+                  preload="intent"
+                  className="lf-rail-empty-cta"
+                >
+                  Open Raid Logs →
+                </Link>
+              </div>
             ) : (
               <div className="lf-rail-list">
                 {recentReports.map((rep) => (
@@ -531,7 +799,7 @@ export function WebNewsHomeView(props: {
                     preload="intent"
                     className="lf-rail-row"
                   >
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div className="lf-rail-row-title">{rep.title}</div>
                       <div className="lf-rail-row-meta">
                         {rep.zoneName} · {rep.realm}
@@ -546,7 +814,7 @@ export function WebNewsHomeView(props: {
             )}
           </div>
 
-          {/* Module 4: Community Packs (Zero Uploader BattleTags) */}
+          {/* Module 5: Popular Packs (Zero Uploader BattleTags) */}
           {topPacks.length > 0 && (
             <div className="lf-rail-module">
               <div className="lf-rail-header">
@@ -569,7 +837,7 @@ export function WebNewsHomeView(props: {
                     preload="intent"
                     className="lf-rail-row"
                   >
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div className="lf-rail-row-title">{p.name}</div>
                       <div className="lf-rail-row-meta">
                         {p.kind === "addon" ? "Addon Stack" : "Leveling Route"} ·

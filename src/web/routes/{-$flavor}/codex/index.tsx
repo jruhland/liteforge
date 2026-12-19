@@ -11,15 +11,23 @@ import { useWebShell } from "../../../shellContext";
 export const Route = createFileRoute("/{-$flavor}/codex/")({
   validateSearch: (
     search: Record<string, unknown>,
-  ): { q?: string } => ({
+  ): { q?: string; kind?: string } => ({
     ...(typeof search.q === "string" && search.q.trim()
       ? { q: search.q.trim() }
+      : {}),
+    ...(typeof search.kind === "string" &&
+    ["item", "quest", "npc", "spell", "object", "all"].includes(
+      search.kind.trim().toLowerCase(),
+    )
+      ? { kind: search.kind.trim().toLowerCase() }
       : {}),
   }),
   loaderDeps: ({ search }) => ({
     q: search.q ?? "",
+    kind: search.kind ?? "all",
   }),
-  loader: ({ params, deps }) => loadCodexIndexData(params.flavor, deps.q),
+  loader: ({ params, deps }) =>
+    loadCodexIndexData(params.flavor, deps.q, deps.kind),
   head: ({ loaderData }) => {
     const fl = getFlavorInfo(loaderData?.flavor || "forever");
     const q = loaderData?.q;
@@ -40,7 +48,7 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
 });
 
 function CodexIndexRouteComponent() {
-  const { flavor, q, codex } = Route.useLoaderData();
+  const { flavor, q, kind, codex } = Route.useLoaderData();
   const params = Route.useParams();
   const navigate = useNavigate();
   const { activeFlavor, webSession, showToast } = useWebShell();
@@ -53,6 +61,9 @@ function CodexIndexRouteComponent() {
     <CodexView
       defaultFlavor={effectiveFlavor}
       initialQuery={q}
+      initialKind={
+        kind as "all" | "item" | "quest" | "npc" | "object" | "spell"
+      }
       initialData={codex}
       authUser={webSession?.user ?? null}
       selectedEntity={null}

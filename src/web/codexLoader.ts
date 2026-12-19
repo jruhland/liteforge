@@ -4,6 +4,7 @@ import type {
   CodexSsrInitialData,
   SelectedCodexEntity,
 } from "../shared/CodexView";
+import type { CodexEntityKind } from "../shared/types";
 import { getFlavorInfo, resolveRouteFlavor } from "../shared/flavors";
 
 const VALID_KINDS = new Set(["item", "spell", "quest", "npc", "object"]);
@@ -11,22 +12,27 @@ const VALID_KINDS = new Set(["item", "spell", "quest", "npc", "object"]);
 export async function loadCodexIndexData(
   flavorParam: string | undefined,
   q: string,
+  kind = "all",
 ): Promise<{
   flavor: string;
   q: string;
+  kind: string;
   codex: CodexSsrInitialData;
 }> {
   const matchedFlavor = resolveRouteFlavor(flavorParam);
   if (!matchedFlavor) {
     throw notFound();
   }
+  const safeKind: CodexEntityKind = VALID_KINDS.has(kind.toLowerCase())
+    ? (kind.toLowerCase() as CodexEntityKind)
+    : "all";
   const [stats, zones, searchRes] = await Promise.all([
     sharedClient.getCodexStats(matchedFlavor).catch(() => null),
     sharedClient.listCodexZones(matchedFlavor).catch(() => []),
     sharedClient
       .searchCodex({
         q,
-        kind: "all",
+        kind: safeKind,
         flavor: matchedFlavor,
         limit: 60,
       })
@@ -35,6 +41,7 @@ export async function loadCodexIndexData(
   return {
     flavor: matchedFlavor,
     q,
+    kind: safeKind,
     codex: {
       flavor: matchedFlavor,
       stats,

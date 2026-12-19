@@ -74,6 +74,7 @@ export interface CodexSsrInitialData {
 export interface CodexViewProps {
   defaultFlavor?: string;
   initialQuery?: string;
+  initialKind?: CodexEntityKind;
   initialData?: CodexSsrInitialData;
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
@@ -101,7 +102,15 @@ export function CodexView(props: CodexViewProps) {
       setQuery(props.initialQuery);
     }
   }, [props.initialQuery]);
-  const [kindFilter, setKindFilter] = useState<CodexEntityKind>("all");
+  const [kindFilter, setKindFilter] = useState<CodexEntityKind>(
+    props.initialKind ?? "all",
+  );
+
+  useEffect(() => {
+    if (props.initialKind) {
+      setKindFilter(props.initialKind);
+    }
+  }, [props.initialKind]);
   const [zoneFilter, setZoneFilter] = useState("");
   const [zoneOverview, setZoneOverview] = useState<CodexZoneOverview | null>(
     null,
@@ -635,6 +644,31 @@ export function CodexView(props: CodexViewProps) {
             ))}
           </div>
         </div>
+
+        {!query.trim() && !zoneFilter && (
+          <div className="lf-codex-trending-row">
+            <span>Popular:</span>
+            {[
+              { q: "Arcanite", kind: "item" as const },
+              { q: "Black Lotus", kind: "item" as const },
+              { q: "Thunderfury", kind: "item" as const },
+              { q: "Spell Power", kind: "item" as const },
+              { q: "Elwynn", kind: "quest" as const },
+            ].map((tag) => (
+              <button
+                key={tag.q}
+                type="button"
+                className="lf-codex-trending-pill"
+                onClick={() => {
+                  setKindFilter(tag.kind);
+                  setQuery(tag.q);
+                }}
+              >
+                {tag.q}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Zone Quick-Filter Strip */}
         {featuredZones.length > 0 &&

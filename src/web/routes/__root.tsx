@@ -629,7 +629,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
   return (
     <WebShellContext.Provider value={ctxValue}>
-      <div className="lf-site-root">
+      <div className="lf-site-root" data-flavor={currentFlavorInfo.id}>
         {/* ARCHITECTURAL PUBLICATION MASTHEAD */}
         <header className="lf-site-topbar">
           <div className="lf-site-topbar-inner">
