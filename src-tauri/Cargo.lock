@@ -2209,7 +2209,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "liteforge"
-version = "0.39.2"
+version = "0.39.3"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
@@ -2239,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "liteforge-combat-log"
-version = "0.39.2"
+version = "0.39.3"
 dependencies = [
  "serde",
 ]
@@ -5133,7 +5133,7 @@ dependencies = [
 
 [[package]]
 name = "webview2-com"
-version = "0.39.2"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f89fca7a704cee10dcb3654c1dbb8941d1783132f1917358af75bec37a7d7e6"
 dependencies = [
@@ -5156,7 +5156,7 @@ dependencies = [
 
 [[package]]
 name = "webview2-com-sys"
-version = "0.39.2"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
 dependencies = [
