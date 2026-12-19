@@ -331,10 +331,12 @@ local function mergeDesktopSyncIfNewer(charKey, name, rec)
 
   if deskTs > 0 and deskTs > localTs and deskTs ~= lastDeskTs then
     if type(desk.settings) == "table" then
+      local dCls = tostring(desk.settings.class or "")
       rec.guide.settings = {
         race = tostring(desk.settings.race or ""),
-        class = tostring(desk.settings.class or ""),
+        class = dCls,
         start = tostring(desk.settings.start or ""),
+        spec = (dCls ~= "") and normalizeSpecForClass(dCls, desk.settings.spec) or tostring(desk.settings.spec or ""),
       }
     end
     if type(desk.progress) == "table" then
@@ -664,6 +666,69 @@ local RACE_CLASSES = {
   undead = { mage = true, paladin = true, priest = true, rogue = true, warlock = true, warrior = true },
 }
 
+local DEFAULT_CLASS_SPECS = {
+  druid   = "feral",
+  hunter  = "bm",
+  mage    = "frost",
+  paladin = "ret",
+  priest  = "shadow",
+  rogue   = "combat",
+  shaman  = "enhancement",
+  warlock = "affliction",
+  warrior = "arms",
+}
+
+local function normalizeSpecForClass(cls, spec)
+  local c = string.lower(tostring(cls or ""))
+  local s = string.lower(tostring(spec or ""))
+  if c == "warrior" then
+    return (s == "prot") and "prot" or "arms"
+  elseif c == "paladin" then
+    return (s == "prot") and "prot" or "ret"
+  end
+  return DEFAULT_CLASS_SPECS[c] or ""
+end
+
+local function getClassGuide(cls)
+  if type(LiteForgeGuideData) ~= "table" or type(LiteForgeGuideData.classGuides) ~= "table" then
+    return nil
+  end
+  return LiteForgeGuideData.classGuides[string.lower(tostring(cls or ""))]
+end
+
+local function getSpecPlan(cls, spec)
+  local cg = getClassGuide(cls)
+  if type(cg) ~= "table" or type(cg.specs) ~= "table" then return nil end
+  local eff = normalizeSpecForClass(cls, spec)
+  for i = 1, #cg.specs do
+    if cg.specs[i].id == eff then
+      return cg.specs[i]
+    end
+  end
+  return cg.specs[1]
+end
+
+local function getSpecTalentForLevel(cls, spec, lvl)
+  local sp = getSpecPlan(cls, spec)
+  local l = tonumber(lvl) or 0
+  if not sp or type(sp.talents) ~= "table" or l < 10 then return nil end
+  local clamped = math.min(60, l)
+  for i = 1, #sp.talents do
+    local tb = sp.talents[i]
+    if clamped >= (tb.s or 10) and clamped <= (tb.e or 60) then
+      return tb
+    end
+  end
+  return nil
+end
+
+local function getSpecTrainingForLevel(cls, spec, lvl)
+  local sp = getSpecPlan(cls, spec)
+  local l = tonumber(lvl) or 0
+  if not sp or type(sp.training) ~= "table" or l < 2 then return nil end
+  return sp.training[l]
+end
+
 local CATEGORY_STYLES = {
   ["accept"]     = { label = "ACCEPT",     r = 0.86, g = 0.68, b = 0.28, hex = "FFDCA847" },
   ["objectives"] = { label = "OBJECTIVES", r = 0.94, g = 0.45, b = 0.32, hex = "FFF07352" },
@@ -705,10 +770,12 @@ local function matchesAudience(aud, settings)
     return false
   end
   local leg = (settings.start == "tauren") and "mulgore" or "durotar"
+  local effSpec = normalizeSpecForClass(settings.class, settings.spec)
   if aud.starts and not listContains(aud.starts, settings.start) then return false end
   if aud.legs and not listContains(aud.legs, leg) then return false end
   if aud.races and not listContains(aud.races, settings.race) then return false end
   if aud.classes and not listContains(aud.classes, settings.class) then return false end
+  if aud.specs and not listContains(aud.specs, effSpec) then return false end
   if aud.exClasses and listContains(aud.exClasses, settings.class) then return false end
   return true
 end
@@ -739,7 +806,8 @@ local function getApplicableSteps(settings)
     return {}
   end
   ensureStepLookups()
-  local key = tostring(settings.race) .. ":" .. tostring(settings.class) .. ":" .. tostring(settings.start)
+  local effSpec = normalizeSpecForClass(settings.class, settings.spec)
+  local key = tostring(settings.race) .. ":" .. tostring(settings.class) .. ":" .. tostring(settings.start) .. ":" .. tostring(effSpec)
   if cachedRouteKey == key then
     return cachedRouteSteps
   end
@@ -1183,7 +1251,13 @@ end
 local function inferRouteSettingsIfNeeded(rec)
   if not hasGuideDataset() then return end
   local cur = rec.guide.settings
-  if isRouteReady(cur) then return end
+  if isRouteReady(cur) then
+    local normSpec = normalizeSpecForClass(cur.class, cur.spec)
+    if cur.spec ~= normSpec then
+      cur.spec = normSpec
+    end
+    return
+  end
 
   local rawCls = (type(cur) == "table" and cur.class ~= "" and cur.class) or string.lower(tostring(rec.class or ""))
   local race = (type(cur) == "table" and RACE_CLASSES[cur.race] and cur.race)
@@ -1222,7 +1296,12 @@ local function inferRouteSettingsIfNeeded(rec)
     end
   end
 
-  rec.guide.settings = { race = race, class = cls, start = start }
+  rec.guide.settings = {
+    race = race,
+    class = cls,
+    start = start,
+    spec = normalizeSpecForClass(cls, type(cur) == "table" and cur.spec or nil),
+  }
   rec.guide.updatedAt = time()
 end
 
@@ -1235,10 +1314,17 @@ local function parseReachLevelRequirement(step)
 end
 
 local function parseTrainLevelRequirement(step)
-  if type(step.txt) ~= "string" then return nil end
-  local lvl = string.match(string.lower(step.txt), "train level (%d+)")
-  local n = lvl and tonumber(lvl)
-  if n and n >= 1 and n <= 60 then return n end
+  if type(step) ~= "table" then return nil end
+  if type(step.txt) == "string" then
+    local lvl = string.match(string.lower(step.txt), "train level (%d+)")
+    local n = lvl and tonumber(lvl)
+    if n and n >= 1 and n <= 60 then return n end
+  end
+  if step.cat == "train" and type(step.sec) == "string" then
+    local slvl = string.match(string.lower(step.sec), "level (%d+)")
+    local sn = slvl and tonumber(slvl)
+    if sn and sn >= 1 and sn <= 60 then return sn end
+  end
   return nil
 end
 
@@ -1272,11 +1358,174 @@ local function parseTravelDestination(step)
   return dest
 end
 
+local pushGuideUndo -- forward declaration
+
+local function countLevelCatchUpCandidates(rec, targetLevel)
+  if type(rec) ~= "table" or not hasGuideDataset() then return 0, nil end
+  local settings = rec.guide and rec.guide.settings
+  if not isRouteReady(settings) then return 0, nil end
+  local playerLevel = tonumber(targetLevel) or tonumber(rec.level) or 1
+  if playerLevel < 3 then return 0, nil end
+
+  local route = getApplicableSteps(settings)
+  if #route == 0 then return 0, nil end
+  local progress = rec.guide.progress
+
+  local firstPendingIdx = nil
+  for i = 1, #route do
+    if not getStepStatus(progress, route[i]) then
+      firstPendingIdx = i
+      break
+    end
+  end
+  if not firstPendingIdx then return 0, nil end
+
+  local firstLvl = tonumber(route[firstPendingIdx].lvl) or 1
+  if playerLevel < firstLvl + 2 then
+    return 0, firstLvl
+  end
+
+  local cutoff = math.max(1, playerLevel - 1)
+  local anchorIdx = #route + 1
+  for i = 1, #route do
+    local st = route[i]
+    if not st.path and (tonumber(st.lvl) or 1) >= cutoff then
+      anchorIdx = i
+      break
+    end
+  end
+  if anchorIdx <= firstPendingIdx then return 0, firstLvl end
+
+  local effSpec = normalizeSpecForClass(settings.class, settings.spec)
+  local latestEssentialTrainIdx = nil
+  for i = 1, anchorIdx - 1 do
+    local st = route[i]
+    if st.cat == "train" and not getStepStatus(progress, st) then
+      local tl = parseTrainLevelRequirement(st)
+      if tl and tl <= playerLevel then
+        local trInfo = getSpecTrainingForLevel(settings.class, effSpec, tl)
+        if trInfo and trInfo.p == "essential" then
+          latestEssentialTrainIdx = i
+        end
+      end
+    end
+  end
+
+  local skippable = 0
+  for i = 1, anchorIdx - 1 do
+    local st = route[i]
+    if not getStepStatus(progress, st) and i ~= latestEssentialTrainIdx then
+      local reqs = getStepRequiredQuests(st, settings)
+      local inLog = false
+      for j = 1, #reqs do
+        if liveActiveQuests[reqs[j]] then inLog = true; break end
+      end
+      if not inLog then
+        if st.ess then
+          local stLvl = tonumber(st.lvl) or 1
+          local isFp = string.find(string.lower(tostring(st.txt or "")), "flight path", 1, true) ~= nil
+          if isFp and (stLvl + 8 < playerLevel) then
+            skippable = skippable + 1
+          end
+        else
+          skippable = skippable + 1
+        end
+      end
+    end
+  end
+  return skippable, firstLvl
+end
+
+local function applyLevelCatchUp(rec, targetLevel)
+  if type(rec) ~= "table" or not hasGuideDataset() then return 0 end
+  local settings = rec.guide and rec.guide.settings
+  if not isRouteReady(settings) then return 0 end
+  local playerLevel = tonumber(targetLevel) or tonumber(rec.level) or 1
+  if playerLevel < 3 then return 0 end
+
+  local route = getApplicableSteps(settings)
+  if #route == 0 then return 0 end
+  local progress = rec.guide.progress
+
+  local firstPendingIdx = nil
+  for i = 1, #route do
+    if not getStepStatus(progress, route[i]) then
+      firstPendingIdx = i
+      break
+    end
+  end
+  if not firstPendingIdx then return 0 end
+  local firstLvl = tonumber(route[firstPendingIdx].lvl) or 1
+  if playerLevel < firstLvl + 2 then return 0 end
+
+  local cutoff = math.max(1, playerLevel - 1)
+  local anchorIdx = #route + 1
+  for i = 1, #route do
+    local st = route[i]
+    if not st.path and (tonumber(st.lvl) or 1) >= cutoff then
+      anchorIdx = i
+      break
+    end
+  end
+  if anchorIdx <= firstPendingIdx then return 0 end
+
+  local effSpec = normalizeSpecForClass(settings.class, settings.spec)
+  local latestEssentialTrainIdx = nil
+  for i = 1, anchorIdx - 1 do
+    local st = route[i]
+    if st.cat == "train" and not getStepStatus(progress, st) then
+      local tl = parseTrainLevelRequirement(st)
+      if tl and tl <= playerLevel then
+        local trInfo = getSpecTrainingForLevel(settings.class, effSpec, tl)
+        if trInfo and trInfo.p == "essential" then
+          latestEssentialTrainIdx = i
+        end
+      end
+    end
+  end
+
+  local changed = 0
+  for i = 1, anchorIdx - 1 do
+    local st = route[i]
+    if not getStepStatus(progress, st) and i ~= latestEssentialTrainIdx then
+      local reqs = getStepRequiredQuests(st, settings)
+      local allDone = (#reqs > 0)
+      local inLog = false
+      for j = 1, #reqs do
+        local q = reqs[j]
+        if not liveCompletedQuests[q] then allDone = false end
+        if liveActiveQuests[q] then inLog = true end
+      end
+      if allDone then
+        progress[st.id] = "done"
+        changed = changed + 1
+      elseif not inLog then
+        if st.ess then
+          local stLvl = tonumber(st.lvl) or 1
+          local isFp = string.find(string.lower(tostring(st.txt or "")), "flight path", 1, true) ~= nil
+          if isFp and (stLvl + 8 < playerLevel) then
+            progress[st.id] = "deferred"
+            changed = changed + 1
+          end
+        else
+          progress[st.id] = "skipped"
+          changed = changed + 1
+        end
+      end
+    end
+  end
+
+  if changed > 0 then
+    rec.guide.updatedAt = time()
+  end
+  return changed
+end
 local function applyLiveQuestInference(rec, catchUpFrontier)
   if not hasGuideDataset() then return 0 end
   inferRouteSettingsIfNeeded(rec)
   local settings = rec.guide.settings
   if not isRouteReady(settings) then return 0 end
+  local effSpec = normalizeSpecForClass(settings.class, settings.spec)
 
   local route = getApplicableSteps(settings)
   if #route == 0 then return 0 end
@@ -1395,6 +1644,17 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
           if t and (sessionTurnedInTitles[t] or sessionTurnedInTitles[stripQuestPartSuffix(t)]) then
             markDone = true; verified = true
           end
+        elseif step.cat == "train" then
+          local tl = parseTrainLevelRequirement(step)
+          if tl and playerLevel >= tl then
+            local trInfo = getSpecTrainingForLevel(settings.class, effSpec, tl)
+            if trInfo and trInfo.p == "skip-visit" then
+              if cur ~= "skipped" and cur ~= "done" then
+                progress[step.id] = "skipped"
+                changed = changed + 1
+              end
+            end
+          end
         else
           local reqLvl = parseReachLevelRequirement(step)
           if reqLvl and playerLevel >= reqLvl then
@@ -1473,6 +1733,40 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
               changed = changed + 1
             end
           end
+        end
+      end
+    end
+  end
+
+  -- Dynamic level-aware catch-up (active at Lv 12+ once dungeons & multi-zone hubs unlock):
+  -- Explicit sync/catchUpFrontier triggers at +2 levels ahead; live autoSync triggers at +3 levels ahead.
+  if playerLevel >= 12 then
+    local activeStep = nil
+    for i = 1, #route do
+      if not getStepStatus(progress, route[i]) then
+        activeStep = route[i]
+        break
+      end
+    end
+    if activeStep then
+      local activeLvl = tonumber(activeStep.lvl) or 1
+      local threshold = catchUpFrontier and 2 or 3
+      if playerLevel >= activeLvl + threshold then
+        local hasPrior = (next(progress) ~= nil)
+        if hasPrior and pushGuideUndo then
+          pushGuideUndo(rec)
+        end
+        local lvlSkipped = applyLevelCatchUp(rec, playerLevel)
+        if lvlSkipped > 0 then
+          changed = changed + lvlSkipped
+          print(string.format(
+            "|cFFD4A853LiteForge Guide:|r Level %d catch-up skipped %d outleveled Lv %d–%d step%s (preserved flight paths, class quests & active quests — click Undo on HUD to restore).",
+            playerLevel,
+            lvlSkipped,
+            activeLvl,
+            math.max(activeLvl, playerLevel - 2),
+            lvlSkipped == 1 and "" or "s"
+          ))
         end
       end
     end
@@ -1575,10 +1869,15 @@ local function checkActiveStepWorldAutoProgress(triggerEvent)
         advancedThisPass = true
       end
 
-    -- 5. Class Training step
+    -- 5. Class Training step (auto-skips gold-trap 'skip-visit' levels; auto-completes on trainer close)
     elseif activeStep.cat == "train" then
       local reqTrain = parseTrainLevelRequirement(activeStep)
-      if (not reqTrain or playerLevel >= reqTrain)
+      local effSpec = normalizeSpecForClass(settings.class, settings.spec)
+      local trInfo = reqTrain and getSpecTrainingForLevel(settings.class, effSpec, reqTrain) or nil
+      if reqTrain and playerLevel >= reqTrain and trInfo and trInfo.p == "skip-visit" then
+        progress[activeStep.id] = "skipped"
+        advancedThisPass = true
+      elseif (not reqTrain or playerLevel >= reqTrain)
         and ((triggerEvent == "LEARNED_SPELL_IN_TAB" and trainerSessionOpened) or triggerEvent == "TRAINER_CLOSED")
       then
         progress[activeStep.id] = "done"
@@ -1821,7 +2120,7 @@ local function getViewedCharacterRecord()
   return playerRec, true, playerKey, playerRec
 end
 
-local function pushGuideUndo(rec)
+pushGuideUndo = function(rec)
   if type(rec.guide.history) ~= "table" then rec.guide.history = {} end
   local snap = {}
   for k, v in pairs(rec.guide.progress) do snap[k] = v end
@@ -1954,7 +2253,29 @@ local hudFrame = nil
 local showRouteDrawer = false
 local showDeferredDrawer = false
 local showCharDrawer = false
+local showBuildDrawer = false
 local activePrimaryLoc = nil
+
+local function triggerManualLevelCatchUp()
+  local rec, isPlayer = getViewedCharacterRecord()
+  if not rec then return end
+  pushGuideUndo(rec)
+  local n = applyLevelCatchUp(rec, rec.level)
+  if n > 0 then
+    print(string.format(
+      "|cFFD4A853LiteForge Guide:|r Caught up to Level %d — skipped %d outleveled filler step%s (preserved flight paths, class quests & active log quests; click Undo to restore).",
+      tonumber(rec.level) or 1,
+      n,
+      n == 1 and "" or "s"
+    ))
+  else
+    print("|cFFD4A853LiteForge Guide:|r Your route is already aligned with your character level.")
+  end
+  if isPlayer then
+    checkActiveStepWorldAutoProgress(nil)
+  end
+  if refreshGuideHUD then pcall(refreshGuideHUD) end
+end
 
 local function setSolidTex(tex, r, g, b, a)
   if tex.SetColorTexture then
@@ -2161,29 +2482,44 @@ local function createGuideHUD()
     print(string.format("|cFFD4A853LiteForge Guide:|r Synced quest history (%d step%s updated).", n, n == 1 and "" or "s"))
   end)
 
-  local laterBtn = makeFlatButton(hdr, "Later (0)", 58, 20)
+  local laterBtn = makeFlatButton(hdr, "Later (0)", 54, 20)
   laterBtn:SetPoint("RIGHT", syncBtn, "LEFT", -3, 0)
   laterBtn:SetScript("OnClick", function()
     showDeferredDrawer = not showDeferredDrawer
     if showDeferredDrawer then
       showRouteDrawer = false
       showCharDrawer = false
+      showBuildDrawer = false
     end
     refreshGuideHUD()
   end)
   f.laterBtn = laterBtn
 
-  local routeBtn = makeFlatButton(hdr, "Route", 44, 20)
+  local routeBtn = makeFlatButton(hdr, "Route", 40, 20)
   routeBtn:SetPoint("RIGHT", laterBtn, "LEFT", -3, 0)
   routeBtn:SetScript("OnClick", function()
     showRouteDrawer = not showRouteDrawer
     if showRouteDrawer then
       showDeferredDrawer = false
       showCharDrawer = false
+      showBuildDrawer = false
     end
     refreshGuideHUD()
   end)
   f.routeBtn = routeBtn
+
+  local buildBtn = makeFlatButton(hdr, "Build", 38, 20)
+  buildBtn:SetPoint("RIGHT", routeBtn, "LEFT", -3, 0)
+  buildBtn:SetScript("OnClick", function()
+    showBuildDrawer = not showBuildDrawer
+    if showBuildDrawer then
+      showRouteDrawer = false
+      showDeferredDrawer = false
+      showCharDrawer = false
+    end
+    refreshGuideHUD()
+  end)
+  f.buildBtn = buildBtn
 
   -- Thin Progress Bar
   local barBg = f:CreateTexture(nil, "ARTWORK")
@@ -2220,6 +2556,7 @@ local function createGuideHUD()
     if showCharDrawer then
       showRouteDrawer = false
       showDeferredDrawer = false
+      showBuildDrawer = false
     end
     refreshGuideHUD()
   end)
@@ -2259,7 +2596,7 @@ local function createGuideHUD()
 
   local rLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   rLbl:SetPoint("TOPLEFT", 8, -6)
-  rLbl:SetText("|cFFD4A853Route Setup|r (Levels 1–6 follow Race; 6–30 follow Route)")
+  rLbl:SetText("|cFFD4A853Route Setup|r (1–6 Race; 6–60 Route & Leveling Spec)")
 
   f.raceButtons = {}
   local raceOrder = { { "tauren", "Tauren" }, { "orc", "Orc" }, { "troll", "Troll" }, { "undead", "Undead" } }
@@ -2276,7 +2613,8 @@ local function createGuideHUD()
       end
       local st = (rec.guide.settings and (rec.guide.settings.start == "tauren" or rec.guide.settings.start == "durotar") and rec.guide.settings.start)
         or (rk == "tauren" and "tauren" or "durotar")
-      rec.guide.settings = { race = rk, class = cls, start = st }
+      local sp = normalizeSpecForClass(cls, rec.guide.settings and rec.guide.settings.spec)
+      rec.guide.settings = { race = rk, class = cls, start = st, spec = sp }
       rec.guide.updatedAt = time()
       if isPlayer then
         scanQuestsAndSyncGuide(false)
@@ -2305,7 +2643,7 @@ local function createGuideHUD()
         local rk = rec.raceKey or "orc"
         local cl = string.lower(tostring(rec.class or "warrior"))
         if not (RACE_CLASSES[rk] and RACE_CLASSES[rk][cl]) then rk = "orc"; cl = "warrior" end
-        rec.guide.settings = { race = rk, class = cl, start = sk }
+        rec.guide.settings = { race = rk, class = cl, start = sk, spec = normalizeSpecForClass(cl, nil) }
       else
         rec.guide.settings.start = sk
       end
@@ -2333,6 +2671,33 @@ local function createGuideHUD()
     end
   end)
   f.autoBtn = autoBtn
+
+  local specLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  specLbl:SetPoint("TOPLEFT", 8, -76)
+  specLbl:SetText("Spec:")
+  f.rSpecLbl = specLbl
+
+  f.rSpecBtn1 = makeFlatButton(rDrawer, "Arms (2H)", 118, 20)
+  f.rSpecBtn1:SetPoint("TOPLEFT", 68, -74)
+  f.rSpecBtn2 = makeFlatButton(rDrawer, "Prot (Shield)", 118, 20)
+  f.rSpecBtn2:SetPoint("TOPLEFT", 192, -74)
+
+  -- Class Build, Talents & Gold-Saver Skill Plan Drawer
+  local bDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.42, 0.34, 0.68, 0.85)
+  bDrawer:SetPoint("TOPLEFT", 0, -26)
+  bDrawer:SetPoint("TOPRIGHT", 0, -26)
+  bDrawer:SetHeight(110)
+  f.bDrawer = bDrawer
+
+  local bText = bDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  bText:SetPoint("TOPLEFT", 8, -7)
+  bText:SetWidth(W - 32)
+  bText:SetJustifyH("LEFT")
+  bText:SetWordWrap(true)
+  f.bText = bText
+
+  f.bSpecBtn1 = makeFlatButton(bDrawer, "Arms (2H)", 144, 19)
+  f.bSpecBtn2 = makeFlatButton(bDrawer, "Prot (Shield)", 144, 19)
 
   -- Deferred ("Do Later") Drawer
   local dDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.25, 0.28, 0.38, 0.8)
@@ -2435,6 +2800,10 @@ local function createGuideHUD()
   local trackBtn = makeFlatButton(card, "Sync Quest Tracker", W - 32, 20, "indigo")
   f.trackBtn = trackBtn
 
+  local catchUpBtn = makeFlatButton(card, "⚡ Catch Up to Level", W - 32, 20, "gold")
+  catchUpBtn:SetScript("OnClick", triggerManualLevelCatchUp)
+  f.catchUpBtn = catchUpBtn
+
   -- Action Buttons inside Active Card
   local actRow = CreateFrame("Frame", nil, card)
   actRow:SetHeight(22)
@@ -2535,7 +2904,7 @@ refreshGuideHUD = function()
   if not hasGuideDataset() then
     f.progFs:SetText("Sync in LiteForge app")
     f.barFill:SetWidth(1)
-    f.charBar:Hide(); f.cDrawer:Hide(); f.rDrawer:Hide(); f.dDrawer:Hide()
+    f.charBar:Hide(); f.cDrawer:Hide(); f.rDrawer:Hide(); f.bDrawer:Hide(); f.dDrawer:Hide()
     for i = 1, 2 do f.upNextRows[i]:Hide() end
     f.card:Show()
     f.card:ClearAllPoints()
@@ -2544,7 +2913,7 @@ refreshGuideHUD = function()
     f.catPill:Hide(); f.secFs:SetText("")
     f.mainFs:SetPoint("TOPLEFT", 8, -10)
     f.mainFs:SetText("Open LiteForge on your desktop and click 'Install / Upgrade Companion' in the Guide tab to load the WoW Forever Leveling Guide data.")
-    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.actRow:Hide()
+    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.catchUpBtn:Hide(); f.actRow:Hide()
     local hText = math.max(54, (f.mainFs:GetStringHeight() or 40) + 22)
     f.card:SetHeight(hText)
     f.body:Show()
@@ -2597,13 +2966,50 @@ refreshGuideHUD = function()
   local trackedChars = getTrackedCharactersList()
   f.charBar:Show()
   local cHex = classHexFor(rec.class)
-  local lvlStr = (tonumber(rec.level) and tonumber(rec.level) > 0) and ("Lv " .. tostring(rec.level) .. " ") or ""
+  local recLvlNum = tonumber(rec.level) or 0
+  local lvlStr = (recLvlNum > 0) and ("Lv " .. tostring(recLvlNum) .. " ") or ""
+  local activeCls = (ready and settings.class) or (rec.class ~= "UNKNOWN" and string.lower(tostring(rec.class or "")) or "")
+  local activeSpecId = normalizeSpecForClass(activeCls, settings and settings.spec)
+  local activeSpecPlan = (activeCls ~= "") and getSpecPlan(activeCls, activeSpecId) or nil
+  local specShort = activeSpecPlan and activeSpecPlan.short or ""
   local routeTag = ready
-    and (titleCaseWord(settings.race) .. " " .. titleCaseWord(settings.class))
+    and (titleCaseWord(settings.race) .. " " .. (specShort ~= "" and (specShort .. " ") or "") .. titleCaseWord(settings.class))
     or titleCaseWord(rec.class ~= "UNKNOWN" and rec.class or "")
   local altTag = (not isViewingPlayer) and " |cFFD4A853(Alt)|r" or ""
   f.charBarFs:SetText(string.format("|c%s● %s|r%s |cFF94A3BC· %s%s|r", cHex, tostring(rec.name or "?"), altTag, lvlStr, routeTag))
   f.charSwitchBtn.label:SetText(string.format("Chars (%d) ▾", math.max(1, #trackedChars)))
+
+  local function bindSpecButtons(b1, b2)
+    if activeCls == "warrior" or activeCls == "paladin" then
+      local s1 = (activeCls == "warrior") and "arms" or "ret"
+      local l1 = (activeCls == "warrior") and "Arms (2H)" or "Ret (2H)"
+      b1.label:SetText(l1)
+      b2.label:SetText("Prot (Shield)")
+      b1.setSelected(activeSpecId == s1)
+      b2.setSelected(activeSpecId == "prot")
+      local function setSp(newSp)
+        if type(rec.guide.settings) ~= "table" then
+          local rk = rec.raceKey or ((activeCls == "paladin") and "undead" or "orc")
+          rec.guide.settings = { race = rk, class = activeCls, start = (rk == "tauren" and "tauren" or "durotar"), spec = newSp }
+        else
+          rec.guide.settings.spec = newSp
+        end
+        rec.guide.updatedAt = time()
+        if isViewingPlayer then
+          scanQuestsAndSyncGuide(false)
+        else
+          refreshGuideHUD()
+        end
+      end
+      b1:SetScript("OnClick", function() setSp(s1) end)
+      b2:SetScript("OnClick", function() setSp("prot") end)
+      b1:Show(); b2:Show()
+      return true
+    else
+      b1:Hide(); b2:Hide()
+      return false
+    end
+  end
 
   local yCursor = -26
 
@@ -2654,9 +3060,55 @@ refreshGuideHUD = function()
     for sk, sb in pairs(f.startButtons) do
       sb.setSelected(settings and settings.start == sk)
     end
-    yCursor = yCursor - 82
+    local hasDualSpec = bindSpecButtons(f.rSpecBtn1, f.rSpecBtn2)
+    f.rSpecLbl:SetShown(hasDualSpec)
+    local rHeight = hasDualSpec and 100 or 76
+    f.rDrawer:SetHeight(rHeight)
+    yCursor = yCursor - rHeight - 6
   else
     f.rDrawer:Hide()
+  end
+
+  -- Build, Talent & Gold-Saver Skill Plan Drawer
+  if showBuildDrawer and activeSpecPlan then
+    f.bDrawer:Show()
+    f.bDrawer:ClearAllPoints()
+    f.bDrawer:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, yCursor)
+    f.bDrawer:SetPoint("TOPRIGHT", f.body, "TOPRIGHT", 0, yCursor)
+    local bLines = {}
+    bLines[#bLines + 1] = string.format("|cFFD4A853%s|r |cFF94A3BC(%s)|r", tostring(activeSpecPlan.name or ""), tostring(activeSpecPlan.role or ""))
+    local checkLvl = (recLvlNum > 0) and recLvlNum or 10
+    local tal = getSpecTalentForLevel(activeCls, activeSpecId, math.max(10, checkLvl))
+    if tal then
+      local tPrefix = (recLvlNum >= 10) and ("Lv " .. tostring(math.min(60, recLvlNum)) .. " Talent") or "Lv 10 First Talent"
+      bLines[#bLines + 1] = string.format("|cFFA885F5%s:|r %s — |cFFFFFFFF%s (%s)|r", tPrefix, tostring(tal.tree or ""), tostring(tal.t or ""), tostring(tal.pts or ""))
+    end
+    local nextEven = math.min(60, math.max(2, (recLvlNum % 2 == 0 and recLvlNum > 0) and recLvlNum or (recLvlNum + 1)))
+    local trInfo = getSpecTrainingForLevel(activeCls, activeSpecId, nextEven)
+    if trInfo then
+      if trInfo.p == "skip-visit" then
+        bLines[#bLines + 1] = string.format("|cFFF59E0BLv %d Skills: ⊘ SKIP TRAINER VISIT (Save Mount Gold!)|r", nextEven)
+      elseif type(trInfo.tr) == "table" and #trInfo.tr > 0 then
+        bLines[#bLines + 1] = string.format("|cFF42C77ALv %d Train:|r %s", nextEven, table.concat(trInfo.tr, ", "))
+      end
+      if type(trInfo.sk) == "table" and #trInfo.sk > 0 then
+        bLines[#bLines + 1] = string.format("|cFF94A3BCLv %d Skip:|r %s", nextEven, table.concat(trInfo.sk, ", "))
+      end
+    end
+    f.bText:SetText(table.concat(bLines, "\n"))
+    local bh = (f.bText:GetStringHeight() or 48) + 14
+    local hasDual = bindSpecButtons(f.bSpecBtn1, f.bSpecBtn2)
+    if hasDual then
+      f.bSpecBtn1:ClearAllPoints()
+      f.bSpecBtn1:SetPoint("TOPLEFT", f.bDrawer, "TOPLEFT", 8, -bh)
+      f.bSpecBtn2:ClearAllPoints()
+      f.bSpecBtn2:SetPoint("TOPLEFT", f.bDrawer, "TOPLEFT", 158, -bh)
+      bh = bh + 25
+    end
+    f.bDrawer:SetHeight(bh)
+    yCursor = yCursor - bh - 6
+  else
+    f.bDrawer:Hide()
   end
 
   -- Deferred Drawer
@@ -2708,7 +3160,7 @@ refreshGuideHUD = function()
     f.mainFs:SetText(#deferredList > 0
       and "|cFF42C77AAll main steps complete!|r Click 'Later' above to finish deferred steps."
       or "|cFF42C77ARoute 100% Complete!|r Congratulations on finishing the guide.")
-    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.actRow:Hide()
+    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.catchUpBtn:Hide(); f.actRow:Hide()
     local ch = (f.mainFs:GetStringHeight() or 28) + 26
     f.card:SetHeight(ch)
     for i = 1, 2 do f.upNextRows[i]:Hide() end
@@ -2723,7 +3175,8 @@ refreshGuideHUD = function()
   f.card.setBorderColor(cStyle.r, cStyle.g, cStyle.b, 0.55)
 
   local pathTitle = activeStep.path and cachedPathTitleById and cachedPathTitleById[activeStep.path]
-  local secLabel = string.format("#%d · %s", stepNumById[activeStep.id] or 0, pathTitle or activeStep.sec or "")
+  local stepLvlTag = activeStep.lvl and ("Lv " .. tostring(activeStep.lvl) .. " · ") or ""
+  local secLabel = string.format("#%d · %s%s", stepNumById[activeStep.id] or 0, stepLvlTag, pathTitle or activeStep.sec or "")
   f.secFs:SetText(secLabel)
 
   f.mainFs:SetPoint("TOPLEFT", 8, -30)
@@ -2735,8 +3188,32 @@ refreshGuideHUD = function()
 
   local innerY = -30 - (f.mainFs:GetStringHeight() or 18) - 6
 
-  -- Build Objectives + Live Quest Progress lines
+  -- Build Objectives + Live Quest Progress + Class/Spec Skill Plan lines
   local extraLines = {}
+  if activeStep.cat == "train" and activeSpecPlan then
+    local tl = parseTrainLevelRequirement(activeStep)
+    local trInfo = tl and getSpecTrainingForLevel(activeCls, activeSpecId, tl) or nil
+    if trInfo then
+      if trInfo.p == "skip-visit" then
+        extraLines[#extraLines + 1] = string.format("|cFFF59E0B⊘ %s Lv %d: SKIP TRAINER VISIT — save mount gold!|r", tostring(activeSpecPlan.short or "Spec"), tl)
+      else
+        local pBadge = (trInfo.p == "essential") and "|cFF42C77A★ MUST TRAIN" or "|cFF5CAEF5● TRAIN IF IN TOWN"
+        extraLines[#extraLines + 1] = string.format("%s (%s Lv %d):|r %s", pBadge, tostring(activeSpecPlan.short or "Spec"), tl, table.concat(trInfo.tr or {}, ", "))
+      end
+      if type(trInfo.sk) == "table" and #trInfo.sk > 0 then
+        extraLines[#extraLines + 1] = "|cFF94A3BC⊘ Skip (Save Gold): " .. table.concat(trInfo.sk, ", ") .. "|r"
+      end
+      if trInfo.tip and trInfo.tip ~= "" then
+        extraLines[#extraLines + 1] = "|cFFD4A853Build Tip: " .. trInfo.tip .. "|r"
+      end
+    end
+    if tl and tl >= 10 then
+      local tal = getSpecTalentForLevel(activeCls, activeSpecId, tl)
+      if tal then
+        extraLines[#extraLines + 1] = string.format("|cFFA885F5Lv %d Talent:|r %s — %s (%s)", tl, tostring(tal.tree or ""), tostring(tal.t or ""), tostring(tal.pts or ""))
+      end
+    end
+  end
   local shownLiveQids = {}
   if type(activeStep.objs) == "table" then
     for i = 1, #activeStep.objs do
@@ -2845,6 +3322,21 @@ refreshGuideHUD = function()
     innerY = innerY - 24
   else
     f.trackBtn:Hide()
+  end
+
+  -- 1-Click Dynamic Level Catch-Up button when player outlevels current route (e.g. after dungeon runs)
+  local catchUpCount, outleveledFrom = 0, nil
+  if isViewingPlayer and recLvlNum >= 3 then
+    catchUpCount, outleveledFrom = countLevelCatchUpCandidates(rec, recLvlNum)
+  end
+  if catchUpCount and catchUpCount > 0 then
+    f.catchUpBtn:ClearAllPoints()
+    f.catchUpBtn:SetPoint("TOPLEFT", f.card, "TOPLEFT", 8, innerY)
+    f.catchUpBtn.label:SetText(string.format("⚡ Catch Up → Lv %d (Skip %d Lv %d+ steps)", recLvlNum, catchUpCount, outleveledFrom or 1))
+    f.catchUpBtn:Show()
+    innerY = innerY - 24
+  else
+    f.catchUpBtn:Hide()
   end
 
   -- Action Bar
@@ -3227,6 +3719,9 @@ SlashCmdList["LITEFORGECOMPANION"] = function(msg)
   elseif cmd == "sync" then
     local n = scanQuestsAndSyncGuide(true)
     print(string.format("|cFFD4A853LiteForge Guide:|r Synced quest history (%d step%s updated).", n, n == 1 and "" or "s"))
+    return
+  elseif cmd == "catchup" then
+    triggerManualLevelCatchUp()
     return
   elseif cmd == "reset" or cmd == "resetpos" then
     local rec = ensureCharacterRecord()

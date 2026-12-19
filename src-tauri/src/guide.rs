@@ -1,8 +1,8 @@
 use crate::companion::parse_lua_global_table;
 use crate::models::{
-    GuideActiveQuestLive, GuideAudience, GuideCharacterRecord, GuideCompanionLive, GuideDataset,
-    GuidePersistedState, GuideQuestObjective, GuideRouteSettings, GuideStatePayload, GuideStep,
-    WowClient,
+    GuideActiveQuestLive, GuideAudience, GuideCharacterRecord, GuideClassPlan, GuideCompanionLive,
+    GuideDataset, GuideLevelTraining, GuidePersistedState, GuideQuestObjective, GuideRouteSettings,
+    GuideSpecPlan, GuideStatePayload, GuideStep, WowClient,
 };
 use crate::store::Store;
 use reqwest::Client;
@@ -10,10 +10,12 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use walkdir::WalkDir;
 
 const BUNDLED_GUIDE_JSON: &str = include_str!("../data/forever_guide.json");
+const BUNDLED_GUIDE_30_60_JSON: &str = include_str!("../data/forever_guide_30_60.json");
+const BUNDLED_CLASS_GUIDES_JSON: &str = include_str!("../data/forever_class_guides.json");
 const LIVE_GUIDE_URL: &str = "https://rizzydoors.com/guide/guide.json";
 const GUIDE_CACHE_FILENAME: &str = "forever_guide_cache.json";
 const GUIDE_PROGRESS_FILENAME: &str = "guide_progress.json";
@@ -60,6 +62,79 @@ pub fn route_leg(start: &str) -> &'static str {
     }
 }
 
+pub fn default_spec_for_class(cls: &str) -> &'static str {
+    match cls {
+        "druid" => "feral",
+        "hunter" => "bm",
+        "mage" => "frost",
+        "paladin" => "ret",
+        "priest" => "shadow",
+        "rogue" => "combat",
+        "shaman" => "enhancement",
+        "warlock" => "affliction",
+        "warrior" => "arms",
+        _ => "",
+    }
+}
+
+pub fn normalize_spec_for_class(cls: &str, spec: &str) -> &'static str {
+    match cls {
+        "warrior" => {
+            if spec == "prot" {
+                "prot"
+            } else {
+                "arms"
+            }
+        }
+        "paladin" => {
+            if spec == "prot" {
+                "prot"
+            } else {
+                "ret"
+            }
+        }
+        other => default_spec_for_class(other),
+    }
+}
+
+pub fn spec_valid_for_class(cls: &str, spec: &str) -> bool {
+    if spec.is_empty() {
+        return true;
+    }
+    match cls {
+        "warrior" => matches!(spec, "arms" | "prot"),
+        "paladin" => matches!(spec, "ret" | "prot"),
+        other => spec == default_spec_for_class(other),
+    }
+}
+
+pub fn bundled_class_guides() -> &'static [GuideClassPlan] {
+    static CACHE: OnceLock<Vec<GuideClassPlan>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        serde_json::from_str(BUNDLED_CLASS_GUIDES_JSON)
+            .expect("bundled forever_class_guides.json must be valid")
+    })
+}
+
+pub fn spec_plan_for<'a>(cls: &str, spec: &str) -> Option<&'a GuideSpecPlan> {
+    let eff = normalize_spec_for_class(cls, spec);
+    let cg = bundled_class_guides()
+        .iter()
+        .find(|c| c.class_name == cls)?;
+    cg.specs
+        .iter()
+        .find(|s| s.id == eff)
+        .or_else(|| cg.specs.first())
+}
+
+pub fn training_for_spec_level<'a>(
+    cls: &str,
+    spec: &str,
+    level: u32,
+) -> Option<&'a GuideLevelTraining> {
+    spec_plan_for(cls, spec)?.training.iter().find(|t| t.level == level)
+}
+
 pub fn matches_audience(audience: Option<&GuideAudience>, settings: &GuideRouteSettings) -> bool {
     let Some(aud) = audience else {
         return true;
@@ -70,6 +145,7 @@ pub fn matches_audience(audience: Option<&GuideAudience>, settings: &GuideRouteS
             .any(|rule| matches_audience(Some(rule), settings));
     }
     let leg = route_leg(&settings.start);
+    let eff_spec = normalize_spec_for_class(&settings.class_name, &settings.spec);
     aud.starts
         .as_ref()
         .map_or(true, |v| v.iter().any(|x| x == &settings.start))
@@ -85,6 +161,10 @@ pub fn matches_audience(audience: Option<&GuideAudience>, settings: &GuideRouteS
             .classes
             .as_ref()
             .map_or(true, |v| v.iter().any(|x| x == &settings.class_name))
+        && aud
+            .specs
+            .as_ref()
+            .map_or(true, |v| v.iter().any(|x| x == eff_spec))
         && aud
             .exclude_classes
             .as_ref()
@@ -288,7 +368,104 @@ fn extract_quest_title_from_step_text(category: &str, text: &str) -> Option<Stri
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BundledGuideExpansion {
+    chapters: Vec<crate::models::GuideChapter>,
+    paths: Vec<crate::models::GuidePath>,
+    steps: Vec<GuideStep>,
+}
+
+fn parse_number_after_prefix(haystack_lower: &str, prefix: &str) -> Option<u32> {
+    let idx = haystack_lower.find(prefix)?;
+    let after = &haystack_lower[idx + prefix.len()..];
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok().filter(|lvl| *lvl >= 1 && *lvl <= 60)
+}
+
+pub fn parse_train_level_requirement(step: &GuideStep) -> Option<u32> {
+    let lower = step.text.to_ascii_lowercase();
+    parse_number_after_prefix(&lower, "train level ")
+        .or_else(|| {
+            if step.category == "train" {
+                parse_number_after_prefix(&step.section.to_ascii_lowercase(), "level ")
+            } else {
+                None
+            }
+        })
+}
+
+fn infer_explicit_step_level(step: &GuideStep) -> Option<u32> {
+    if let Some(lvl) = step.target_level {
+        if (1..=60).contains(&lvl) {
+            return Some(lvl);
+        }
+    }
+    let lower_txt = step.text.to_ascii_lowercase();
+    let lower_sec = step.section.to_ascii_lowercase();
+    if let Some(lvl) = parse_number_after_prefix(&lower_txt, "train level ")
+        .or_else(|| parse_number_after_prefix(&lower_txt, "reach level "))
+        .or_else(|| parse_number_after_prefix(&lower_sec, "level "))
+    {
+        return Some(lvl);
+    }
+    match step.path.as_deref() {
+        Some("dungeon-rfc") => Some(15),
+        Some("dungeon-rol") => Some(19),
+        Some("dungeon-wc") => Some(20),
+        Some("dungeon-sfk") => Some(22),
+        Some("dungeon-bfd") => Some(29),
+        _ => None,
+    }
+}
+
+fn infer_step_is_essential(step: &GuideStep) -> bool {
+    if step.essential == Some(true) {
+        return true;
+    }
+    let lower_txt = step.text.to_ascii_lowercase();
+    if matches!(step.category.as_str(), "travel" | "note") && lower_txt.contains("flight path") {
+        return true;
+    }
+    if step
+        .locations
+        .as_ref()
+        .map_or(false, |locs| locs.iter().any(|l| l.essential == Some(true)))
+    {
+        return true;
+    }
+    // Single-class quests (Bear Form, Tame Beast, Voidwalker, Succubus, Stances, Totems, Redemption, Poisons)
+    if matches!(step.category.as_str(), "accept" | "objectives" | "turn-in") {
+        if let Some(classes) = step.audience.as_ref().and_then(|a| a.classes.as_ref()) {
+            if classes.len() == 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn enrich_dataset(mut ds: GuideDataset) -> GuideDataset {
+    // Pass 0: Attach opinionated 1-60 class/spec plans and merge bundled 30-60 expansion
+    // (Strip any older cached s1-3xxx+ expansion steps first so cache reloads always use latest 30-60)
+    let expansion: BundledGuideExpansion = serde_json::from_str(BUNDLED_GUIDE_30_60_JSON)
+        .expect("bundled forever_guide_30_60.json must be valid");
+    let exp_step_ids: HashSet<&str> = expansion.steps.iter().map(|s| s.id.as_str()).collect();
+    let exp_ch_ids: HashSet<&str> = expansion.chapters.iter().map(|c| c.id.as_str()).collect();
+    let exp_path_ids: HashSet<&str> = expansion.paths.iter().map(|p| p.id.as_str()).collect();
+
+    ds.steps.retain(|s| !exp_step_ids.contains(s.id.as_str()));
+    ds.chapters.retain(|c| !exp_ch_ids.contains(c.id.as_str()));
+    ds.paths.retain(|p| !exp_path_ids.contains(p.id.as_str()));
+
+    ds.chapters.extend(expansion.chapters);
+    ds.paths.extend(expansion.paths);
+    ds.steps.extend(expansion.steps);
+    ds.class_guides = bundled_class_guides().to_vec();
+    if ds.title.contains("1-30") || ds.title.contains("1–30") || !ds.title.contains("60") {
+        ds.title = "WoW Forever Horde 1–60 Leveling Guide".to_string();
+    }
+
     // Pass 1: Extract questId from questObjectives[*].sourceUrl
     for step in &mut ds.steps {
         if let Some(objs) = &mut step.quest_objectives {
@@ -440,6 +617,56 @@ fn enrich_dataset(mut ds: GuideDataset) -> GuideDataset {
                     step.quest_id = Some(*qid);
                 }
             }
+        }
+    }
+
+    // Pass 5: Annotate target_level (1..=60) and essential flags across all 1-60 steps
+    for step in &mut ds.steps {
+        if step.target_level.is_none() {
+            step.target_level = infer_explicit_step_level(step);
+        }
+        if infer_step_is_essential(step) {
+            step.essential = Some(true);
+        }
+    }
+
+    let mut inferred_lvls: HashMap<String, u32> = HashMap::new();
+    for &race in RACES {
+        for &cls in CLASSES {
+            if !class_available_for_race(race, cls) {
+                continue;
+            }
+            for &start in STARTS {
+                let probe = GuideRouteSettings {
+                    race: race.to_string(),
+                    class_name: cls.to_string(),
+                    start: start.to_string(),
+                    spec: default_spec_for_class(cls).to_string(),
+                };
+                let route = applicable_steps(Some(&probe), &ds.steps);
+                let mut cur_lvl = 1u32;
+                for st in route {
+                    if let Some(explicit) = st.target_level {
+                        if explicit >= cur_lvl || st.path.is_none() {
+                            cur_lvl = cur_lvl.max(explicit);
+                        }
+                    }
+                    inferred_lvls
+                        .entry(st.id.clone())
+                        .and_modify(|prev| *prev = (*prev).max(cur_lvl))
+                        .or_insert(cur_lvl);
+                }
+            }
+        }
+    }
+
+    let mut fallback_lvl = 1u32;
+    for step in &mut ds.steps {
+        if let Some(l) = step.target_level.or_else(|| inferred_lvls.get(&step.id).copied()) {
+            fallback_lvl = l;
+            step.target_level = Some(l);
+        } else {
+            step.target_level = Some(fallback_lvl);
         }
     }
 
@@ -663,6 +890,7 @@ fn infer_best_route_settings(
                     race: String::new(),
                     class_name: cls.to_string(),
                     start: String::new(),
+                    spec: default_spec_for_class(cls).to_string(),
                 });
             }
         }
@@ -679,12 +907,16 @@ fn infer_best_route_settings(
                 .map(|s| s.to_string())
         })?;
 
+    let existing_spec = existing.map(|s| s.spec.as_str()).unwrap_or("");
+    let spec = normalize_spec_for_class(&cls, existing_spec).to_string();
+
     if let Some(ex) = existing {
         if STARTS.contains(&ex.start.as_str()) {
             return Some(GuideRouteSettings {
                 race,
                 class_name: cls,
                 start: ex.start.clone(),
+                spec,
             });
         }
     }
@@ -704,11 +936,13 @@ fn infer_best_route_settings(
             race: race.clone(),
             class_name: cls.clone(),
             start: "tauren".to_string(),
+            spec: spec.clone(),
         };
         let probe_d = GuideRouteSettings {
             race: race.clone(),
             class_name: cls.clone(),
             start: "durotar".to_string(),
+            spec: spec.clone(),
         };
         let m_steps: HashSet<u32> = applicable_steps(Some(&probe_m), all_steps)
             .into_iter()
@@ -744,7 +978,109 @@ fn infer_best_route_settings(
         race,
         class_name: cls,
         start: start.to_string(),
+        spec,
     })
+}
+
+/// Dynamic Level-Aware Catch-Up Engine:
+/// Fast-forwards outleveled filler steps (e.g. after grinding 2+ levels in a dungeon)
+/// while preserving quests currently in the player's quest log, essential unlocks
+/// (Flight Paths, Class Quests, Raid Attunements), and the most recent essential skill training milestone.
+pub fn apply_level_catch_up(
+    rec: &mut GuideCharacterRecord,
+    player_level: u32,
+    live: Option<&GuideCompanionLive>,
+    all_steps: &[GuideStep],
+) -> usize {
+    if !route_ready(rec.settings.as_ref()) || player_level < 3 {
+        return 0;
+    }
+    let settings = rec.settings.as_ref().unwrap().clone();
+    let eff_spec = normalize_spec_for_class(&settings.class_name, &settings.spec);
+    let route = applicable_steps(Some(&settings), all_steps);
+    if route.is_empty() {
+        return 0;
+    }
+
+    let Some(first_pending_idx) = route
+        .iter()
+        .position(|st| step_status(&rec.progress, st).is_none())
+    else {
+        return 0;
+    };
+    let first_lvl = route[first_pending_idx].target_level.unwrap_or(1);
+    if player_level < first_lvl + 2 {
+        return 0;
+    }
+
+    let cutoff_level = player_level.saturating_sub(1);
+    let anchor_idx = route
+        .iter()
+        .position(|st| st.path.is_none() && st.target_level.unwrap_or(1) >= cutoff_level)
+        .unwrap_or(route.len());
+    if anchor_idx <= first_pending_idx {
+        return 0;
+    }
+
+    let completed: HashSet<u32> = live
+        .map(|l| l.completed_quest_ids.iter().copied().collect())
+        .unwrap_or_default();
+    let active_qids: HashSet<u32> = live
+        .map(|l| l.active_quests.iter().map(|a| a.quest_id).collect())
+        .unwrap_or_default();
+
+    // Preserve the single most recent uncompleted "essential" class training step <= player_level
+    let mut latest_essential_train_idx: Option<usize> = None;
+    for (idx, st) in route.iter().enumerate().take(anchor_idx) {
+        if st.category == "train" && step_status(&rec.progress, st).is_none() {
+            if let Some(tl) = parse_train_level_requirement(st) {
+                if tl <= player_level
+                    && training_for_spec_level(&settings.class_name, eff_spec, tl)
+                        .map(|t| t.priority.as_str())
+                        == Some("essential")
+                {
+                    latest_essential_train_idx = Some(idx);
+                }
+            }
+        }
+    }
+
+    let mut changed = 0usize;
+    for (idx, step) in route.iter().enumerate().take(anchor_idx) {
+        if step_status(&rec.progress, step).is_some() {
+            continue;
+        }
+        if Some(idx) == latest_essential_train_idx {
+            continue;
+        }
+        let req_qids = step_required_quest_ids(step, &settings);
+        if !req_qids.is_empty() {
+            if req_qids.iter().all(|q| completed.contains(q)) {
+                rec.progress.insert(step.id.clone(), "done".to_string());
+                changed += 1;
+                continue;
+            }
+            if req_qids.iter().any(|q| active_qids.contains(q)) {
+                // Player currently holds this quest in their quest log — never pull the rug out!
+                continue;
+            }
+        }
+        if step.essential == Some(true) {
+            let st_lvl = step.target_level.unwrap_or(1);
+            let is_fp = step.text.to_ascii_lowercase().contains("flight path");
+            if is_fp && st_lvl + 8 < player_level {
+                // Move ancient unvisited low-level flight paths to 'Do Later' so high-level chars aren't stranded
+                rec.progress.insert(step.id.clone(), "deferred".to_string());
+                changed += 1;
+            }
+            continue;
+        }
+
+        rec.progress.insert(step.id.clone(), "skipped".to_string());
+        changed += 1;
+    }
+
+    changed
 }
 
 /// Applies server-authoritative quest & level completion + frontier catch-up onto a character's progress.
@@ -759,6 +1095,7 @@ pub fn apply_quest_inference(
         return 0;
     }
     let settings = rec.settings.as_ref().unwrap().clone();
+    let eff_spec = normalize_spec_for_class(&settings.class_name, &settings.spec);
     let route = applicable_steps(Some(&settings), all_steps);
     if route.is_empty() {
         return 0;
@@ -864,6 +1201,20 @@ pub fn apply_quest_inference(
                     }
                 }
             }
+        } else if step.category == "train" {
+            if let Some(train_lvl) = parse_train_level_requirement(step) {
+                if live.level >= train_lvl
+                    && training_for_spec_level(&settings.class_name, eff_spec, train_lvl)
+                        .map(|t| t.priority.as_str())
+                        == Some("skip-visit")
+                {
+                    if cur != Some("skipped") && cur != Some("done") {
+                        rec.progress.insert(step.id.clone(), "skipped".to_string());
+                        changed += 1;
+                    }
+                    continue;
+                }
+            }
         } else if let Some(req_lvl) = parse_reach_level_requirement(step) {
             if live.level >= req_lvl {
                 mark_done = true;
@@ -951,6 +1302,25 @@ pub fn apply_quest_inference(
                         changed += 1;
                     }
                 }
+            }
+        }
+    }
+
+    // Dynamic level-aware catch-up (active once dungeons & multi-zone hubs unlock at Lv 12+):
+    // - On explicit Sync/first-time sync (`catch_up_frontier == true`): catch up if 2+ levels ahead of route.
+    // - Automatically during live polling: catch up if 3+ levels ahead (e.g. after grinding levels in a dungeon).
+    if live.level >= 12 {
+        if let Some(first_pending) = route
+            .iter()
+            .find(|st| step_status(&rec.progress, st).is_none())
+        {
+            let active_lvl = first_pending.target_level.unwrap_or(1);
+            let threshold = if catch_up_frontier { 2 } else { 3 };
+            if live.level >= active_lvl + threshold {
+                if !rec.progress.is_empty() {
+                    push_undo_snapshot(rec);
+                }
+                changed += apply_level_catch_up(rec, live.level, Some(live), all_steps);
             }
         }
     }
@@ -1148,11 +1518,22 @@ fn parse_companion_guide_characters(raw: &str) -> Vec<ParsedCompanionChar> {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
+                let sp = s_tbl
+                    .get("spec")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
                 if !r.is_empty() || !cl.is_empty() || !st.is_empty() {
+                    let norm_sp = if !cl.is_empty() {
+                        normalize_spec_for_class(&cl, &sp).to_string()
+                    } else {
+                        sp
+                    };
                     guide_settings = Some(GuideRouteSettings {
                         race: r,
                         class_name: cl,
                         start: st,
+                        spec: norm_sp,
                     });
                 }
             }
@@ -1336,6 +1717,13 @@ fn write_lua_audience(buf: &mut String, aud: &GuideAudience) {
             write_lua_str_list(buf, v);
         }
     }
+    if let Some(v) = &aud.specs {
+        if !v.is_empty() {
+            sep(buf, &mut first);
+            buf.push_str("specs=");
+            write_lua_str_list(buf, v);
+        }
+    }
     if let Some(v) = &aud.exclude_classes {
         if !v.is_empty() {
             sep(buf, &mut first);
@@ -1402,7 +1790,65 @@ pub fn generate_guide_data_lua(ds: &GuideDataset) -> String {
         }
         out.push_str(&q.to_string());
     }
-    out.push_str("},\n  steps = {},\n}\n");
+    out.push_str("},\n  classGuides = {},\n  steps = {},\n}\n");
+
+    // Chunked class & opinionated spec plans (1 function per class)
+    for cg in &ds.class_guides {
+        out.push_str("(function(CG)\n");
+        out.push_str(&format!(
+            "CG[{}]={{defaultSpec={},specs={{",
+            lua_quote(&cg.class_name),
+            lua_quote(&cg.default_spec)
+        ));
+        for (si, sp) in cg.specs.iter().enumerate() {
+            if si > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{id={},name={},short={},role={},talents={{",
+                lua_quote(&sp.id),
+                lua_quote(&sp.name),
+                lua_quote(&sp.short_name),
+                lua_quote(&sp.role_tag)
+            ));
+            for (ti, tb) in sp.talents.iter().enumerate() {
+                if ti > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!(
+                    "{{s={},e={},tree={},t={},pts={},note={}}}",
+                    tb.start_level,
+                    tb.end_level,
+                    lua_quote(&tb.tree),
+                    lua_quote(&tb.talent),
+                    lua_quote(&tb.points),
+                    lua_quote(&tb.note)
+                ));
+            }
+            out.push_str("},training={");
+            for (mi, tr) in sp.training.iter().enumerate() {
+                if mi > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!(
+                    "[{}]={{p={},tr=",
+                    tr.level,
+                    lua_quote(&tr.priority)
+                ));
+                write_lua_str_list(&mut out, &tr.train);
+                out.push_str(",sk=");
+                write_lua_str_list(&mut out, &tr.skip);
+                if let Some(tip) = &tr.tip {
+                    if !tip.is_empty() {
+                        out.push_str(&format!(",tip={}", lua_quote(tip)));
+                    }
+                }
+                out.push('}');
+            }
+            out.push_str("}}");
+        }
+        out.push_str("}}\nend)(LiteForgeGuideData.classGuides);\n");
+    }
 
     // Chunked step loaders (120 steps per function) so each Lua 5.1 function stays <5% of constant limit
     for (chunk_idx, chunk) in ds.steps.chunks(120).enumerate() {
@@ -1417,6 +1863,12 @@ pub fn generate_guide_data_lua(ds: &GuideDataset) -> String {
                 lua_quote(&step.section),
                 lua_quote(&step.text),
             ));
+            if let Some(lvl) = step.target_level {
+                out.push_str(&format!(",lvl={}", lvl));
+            }
+            if step.essential == Some(true) {
+                out.push_str(",ess=true");
+            }
             if let Some(t) = &step.card_title {
                 out.push_str(&format!(",title={}", lua_quote(t)));
             }
@@ -1666,11 +2118,13 @@ pub fn generate_desktop_sync_lua(state: &GuidePersistedState) -> String {
             ch.updated_at
         ));
         if let Some(s) = &ch.settings {
+            let eff_spec = normalize_spec_for_class(&s.class_name, &s.spec);
             out.push_str(&format!(
-                "      settings = {{ race = {}, class = {}, start = {} }},\n",
+                "      settings = {{ race = {}, class = {}, start = {}, spec = {} }},\n",
                 lua_quote(&s.race),
                 lua_quote(&s.class_name),
-                lua_quote(&s.start)
+                lua_quote(&s.start),
+                lua_quote(eff_spec)
             ));
         }
         out.push_str("      progress = {");
@@ -1821,12 +2275,11 @@ impl GuideService {
         if parsed.id != "forever-session-1" || parsed.steps.is_empty() {
             return Err("Downloaded guide data did not match forever-session-1.".to_string());
         }
-        let enriched = enrich_dataset(parsed);
-
         let cache_path = store.data_dir().join(GUIDE_CACHE_FILENAME);
-        if let Ok(slim_json) = serde_json::to_string(&enriched) {
+        if let Ok(slim_json) = serde_json::to_string(&parsed) {
             let _ = fs::write(&cache_path, slim_json);
         }
+        let enriched = enrich_dataset(parsed);
 
         {
             let mut guard = self.dataset.write().unwrap_or_else(|e| e.into_inner());
@@ -1865,11 +2318,15 @@ impl GuideService {
                 let toc_has_guide = fs::read_to_string(&toc_path)
                     .map(|t| t.contains("LiteForgeGuideData.lua"))
                     .unwrap_or(false);
-                let has_data_file = comp_dir.join("LiteForgeGuideData.lua").is_file();
-                if installed && (upgraded || !has_data_file) {
+                let data_file_path = comp_dir.join("LiteForgeGuideData.lua");
+                let has_current_data = fs::read_to_string(&data_file_path)
+                    .map(|d| d.contains("classGuides = {}") && d.contains("s1-3001"))
+                    .unwrap_or(false);
+                if installed && (upgraded || !has_current_data) {
                     need_guide_files_write = true;
                 }
-                let guide_ready = installed && toc_has_guide && (has_data_file || need_guide_files_write);
+                let guide_ready =
+                    installed && toc_has_guide && (has_current_data || need_guide_files_write);
                 (installed, guide_ready, read_client_companion_chars(c))
             }
             None => (false, false, Vec::new()),
@@ -2296,7 +2753,7 @@ impl GuideService {
         store: &Store,
         client: Option<&WowClient>,
         character_id: &str,
-        settings: GuideRouteSettings,
+        mut settings: GuideRouteSettings,
     ) -> Result<GuideStatePayload, String> {
         if !settings.race.is_empty() && !RACES.contains(&settings.race.as_str()) {
             return Err("Invalid race selection.".to_string());
@@ -2309,6 +2766,13 @@ impl GuideService {
         }
         if !settings.start.is_empty() && !STARTS.contains(&settings.start.as_str()) {
             return Err("Invalid starting route selection.".to_string());
+        }
+        if !settings.class_name.is_empty() {
+            if !spec_valid_for_class(&settings.class_name, &settings.spec) {
+                return Err("Invalid leveling spec for the selected class.".to_string());
+            }
+            settings.spec =
+                normalize_spec_for_class(&settings.class_name, &settings.spec).to_string();
         }
         {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2528,6 +2992,75 @@ impl GuideService {
         self.sync_and_read_state(store, client, None)
     }
 
+    /// Explicitly catches up a character's route to `override_level` (or their live WoW level),
+    /// skipping outleveled filler not in their quest log while preserving active quests, flight paths,
+    /// class quests, raid attunements, and their latest essential class training milestone.
+    pub fn catch_up_by_level(
+        &self,
+        store: &Store,
+        client: Option<&WowClient>,
+        character_id: &str,
+        override_level: Option<u32>,
+    ) -> Result<GuideStatePayload, String> {
+        let (ds, _) = self.get_dataset();
+        let comp_chars = client
+            .map(read_client_companion_chars)
+            .unwrap_or_default();
+        let skipped_count;
+        let resolved_lvl;
+        {
+            let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut persisted = self.load_persisted(store);
+            let rec = persisted
+                .characters
+                .iter_mut()
+                .find(|c| c.id == character_id)
+                .ok_or_else(|| "Character not found.".to_string())?;
+            if !route_ready(rec.settings.as_ref()) {
+                return Err("Finish configuring Race, Class, and Route first.".to_string());
+            }
+            let live_opt = rec
+                .char_key
+                .as_deref()
+                .and_then(|ck| comp_chars.iter().find(|cc| cc.live.char_key == ck))
+                .map(|cc| &cc.live);
+            let target_lvl = override_level
+                .or_else(|| live_opt.map(|l| l.level))
+                .unwrap_or(0);
+            if !(2..=60).contains(&target_lvl) {
+                return Err(
+                    "Enter or sync a character level between 2 and 60 to run level catch-up."
+                        .to_string(),
+                );
+            }
+            resolved_lvl = target_lvl;
+            let mut snap = rec.clone();
+            skipped_count = apply_level_catch_up(&mut snap, target_lvl, live_opt, &ds.steps);
+            if skipped_count > 0 {
+                push_undo_snapshot(rec);
+                rec.progress = snap.progress;
+                rec.updated_at = now_unix();
+                self.save_persisted(store, &persisted)?;
+            }
+        }
+        self.push_sync_to_client(store, client);
+        let mut payload = self.sync_and_read_state(store, client, None)?;
+        payload.sync_note = Some(if skipped_count > 0 {
+            format!(
+                "Caught up to Level {} — skipped {} outleveled filler step{} (preserved flight paths, class quests & active log quests; Undo available).",
+                resolved_lvl,
+                skipped_count,
+                if skipped_count == 1 { "" } else { "s" }
+            )
+        } else {
+            format!(
+                "Route is already aligned with Level {} (no outleveled filler steps to skip).",
+                resolved_lvl
+            )
+        });
+        Ok(payload)
+    }
+
     /// Exports 100% rizzydoors.com/guide-compatible JSON backup (`version: 1, guideId: "forever-session-1"`).
     pub fn export_backup_json(&self, store: &Store) -> Result<String, String> {
         let persisted = self.load_persisted(store);
@@ -2537,10 +3070,12 @@ impl GuideService {
             .map(|c| {
                 let settings_val = match &c.settings {
                     Some(s) if !s.race.is_empty() || !s.class_name.is_empty() || !s.start.is_empty() => {
+                        let eff_spec = normalize_spec_for_class(&s.class_name, &s.spec);
                         serde_json::json!({
                             "race": s.race,
                             "class": s.class_name,
                             "start": s.start,
+                            "spec": eff_spec,
                         })
                     }
                     _ => Value::Null,
@@ -2704,6 +3239,7 @@ mod tests {
                         race: race.to_string(),
                         class_name: cls.to_string(),
                         start: start.to_string(),
+                        ..Default::default()
                     };
                     let route = applicable_steps(Some(&settings), &ds.steps);
                     assert!(
@@ -2723,6 +3259,7 @@ mod tests {
             race: "undead".to_string(),
             class_name: "warlock".to_string(),
             start: "durotar".to_string(),
+            ..Default::default()
         };
         let route = applicable_steps(Some(&settings), &ds.steps);
         assert_eq!(route[0].id, "s1-0541"); // Accept Rude Awakening (363)
@@ -2882,11 +3419,12 @@ mod tests {
               return f
             end
             function GetBuildInfo() return "1.60.1", "60000", "Dec 2026", 16001 end
+            local mockPlayerLevel = 4
             function UnitName() return "Blackhearts" end
             function GetRealmName() return "Forever" end
             function UnitClass() return "Warlock", "WARLOCK" end
             function UnitRace() return "Undead", "Scourge" end
-            function UnitLevel() return 4 end
+            function UnitLevel() return mockPlayerLevel end
             function UnitXP() return 800 end
             function UnitXPMax() return 2100 end
             function GetRealZoneText() return "Tirisfal Glades" end
@@ -2979,10 +3517,26 @@ mod tests {
               guide = {{ progress = {{}}, stepNotes = {{}}, history = {{}}, hud = {{}} }},
             }}
 
-            -- Test slash commands
+            -- Verify classGuides & dual Warrior/Paladin specs loaded cleanly in Lua 5.1
+            assert(type(LiteForgeGuideData.classGuides) == "table", "classGuides table exists")
+            assert(#LiteForgeGuideData.classGuides.warrior.specs == 2, "Warrior has Arms & Prot specs")
+            assert(#LiteForgeGuideData.classGuides.paladin.specs == 2, "Paladin has Ret & Prot specs")
+            assert(LiteForgeGuideData.classGuides.warlock.defaultSpec == "affliction", "Warlock defaults to affliction")
+            assert(#LiteForgeGuideData.steps > 2200, "1-60 guide steps loaded in Lua 5.1")
+            assert(rec.guide.settings.spec == "affliction", "auto-inferred opinionated Warlock spec")
+
+            -- Test slash commands including /lc catchup after simulating a dungeon grind to Level 35
             SlashCmdList["LITEFORGECOMPANION"]("sync")
             SlashCmdList["LITEFORGECOMPANION"]("guide")
             SlashCmdList["LITEFORGECOMPANION"]("guide")
+            mockPlayerLevel = 35
+            for _, f in ipairs(createdFrames) do
+              if f._script_OnEvent then
+                f:_script_OnEvent("PLAYER_LEVEL_UP", 35)
+              end
+            end
+            assert(rec.guide.progress["s1-0600"] == "skipped", "low-level Brill training skipped by Lv 35 catchup")
+            assert(#rec.guide.history >= 1, "catchup pushed Undo snapshot")
             "#,
             data = lua_quote(&data_path.to_string_lossy()),
             sync = lua_quote(&sync_path.to_string_lossy()),
@@ -3010,6 +3564,7 @@ mod tests {
             race: "tauren".to_string(),
             class_name: "warrior".to_string(),
             start: "tauren".to_string(),
+            ..Default::default()
         };
         for step in &ds.steps {
             if matches!(step.category.as_str(), "accept" | "turn-in") {
@@ -3040,6 +3595,7 @@ mod tests {
             race: "orc".to_string(),
             class_name: "warrior".to_string(),
             start: "durotar".to_string(),
+            ..Default::default()
         };
         let s_travel_sarkoth = ds.steps.iter().find(|s| s.id == "s1-0843").unwrap();
         assert!(
@@ -3058,6 +3614,7 @@ mod tests {
             race: "undead".to_string(),
             class_name: "warlock".to_string(),
             start: "durotar".to_string(),
+            ..Default::default()
         };
         let mut rec = GuideCharacterRecord {
             id: "forever-lock".to_string(),
@@ -3218,6 +3775,296 @@ LiteForgeCompanionDB = {
         assert!(
             retail_st.characters.is_empty(),
             "Forever tracked characters must not leak into Retail client"
+        );
+    }
+
+    #[test]
+    fn class_guides_cover_all_9_classes_11_specs_51_talents_and_dual_warrior_paladin_specs() {
+        let ds = enrich_dataset(serde_json::from_str(BUNDLED_GUIDE_JSON).unwrap());
+        assert_eq!(ds.class_guides.len(), 9);
+
+        let mut total_specs = 0usize;
+        for &cls in CLASSES {
+            let cg = ds
+                .class_guides
+                .iter()
+                .find(|c| c.class_name == cls)
+                .unwrap_or_else(|| panic!("missing class guide for {cls}"));
+            assert_eq!(cg.default_spec, default_spec_for_class(cls));
+
+            if cls == "warrior" {
+                let ids: Vec<&str> = cg.specs.iter().map(|s| s.id.as_str()).collect();
+                assert_eq!(ids, vec!["arms", "prot"]);
+            } else if cls == "paladin" {
+                let ids: Vec<&str> = cg.specs.iter().map(|s| s.id.as_str()).collect();
+                assert_eq!(ids, vec!["ret", "prot"]);
+            } else {
+                assert_eq!(cg.specs.len(), 1);
+            }
+
+            for sp in &cg.specs {
+                total_specs += 1;
+                let mut covered_lvls = Vec::new();
+                for tb in &sp.talents {
+                    for l in tb.start_level..=tb.end_level {
+                        covered_lvls.push(l);
+                    }
+                }
+                let expected_talents: Vec<u32> = (10..=60).collect();
+                assert_eq!(
+                    covered_lvls, expected_talents,
+                    "{cls}:{} talents must cover 10..=60",
+                    sp.id
+                );
+
+                let train_lvls: Vec<u32> = sp.training.iter().map(|t| t.level).collect();
+                let expected_train: Vec<u32> = (2..=60).step_by(2).collect();
+                assert_eq!(
+                    train_lvls, expected_train,
+                    "{cls}:{} training must cover all even levels 2..=60",
+                    sp.id
+                );
+            }
+        }
+        assert_eq!(total_specs, 11);
+
+        // Verify Arms vs Prot Warrior and Ret vs Prot Paladin diverge on gold-optimized skills
+        assert_eq!(
+            training_for_spec_level("warrior", "arms", 34).map(|t| t.priority.as_str()),
+            Some("skip-visit")
+        );
+        assert_eq!(
+            training_for_spec_level("warrior", "prot", 34).map(|t| t.priority.as_str()),
+            Some("essential")
+        );
+        assert_eq!(
+            training_for_spec_level("warrior", "prot", 36).map(|t| t.priority.as_str()),
+            Some("skip-visit")
+        );
+        assert_eq!(
+            training_for_spec_level("warrior", "arms", 36).map(|t| t.priority.as_str()),
+            Some("essential")
+        );
+        assert!(training_for_spec_level("paladin", "ret", 40)
+            .unwrap()
+            .train
+            .iter()
+            .any(|s| s.contains("Seal of Command")));
+        assert!(training_for_spec_level("paladin", "prot", 40)
+            .unwrap()
+            .train
+            .iter()
+            .any(|s| s.contains("Consecration")));
+    }
+
+    #[test]
+    fn route_extends_cleanly_to_level_60_for_every_race_class_and_spec() {
+        let ds = enrich_dataset(serde_json::from_str(BUNDLED_GUIDE_JSON).unwrap());
+        let ch_ids: Vec<&str> = ds.chapters.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ch_ids,
+            vec![
+                "opening",
+                "level-30",
+                "level-35",
+                "level-40",
+                "level-45",
+                "level-50",
+                "level-55",
+                "level-60"
+            ]
+        );
+        assert!(
+            ds.steps.len() > 2200,
+            "expected >2200 steps for 1-60 route, got {}",
+            ds.steps.len()
+        );
+        for st in &ds.steps {
+            let lvl = st.target_level.expect("every step must have target_level");
+            assert!((1..=60).contains(&lvl), "invalid target_level {lvl} on {}", st.id);
+        }
+
+        for &race in RACES {
+            for &cls in CLASSES {
+                if !class_available_for_race(race, cls) {
+                    continue;
+                }
+                let specs: &[&str] = match cls {
+                    "warrior" => &["arms", "prot"],
+                    "paladin" => &["ret", "prot"],
+                    _ => &[default_spec_for_class(cls)],
+                };
+                for &start in STARTS {
+                    for &sp in specs {
+                        let settings = GuideRouteSettings {
+                            race: race.to_string(),
+                            class_name: cls.to_string(),
+                            start: start.to_string(),
+                            spec: sp.to_string(),
+                        };
+                        let route = applicable_steps(Some(&settings), &ds.steps);
+                        assert!(
+                            route.len() > 1100,
+                            "expected >1100 1-60 steps for {race}/{cls}/{start}/{sp}, got {}",
+                            route.len()
+                        );
+                        assert_eq!(route.first().unwrap().target_level, Some(1));
+                        assert_eq!(route.last().unwrap().target_level, Some(60));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dynamic_level_catch_up_handles_dungeon_grind_preserves_active_quests_and_supports_undo() {
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().to_path_buf());
+        let svc = GuideService::new(&store);
+        let (ds, _) = svc.get_dataset();
+
+        let settings = GuideRouteSettings {
+            race: "orc".to_string(),
+            class_name: "warrior".to_string(),
+            start: "durotar".to_string(),
+            spec: "arms".to_string(),
+        };
+        let route = applicable_steps(Some(&settings), &ds.steps);
+
+        // Mark 1-30 steps complete up to s1-2113 ("Train level 30 skills.")
+        let lv30_end_pos = route.iter().position(|s| s.id == "s1-2113").unwrap();
+        let mut rec = GuideCharacterRecord {
+            id: "forever-garrosh".to_string(),
+            name: "Garrosh".to_string(),
+            realm: Some("Forever".to_string()),
+            char_key: Some("Forever - Garrosh".to_string()),
+            client_id: None,
+            settings: Some(settings.clone()),
+            progress: HashMap::new(),
+            step_notes: HashMap::new(),
+            history: Vec::new(),
+            redo_history: Vec::new(),
+            updated_at: 100,
+            live: None,
+        };
+        for st in route.iter().take(lv30_end_pos + 1) {
+            rec.progress.insert(st.id.clone(), "done".to_string());
+        }
+
+        // Player accepted Frostmaw (1136) in Thunder Bluff, then ground dungeons from Lv 30 -> Lv 36!
+        let live = GuideCompanionLive {
+            char_key: "Forever - Garrosh".to_string(),
+            name: "Garrosh".to_string(),
+            realm: "Forever".to_string(),
+            class_file: "WARRIOR".to_string(),
+            race_key: Some("orc".to_string()),
+            level: 36,
+            xp: Some(12000),
+            xp_max: Some(68000),
+            zone: Some("Tirisfal Glades".to_string()),
+            sub_zone: Some("Scarlet Monastery".to_string()),
+            x: None,
+            y: None,
+            last_seen: 1797550000,
+            bind_location: None,
+            completed_quest_ids: vec![],
+            active_quests: vec![GuideActiveQuestLive {
+                quest_id: 1136, // Frostmaw (currently in player's quest log!)
+                complete: false,
+                objectives_text: Some("0/1 Frostmaw's Mane".to_string()),
+            }],
+        };
+
+        // Live auto-inference detects +6 level overleveling (>= +3 threshold) and runs level catch-up!
+        let changed = apply_quest_inference(&mut rec, &live, &ds.steps, false);
+        assert!(changed > 40, "expected >40 outleveled steps caught up, got {changed}");
+        assert!(!rec.history.is_empty(), "auto level catch-up saved Undo snapshot");
+
+        // 1. Outleveled Lv 31 Shimmering Flats filler NOT in quest log (Rocket Car Parts = 1110) is skipped
+        let rocket_step = route
+            .iter()
+            .find(|s| s.category == "accept" && s.quest_id == Some(1110))
+            .unwrap();
+        assert_eq!(
+            rec.progress.get(&rocket_step.id).map(|s| s.as_str()),
+            Some("skipped"),
+            "outleveled Shimmering Flats filler not in quest log must be skipped"
+        );
+
+        // 2. Active quest in player's log (Frostmaw = 1136) turn-in is preserved!
+        let frostmaw_turnin = route
+            .iter()
+            .find(|s| s.category == "turn-in" && s.quest_id == Some(1136))
+            .unwrap();
+        assert_eq!(
+            rec.progress.get(&frostmaw_turnin.id),
+            None,
+            "active quest 1136 in player's log must NOT be skipped"
+        );
+
+        // 3. Essential Warrior Lv 30 Berserker Stance class quest (1718) & Hammerfall Flight Path are preserved!
+        let berserker_quest = route
+            .iter()
+            .find(|s| s.category == "accept" && s.quest_id == Some(1718))
+            .unwrap();
+        assert_eq!(
+            rec.progress.get(&berserker_quest.id),
+            None,
+            "essential Warrior Berserker Stance class quest must be preserved"
+        );
+        let hammerfall_fp = route
+            .iter()
+            .find(|s| s.text.contains("Get the Hammerfall flight path"))
+            .unwrap();
+        assert_eq!(
+            rec.progress.get(&hammerfall_fp.id),
+            None,
+            "essential Hammerfall flight path within 8 levels must be preserved"
+        );
+
+        // 4. Arms Warrior Lv 34 'skip-visit' training is skipped, while Lv 36 Whirlwind training stays pending!
+        let lv34_train = route
+            .iter()
+            .find(|s| s.category == "train" && parse_train_level_requirement(s) == Some(34))
+            .unwrap();
+        assert_eq!(
+            rec.progress.get(&lv34_train.id).map(|s| s.as_str()),
+            Some("skipped"),
+            "Arms Lv 34 skip-visit trainer detour must be skipped to save gold"
+        );
+        let lv36_train = route
+            .iter()
+            .find(|s| s.category == "train" && parse_train_level_requirement(s) == Some(36))
+            .unwrap();
+        assert_eq!(
+            rec.progress.get(&lv36_train.id),
+            None,
+            "Arms Lv 36 Whirlwind training must remain pending"
+        );
+
+        // Also verify GuideService::catch_up_by_level + undo_progress on a manual character
+        let added = svc.add_character(&store, None, "Protadin").unwrap();
+        let cid = added.characters[0].id.clone();
+        svc.update_route_settings(
+            &store,
+            None,
+            &cid,
+            GuideRouteSettings {
+                race: "undead".to_string(),
+                class_name: "paladin".to_string(),
+                start: "durotar".to_string(),
+                spec: "prot".to_string(),
+            },
+        )
+        .unwrap();
+        let caught = svc.catch_up_by_level(&store, None, &cid, Some(42)).unwrap();
+        let char_after = caught.characters.iter().find(|c| c.id == cid).unwrap();
+        assert!(char_after.progress.len() > 500);
+        let undone = svc.undo_progress(&store, None, &cid).unwrap();
+        let char_undone = undone.characters.iter().find(|c| c.id == cid).unwrap();
+        assert!(
+            char_undone.progress.is_empty(),
+            "Undo after catch_up_by_level restores pre-catch-up progress"
         );
     }
 }

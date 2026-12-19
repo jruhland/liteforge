@@ -1,0 +1,5850 @@
+[
+  {
+    "class": "druid",
+    "defaultSpec": "feral",
+    "specs": [
+      {
+        "id": "feral",
+        "name": "Feral Combat (Cat DPS / Dungeon Bear)",
+        "shortName": "Feral",
+        "roleTag": "Zero-Downtime Solo & Flex Dungeon Tank",
+        "whyThisSpec": "Feral Cat uses Energy while your Mana regenerates to 100% mid-combat for instant self-heals, unlocks +30% outdoor speed at Lv 21 (Feline Swiftness), and tanks any 5-man dungeon in Bear Form without respeccing.",
+        "weaponProgression": "Forms ignore weapon DPS — stack raw Strength, Agility, and Stamina 'of the Tiger / Monkey / Bear' stat sticks (WC Mace -> BFD Staff -> Manual Crowd Pummeler / Warden Staff / Blanchard's Stout).",
+        "rotationSummary": "1–9: Wrath -> Wrath -> Moonfire -> melee. 10–19: Bear Form Maul + Enrage. 20–60: Faerie Fire (Feral) pull -> Claw to 4–5 CP -> Rip (20–31) or Ferocious Bite (32+). Shift out to Rejuv/Healing Touch every 3–4 kills, shift right back.",
+        "goldRules": [
+          "Stop training Wrath, Moonfire, Starfire, and Entangling Roots upgrades past Level 10.",
+          "Only train Healing Touch & Rejuvenation every 2nd rank (saves ~18g by Level 40).",
+          "Travel Form at Lv 30 is your bridge to Lv 40, where this gold plan easily funds your 90g Kodo mount on time."
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Feral",
+            "talent": "Ferocity",
+            "points": "5/5",
+            "note": "-5 Energy/Rage cost on Claw, Rake, and Maul."
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 17,
+            "tree": "Feral",
+            "talent": "Feral Instinct",
+            "points": "3/5",
+            "note": "Boosts Bear Form dungeon threat and Cat stealth."
+          },
+          {
+            "startLevel": 18,
+            "endLevel": 19,
+            "tree": "Feral",
+            "talent": "Brutal Impact",
+            "points": "2/2",
+            "note": "+1s Bash & Pounce stun duration."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 21,
+            "tree": "Feral",
+            "talent": "Feline Swiftness",
+            "points": "2/2",
+            "note": "+30% outdoor Cat Form run speed — huge travel spike!"
+          },
+          {
+            "startLevel": 22,
+            "endLevel": 24,
+            "tree": "Feral",
+            "talent": "Sharpened Claws",
+            "points": "3/3",
+            "note": "+6% melee crit chance in Cat and Bear Form."
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 27,
+            "tree": "Feral",
+            "talent": "Predatory Strikes",
+            "points": "3/3",
+            "note": "Scales Attack Power per level in Cat/Bear."
+          },
+          {
+            "startLevel": 28,
+            "endLevel": 29,
+            "tree": "Feral",
+            "talent": "Blood Frenzy",
+            "points": "2/2",
+            "note": "Cat combo builders add 2 CP on crits."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 30,
+            "tree": "Feral",
+            "talent": "Faerie Fire (Feral)",
+            "points": "1/1",
+            "note": "0-mana ranged pull + armor shred while shapeshifted!"
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 32,
+            "tree": "Feral",
+            "talent": "Savage Fury",
+            "points": "2/2",
+            "note": "+20% Claw, Rake, and Maul damage."
+          },
+          {
+            "startLevel": 33,
+            "endLevel": 33,
+            "tree": "Feral",
+            "talent": "Feral Charge",
+            "points": "1/1",
+            "note": "Bear Form gap-closer & spell interrupt."
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 34,
+            "tree": "Feral",
+            "talent": "Primal Fury",
+            "points": "1/2",
+            "note": "Bear crits refund 5 Rage for dungeon tanking."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 39,
+            "tree": "Feral",
+            "talent": "Heart of the Wild",
+            "points": "5/5",
+            "note": "+20% Strength in Cat, +20% Stamina in Bear, +20% Intellect."
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Feral",
+            "talent": "Leader of the Pack",
+            "points": "1/1",
+            "note": "+3% melee/ranged crit aura for you and your party!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Restoration",
+            "talent": "Furor",
+            "points": "5/5",
+            "note": "100% chance for 10 Rage (Bear) or 40 Energy (Cat) on shift."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 50,
+            "tree": "Balance",
+            "talent": "Natural Weapons",
+            "points": "5/5",
+            "note": "+10% all physical damage dealt."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Balance",
+            "talent": "Omen of Clarity",
+            "points": "1/1",
+            "note": "Clearcasting procs grant 0-Energy Claw / Ferocious Bite!"
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 54,
+            "tree": "Balance",
+            "talent": "Natural Shapeshifter",
+            "points": "3/3",
+            "note": "-30% mana cost on all shapeshifts."
+          },
+          {
+            "startLevel": 55,
+            "endLevel": 56,
+            "tree": "Feral",
+            "talent": "Primal Fury / Feral Instinct",
+            "points": "2/2",
+            "note": "Finish Primal Fury (2/2) + Feral Instinct (4/5) for Bear tanking."
+          },
+          {
+            "startLevel": 57,
+            "endLevel": 60,
+            "tree": "Restoration",
+            "talent": "Improved Mark of the Wild",
+            "points": "4/5",
+            "note": "Boosts Mark of the Wild all-stat & armor buff."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Mark of the Wild (R1)",
+              "Moonfire (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Rejuvenation (R1)",
+              "Wrath (R2)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Thorns (R1)",
+              "Moonfire (R2)"
+            ],
+            "skip": [
+              "Healing Touch (R2) — Rejuv R1 + R1 HT is plenty"
+            ]
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Entangling Roots (R1)",
+              "Healing Touch (R2)",
+              "Wrath (R3)"
+            ],
+            "skip": [],
+            "tip": "Durotar-route Druids batch Lv 8 training with Lv 10 in Thunder Bluff."
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Bear Form (Class Quest!)",
+              "Maul (R1)",
+              "Demoralizing Roar (R1)",
+              "Mark of the Wild (R2)"
+            ],
+            "skip": [
+              "Moonfire (R3)",
+              "Rejuvenation (R2)"
+            ],
+            "tip": "Do the Bear Form quest chain in Thunder Bluff / Moonglade immediately!"
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Enrage",
+              "Bash (R1)",
+              "Regrowth (R1 — optional)",
+              "Rejuvenation (R2)"
+            ],
+            "skip": [
+              "Wrath (R4)",
+              "Revive (skip unless grouping)"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Cure Poison (Class Quest) / Thorns (R2)",
+              "Swipe (R1 — if tanking RFC)",
+              "Healing Touch (R3)"
+            ],
+            "skip": [
+              "Entangling Roots (R2)",
+              "Wrath (R4)"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "recommended",
+            "train": [
+              "Aquatic Form (Quest — optional)",
+              "Swipe (R1)",
+              "Maul (R2 — Lv 18)"
+            ],
+            "skip": [
+              "Moonfire (R4)",
+              "Hibernate (R1 — wait until beast zones)"
+            ]
+          },
+          {
+            "level": 18,
+            "priority": "essential",
+            "train": [
+              "Maul (R2)",
+              "Faerie Fire (R1)",
+              "Demoralizing Roar (R2)"
+            ],
+            "skip": [
+              "Entangling Roots (R2)",
+              "Soothe Animal (R1)",
+              "Hibernate (R1)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Cat Form!",
+              "Claw (R1)",
+              "Rip (R1)",
+              "Prowl (R1)",
+              "Mark of the Wild (R3)",
+              "Rejuvenation (R4)"
+            ],
+            "skip": [
+              "Starfire (R1)",
+              "Rebirth (R1 — train later before dungeons)",
+              "Wrath (R5)"
+            ],
+            "tip": "Huge milestone: switch from Bear to Cat Form as your primary open-world form."
+          },
+          {
+            "level": 22,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Ravage (R1)",
+              "Shred (R1)",
+              "Moonfire (R5)",
+              "Soothe Animal (R2)"
+            ],
+            "tip": "Skip trainer visit at 22 — face-pulling with Claw + Rip outperforms stealth openers solo."
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Rake (R1)",
+              "Remove Curse",
+              "Thorns (R3)",
+              "Tiger's Fury (R1)",
+              "Swipe (R2 — dungeon tank)"
+            ],
+            "skip": [
+              "Starfire (R2)",
+              "Pounce (R1)",
+              "Cower (R1)"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Abolish Poison",
+              "Dash (R1)",
+              "Healing Touch (R5)"
+            ],
+            "skip": [
+              "Wrath (R6)",
+              "Starfire (R2)",
+              "Hibernate (R2)"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Claw (R2)",
+              "Rip (R2)",
+              "Maul (R4 — if tanking)",
+              "Challenging Roar"
+            ],
+            "skip": [
+              "Moonfire (R6)",
+              "Cower (R1)",
+              "Entangling Roots (R3)",
+              "Tranquility"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Travel Form!",
+              "Mark of the Wild (R4)",
+              "Rejuvenation (R6)"
+            ],
+            "skip": [
+              "Hurricane",
+              "Starfire (R3)",
+              "Rebirth (R2)",
+              "Nature's Grasp ranks"
+            ],
+            "tip": "Travel Form (+40% speed) + Faerie Fire (Feral) talent makes 30–40 fly by."
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Ferocious Bite (R1)!",
+              "Rake (R2)",
+              "Ravage (R2 — optional)"
+            ],
+            "skip": [
+              "Rip (R3) — Ferocious Bite replaces Rip on standard quest mobs!",
+              "Wrath (R7)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "recommended",
+            "train": [
+              "Thorns (R4)",
+              "Maul (R5 — dungeon tank)",
+              "Swipe (R3 — dungeon tank)"
+            ],
+            "skip": [
+              "Moonfire (R7)",
+              "Starfire (R4)",
+              "Pounce (R2)"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Ferocious Bite (R2)",
+              "Frenzied Regeneration (R1)",
+              "Pounce (R1 — optional)"
+            ],
+            "skip": [
+              "Rip (R4)",
+              "Regrowth (R4)",
+              "Cower (R2)",
+              "Bash (R2)"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "essential",
+            "train": [
+              "Claw (R3)",
+              "Healing Touch (R7)"
+            ],
+            "skip": [
+              "Entangling Roots (R4)",
+              "Soothe Animal (R3)",
+              "Hibernate (R2)",
+              "Tranquility (R2)"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Dire Bear Form!",
+              "Mark of the Wild (R5)",
+              "Ferocious Bite (R3 — Lv 42)"
+            ],
+            "skip": [
+              "Hurricane (R1)",
+              "Moonfire (R8)",
+              "Starfire (R5)",
+              "Rebirth (R3)"
+            ],
+            "tip": "Buy your 90g Kodo Mount first, then train Dire Bear Form & Mark of the Wild R5!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Ferocious Bite (R3)",
+              "Rake (R3)",
+              "Maul (R6 — tank)",
+              "Rejuvenation (R8)"
+            ],
+            "skip": [
+              "Wrath (R8)",
+              "Rip (R5)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "recommended",
+            "train": [
+              "Thorns (R5)",
+              "Swipe (R4 — tank)",
+              "Barkskin"
+            ],
+            "skip": [
+              "Starfire (R5)",
+              "Moonfire (R8)",
+              "Frenzied Regeneration (R2)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Bash (R3)",
+              "Dash (R2 — optional)",
+              "Pounce (R3)",
+              "Shred (R4)"
+            ],
+            "tip": "Skip trainer detour at 46 unless passing Thunder Bluff — batch with Lv 48 Claw R4 & Bite R4."
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Claw (R4)",
+              "Ferocious Bite (R4)",
+              "Healing Touch (R9)"
+            ],
+            "skip": [
+              "Entangling Roots (R5)",
+              "Cower (R3)",
+              "Hibernate (R3)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Mark of the Wild (R6)",
+              "Maul (R7 — tank)",
+              "Rejuvenation (R10)"
+            ],
+            "skip": [
+              "Hurricane (R2)",
+              "Moonfire (R9)",
+              "Starfire (R6)",
+              "Rebirth (R4)"
+            ],
+            "tip": "Pick up your Lv 50 Druid class quest for Sunken Temple."
+          },
+          {
+            "level": 52,
+            "priority": "recommended",
+            "train": [
+              "Rake (R4)",
+              "Dash (R2)"
+            ],
+            "skip": [
+              "Rip (R6)",
+              "Regrowth (R7)",
+              "Soothe Animal (R4)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "recommended",
+            "train": [
+              "Thorns (R6)",
+              "Swipe (R5 — tank)"
+            ],
+            "skip": [
+              "Starfire (R6)",
+              "Wrath (R9)",
+              "Pounce (R3)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Ferocious Bite (R5)",
+              "Healing Touch (R10)"
+            ],
+            "skip": [
+              "Moonfire (R10)",
+              "Cower (R4)",
+              "Tranquility (R4)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Claw (R5)",
+              "Maul (R8 — tank)"
+            ],
+            "skip": [
+              "Entangling Roots (R6)",
+              "Hurricane (R3)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Mark of the Wild (R7)",
+              "Ferocious Bite (R5/6)",
+              "Gift of the Wild (book)",
+              "Rebirth (max — for dungeons/raids)"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "hunter",
+    "defaultSpec": "bm",
+    "specs": [
+      {
+        "id": "bm",
+        "name": "Beast Mastery (Pet Solo & Auto-Shot)",
+        "shortName": "BM",
+        "roleTag": "Fastest Solo Leveler & Elite Killer",
+        "whyThisSpec": "Your pet holds rock-solid aggro, takes reduced damage, runs +30% faster outdoors to snap threat before your first Auto Shot, and unlocks Intimidation (Lv 30) + Bestial Wrath (Lv 40) to solo group quests effortlessly.",
+        "weaponProgression": "Upgrade your Bow/Gun every 4–6 levels (vendor Fine Longbow -> WC/Barrens quest bows -> Nesingwary's Master Hunter's Bow/Rifle at 38 -> Verdant Keeper's Aim from Maraudon -> Bloodseeker from AV). Stat stick melee weapons with +Agi/+Spirit.",
+        "rotationSummary": "Send Pet + Hunter's Mark -> Auto Shot -> Serpent Sting (skip on low-HP mobs) -> Auto Shot until dead. Use Multi-Shot for burst/2-target cleave. Never spam Arcane Shot past Lv 20 so you stay inside the 5-second Spirit regen rule!",
+        "goldRules": [
+          "Stop training Arcane Shot after Rank 2/3 — it is a massive mana and gold trap.",
+          "Train Growl for FREE at the Pet Trainer every 10 levels (10, 20, 30, 40, 50, 60) and tame wild beasts once for new Claw/Bite ranks.",
+          "Skip Mongoose Bite, Distracting Shot, Eagle Eye, Immolation/Explosive Trap upgrades, and niche Track spells before Lv 40."
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Beast Mastery",
+            "talent": "Improved Aspect of the Hawk",
+            "points": "5/5",
+            "note": "30% attack speed procs turbocharge 0-mana Auto Shots."
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 17,
+            "tree": "Beast Mastery",
+            "talent": "Thick Hide",
+            "points": "3/3",
+            "note": "+30% pet armor keeps your Boar/Cat healthy without Mend Pet spam."
+          },
+          {
+            "startLevel": 18,
+            "endLevel": 19,
+            "tree": "Beast Mastery",
+            "talent": "Improved Revive Pet",
+            "points": "2/2",
+            "note": "Fast, cheap pet recovery after rough pulls."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 21,
+            "tree": "Beast Mastery",
+            "talent": "Pathfinding",
+            "points": "2/2",
+            "note": "+6% extra Aspect of the Cheetah speed (36% outdoor run speed at Lv 21!)."
+          },
+          {
+            "startLevel": 22,
+            "endLevel": 22,
+            "tree": "Beast Mastery",
+            "talent": "Bestial Swiftness",
+            "points": "1/1",
+            "note": "+30% outdoor pet run speed — reaches mobs before your first arrow lands."
+          },
+          {
+            "startLevel": 23,
+            "endLevel": 27,
+            "tree": "Beast Mastery",
+            "talent": "Unleashed Fury",
+            "points": "5/5",
+            "note": "+20% all pet damage dealt."
+          },
+          {
+            "startLevel": 28,
+            "endLevel": 29,
+            "tree": "Beast Mastery",
+            "talent": "Ferocity",
+            "points": "2/5",
+            "note": "+4% pet crit chance (sets up Frenzy at 35)."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 30,
+            "tree": "Beast Mastery",
+            "talent": "Intimidation",
+            "points": "1/1",
+            "note": "Instant pet stun + huge threat snap on 1-min CD."
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 33,
+            "tree": "Beast Mastery",
+            "talent": "Ferocity",
+            "points": "5/5",
+            "note": "Finish +15% pet crit chance."
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 34,
+            "tree": "Beast Mastery",
+            "talent": "Spirit Bond",
+            "points": "1/2",
+            "note": "Passive HP regeneration while your pet is active."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 39,
+            "tree": "Beast Mastery",
+            "talent": "Frenzy",
+            "points": "5/5",
+            "note": "Pet crits grant +30% pet attack speed for 8s — permanent uptime!"
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Beast Mastery",
+            "talent": "Bestial Wrath",
+            "points": "1/1",
+            "note": "+50% pet damage & CC immunity for 18s — solos almost any elite!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Marksmanship",
+            "talent": "Efficiency",
+            "points": "5/5",
+            "note": "-10% mana cost on all Shots and Stings."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 50,
+            "tree": "Marksmanship",
+            "talent": "Lethal Shots",
+            "points": "5/5",
+            "note": "+5% ranged critical strike chance."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Marksmanship",
+            "talent": "Aimed Shot",
+            "points": "1/1",
+            "note": "Massive ranged opener burst before pet engages."
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 54,
+            "tree": "Marksmanship",
+            "talent": "Hawk Eye",
+            "points": "3/3",
+            "note": "+6 yard ranged attack distance (41 yd safe kiting!)."
+          },
+          {
+            "startLevel": 55,
+            "endLevel": 55,
+            "tree": "Marksmanship",
+            "talent": "Improved Hunter's Mark",
+            "points": "1/5",
+            "note": "Unlocks Tier 4 Marksmanship."
+          },
+          {
+            "startLevel": 56,
+            "endLevel": 60,
+            "tree": "Marksmanship",
+            "talent": "Mortal Shots",
+            "points": "5/5",
+            "note": "+30% ranged critical strike damage bonus."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Track Beasts"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Serpent Sting (R1)",
+              "Aspect of the Monkey"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Arcane Shot (R1)",
+              "Hunter's Mark (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Concussive Shot",
+              "Raptor Strike (R2)"
+            ],
+            "skip": [
+              "Parry (train at 10 with pet quest)"
+            ]
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Tame Beast (Class Quest!)",
+              "Aspect of the Hawk (R1)",
+              "Serpent Sting (R2)",
+              "Growl (R2 — Pet Trainer)"
+            ],
+            "skip": [
+              "Track Humanoids (optional unless PvP)"
+            ],
+            "tip": "Complete your 3-beast Tame Beast quest immediately! Cats (attack speed/Claw) or Boars (Charge threat) are S-tier."
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Mend Pet (R1)",
+              "Wing Clip (R1)",
+              "Arcane Shot (R2)"
+            ],
+            "skip": [
+              "Distracting Shot (R1)"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Eagle Eye",
+              "Eyes of the Beast",
+              "Scare Beast (R1)"
+            ],
+            "tip": "Skip trainer visit at 14 — zero DPS or pet upgrades."
+          },
+          {
+            "level": 16,
+            "priority": "recommended",
+            "train": [
+              "Raptor Strike (R3)",
+              "Immolation Trap (R1 — optional)"
+            ],
+            "skip": [
+              "Mongoose Bite (R1)"
+            ]
+          },
+          {
+            "level": 18,
+            "priority": "essential",
+            "train": [
+              "Multi-Shot (R1)!",
+              "Aspect of the Hawk (R2)",
+              "Serpent Sting (R3)"
+            ],
+            "skip": [
+              "Track Undead",
+              "Disengage (R1)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Aspect of the Cheetah!",
+              "Mend Pet (R2)",
+              "Freezing Trap (R1)",
+              "Dual Wield",
+              "Growl (R3 — Pet Trainer)"
+            ],
+            "skip": [
+              "Arcane Shot (R3) — stop upgrading Arcane Shot from here on!",
+              "Disengage (R1)"
+            ],
+            "tip": "Aspect of the Cheetah + Pathfinding (+36% run speed) transforms 20–40 travel."
+          },
+          {
+            "level": 22,
+            "priority": "essential",
+            "train": [
+              "Hunter's Mark (R2)"
+            ],
+            "skip": [
+              "Scorpid Sting",
+              "Distracting Shot (R2)",
+              "Wing Clip (R2)"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Beast Lore",
+              "Track Hidden",
+              "Raptor Strike (R4)",
+              "Mongoose Bite (R2)"
+            ],
+            "tip": "Skip trainer detour at 24 — save silver & travel time for Lv 26 Rapid Fire / Serpent Sting."
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Rapid Fire",
+              "Serpent Sting (R4)",
+              "Track Elementals (optional)"
+            ],
+            "skip": [
+              "Immolation Trap (R2)",
+              "Track Demons"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Aspect of the Hawk (R3)",
+              "Mend Pet (R3)",
+              "Frost Trap"
+            ],
+            "skip": [
+              "Arcane Shot (R4)",
+              "Explosive Trap (R1)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Feign Death!",
+              "Multi-Shot (R2)",
+              "Growl (R4 — Pet Trainer)"
+            ],
+            "skip": [
+              "Aspect of the Beast",
+              "Distracting Shot (R3)",
+              "Mongoose Bite (R3)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "recommended",
+            "train": [
+              "Flare",
+              "Raptor Strike (R5)"
+            ],
+            "skip": [
+              "Track Giants",
+              "Scare Beast (R2)",
+              "Disengage (R2)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Explosive Trap (R1)",
+              "Serpent Sting (R5 — optional)",
+              "Immolation Trap (R3)"
+            ],
+            "tip": "Skip trainer visit at 34 — batch with Lv 36 Mend Pet R4 & Viper Sting R1."
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Mend Pet (R4)",
+              "Viper Sting (R1)",
+              "Arcane Shot (skip!)"
+            ],
+            "skip": [
+              "Arcane Shot (R5)",
+              "Mongoose Bite (R3)"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "essential",
+            "train": [
+              "Aspect of the Hawk (R4)"
+            ],
+            "skip": [
+              "Wing Clip (R2)",
+              "Immolation Trap (R3)",
+              "Distracting Shot (R4)"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Mail Armor Proficiency",
+              "Hunter's Mark (R3)",
+              "Volley (R1 — optional)",
+              "Growl (R5 — Pet Trainer)"
+            ],
+            "skip": [
+              "Aspect of the Pack (train after 90g mount!)",
+              "Freezing Trap (R2 — train after mount)"
+            ],
+            "tip": "Buy your 90g Mount & Riding FIRST, then learn Mail Armor & Hunter's Mark R3."
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Multi-Shot (R3)",
+              "Serpent Sting (R6)"
+            ],
+            "skip": [
+              "Explosive Trap (R2)",
+              "Disengage (R2)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Mend Pet (R5)",
+              "Freezing Trap (R2)"
+            ],
+            "skip": [
+              "Arcane Shot (R6)",
+              "Mongoose Bite (R4)",
+              "Raptor Strike (R6)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Aspect of the Wild (R1 — raid spell)",
+              "Viper Sting (R2)",
+              "Immolation Trap (R4)"
+            ],
+            "tip": "Skip trainer detour at 46 — batch with Lv 48 Aspect of the Hawk R5."
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Aspect of the Hawk (R5)"
+            ],
+            "skip": [
+              "Distracting Shot (R5)",
+              "Scare Beast (R3)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Serpent Sting (R7)",
+              "Track Dragonkin",
+              "Growl (R6 — Pet Trainer)"
+            ],
+            "skip": [
+              "Volley (R2)",
+              "Arcane Shot (R7)"
+            ],
+            "tip": "Pick up The Hunter's Charm Lv 50 class quest in Azshara -> Sunken Temple."
+          },
+          {
+            "level": 52,
+            "priority": "essential",
+            "train": [
+              "Mend Pet (R6)",
+              "Raptor Strike (R7)"
+            ],
+            "skip": [
+              "Explosive Trap (R3)",
+              "Arcane Shot (R7)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "essential",
+            "train": [
+              "Multi-Shot (R4)"
+            ],
+            "skip": [
+              "Aspect of the Wild (R2)",
+              "Immolation Trap (R5)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Viper Sting (R3)",
+              "Mongoose Bite (R5)",
+              "Disengage (R3)"
+            ],
+            "tip": "Skip trainer visit at 56 — nothing boosts BM DPS; wait for Lv 58 Hawk R6 & Mark R4."
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Aspect of the Hawk (R6)",
+              "Hunter's Mark (R4)",
+              "Serpent Sting (R8)"
+            ],
+            "skip": [
+              "Volley (R3)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Mend Pet (R7)",
+              "Freezing Trap (R3)",
+              "Growl (R7 — Pet Trainer)",
+              "Aspect of the Hawk (R7 — AQ20 book)",
+              "Tranquilizing Shot (MC)"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "mage",
+    "defaultSpec": "frost",
+    "specs": [
+      {
+        "id": "frost",
+        "name": "Frost (Shatter Control & Clearcasting)",
+        "shortName": "Frost",
+        "roleTag": "Best Kiting, Control & Mana Efficiency",
+        "whyThisSpec": "Frostbolt + Frostbite + Shatter (+50% crit on frozen targets) deletes mobs safely at range while costing 15% less mana, backed by Cold Snap, Ice Block (Lv 30), Ice Barrier (Lv 40), and instant City Teleports.",
+        "weaponProgression": "Prioritize a strong Wand early (Lesser Magic Wand Lv 5 -> Greater Magic Wand Lv 13 -> Gravestone Scepter from BFD at 28 -> Noxious Shooter from Maraudon) to finish mobs at <15% HP for 0 mana. Stack +Frost Spell Damage ('of Frozen Wrath') & Intellect.",
+        "rotationSummary": "Max-range Frostbolt x2–3 -> Frost Nova (Rank 1!) + step back -> Shatter combo (Frostbolt + Cone of Cold / Forever Ice Lance) -> Wand last 10%. Always pre-conjure 2 stacks of your highest Water before leaving town.",
+        "goldRules": [
+          "NEVER upgrade Frost Nova past Rank 1! Ranks 2–4 cost extra gold & mana for ~18 damage and do NOT freeze any longer.",
+          "Stop training Fireball, Pyroblast, Scorch, Flamestrike, and Arcane Missiles upgrades past Level 12.",
+          "Keep Polymorph and Mana Shield at Rank 1 while leveling; skip Blizzard/Arcane Explosion upgrades unless dedicated AoE farming."
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 12,
+            "tree": "Frost",
+            "talent": "Elemental Precision",
+            "points": "3/3",
+            "note": "+6% Frost spell hit — stops resists on yellow/orange mobs!"
+          },
+          {
+            "startLevel": 13,
+            "endLevel": 17,
+            "tree": "Frost",
+            "talent": "Improved Frostbolt",
+            "points": "5/5",
+            "note": "-0.5s Frostbolt cast time (2.5s nuke)."
+          },
+          {
+            "startLevel": 18,
+            "endLevel": 19,
+            "tree": "Frost",
+            "talent": "Improved Frost Nova",
+            "points": "2/2",
+            "note": "-4s Frost Nova cooldown for nonstop Shatter combos."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 22,
+            "tree": "Frost",
+            "talent": "Piercing Ice",
+            "points": "3/3",
+            "note": "+6% all Frost spell damage."
+          },
+          {
+            "startLevel": 23,
+            "endLevel": 23,
+            "tree": "Frost",
+            "talent": "Cold Snap",
+            "points": "1/1",
+            "note": "Instantly resets all Frost cooldowns in emergencies."
+          },
+          {
+            "startLevel": 24,
+            "endLevel": 24,
+            "tree": "Frost",
+            "talent": "Frostbite",
+            "points": "1/3",
+            "note": "5% chance for chill effects to freeze mobs at range."
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 27,
+            "tree": "Frost",
+            "talent": "Frost Channeling",
+            "points": "3/3",
+            "note": "-15% mana cost on all Frost spells."
+          },
+          {
+            "startLevel": 28,
+            "endLevel": 29,
+            "tree": "Frost",
+            "talent": "Shatter",
+            "points": "2/5",
+            "note": "+20% crit chance against frozen targets."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 30,
+            "tree": "Frost",
+            "talent": "Ice Block",
+            "points": "1/1",
+            "note": "10s total damage & debuff immunity cooldown."
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 33,
+            "tree": "Frost",
+            "talent": "Shatter",
+            "points": "5/5",
+            "note": "+50% crit chance against frozen targets — Frostbolt + CoC double-crits!"
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 35,
+            "tree": "Frost",
+            "talent": "Arctic Reach",
+            "points": "2/2",
+            "note": "+20% Frostbolt/Cone/Nova range & radius."
+          },
+          {
+            "startLevel": 36,
+            "endLevel": 37,
+            "tree": "Frost",
+            "talent": "Frostbite",
+            "points": "3/3",
+            "note": "15% chance per Frostbolt to freeze mobs for free Shatter crits!"
+          },
+          {
+            "startLevel": 38,
+            "endLevel": 39,
+            "tree": "Frost",
+            "talent": "Permafrost",
+            "points": "2/3",
+            "note": "+2s chill duration & extra movement slow."
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Frost",
+            "talent": "Ice Barrier",
+            "points": "1/1",
+            "note": "1-min absorb shield that prevents all spellcast pushback!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 42,
+            "tree": "Arcane",
+            "talent": "Arcane Subtlety",
+            "points": "2/2",
+            "note": "-40% Arcane threat & target resistance shred."
+          },
+          {
+            "startLevel": 43,
+            "endLevel": 45,
+            "tree": "Arcane",
+            "talent": "Arcane Focus",
+            "points": "3/5",
+            "note": "Unlocks Tier 2 Arcane (helps Polymorph/Counterspell hit)."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 50,
+            "tree": "Arcane",
+            "talent": "Arcane Concentration",
+            "points": "5/5",
+            "note": "10% Clearcasting chance for a 0-mana Frostbolt!"
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 53,
+            "tree": "Arcane",
+            "talent": "Improved Arcane Explosion / Arcane Focus",
+            "points": "3/3",
+            "note": "Unlocks Tier 4 Arcane for Arcane Meditation & Improved Counterspell."
+          },
+          {
+            "startLevel": 54,
+            "endLevel": 55,
+            "tree": "Arcane",
+            "talent": "Magic Attunement",
+            "points": "2/2",
+            "note": "+range on Counterspell & Dampen/Amplify Magic."
+          },
+          {
+            "startLevel": 56,
+            "endLevel": 58,
+            "tree": "Arcane",
+            "talent": "Arcane Meditation",
+            "points": "3/3",
+            "note": "15% mana regeneration continues while casting."
+          },
+          {
+            "startLevel": 59,
+            "endLevel": 60,
+            "tree": "Arcane",
+            "talent": "Improved Counterspell",
+            "points": "2/2",
+            "note": "4-second blanket silence on Counterspell."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Arcane Intellect (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R1)!",
+              "Conjure Water (R1)"
+            ],
+            "skip": [
+              "Fireball (R2) — Frostbolt becomes your primary cast"
+            ]
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Conjure Food (R1)",
+              "Fire Blast (R1 — instant finisher)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R2)",
+              "Polymorph (R1)"
+            ],
+            "skip": [
+              "Fireball (R2)"
+            ]
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Frost Nova (R1 — NEVER train higher ranks!)",
+              "Conjure Water (R2)",
+              "Frost Armor (R2)"
+            ],
+            "skip": [
+              "Fireball (R3)",
+              "Arcane Missiles (R2)"
+            ]
+          },
+          {
+            "level": 12,
+            "priority": "recommended",
+            "train": [
+              "Conjure Food (R2)",
+              "Slow Fall"
+            ],
+            "skip": [
+              "Dampen Magic (R1)",
+              "Slow Fall (if short on silver)"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R3)",
+              "Arcane Intellect (R2)",
+              "Arcane Explosion (R1 — utility)"
+            ],
+            "skip": [
+              "Fire Blast (R2 — optional)",
+              "Fireball (R4)"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Flamestrike (R1)",
+              "Detect Magic",
+              "Arcane Missiles (R3)"
+            ],
+            "tip": "Skip trainer visit at 16 — zero single-target Frost upgrades!"
+          },
+          {
+            "level": 18,
+            "priority": "essential",
+            "train": [
+              "Remove Lesser Curse"
+            ],
+            "skip": [
+              "Amplify Magic (R1)",
+              "Fireball (R5)",
+              "Scorch (R1)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R4)",
+              "Blink!",
+              "Evocation!",
+              "Conjure Water (R3)",
+              "Mana Shield (R1)",
+              "Teleport: Orgrimmar / Undercity"
+            ],
+            "skip": [
+              "Blizzard (R1 — skip unless AoE grinding)",
+              "Polymorph (R2)",
+              "Frost Armor (R3 — optional)",
+              "Fire Ward (R1)"
+            ],
+            "tip": "Visit the Portal Trainer in Orgrimmar/Undercity at 20 for instant city Teleports!"
+          },
+          {
+            "level": 22,
+            "priority": "recommended",
+            "train": [
+              "Conjure Food (R3)",
+              "Fire Blast (R3 — instant Shatter finisher)"
+            ],
+            "skip": [
+              "Frost Ward (R1)",
+              "Scorch (R1)",
+              "Arcane Explosion (R2)"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Counterspell!",
+              "Teleport: Thunder Bluff (Lv 30)"
+            ],
+            "skip": [
+              "Fireball (R6)",
+              "Mana Shield (R2)",
+              "Dampen Magic (R2)",
+              "Arcane Missiles (R4)"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R5)",
+              "Cone of Cold (R1)!"
+            ],
+            "skip": [
+              "Frost Nova (R2) — NEVER TRAIN!",
+              "Flamestrike (R2)"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Arcane Intellect (R3)",
+              "Conjure Mana Agate"
+            ],
+            "skip": [
+              "Blizzard (R2)",
+              "Conjure Food (R4 — wait until 30 water visit)",
+              "Mana Shield (R3)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Conjure Water (R4)!",
+              "Ice Armor (R1 — replaces Frost Armor!)",
+              "Teleport: Thunder Bluff",
+              "Conjure Food (R4)"
+            ],
+            "skip": [
+              "Fireball (R7)",
+              "Fire Ward (R2)",
+              "Amplify Magic (R2)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R6)"
+            ],
+            "skip": [
+              "Arcane Missiles (R5)",
+              "Frost Ward (R2)",
+              "Polymorph (R3)",
+              "Blizzard (R3)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "essential",
+            "train": [
+              "Cone of Cold (R2)",
+              "Fire Blast (R5)"
+            ],
+            "skip": [
+              "Flamestrike (R3)",
+              "Scorch (R3)",
+              "Arcane Explosion (R3)"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Mana Shield (R4)",
+              "Fireball (R8)",
+              "Dampen Magic (R3)"
+            ],
+            "tip": "Skip trainer detour at 36 — save gold for Lv 38 Frostbolt R7 & Lv 40 Mount!"
+          },
+          {
+            "level": 38,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R7)",
+              "Conjure Mana Jade"
+            ],
+            "skip": [
+              "Frost Nova (R3) — NEVER TRAIN!",
+              "Scorch (R4)"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Conjure Water (R5)!",
+              "Ice Armor (R2)",
+              "Ice Barrier (R1 — Talent)"
+            ],
+            "skip": [
+              "Portal: Orgrimmar/UC (delay until after 90g mount!)",
+              "Polymorph (R4)",
+              "Blizzard (R4)"
+            ],
+            "tip": "Buy your 90g Mount FIRST, then train Conjure Water R5 & Ice Armor R2!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Cone of Cold (R3)",
+              "Arcane Intellect (R4)",
+              "Conjure Food (R5)"
+            ],
+            "skip": [
+              "Fireball (R9)",
+              "Flamestrike (R4)",
+              "Amplify Magic (R3)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R8)",
+              "Ice Barrier (R2)"
+            ],
+            "skip": [
+              "Mana Shield (R5)",
+              "Blizzard (R4)",
+              "Fire Blast (R6 — optional)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Ice Barrier (wait for 50)",
+              "Arcane Explosion (R4)",
+              "Scorch (R5)"
+            ],
+            "tip": "Skip trainer visit at 46 — zero Frostbolt/CoC ranks."
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Conjure Mana Citrine",
+              "Portal: Orgrimmar / Undercity / Thunder Bluff (convenience)"
+            ],
+            "skip": [
+              "Fireball (R10)",
+              "Dampen Magic (R4)",
+              "Arcane Missiles (R6)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R9)",
+              "Conjure Water (R6)!",
+              "Ice Armor (R3)",
+              "Cone of Cold (R4)",
+              "Ice Barrier (R3)"
+            ],
+            "skip": [
+              "Blizzard (R5)",
+              "Flamestrike (R5)"
+            ]
+          },
+          {
+            "level": 52,
+            "priority": "recommended",
+            "train": [
+              "Conjure Food (R6)",
+              "Fire Blast (R7)"
+            ],
+            "skip": [
+              "Mana Shield (R6)",
+              "Frost Ward (R4)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Frost Nova (R4) — NEVER TRAIN!",
+              "Fireball (R11)",
+              "Arcane Explosion (R5)"
+            ],
+            "tip": "Skip trainer visit at 54 — batch with Lv 56 Frostbolt R10 & Arcane Intellect R5."
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Frostbolt (R10)",
+              "Arcane Intellect (R5)",
+              "Ice Barrier (R4)"
+            ],
+            "skip": [
+              "Arcane Missiles (R7)",
+              "Blizzard (R6)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Cone of Cold (R5)",
+              "Conjure Mana Ruby"
+            ],
+            "skip": [
+              "Flamestrike (R6)",
+              "Scorch (R7)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Ice Armor (R4)",
+              "Ice Barrier (R4)",
+              "Frostbolt (R11 — AQ20 book)",
+              "Conjure Water (R7 — Dire Maul East quest!)"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "paladin",
+    "defaultSpec": "ret",
+    "specs": [
+      {
+        "id": "ret",
+        "name": "Retribution (2H Seal of Command & Pursuit of Justice)",
+        "shortName": "Ret",
+        "roleTag": "2H Burst DPS & +8% Move Speed",
+        "whyThisSpec": "Built for Undead Paladins in WoW Forever: Seals stay active after Judgement, Holy Strike adds an active melee nuke, Pursuit of Justice gives +8% permanent foot/mount speed at Lv 22, and your Lv 40 Warhorse mount is FREE!",
+        "weaponProgression": "Always equip the slowest, highest top-end 2H weapon (3.50–3.80 speed maximizes Seal of Command & Holy Strike): Verigan's Fist / Corpsemaker (RFK) -> Ravager / Bonebiter (SM) -> Executioner's Cleaver -> Gatorbite / Rockpounder -> Ice Barbed Spear.",
+        "rotationSummary": "Keep Blessing of Might (or Wisdom if chain-pulling) + Sanctity/Retribution Aura active. Maintain Seal of Command (20+; Seal of Righteousness 1–19) -> Holy Strike -> Judgement on CD -> Exorcism vs Undead/Demons -> Hammer of Wrath (<20% HP).",
+        "goldRules": [
+          "Stop upgrading Seal of Righteousness once you talent Seal of Command at Level 20!",
+          "Skip Turn Undead upgrades, Resistance Auras, and Seal of Justice/Light/Wisdom rank spam while leveling.",
+          "Paladins get Summon Warhorse at Lv 40 for ~1g at the trainer — use your saved gold on early Plate upgrades & a slow 2H weapon!"
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Retribution",
+            "talent": "Benediction",
+            "points": "5/5",
+            "note": "-15% mana cost on all Seals and Judgements."
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 16,
+            "tree": "Retribution",
+            "talent": "Improved Judgement",
+            "points": "2/2",
+            "note": "Reduces Judgement cooldown to 8 seconds."
+          },
+          {
+            "startLevel": 17,
+            "endLevel": 19,
+            "tree": "Retribution",
+            "talent": "Deflection",
+            "points": "3/5",
+            "note": "+3% Parry mitigation while trading 2H swings."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 20,
+            "tree": "Retribution",
+            "talent": "Seal of Command",
+            "points": "1/1",
+            "note": "70% weapon damage Holy cleave procs with slow 2H weapons!"
+          },
+          {
+            "startLevel": 21,
+            "endLevel": 22,
+            "tree": "Retribution",
+            "talent": "Pursuit of Justice",
+            "points": "2/2",
+            "note": "+8% permanent movement AND mounted speed!"
+          },
+          {
+            "startLevel": 23,
+            "endLevel": 24,
+            "tree": "Retribution",
+            "talent": "Deflection",
+            "points": "5/5",
+            "note": "Finish +5% Parry chance."
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 29,
+            "tree": "Retribution",
+            "talent": "Conviction",
+            "points": "5/5",
+            "note": "+5% melee critical strike chance (unlocks Vengeance)."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 32,
+            "tree": "Retribution",
+            "talent": "Two-Handed Weapon Specialization",
+            "points": "3/3",
+            "note": "+6% all 2H weapon damage."
+          },
+          {
+            "startLevel": 33,
+            "endLevel": 33,
+            "tree": "Retribution",
+            "talent": "Sanctity Aura",
+            "points": "1/1",
+            "note": "+10% Holy damage for Seal of Command, Holy Strike, Judgement & Exorcism!"
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 34,
+            "tree": "Retribution",
+            "talent": "Improved Seal of the Crusader",
+            "points": "1/3",
+            "note": "Tier filler to unlock Vengeance at 35."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 39,
+            "tree": "Retribution",
+            "talent": "Vengeance",
+            "points": "5/5",
+            "note": "Crits grant +15% Physical and Holy damage for 8s!"
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Retribution",
+            "talent": "Repentance",
+            "points": "1/1",
+            "note": "Instant 6s ranged incapacitate / spell interrupt."
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Holy",
+            "talent": "Divine Strength",
+            "points": "5/5",
+            "note": "+10% total Strength."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 50,
+            "tree": "Holy",
+            "talent": "Spiritual Focus",
+            "points": "5/5",
+            "note": "70% pushback immunity on Flash of Light & Holy Light."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Holy",
+            "talent": "Consecration",
+            "points": "1/1",
+            "note": "Unlocks AoE Holy ground burn for multi-mob pulls & dungeons."
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 56,
+            "tree": "Protection",
+            "talent": "Redoubt",
+            "points": "5/5",
+            "note": "Unlocks Tier 2 Protection."
+          },
+          {
+            "startLevel": 57,
+            "endLevel": 59,
+            "tree": "Protection",
+            "talent": "Precision",
+            "points": "3/3",
+            "note": "+3% melee hit chance — huge DPS boost vs Lv 58–60 mobs!"
+          },
+          {
+            "startLevel": 60,
+            "endLevel": 60,
+            "tree": "Protection",
+            "talent": "Guardian's Favor",
+            "points": "1/2",
+            "note": "-60s Blessing of Protection CD & +3s Freedom."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Blessing of Might (R1)",
+              "Holy Strike (Forever baseline)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Judgement",
+              "Divine Protection (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Seal of the Crusader (R1)",
+              "Holy Light (R2)"
+            ],
+            "skip": [
+              "Parry (auto/cheap at 8)"
+            ]
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Hammer of Justice (R1)",
+              "Purify",
+              "Parry"
+            ],
+            "skip": []
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Seal of Righteousness (R2)",
+              "Blessing of Might (R2)",
+              "Lay on Hands (R1)"
+            ],
+            "skip": [
+              "Blessing of Protection (R1 — optional)"
+            ]
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Redemption (Class Quest in Undercity/Brill!)",
+              "Blessing ofMight / Two-Handed Swords/Maces"
+            ],
+            "skip": [
+              "Seal of the Crusader (R2)"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Blessing of Wisdom (R1)",
+              "Holy Light (R3)"
+            ],
+            "skip": [
+              "Righteous Fury — Ret doesn't tank solo"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "essential",
+            "train": [
+              "Retribution Aura (R1)!",
+              "Hammer of Justice (R2)"
+            ],
+            "skip": [
+              "Spiritual Focus / Righteous Fury",
+              "Seal of Righteousness (R3 — replaced by SoC at 20!)"
+            ]
+          },
+          {
+            "level": 18,
+            "priority": "recommended",
+            "train": [
+              "Blessing of Freedom"
+            ],
+            "skip": [
+              "Concentration Aura (wait if short on silver)",
+              "Divine Protection (R2)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Seal of Command (R1 — Talent!)",
+              "Exorcism (R1)!",
+              "Flash of Light (R1)"
+            ],
+            "skip": [
+              "Seal of Righteousness (R3+) — stop training SoR!",
+              "Sense Undead"
+            ]
+          },
+          {
+            "level": 22,
+            "priority": "essential",
+            "train": [
+              "Blessing of Might (R3)",
+              "Seal of Justice (R1 — PvP/runner utility)"
+            ],
+            "skip": [
+              "Concentration Aura",
+              "Devotion Aura (R3)"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "recommended",
+            "train": [
+              "Blessing of Wisdom (R2)",
+              "Hammer of Justice (R3)"
+            ],
+            "skip": [
+              "Turn Undead (R1) — fears mobs into extra packs!",
+              "Blessing of Salvation"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Retribution Aura (R2)",
+              "Flash of Light (R2)",
+              "Holy Light (R5)"
+            ],
+            "skip": [
+              "Blessing of Salvation",
+              "Blessing of Protection (R2)"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Exorcism (R2)",
+              "Shadow Resistance Aura (optional)"
+            ],
+            "skip": [
+              "Ice/Frost Resistance Aura",
+              "Seal of Righteousness (R4)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Seal of Command (R2)",
+              "Sanctity Aura (Talent!)",
+              "Divine Intervention (skip unless grouping)"
+            ],
+            "skip": [
+              "Seal of Light (R1 — optional)",
+              "Lay on Hands (R2)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Blessing of Might (R4)",
+              "Blessing of2H / Two-Handed Axes (weapon master)"
+            ],
+            "skip": [
+              "Frost Resistance Aura",
+              "Seal of the Crusader (R4)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "essential",
+            "train": [
+              "Divine Shield (R1)!",
+              "Blessing of Wisdom (R3)",
+              "Flash of Light (R3)"
+            ],
+            "skip": [
+              "Fire Resistance Aura",
+              "Holy Light (R6)"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Exorcism (R3)",
+              "Retribution Aura (R3)"
+            ],
+            "skip": [
+              "Blessing of Sanctuary",
+              "Fire Resistance Aura",
+              "Turn Undead (R2)"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Seal of Wisdom (R1 — optional)",
+              "Seal of Light (R2)",
+              "Blessing of Protection (R3)"
+            ],
+            "tip": "Skip trainer detour at 38 — save travel time for your FREE Lv 40 Warhorse & Plate Spike!"
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Summon Warhorse (FREE Mount!)",
+              "Plate Armor Proficiency",
+              "Seal of Command (R3)",
+              "Cleanse (Lv 42)"
+            ],
+            "skip": [
+              "Blessing of Light (R1)",
+              "Shadow Resistance Aura (R2)"
+            ],
+            "tip": "Train Summon Warhorse (~1g) — you just saved 90g! Buy slow 2H / Plate upgrades on the AH."
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Cleanse!",
+              "Blessing of Might (R5)",
+              "Flash of Light (R4)"
+            ],
+            "skip": [
+              "Seal of Righteousness (R6)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Hammer of Wrath (R1)!",
+              "Exorcism (R4)",
+              "Blessing of Wisdom (R4)"
+            ],
+            "skip": [
+              "Blessing of Sacrifice (R1)",
+              "Frost Resistance Aura (R2)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Retribution Aura (R4)",
+              "Holy Light (R7)"
+            ],
+            "skip": [
+              "Blessing of Sacrifice",
+              "Seal of Light (R3)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Fire Resistance Aura (R2)",
+              "Seal of Wisdom (R2)",
+              "Blessing of Light (R2)"
+            ],
+            "tip": "Skip trainer visit at 48 — batch with Lv 50 Seal of Command R4 & Divine Shield R2."
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Seal of Command (R4)",
+              "Divine Shield (R2)",
+              "Flash of Light (R5)",
+              "Hammer of Wrath (R2)"
+            ],
+            "skip": [
+              "Turn Undead (R3)"
+            ]
+          },
+          {
+            "level": 52,
+            "priority": "essential",
+            "train": [
+              "Blessing of Might (R6)",
+              "Exorcism (R5)"
+            ],
+            "skip": [
+              "Shadow Resistance Aura (R3)",
+              "Greater Blessings (60)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "recommended",
+            "train": [
+              "Blessing of Wisdom (R5)",
+              "Hammer of Justice (R4)"
+            ],
+            "skip": [
+              "Blessing of Sacrifice (R2)",
+              "Holy Light (R8)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Retribution Aura (R5)",
+              "Hammer of Wrath (R3)"
+            ],
+            "skip": [
+              "Frost Resistance Aura (R3)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Flash of Light (R6)",
+              "Holy Light (R8)"
+            ],
+            "skip": [
+              "Seal of Light (R4)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Seal of Command (R5)",
+              "Exorcism (R6)",
+              "Summon Charger (Epic Mount Quest chain)",
+              "Greater Blessings"
+            ],
+            "skip": []
+          }
+        ]
+      },
+      {
+        "id": "prot",
+        "name": "Protection (1H + Shield AoE Farm & Dungeon Tank)",
+        "shortName": "Prot",
+        "roleTag": "Multi-Mob AoE Grinder & Instant Dungeon Tank",
+        "whyThisSpec": "Protection Paladin shines in WoW Forever: Seal of Fury / Righteous Fury + Holy Strike + Consecration (Lv 20) + Blessing of Sanctuary + Holy Shield + Shield Spike lets you pull 3–5 melee mobs simultaneously and get instant 5-man tank groups from Lv 20 to 60!",
+        "weaponProgression": "Fast 1.50–1.80 1H Sword/Mace (Knightly Longsword -> Sword of Omen -> Flurry Axe / Hanzo Sword / Thrash Blade) for rapid Seal of Righteousness/Wisdom procs, paired with the highest-armor Shield you can find + a Blacksmithing Iron/Mithril/Thorium Shield Spike!",
+        "rotationSummary": "Solo Multi-Pull (3–4 melee mobs): Retribution Aura + Blessing of Wisdom/Sanctuary + Seal of Righteousness (or Seal of Wisdom on 4+ mobs) -> Consecration -> Holy Shield -> Holy Strike & Judgement. Dungeon Tank: Keep Righteous Fury / Seal of Fury active, pull with Exorcism/Judgement -> Consecration (max rank on pull, Rank 1 to maintain).",
+        "goldRules": [
+          "Invest 1–2g in an Iron/Mithril Shield Spike every time you upgrade shields — reflective damage speeds up multi-mob kills by ~20%.",
+          "Keep Consecration Rank 1 on your bars alongside max rank so you don't go OOM between dungeon pulls.",
+          "Summon Warhorse is FREE at Lv 40 — spend your saved gold on Lv 40 Plate Armor pieces (+1,500 armor spike!)."
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Holy",
+            "talent": "Divine Strength",
+            "points": "5/5",
+            "note": "+10% Strength (increases melee damage AND shield Block Value!)."
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 19,
+            "tree": "Holy",
+            "talent": "Spiritual Focus",
+            "points": "5/5",
+            "note": "70% pushback immunity so you can Flash of Light yourself mid-AoE pull."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 20,
+            "tree": "Holy",
+            "talent": "Consecration",
+            "points": "1/1",
+            "note": "Core AoE Holy ground burn — unlocks multi-mob farming & dungeon tanking at Lv 20!"
+          },
+          {
+            "startLevel": 21,
+            "endLevel": 25,
+            "tree": "Protection",
+            "talent": "Redoubt",
+            "points": "5/5",
+            "note": "+30% Shield Block chance when struck — constant Shield Spike procs."
+          },
+          {
+            "startLevel": 26,
+            "endLevel": 28,
+            "tree": "Protection",
+            "talent": "Precision",
+            "points": "3/3",
+            "note": "+3% melee hit chance for reliable Holy Strike / Seal threat."
+          },
+          {
+            "startLevel": 29,
+            "endLevel": 30,
+            "tree": "Protection",
+            "talent": "Toughness",
+            "points": "2/5",
+            "note": "Begins scaling armor from shield & gear."
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 33,
+            "tree": "Protection",
+            "talent": "Toughness",
+            "points": "5/5",
+            "note": "+10% total armor from items."
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 34,
+            "tree": "Protection",
+            "talent": "Blessing of Kings",
+            "points": "1/1",
+            "note": "+10% all stats buff (great for dungeons & stamina scaling)."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 37,
+            "tree": "Protection",
+            "talent": "Improved Righteous Fury",
+            "points": "3/3",
+            "note": "+50% bonus Holy threat (90% total bonus threat in dungeons!)."
+          },
+          {
+            "startLevel": 38,
+            "endLevel": 40,
+            "tree": "Protection",
+            "talent": "Shield Specialization",
+            "points": "3/3",
+            "note": "+30% damage absorbed by every shield block."
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 41,
+            "tree": "Protection",
+            "talent": "Blessing of Sanctuary",
+            "points": "1/1",
+            "note": "Flat damage reduction per hit + deals Holy damage back on every block!"
+          },
+          {
+            "startLevel": 42,
+            "endLevel": 46,
+            "tree": "Protection",
+            "talent": "One-Handed Weapon Specialization",
+            "points": "5/5",
+            "note": "+10% all physical & Holy damage dealt while wearing a 1H weapon!"
+          },
+          {
+            "startLevel": 47,
+            "endLevel": 50,
+            "tree": "Protection",
+            "talent": "Reckoning",
+            "points": "4/5",
+            "note": "Extra weapon swings when crit — huge burst & threat."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Protection",
+            "talent": "Holy Shield",
+            "points": "1/1",
+            "note": "+30% Block chance for 10s + heavy Holy threat/damage on every block! (Tip: pure dungeon tanks can respec at 40 for early Holy Shield, then re-take Consecration by 51.)"
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 56,
+            "tree": "Retribution",
+            "talent": "Benediction",
+            "points": "5/5",
+            "note": "-15% Seal & Judgement mana cost."
+          },
+          {
+            "startLevel": 57,
+            "endLevel": 58,
+            "tree": "Retribution",
+            "talent": "Improved Judgement",
+            "points": "2/2",
+            "note": "8-second Judgement cooldown for snap threat."
+          },
+          {
+            "startLevel": 59,
+            "endLevel": 60,
+            "tree": "Retribution",
+            "talent": "Deflection",
+            "points": "2/5",
+            "note": "+2% Parry mitigation."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Blessing of Might (R1)",
+              "Holy Strike"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Judgement",
+              "Divine Protection (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Devotion Aura (R2 — Lv 10)",
+              "Seal of the Crusader (R1)",
+              "Holy Light (R2)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Hammer of Justice (R1)",
+              "Purify",
+              "Parry"
+            ],
+            "skip": []
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Seal of Righteousness (R2)",
+              "Devotion Aura (R2)",
+              "Blessing of Might (R2)",
+              "Lay on Hands (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Redemption (Class Quest!)",
+              "One-Handed Swords (weapon master)"
+            ],
+            "skip": [
+              "Two-Handed weapons"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Blessing of Wisdom (R1)",
+              "Blessing of Protection (R1 — save healers in dungeons!)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 16,
+            "priority": "essential",
+            "train": [
+              "Righteous Fury / Seal of Fury!",
+              "Retribution Aura (R1)!"
+            ],
+            "skip": [],
+            "tip": "Righteous Fury + Retribution Aura makes you tank RFC/WC effortlessly."
+          },
+          {
+            "level": 18,
+            "priority": "essential",
+            "train": [
+              "Seal of Righteousness (R3)",
+              "Blessing of Freedom"
+            ],
+            "skip": [
+              "Divine Protection (R2 — optional)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Consecration (R1 — Talent!)",
+              "Exorcism (R1)",
+              "Flash of Light (R1)",
+              "Devotion Aura (R3)"
+            ],
+            "skip": [
+              "Sense Undead"
+            ]
+          },
+          {
+            "level": 22,
+            "priority": "recommended",
+            "train": [
+              "Concentration Aura",
+              "Seal of Justice (R1)"
+            ],
+            "skip": [
+              "Blessing of Might (R3 — skip if using Wisdom/Kings)"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Blessing of Wisdom (R2)",
+              "Hammer of Justice (R3)",
+              "Blessing of Salvation (for trigger-happy DPS in dungeons)"
+            ],
+            "skip": [
+              "Turn Undead (R1)"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Seal of Righteousness (R4)",
+              "Retribution Aura (R2)",
+              "Flash of Light (R2)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Exorcism (R2)"
+            ],
+            "skip": [
+              "Shadow Resistance Aura",
+              "Holy Light (R5 — Flash of Light is your main top-off)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Consecration (R2)!",
+              "Seal of Light (R1 — great on 4-mob pulls)",
+              "Devotion Aura (R4)"
+            ],
+            "skip": [
+              "Lay on Hands (R2)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Frost Resistance Aura",
+              "Blessing of Might (R4)",
+              "Seal of the Crusader (R4)"
+            ],
+            "tip": "Skip trainer detour at 32 — batch with Lv 34 Seal of Righteousness R5 & Divine Shield."
+          },
+          {
+            "level": 34,
+            "priority": "essential",
+            "train": [
+              "Seal of Righteousness (R5)",
+              "Divine Shield (R1)",
+              "Blessing of Wisdom (R3)",
+              "Flash of Light (R3)"
+            ],
+            "skip": [
+              "Fire Resistance Aura"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Retribution Aura (R3)",
+              "Exorcism (R3)"
+            ],
+            "skip": [
+              "Turn Undead (R2)"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "essential",
+            "train": [
+              "Seal of Wisdom (R1 — infinite mana on 4+ mob AoE pulls!)"
+            ],
+            "skip": [
+              "Blessing of Protection (R3 — optional)"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Summon Warhorse (FREE Mount!)",
+              "Plate Armor Proficiency!",
+              "Consecration (R3)",
+              "Devotion Aura (R5)"
+            ],
+            "skip": [
+              "Blessing of Light (R1)"
+            ],
+            "tip": "Upgrade to Plate + slap a Mithril Shield Spike on your shield — AoE 3–4 melee mobs per pull!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Cleanse!",
+              "Seal of Righteousness (R6)",
+              "Blessing of Sanctuary (R1/R2)",
+              "Flash of Light (R4)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Blessing of Wisdom (R4)",
+              "Exorcism (R4)",
+              "Hammer of Wrath (R1 — runner finisher)"
+            ],
+            "skip": [
+              "Frost Resistance Aura (R2)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Retribution Aura (R4)"
+            ],
+            "skip": [
+              "Blessing of Sacrifice (R1)",
+              "Holy Light (R7 — optional)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "recommended",
+            "train": [
+              "Seal of Wisdom (R2)"
+            ],
+            "skip": [
+              "Fire Resistance Aura (R2)",
+              "Blessing of Light (R2)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Consecration (R4)!",
+              "Seal of Righteousness (R7)",
+              "Blessing of Sanctuary (R3)",
+              "Divine Shield (R2)",
+              "Flash of Light (R5)"
+            ],
+            "skip": [
+              "Turn Undead (R3)"
+            ]
+          },
+          {
+            "level": 52,
+            "priority": "essential",
+            "train": [
+              "Holy Shield (R1/R2)!",
+              "Devotion Aura (R6)",
+              "Exorcism (R5)"
+            ],
+            "skip": [
+              "Shadow Resistance Aura (R3)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "recommended",
+            "train": [
+              "Blessing of Wisdom (R5)",
+              "Hammer of Justice (R4)"
+            ],
+            "skip": [
+              "Hammer of Wrath (R2 — optional)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Retribution Aura (R5)"
+            ],
+            "skip": [
+              "Frost Resistance Aura (R3)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Seal of Righteousness (R8)",
+              "Flash of Light (R6)",
+              "Seal of Wisdom (R3)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Consecration (R5)",
+              "Holy Shield (R3)",
+              "Blessing of Sanctuary (R4)",
+              "Devotion Aura (R7)",
+              "Exorcism (R6)",
+              "Summon Charger"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "priest",
+    "defaultSpec": "shadow",
+    "specs": [
+      {
+        "id": "shadow",
+        "name": "Wand Spec → Shadow (Zero-Downtime Spirit Tap)",
+        "shortName": "Shadow",
+        "roleTag": "Zero-Drink Sustain & Dungeon Healer Flex",
+        "whyThisSpec": "Wand Specialization (10–14) + Spirit Tap (15–19) lets you front-load PW:Shield -> Mind Blast -> SW:Pain -> Mind Flay and Wand to death while regenerating 100% mana inside the 5-second rule. Respec at Lv 40 for immediate Shadowform, then re-take Wand Spec 41–45!",
+        "weaponProgression": "Your WAND is your #1 item from Lv 5 to 45! Buy/craft Lesser Magic Wand (Lv 5) -> Greater Magic Wand (Lv 13) -> Cookie's Stirring Rod / Gravestone Scepter (BFD Lv 28!) -> Raptor Hunter's Wand / Noxious Shooter (Maraudon). Stack +Spirit & +Shadow Damage.",
+        "rotationSummary": "Pre-shield (PW:S) -> Mind Blast -> Shadow Word: Pain -> Mind Flay x1–2 -> WAND for the final 40–50% HP! Let your Wand get the killing blow so you've already been out of spellcasting for 5+ seconds when Spirit Tap (+100% Spirit) triggers.",
+        "goldRules": [
+          "Stop training Smite after Level 10 and never buy Holy Fire or Mana Burn while leveling.",
+          "Keep Resurrection at Rank 1 (higher ranks cost huge gold just to add 200 post-rez HP).",
+          "Only train Renew and Heal/Greater Heal every 2nd rank — you can still heal every 5-man dungeon through Lv 55 without respeccing!"
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Discipline",
+            "talent": "Wand Specialization",
+            "points": "5/5",
+            "note": "+25% Wand damage — turns Greater Magic Wand into a machine gun!"
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 19,
+            "tree": "Shadow",
+            "talent": "Spirit Tap",
+            "points": "5/5",
+            "note": "+100% Spirit & 50% in-cast mana regen for 15s after every kill."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 21,
+            "tree": "Shadow",
+            "talent": "Improved Shadow Word: Pain",
+            "points": "2/2",
+            "note": "+6 seconds (2 extra ticks) on SW:Pain for 0 extra mana."
+          },
+          {
+            "startLevel": 22,
+            "endLevel": 24,
+            "tree": "Shadow",
+            "talent": "Shadow Focus",
+            "points": "3/5",
+            "note": "+6% Shadow spell hit — stops Mind Blast / SW:P resists!"
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 25,
+            "tree": "Shadow",
+            "talent": "Mind Flay",
+            "points": "1/1",
+            "note": "Low-mana Shadow channel + 50% slow."
+          },
+          {
+            "startLevel": 26,
+            "endLevel": 27,
+            "tree": "Shadow",
+            "talent": "Shadow Focus",
+            "points": "5/5",
+            "note": "+10% Shadow hit — lets you easily kill mobs 2–3 levels higher."
+          },
+          {
+            "startLevel": 28,
+            "endLevel": 29,
+            "tree": "Shadow",
+            "talent": "Improved Psychic Scream",
+            "points": "2/2",
+            "note": "-4s cooldown on Psychic Scream fear."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 31,
+            "tree": "Shadow",
+            "talent": "Shadow Reach",
+            "points": "2/3",
+            "note": "+13% range on Mind Blast, SW:P, and Mind Flay."
+          },
+          {
+            "startLevel": 32,
+            "endLevel": 34,
+            "tree": "Shadow",
+            "talent": "Shadow Weaving",
+            "points": "3/5",
+            "note": "Stacks +Shadow vulnerability on targets."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 35,
+            "tree": "Shadow",
+            "talent": "Vampiric Embrace",
+            "points": "1/1",
+            "note": "Heals you for 20% of all Shadow damage dealt!"
+          },
+          {
+            "startLevel": 36,
+            "endLevel": 37,
+            "tree": "Shadow",
+            "talent": "Shadow Weaving",
+            "points": "5/5",
+            "note": "Full +15% Shadow damage amplification."
+          },
+          {
+            "startLevel": 38,
+            "endLevel": 39,
+            "tree": "Shadow",
+            "talent": "Darkness",
+            "points": "2/5",
+            "note": "+4% base Shadow damage."
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Shadow",
+            "talent": "Shadowform (1g Respec!)",
+            "points": "1/1",
+            "note": "Respec 0/0/31 at Lv 40 (move 5 Wand Spec pts into Darkness 5/5 + Silence/Mind Blast) to unlock Shadowform (+15% Shadow dmg, -15% physical taken) right at 40!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Discipline",
+            "talent": "Wand Specialization",
+            "points": "5/5",
+            "note": "Re-take +25% Wand DPS to finish low-HP mobs inside Shadowform for 0 mana."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 48,
+            "tree": "Discipline",
+            "talent": "Improved Power Word: Shield",
+            "points": "3/3",
+            "note": "+15% bigger PW:Shield absorb."
+          },
+          {
+            "startLevel": 49,
+            "endLevel": 50,
+            "tree": "Discipline",
+            "talent": "Improved Power Word: Fortitude",
+            "points": "2/2",
+            "note": "+30% Stamina bonus on Fortitude."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Discipline",
+            "talent": "Inner Focus",
+            "points": "1/1",
+            "note": "Free 0-mana +25% crit Mind Blast / Devouring Plague cooldown."
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 54,
+            "tree": "Discipline",
+            "talent": "Meditation",
+            "points": "3/3",
+            "note": "15% Spirit mana regen continues while casting."
+          },
+          {
+            "startLevel": 55,
+            "endLevel": 59,
+            "tree": "Discipline",
+            "talent": "Mental Agility",
+            "points": "5/5",
+            "note": "-10% mana cost on instant spells (SW:P, PW:S, Plague, VE)."
+          },
+          {
+            "startLevel": 60,
+            "endLevel": 60,
+            "tree": "Shadow",
+            "talent": "Improved Mind Blast",
+            "points": "5/5",
+            "note": "Top off Improved Mind Blast (-2.5s cooldown)."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Power Word: Fortitude (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Shadow Word: Pain (R1)",
+              "Lesser Heal (R2)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R1)!",
+              "Smite (R2)"
+            ],
+            "skip": [],
+            "tip": "Buy a Lesser Magic Wand on the AH at Lv 5 — doubles your kill speed!"
+          },
+          {
+            "level": 8,
+            "priority": "recommended",
+            "train": [
+              "Renew (R1)"
+            ],
+            "skip": [
+              "Fade (R1 — skip until first dungeon)"
+            ]
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Mind Blast (R1)!",
+              "Shadow Word: Pain (R2)",
+              "Resurrection (R1 — ONLY rank you ever need!)",
+              "Touch of Weakness / Hex of Weakness (R1)"
+            ],
+            "skip": [
+              "Smite (R3) — stop training Smite!",
+              "Lesser Heal (R3)"
+            ]
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R2)",
+              "Power Word: Fortitude (R2)",
+              "Inner Fire (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Psychic Scream (R1)!",
+              "Cure Disease"
+            ],
+            "skip": [
+              "Renew (R2)",
+              "Smite (R3)"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "essential",
+            "train": [
+              "Mind Blast (R2)",
+              "Heal (R1 — for dungeon healing)"
+            ],
+            "skip": [
+              "Fade (R2)"
+            ]
+          },
+          {
+            "level": 18,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R3)",
+              "Shadow Word: Pain (R3)",
+              "Dispel Magic (R1)"
+            ],
+            "skip": [
+              "Smite (R4)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Devouring Plague (R1 — Undead!)",
+              "Inner Fire (R2)",
+              "Renew (R3)"
+            ],
+            "skip": [
+              "Holy Fire (R1)",
+              "Flash Heal (R1 — inefficient solo)",
+              "Mind Soothe (R1)",
+              "Feedback"
+            ]
+          },
+          {
+            "level": 22,
+            "priority": "essential",
+            "train": [
+              "Mind Blast (R3)",
+              "Heal (R2)"
+            ],
+            "skip": [
+              "Resurrection (R2) — SKIP!",
+              "Mind Vision (R1)"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R4)",
+              "Power Word: Fortitude (R3)"
+            ],
+            "skip": [
+              "Mana Burn (R1)",
+              "Holy Fire (R2)",
+              "Smite (R5)"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Shadow Word: Pain (R4)"
+            ],
+            "skip": [
+              "Flash Heal (R2)",
+              "Renew (R4)",
+              "Starshards / Shadowguard"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Mind Flay (R2)!",
+              "Mind Blast (R4)",
+              "Heal (R3)"
+            ],
+            "skip": [
+              "Psychic Scream (R2 — optional)",
+              "Holy Fire (R3)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R5)",
+              "Inner Fire (R3)",
+              "Shadow Protection (R1 — optional)"
+            ],
+            "skip": [
+              "Prayer of Healing (R1 — only if healing SM)",
+              "Fade (R3)",
+              "Mind Control (optional PvP)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Abolish Disease",
+              "Renew (R5)"
+            ],
+            "skip": [
+              "Mana Burn (R2)",
+              "Flash Heal (R3)",
+              "Levitate (train at 34 — cheap & fun)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "essential",
+            "train": [
+              "Shadow Word: Pain (R5)",
+              "Mind Blast (R5)",
+              "Heal (R4)",
+              "Levitate"
+            ],
+            "skip": [
+              "Resurrection (R3) — SKIP!",
+              "Levitate requires Light Feathers"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R6)",
+              "Mind Flay (R3)",
+              "Power Word: Fortitude (R4)",
+              "Devouring Plague (R3)"
+            ],
+            "skip": [
+              "Dispel Magic (R2 — optional)",
+              "Mind Soothe (R2)"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Flash Heal (R4)",
+              "Renew (R6)",
+              "Holy Fire (R5)",
+              "Smite (R6)"
+            ],
+            "tip": "Skip trainer detour at 38 — bank every gold piece for your Lv 40 Mount + 1g Shadowform respec!"
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Shadowform (1g Talent Respec!)",
+              "Mind Blast (R6)",
+              "Greater Heal (R1 — dungeons)",
+              "Inner Fire (R4)"
+            ],
+            "skip": [
+              "Prayer of Healing (R2)",
+              "Fade (R4)",
+              "Mana Burn (R3)"
+            ],
+            "tip": "Buy your 90g Mount + respec 1g into Shadowform right at 40!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R7)",
+              "Shadow Word: Pain (R6)"
+            ],
+            "skip": [
+              "Psychic Scream (R3)",
+              "Holy Fire (R6)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Mind Flay (R4)",
+              "Devouring Plague (R4)",
+              "Renew (R7)"
+            ],
+            "skip": [
+              "Mind Vision (R2)",
+              "Resurrection (R4) — SKIP!"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Mind Blast (R7)",
+              "Greater Heal (R2)"
+            ],
+            "skip": [
+              "Flash Heal (R5)",
+              "Smite (R7)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R8)",
+              "Power Word: Fortitude (R5)"
+            ],
+            "skip": [
+              "Mana Burn (R4)",
+              "Shadow Protection (R2)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Shadow Word: Pain (R7)",
+              "Inner Fire (R5)"
+            ],
+            "skip": [
+              "Prayer of Healing (R3)",
+              "Mind Soothe (R3)"
+            ],
+            "tip": "Pick up Blood of Morphaz Lv 50 Priest class quest for Sunken Temple."
+          },
+          {
+            "level": 52,
+            "priority": "essential",
+            "train": [
+              "Mind Flay (R5)",
+              "Mind Blast (R8)",
+              "Devouring Plague (R5)",
+              "Greater Heal (R3)"
+            ],
+            "skip": [
+              "Flash Heal (R6)",
+              "Holy Fire (R7)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R9)",
+              "Renew (R9)"
+            ],
+            "skip": [
+              "Fade (R5)",
+              "Smite (R8)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Resurrection (R5) — SKIP!",
+              "Mana Burn (R5)",
+              "Psychic Scream (R4)"
+            ],
+            "tip": "Skip trainer visit at 56 — batch with Lv 58 SW:Pain R8 & Mind Blast R9."
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Shadow Word: Pain (R8)",
+              "Mind Blast (R9)",
+              "Greater Heal (R4)"
+            ],
+            "skip": [
+              "Flash Heal (R7 — train at 60 if healing)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Power Word: Shield (R10)",
+              "Mind Flay (R6)",
+              "Power Word: Fortitude (R6)",
+              "Inner Fire (R6)",
+              "Devouring Plague (R6)",
+              "Prayer of Fortitude (book)"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "rogue",
+    "defaultSpec": "combat",
+    "specs": [
+      {
+        "id": "combat",
+        "name": "Combat (Swords/Maces, Riposte & Blade Flurry)",
+        "shortName": "Combat",
+        "roleTag": "Front-Facing Sustained DPS & Cleave",
+        "whyThisSpec": "Combat needs no positional stealth Backstabs: +5% melee hit (Precision), 10-Energy Riposte disarms against humanoids, and Blade Flurry (Lv 30) + Sword Spec + Adrenaline Rush (Lv 40) shreds 2-mob camps and elites.",
+        "weaponProgression": "Slow Main-Hand Sword/Mace (2.40–2.80 speed for big Sinister Strike & Riposte hits) + Fast Off-Hand (1.40–1.80 for Instant Poison procs): Wingblade (WC) -> Outlaw Sabre (BFD) -> Sword of Omen (SM!) + Vanquisher's Sword (RFD!) -> Thrash Blade (Maraudon!).",
+        "rotationSummary": "Pull with Bow/Throw or Cheap Shot -> Sinister Strike -> Riposte whenever it lights up -> keep 1–2 CP Slice and Dice active -> 4–5 CP Eviscerate. Pop Evasion + Blade Flurry (+ Adrenaline Rush at 40) whenever pulling 2–3 mobs!",
+        "goldRules": [
+          "NEVER upgrade Gouge or Kick past Rank 1! Rank 1 stuns/interrupts for the exact same duration and saves ~12g.",
+          "Skip ALL Backstab, Ambush, Feint, and Expose Armor upgrades while playing Combat Swords.",
+          "Keep Lockpicking leveled on footlockers & mobs so you earn extra mount gold from locked chests!"
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 11,
+            "tree": "Combat",
+            "talent": "Improved Sinister Strike",
+            "points": "2/2",
+            "note": "Reduces Sinister Strike cost from 45 to 40 Energy!"
+          },
+          {
+            "startLevel": 12,
+            "endLevel": 14,
+            "tree": "Combat",
+            "talent": "Improved Gouge",
+            "points": "3/3",
+            "note": "5.5s Gouge lets you bandage mid-fight or pool 100 Energy."
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 19,
+            "tree": "Combat",
+            "talent": "Deflection",
+            "points": "5/5",
+            "note": "+5% Parry chance — unlocks Riposte right at Lv 20!"
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 20,
+            "tree": "Combat",
+            "talent": "Riposte",
+            "points": "1/1",
+            "note": "10-Energy 150% weapon strike + 6s disarm after every parry!"
+          },
+          {
+            "startLevel": 21,
+            "endLevel": 25,
+            "tree": "Combat",
+            "talent": "Precision",
+            "points": "5/5",
+            "note": "+5% melee hit chance — huge dual-wield white & yellow DPS gain."
+          },
+          {
+            "startLevel": 26,
+            "endLevel": 29,
+            "tree": "Combat",
+            "talent": "Dual Wield Specialization",
+            "points": "4/5",
+            "note": "+40% off-hand weapon damage."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 30,
+            "tree": "Combat",
+            "talent": "Blade Flurry",
+            "points": "1/1",
+            "note": "+20% attack speed + hits a 2nd nearby enemy for 15s (2-min CD)!"
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 31,
+            "tree": "Combat",
+            "talent": "Dual Wield Specialization",
+            "points": "5/5",
+            "note": "Full +50% off-hand weapon damage."
+          },
+          {
+            "startLevel": 32,
+            "endLevel": 36,
+            "tree": "Combat",
+            "talent": "Sword Specialization",
+            "points": "5/5",
+            "note": "5% chance for an instant extra Main-Hand swing (pairs with Sword of Omen & Thrash Blade!)."
+          },
+          {
+            "startLevel": 37,
+            "endLevel": 39,
+            "tree": "Combat",
+            "talent": "Aggression",
+            "points": "3/3",
+            "note": "+6% Sinister Strike and Eviscerate damage."
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Combat",
+            "talent": "Adrenaline Rush",
+            "points": "1/1",
+            "note": "Doubles Energy regeneration for 15s — melts elites with Blade Flurry!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Assassination",
+            "talent": "Malice",
+            "points": "5/5",
+            "note": "+5% melee critical strike chance."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 48,
+            "tree": "Assassination",
+            "talent": "Ruthlessness",
+            "points": "3/3",
+            "note": "60% chance for finishers to immediately grant 1 combo point."
+          },
+          {
+            "startLevel": 49,
+            "endLevel": 50,
+            "tree": "Assassination",
+            "talent": "Murder",
+            "points": "2/2",
+            "note": "+2% all damage vs Humanoids, Beasts, Giants & Dragonkin."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Assassination",
+            "talent": "Relentless Strikes",
+            "points": "1/1",
+            "note": "5-CP finishers refund 25 Energy!"
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 56,
+            "tree": "Assassination",
+            "talent": "Lethality",
+            "points": "5/5",
+            "note": "+30% Sinister Strike crit damage bonus."
+          },
+          {
+            "startLevel": 57,
+            "endLevel": 59,
+            "tree": "Assassination",
+            "talent": "Improved Eviscerate",
+            "points": "3/3",
+            "note": "+15% Eviscerate finisher damage."
+          },
+          {
+            "startLevel": 60,
+            "endLevel": 60,
+            "tree": "Assassination",
+            "talent": "Improved Slice and Dice",
+            "points": "1/3",
+            "note": "+15% longer Slice and Dice uptime."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Stealth (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "recommended",
+            "train": [
+              "Pick Pocket (free extra silver on every humanoid pull!)"
+            ],
+            "skip": [
+              "Backstab (R1) — using Swords/Maces"
+            ]
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Sinister Strike (R2)",
+              "Gouge (R1 — NEVER train higher ranks!)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Eviscerate (R2)",
+              "Evasion!"
+            ],
+            "skip": []
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Dual Wield!",
+              "Slice and Dice (R1)",
+              "Sprint (R1)",
+              "One-Handed Swords (Undercity weapon master)"
+            ],
+            "skip": [
+              "Sap (R1 — optional for dungeons)",
+              "Garrote (R1)"
+            ]
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Kick (R1 — NEVER train higher ranks!)"
+            ],
+            "skip": [
+              "Backstab (R2)",
+              "Pick Lock (Lv 16 quest)"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Sinister Strike (R3)"
+            ],
+            "skip": [
+              "Expose Armor (R1)",
+              "Garrote (R1)"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "essential",
+            "train": [
+              "Eviscerate (R3)",
+              "Pick Lock (Class Quest!)"
+            ],
+            "skip": [
+              "Feint (R1)"
+            ]
+          },
+          {
+            "level": 18,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Ambush (R1)",
+              "Gouge (R2) — SKIP!",
+              "Riposte (Lv 20 talent)"
+            ],
+            "tip": "Skip trainer visit at 18 — zero Combat upgrades!"
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Poisons (Class Quest! — Instant & Crippling Poison)",
+              "Riposte (Talent!)"
+            ],
+            "skip": [
+              "Rupture (R1)",
+              "Backstab (R3)",
+              "Stealth (R2 — optional)"
+            ],
+            "tip": "Complete Plundering the Plunderers / Shattered Salute at 20 for Instant Poison — +15% total DPS!"
+          },
+          {
+            "level": 22,
+            "priority": "essential",
+            "train": [
+              "Sinister Strike (R4)",
+              "Vanish (R1)!",
+              "Distract"
+            ],
+            "skip": [
+              "Garrote (R2)",
+              "Kick (R2) — SKIP!"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Eviscerate (R4)"
+            ],
+            "skip": [
+              "Detect Traps",
+              "Mind-numbing Poison",
+              "Expose Armor (R2)"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Cheap Shot!",
+              "Instant Poison II (craft)"
+            ],
+            "skip": [
+              "Ambush (R2)",
+              "Rupture (R2)"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Backstab (R4)",
+              "Feint (R2)",
+              "Sap (R2)",
+              "Disarm Trap (free at 30)"
+            ],
+            "tip": "Skip trainer detour at 28 — save gold for Lv 30 Blade Flurry, Sinister Strike R5 & Kidney Shot!"
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Sinister Strike (R5)",
+              "Kidney Shot (R1)",
+              "Blade Flurry (Talent!)",
+              "Disarm Trap"
+            ],
+            "skip": [
+              "Garrote (R3)",
+              "Deadly Poison (Instant Poison is better solo)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Eviscerate (R5)",
+              "Gouge (SKIP R3!)",
+              "Wound Poison (PvP only)"
+            ],
+            "skip": [
+              "Gouge (R3)",
+              "Kick (R3)",
+              "Wound Poison"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "essential",
+            "train": [
+              "Blind!",
+              "Sprint (R2)",
+              "Instant Poison III (Lv 36)"
+            ],
+            "skip": [
+              "Ambush (R3)",
+              "Expose Armor (R3)"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "recommended",
+            "train": [
+              "Instant Poison III (craft)"
+            ],
+            "skip": [
+              "Backstab (R5)",
+              "Rupture (R3)",
+              "Mind-numbing Poison II"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "essential",
+            "train": [
+              "Sinister Strike (R6)"
+            ],
+            "skip": [
+              "Garrote (R4)",
+              "Deadly Poison II"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Eviscerate (R6)",
+              "Safe Fall",
+              "Adrenaline Rush (Talent!)"
+            ],
+            "skip": [
+              "Feint (R3)",
+              "Stealth (R3 — after 90g mount!)"
+            ],
+            "tip": "Buy your 90g Mount FIRST, then train Eviscerate R6!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Slice and Dice (R2)!",
+              "Vanish (R2)"
+            ],
+            "skip": [
+              "Ambush (R4)",
+              "Kick (R4) — SKIP!"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "recommended",
+            "train": [
+              "Instant Poison IV (craft)"
+            ],
+            "skip": [
+              "Backstab (R6)",
+              "Rupture (R4)",
+              "Gouge (R4) — SKIP!"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Sinister Strike (R7)"
+            ],
+            "skip": [
+              "Garrote (R5)",
+              "Expose Armor (R4)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Eviscerate (R7)"
+            ],
+            "skip": [
+              "Sap (R3)",
+              "Deadly Poison III"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "recommended",
+            "train": [
+              "Kidney Shot (R2)"
+            ],
+            "skip": [
+              "Ambush (R5)",
+              "Evasion (R2 — optional)"
+            ],
+            "tip": "Pick up your Lv 50 Rogue class quest for Sunken Temple."
+          },
+          {
+            "level": 52,
+            "priority": "recommended",
+            "train": [
+              "Instant Poison V (craft)"
+            ],
+            "skip": [
+              "Backstab (R7)",
+              "Feint (R4)",
+              "Rupture (R5)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "essential",
+            "train": [
+              "Sinister Strike (R8)"
+            ],
+            "skip": [
+              "Garrote (R6)",
+              "Deadly Poison IV"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Eviscerate (R8)"
+            ],
+            "skip": [
+              "Gouge (R5) — SKIP!",
+              "Expose Armor (R5)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "recommended",
+            "train": [
+              "Sprint (R3)"
+            ],
+            "skip": [
+              "Ambush (R6)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Instant Poison VI (craft)",
+              "Eviscerate (R9 — UBRS book)",
+              "Backstab/Feint (only if switching Dagger spec at 60)"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "shaman",
+    "defaultSpec": "enhancement",
+    "specs": [
+      {
+        "id": "enhancement",
+        "name": "Enhancement (Fast Ghost Wolf, Windfury & Stormstrike)",
+        "shortName": "Enhance",
+        "roleTag": "Windfury Burst & 1s Ghost Wolf Mobility",
+        "whyThisSpec": "1-second Ghost Wolf at Lv 21 gives +40% travel speed 19 levels before your mount, while Rockbiter (1–29) -> Windfury Weapon (30+) + Flurry + Stormstrike + Elemental Focus (Clearcasting) delivers explosive kills.",
+        "weaponProgression": "Lv 1–29: Fast 1H Dagger/Mace + High-Armor Shield (pairs with Shield Spec 5/5 & Rockbiter AP). Lv 30–60: Slow, heavy 2H Axe/Mace for massive Windfury crits (Corpsemaker -> Ravager -> Executioner's Cleaver -> Gatorbite -> Ice Barbed Spear).",
+        "rotationSummary": "Keep Lightning Shield + Windfury Weapon (Rockbiter <30) active. Drop Strength of Earth (only on 2+ mob camps to save mana) -> Flame Shock / Rank 1 Earth Shock pull -> Auto-Attack + Stormstrike (40+). Keep Earth Shock Rank 1 bound separately for 25-mana spell interrupts!",
+        "goldRules": [
+          "Stop upgrading Flametongue Weapon, Frostbrand Weapon, and Frost Shock once you hit Level 20–30.",
+          "Skip Lightning Bolt & Chain Lightning rank upgrades between 24 and 48 — melee + Lightning Shield + Shocks is 3x more mana-efficient.",
+          "Skip Fire Nova, Magma, Sentry, Stoneclaw, and Resistance Totem upgrades until after your Lv 40 mount."
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Enhancement",
+            "talent": "Shield Specialization",
+            "points": "5/5",
+            "note": "+5% Block & +25% block value — cuts damage taken by ~30% from Lv 10–29!"
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 19,
+            "tree": "Enhancement",
+            "talent": "Thundering Strikes",
+            "points": "5/5",
+            "note": "+5% melee critical strike chance (unlocks Flurry)."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 21,
+            "tree": "Enhancement",
+            "talent": "Improved Ghost Wolf",
+            "points": "2/2",
+            "note": "Reduces Ghost Wolf cast from 3s to 1s — massive open-world time saver!"
+          },
+          {
+            "startLevel": 22,
+            "endLevel": 22,
+            "tree": "Enhancement",
+            "talent": "Two-Handed Axes and Maces",
+            "points": "1/1",
+            "note": "Unlocks 2H Axes & Maces (Crescent Staff / Corpsemaker / Ravager)."
+          },
+          {
+            "startLevel": 23,
+            "endLevel": 24,
+            "tree": "Enhancement",
+            "talent": "Enhancing Totems",
+            "points": "2/2",
+            "note": "+15% bonus Strength & Agility from Strength of Earth / Grace of Air."
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 29,
+            "tree": "Enhancement",
+            "talent": "Flurry",
+            "points": "5/5",
+            "note": "+30% attack speed for 3 swings after every melee crit!"
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 32,
+            "tree": "Enhancement",
+            "talent": "Elemental Weapons",
+            "points": "3/3",
+            "note": "+40% Windfury Attack Power bonus & +20% Rockbiter bonus!"
+          },
+          {
+            "startLevel": 33,
+            "endLevel": 33,
+            "tree": "Enhancement",
+            "talent": "Parry",
+            "points": "1/1",
+            "note": "Unlocks Parry (+5% avoidance & weapon swing haste resets!)."
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 34,
+            "tree": "Enhancement",
+            "talent": "Improved Lightning Shield",
+            "points": "1/3",
+            "note": "+5% Lightning Shield orb damage."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 39,
+            "tree": "Enhancement",
+            "talent": "Weapon Mastery",
+            "points": "5/5",
+            "note": "+10% damage with all weapons!"
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Enhancement",
+            "talent": "Stormstrike",
+            "points": "1/1",
+            "note": "Instant extra melee attack (can proc Windfury!) + +20% Nature damage on target."
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Elemental",
+            "talent": "Concussion",
+            "points": "5/5",
+            "note": "+5% Earth/Flame Shock & Lightning damage."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 50,
+            "tree": "Elemental",
+            "talent": "Convection",
+            "points": "5/5",
+            "note": "-10% mana cost on Shocks & Lightning."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Elemental",
+            "talent": "Elemental Focus",
+            "points": "1/1",
+            "note": "10% Clearcasting proc on Shocks makes your next Shock or Heal cost 0 mana!"
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 54,
+            "tree": "Elemental",
+            "talent": "Elemental Devastation",
+            "points": "3/3",
+            "note": "Offensive spell crits grant +9% melee crit chance for 10s (feeds Flurry!)."
+          },
+          {
+            "startLevel": 55,
+            "endLevel": 59,
+            "tree": "Elemental",
+            "talent": "Reverberation",
+            "points": "5/5",
+            "note": "-1s cooldown on Earth and Flame Shock."
+          },
+          {
+            "startLevel": 60,
+            "endLevel": 60,
+            "tree": "Elemental",
+            "talent": "Elemental Fury",
+            "points": "1/1",
+            "note": "+100% critical strike damage bonus on Shocks & Searing Totem!"
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Rockbiter Weapon (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Earth Shock (R1 — ALWAYS keep R1 on your bar for cheap interrupts!)",
+              "Earth Totem (Class Quest)"
+            ],
+            "skip": [
+              "Stoneskin Totem (R1 — optional)"
+            ]
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Healing Wave (R2)",
+              "Earthbind Totem"
+            ],
+            "skip": []
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Lightning Shield (R1)!",
+              "Rockbiter Weapon (R2)",
+              "Earth Shock (R2)"
+            ],
+            "skip": [
+              "Stoneclaw Totem (R1)",
+              "Lightning Bolt (R2 — optional)"
+            ]
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Strength of Earth Totem (R1)",
+              "Flame Shock (R1)",
+              "Fire Totem (Class Quest -> Searing Totem R1)"
+            ],
+            "skip": [
+              "Flametongue Weapon (R1)"
+            ]
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Purge (R1)",
+              "Healing Wave (R3)",
+              "Ancestral Spirit (R1 — group rez)"
+            ],
+            "skip": [
+              "Fire Nova Totem (R1)"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Earth Shock (R3)",
+              "Tremor Totem (great vs fears)"
+            ],
+            "skip": [
+              "Lightning Bolt (R3)",
+              "Stoneskin Totem (R2)"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "essential",
+            "train": [
+              "Lightning Shield (R2)",
+              "Rockbiter Weapon (R3)",
+              "Cure Poison"
+            ],
+            "skip": [
+              "Flametongue Weapon (R2)"
+            ]
+          },
+          {
+            "level": 18,
+            "priority": "recommended",
+            "train": [
+              "Flame Shock (R2)",
+              "Tremor Totem"
+            ],
+            "skip": [
+              "Stoneclaw Totem (R2)",
+              "Searing Totem (R2 — optional)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Ghost Wolf!",
+              "Frost Shock (R1 — R1 slows identically, skip later ranks!)",
+              "Water Totem (Class Quest -> Healing Stream)",
+              "Healing Wave (R4)"
+            ],
+            "skip": [
+              "Frostbrand Weapon (R1)",
+              "Lightning Bolt (R4)",
+              "Lesser Healing Wave (R1 — optional)"
+            ]
+          },
+          {
+            "level": 22,
+            "priority": "recommended",
+            "train": [
+              "Cure Disease",
+              "Water Breathing (utility)"
+            ],
+            "skip": [
+              "Fire Nova Totem (R2)",
+              "Poison Cleansing Totem (Cure Poison works fine)"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Lightning Shield (R3)",
+              "Rockbiter Weapon (R4)",
+              "Earth Shock (R4)",
+              "Strength of Earth Totem (R2)"
+            ],
+            "skip": [
+              "Frost Resistance Totem",
+              "Ancestral Spirit (R2) — SKIP!"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Mana Spring Totem (R1)!",
+              "Far Sight (skip)",
+              "Magma Totem (skip)"
+            ],
+            "skip": [
+              "Magma Totem (R1)",
+              "Far Sight",
+              "Lightning Bolt (R5)",
+              "Flametongue Weapon (R3)"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "recommended",
+            "train": [
+              "Flame Shock (R3)",
+              "Healing Wave (R5)",
+              "Water Walking"
+            ],
+            "skip": [
+              "Fire Resistance Totem",
+              "Frostbrand Weapon (R2)",
+              "Stoneclaw Totem (R3)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Windfury Weapon (R1)!",
+              "Astral Recall (15m Hearthstone!)",
+              "Grounding Totem!",
+              "Reincarnation",
+              "Air Totem (Class Quest)"
+            ],
+            "skip": [
+              "Nature Resistance Totem",
+              "Healing Stream Totem (R2)"
+            ],
+            "tip": "Switch to a slow 2H Axe/Mace with Windfury Weapon R1 + Elemental Weapons!"
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Lightning Shield (R4)",
+              "Windfury Totem (R1 — dungeon melee groups love you!)"
+            ],
+            "skip": [
+              "Chain Lightning (R1)",
+              "Fire Nova Totem (R3)",
+              "Purge (R2)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Frost Shock (R2)",
+              "Stoneskin Totem (R4)",
+              "Sentry Totem",
+              "Lightning Bolt (R6)"
+            ],
+            "tip": "Skip trainer detour at 34 — save gold for Lv 36 Earth Shock R5 & Lv 40 Mount!"
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Earth Shock (R5)",
+              "Mana Spring Totem (R2)",
+              "Healing Wave (R6)"
+            ],
+            "skip": [
+              "Magma Totem (R2)",
+              "Ancestral Spirit (R3) — SKIP!"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "recommended",
+            "train": [
+              "Strength of Earth Totem (R3)"
+            ],
+            "skip": [
+              "Frostbrand Weapon (R3)",
+              "Frost Resistance Totem (R2)",
+              "Disease Cleansing Totem"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Windfury Weapon (R2)!",
+              "Mail Armor Proficiency!",
+              "Lightning Shield (R5)",
+              "Stormstrike (Talent!)",
+              "Flame Shock (R4)"
+            ],
+            "skip": [
+              "Chain Heal (R1 — train later if healing)",
+              "Chain Lightning (R2)",
+              "Mana Tide"
+            ],
+            "tip": "Buy your 90g Mount FIRST, then learn Windfury Weapon R2 & Mail Armor!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Grace of Air Totem (R1)!"
+            ],
+            "skip": [
+              "Windfury Totem (R2 — optional for dungeons)",
+              "Fire Nova Totem (R4)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "recommended",
+            "train": [
+              "Healing Wave (R7)"
+            ],
+            "skip": [
+              "Nature Resistance Totem (R2)",
+              "Stoneskin Totem (R5)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Mana Spring Totem (R3)"
+            ],
+            "skip": [
+              "Frost Shock (R3)",
+              "Magma Totem (R3)",
+              "Chain Heal (R2)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Lightning Shield (R6)",
+              "Earth Shock (R6)"
+            ],
+            "skip": [
+              "Ancestral Spirit (R4) — SKIP!",
+              "Chain Lightning (R3)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Windfury Weapon (R3)!",
+              "Tranquil Air Totem (dungeons)"
+            ],
+            "skip": [
+              "Tranquil Air (skip solo)",
+              "Flametongue Weapon (R5)"
+            ],
+            "tip": "Pick up Da Voodoo Lv 50 Shaman class quest for Sunken Temple."
+          },
+          {
+            "level": 52,
+            "priority": "essential",
+            "train": [
+              "Strength of Earth Totem (R4)",
+              "Flame Shock (R5)",
+              "Healing Wave (R8)"
+            ],
+            "skip": [
+              "Fire Nova Totem (R5)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Stoneskin Totem (R6)",
+              "Chain Heal (R3)",
+              "Frost Resistance Totem (R3)"
+            ],
+            "tip": "Skip trainer visit at 54 — batch with Lv 56 Lightning Shield R7 & Grace of Air R2."
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Lightning Shield (R7)",
+              "Grace of Air Totem (R2)",
+              "Mana Spring Totem (R4)"
+            ],
+            "skip": [
+              "Chain Lightning (R4)",
+              "Magma Totem (R4)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "recommended",
+            "train": [
+              "Frostbrand/Resistance Totems (only if raiding)"
+            ],
+            "skip": [
+              "Frost Shock (R4 — PvP only)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Windfury Weapon (R4)!",
+              "Earth Shock (R7)",
+              "Healing Wave (R9/10)",
+              "Strength of Earth (R5 — AQ20 book)",
+              "Grace of Air (R3 — AQ20 book)"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "warlock",
+    "defaultSpec": "affliction",
+    "specs": [
+      {
+        "id": "affliction",
+        "name": "Affliction (Drain-Tanking & Zero-Downtime Multi-DoT)",
+        "shortName": "Affliction",
+        "roleTag": "Infinite Sustain, Multi-DoT & Free Lv 40 Mount",
+        "whyThisSpec": "Instant Corruption + Fel Concentration (70% pushback-free Drain Life) + Siphon Life + Nightfall + Dark Pact turns *you* into a self-healing tank while Succubus/Imp deals full DPS — killing 2–3 mobs nonstop with zero drinking and getting a FREE Felsteed mount at Lv 40!",
+        "weaponProgression": "Strong Wand for Lv 5–30 finishers (Lesser Magic Wand -> Greater Magic Wand -> Gravestone Scepter from BFD), then stack pure +Shadow Damage ('of Shadow Wrath' gear!), Stamina, and Intellect (Hypnotic Blade + Orb of Soran'ruk / Spirit of Aquementas).",
+        "rotationSummary": "Lv 1–23: Voidwalker + Immolate/Corruption/Agony + Wand. Lv 24–60 (Drain-Tank with Succubus or Imp out): Curse of Agony -> Instant Corruption -> Siphon Life (30+) -> Drain Life + fire instant Nightfall Shadow Bolts -> Life Tap / Dark Pact!",
+        "goldRules": [
+          "Stop training Immolate after Level 20 — hard-casting Immolate delays Drain Life/Wand and lowers DPR.",
+          "Keep Drain Soul at Rank 1 (Soul Shards drop identically at Rank 1!).",
+          "Skip Searing Pain, Rain of Fire, Hellfire, Firestone, Spellstone, Drain Mana upgrades, and Grimoires for demons you aren't actively running."
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Affliction",
+            "talent": "Improved Corruption",
+            "points": "5/5",
+            "note": "Makes Corruption instant-cast so you can tag & kite seamlessly!"
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 16,
+            "tree": "Affliction",
+            "talent": "Improved Life Tap",
+            "points": "2/2",
+            "note": "+20% extra mana converted on every Life Tap."
+          },
+          {
+            "startLevel": 17,
+            "endLevel": 19,
+            "tree": "Affliction",
+            "talent": "Suppression",
+            "points": "3/5",
+            "note": "+6% Affliction spell hit — prevents Curse/Corruption/Fear resists!"
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 24,
+            "tree": "Affliction",
+            "talent": "Fel Concentration",
+            "points": "5/5",
+            "note": "70% pushback immunity on Drain Life — unlocks true Drain-Tanking at Lv 24!"
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 26,
+            "tree": "Affliction",
+            "talent": "Grim Reach",
+            "points": "2/2",
+            "note": "+20% range on Corruption, Agony, Siphon Life, and Fear."
+          },
+          {
+            "startLevel": 27,
+            "endLevel": 28,
+            "tree": "Affliction",
+            "talent": "Nightfall",
+            "points": "2/2",
+            "note": "Corruption & Drain Life ticks proc instant-cast Shadow Bolts!"
+          },
+          {
+            "startLevel": 29,
+            "endLevel": 29,
+            "tree": "Affliction",
+            "talent": "Amplify Curse",
+            "points": "1/1",
+            "note": "+50% Curse of Agony spike on tough mobs every 30s."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 30,
+            "tree": "Affliction",
+            "talent": "Siphon Life",
+            "points": "1/1",
+            "note": "Extra instant healing DoT + doubles your Nightfall proc opportunities."
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 31,
+            "tree": "Affliction",
+            "talent": "Curse of Exhaustion",
+            "points": "1/1",
+            "note": "Instant 0-cooldown slow curse for kiting elites."
+          },
+          {
+            "startLevel": 32,
+            "endLevel": 34,
+            "tree": "Affliction",
+            "talent": "Improved Curse of Agony",
+            "points": "3/3",
+            "note": "+6% Curse of Agony damage."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 39,
+            "tree": "Affliction",
+            "talent": "Shadow Mastery",
+            "points": "5/5",
+            "note": "+10% ALL Shadow damage dealt AND Drain Life / Siphon Life healing!"
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Affliction",
+            "talent": "Dark Pact",
+            "points": "1/1",
+            "note": "Drains passive Imp/Succubus mana into yours — infinite mana without losing HP!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Demonology",
+            "talent": "Demonic Embrace",
+            "points": "5/5",
+            "note": "+15% total Stamina for huge Drain-Tank survivability."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 48,
+            "tree": "Demonology",
+            "talent": "Fel Intellect",
+            "points": "3/5",
+            "note": "Increases pet mana pool for Dark Pact battery."
+          },
+          {
+            "startLevel": 49,
+            "endLevel": 50,
+            "tree": "Demonology",
+            "talent": "Improved Voidwalker",
+            "points": "2/3",
+            "note": "Stronger Emergency Sacrifice bubble."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 55,
+            "tree": "Destruction",
+            "talent": "Improved Shadow Bolt",
+            "points": "5/5",
+            "note": "Nightfall Shadow Bolt crits apply +20% Shadow damage charges!"
+          },
+          {
+            "startLevel": 56,
+            "endLevel": 60,
+            "tree": "Destruction",
+            "talent": "Bane",
+            "points": "5/5",
+            "note": "-0.5s Shadow Bolt cast time for Lv 55–60 dungeons & raids."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Immolate (R1)",
+              "Summon Imp (Quest)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Corruption (R1)!",
+              "Curse of Weakness (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Life Tap (R1)!",
+              "Shadow Bolt (R2)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Curse of Agony (R1)!",
+              "Fear (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Summon Voidwalker (Class Quest!)",
+              "Drain Soul (R1 — NEVER train higher ranks!)",
+              "Create Healthstone (Minor)",
+              "Demon Skin (R2)"
+            ],
+            "skip": [
+              "Immolate (R2 — optional until 20)",
+              "Health Funnel (R1 — optional)"
+            ]
+          },
+          {
+            "level": 12,
+            "priority": "recommended",
+            "train": [
+              "Shadow Bolt (R3)",
+              "Health Funnel (R1)"
+            ],
+            "skip": [
+              "Curse of Weakness (R2)",
+              "Health Funnel (R2+)"
+            ]
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Corruption (R2)",
+              "Drain Life (R1)!"
+            ],
+            "skip": [
+              "Curse of Recklessness (R1 — optional for fear-juggling)"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "essential",
+            "train": [
+              "Life Tap (R2)",
+              "Unending Breath"
+            ],
+            "skip": [
+              "Searing Pain (R1)"
+            ]
+          },
+          {
+            "level": 18,
+            "priority": "essential",
+            "train": [
+              "Curse of Agony (R2)",
+              "Create Soulstone (Minor)"
+            ],
+            "skip": [
+              "Rain of Fire (R1)",
+              "Immolate (R3) — stop training Immolate!"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Demon Armor (R1)!",
+              "Summon Succubus (Class Quest!)",
+              "Torment (R2 — Demon Trainer)"
+            ],
+            "skip": [
+              "Shadow Bolt (R4 — skip while wanding/draining; grab R5 at 28!)",
+              "Ritual of Summoning (optional if grouping)"
+            ],
+            "tip": "Succubus Lash of Pain deals 2.5x Voidwalker DPS once Fel Concentration comes online at 24!"
+          },
+          {
+            "level": 22,
+            "priority": "essential",
+            "train": [
+              "Drain Life (R2)",
+              "Eye of Kilrogg",
+              "Create Healthstone (Lesser)",
+              "Lash of Pain (R1 — Demon Trainer)"
+            ],
+            "skip": [
+              "Curse of Weakness (R3)",
+              "Sense Demons"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Corruption (R3)!"
+            ],
+            "skip": [
+              "Drain Mana (R1)",
+              "Searing Pain (R2)",
+              "Detect Lesser Invisibility"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Life Tap (R3)",
+              "Curse of Tongues (R1 — caster mobs)"
+            ],
+            "skip": [
+              "Create Firestone",
+              "Detect Invisibility"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Curse of Agony (R3)",
+              "Shadow Bolt (R5)"
+            ],
+            "skip": [
+              "Create Firestone",
+              "Curse of Recklessness (R2)",
+              "Banish (R1 — wait until 38 elementals)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Drain Life (R3)!",
+              "Demon Armor (R2)",
+              "Siphon Life (R1 — Talent!)",
+              "Summon Felhunter (Class Quest)"
+            ],
+            "skip": [
+              "Hellfire (R1)",
+              "Enslave Demon (R1)",
+              "Rain of Fire (R2)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "recommended",
+            "train": [
+              "Fear (R2)",
+              "Shadow Ward (R1)",
+              "Curse of Elements/Shadow (group utility)"
+            ],
+            "skip": [
+              "Searing Pain (R3)",
+              "Curse of Weakness (R4)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "essential",
+            "train": [
+              "Corruption (R4)",
+              "Create Healthstone"
+            ],
+            "skip": [
+              "Rain of Fire (R2)",
+              "Create Firestone (Lesser)"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Life Tap (R4)",
+              "Create Spellstone (SKIP!)"
+            ],
+            "skip": [
+              "Create Spellstone — gold trap!",
+              "Shadow Bolt (R6 — wait for R7 at 44 solo)"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "essential",
+            "train": [
+              "Drain Life (R4)!",
+              "Curse of Agony (R4)",
+              "Siphon Life (R2)",
+              "Banish (R1 — Badlands/Arathi elementals)"
+            ],
+            "skip": [
+              "Detect Invisibility",
+              "Drain Soul (R2) — SKIP!"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Summon Felsteed (FREE Mount at Trainer!)",
+              "Demon Armor (R3)",
+              "Dark Pact (R1 — Talent!)",
+              "Howl of Terror (R1)"
+            ],
+            "skip": [
+              "Hellfire (R2)",
+              "Create Soulstone (R3 — optional)"
+            ],
+            "tip": "Summon Felsteed costs ~1g at your trainer — you save 90g! Invest in 'of Shadow Wrath' greens on the AH!"
+          },
+          {
+            "level": 42,
+            "priority": "recommended",
+            "train": [
+              "Death Coil (R1)!"
+            ],
+            "skip": [
+              "Curse of Weakness (R5)",
+              "Shadow Ward (R2)",
+              "Searing Pain (R4)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Corruption (R5)",
+              "Shadow Bolt (R7)",
+              "Curse of Shadow (R1 — boosts your own Shadow DPS if not using Agony on bosses)"
+            ],
+            "skip": [
+              "Immolate (R6)",
+              "Create Firestone"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Drain Life (R5)!",
+              "Life Tap (R5)",
+              "Create Healthstone (Greater)"
+            ],
+            "skip": [
+              "Rain of Fire (R3)",
+              "Soul Fire (R1)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Curse of Agony (R5)",
+              "Siphon Life (R3)"
+            ],
+            "skip": [
+              "Soul Fire (R1)",
+              "Create Spellstone (Greater)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "essential",
+            "train": [
+              "Demon Armor (R4)",
+              "Dark Pact (R2)",
+              "Death Coil (R2)"
+            ],
+            "skip": [
+              "Inferno",
+              "Banish (R2 — optional)"
+            ],
+            "tip": "Pick up Trolls of a Feather Lv 50 Warlock class quest for Sunken Temple (Soul Harvester scythe!)."
+          },
+          {
+            "level": 52,
+            "priority": "recommended",
+            "train": [
+              "Shadow Bolt (R8)"
+            ],
+            "skip": [
+              "Curse of Weakness (R6)",
+              "Shadow Ward (R3)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "essential",
+            "train": [
+              "Corruption (R6)",
+              "Drain Life (R6)!"
+            ],
+            "skip": [
+              "Hellfire (R3)",
+              "Searing Pain (R5)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Life Tap (R6)",
+              "Fear (R3)"
+            ],
+            "skip": [
+              "Create Firestone (Major)",
+              "Soul Fire (R2)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Curse of Agony (R6)",
+              "Siphon Life (R4)",
+              "Create Healthstone (Major)",
+              "Death Coil (R3)"
+            ],
+            "skip": [
+              "Rain of Fire (R4)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Demon Armor (R5)",
+              "Dark Pact (R3)",
+              "Shadow Bolt (R9/10 — AQ20 book)",
+              "Corruption (R7 — AQ20 book)",
+              "Dreadsteed Epic Mount Chain"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "class": "warrior",
+    "defaultSpec": "arms",
+    "specs": [
+      {
+        "id": "arms",
+        "name": "Arms (2H Sweeping Strikes & Mortal Strike)",
+        "shortName": "Arms",
+        "roleTag": "2H Cleave Powerhouse & Overpower Burst",
+        "whyThisSpec": "Arms turns slow 2H weapons into two-target wrecking balls: Tactical Mastery + Anger Management fuels instant Overpowers, Sweeping Strikes (Lv 30) doubles your damage on 2-mob camps, and Mortal Strike (Lv 40) crushes quests & PvP.",
+        "weaponProgression": "Weapon DPS is 70% of Arms performance! Cauldron Stirrer / Crescent Staff (WC) -> Strike of the Hydra (BFD) / Corpsemaker (RFK Lv 29) -> Whirlwind Axe (Lv 30–34 class quest!) -> Bonebiter (SM quest) / Executioner's Cleaver -> Gatorbite (Mara) / Ice Barbed Spear (AV Lv 51!).",
+        "rotationSummary": "Charge -> Battle Shout -> Sunder Armor x1–2 (on full-HP mobs; beats Heroic Strike!) + Overpower on every dodge -> Execute (<20% HP). At Lv 30+: Pool 30+ Rage -> Sweeping Strikes + Cleave / Whirlwind (36+) / Mortal Strike (40+) to delete 2 mobs at once!",
+        "goldRules": [
+          "Stop upgrading Rend past Rank 3 (Level 20) — Sunder Armor + white swings + Overpower vastly out-scale Rend.",
+          "NEVER train Slam ranks, Mocking Blow upgrades, Shield Bash upgrades, or Revenge upgrades as 2H Arms.",
+          "At Level 40, buy your 90g Mount BEFORE dropping gold on expensive Plate armor pieces!"
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 12,
+            "tree": "Arms",
+            "talent": "Improved Rend",
+            "points": "3/3",
+            "note": "+35% Rend bleed damage early & unlocks Deep Wounds at 21."
+          },
+          {
+            "startLevel": 13,
+            "endLevel": 14,
+            "tree": "Arms",
+            "talent": "Deflection",
+            "points": "2/5",
+            "note": "+2% Parry mitigation & weapon swing resets."
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 19,
+            "tree": "Arms",
+            "talent": "Tactical Mastery",
+            "points": "5/5",
+            "note": "Retain up to 25 Rage when stance-swapping for Overpower, Pummel, or Berserker Rage!"
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 20,
+            "tree": "Arms",
+            "talent": "Anger Management",
+            "points": "1/1",
+            "note": "Generates 1 bonus Rage every 3s in combat & slows Rage decay."
+          },
+          {
+            "startLevel": 21,
+            "endLevel": 23,
+            "tree": "Arms",
+            "talent": "Deep Wounds",
+            "points": "3/3",
+            "note": "Crits bleed targets for 60% of your slow 2H weapon damage!"
+          },
+          {
+            "startLevel": 24,
+            "endLevel": 24,
+            "tree": "Arms",
+            "talent": "Improved Overpower",
+            "points": "1/2",
+            "note": "+25% crit chance on Overpower."
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 26,
+            "tree": "Arms",
+            "talent": "Impale",
+            "points": "2/2",
+            "note": "+20% critical strike damage bonus on Overpower, Whirlwind & Mortal Strike!"
+          },
+          {
+            "startLevel": 27,
+            "endLevel": 27,
+            "tree": "Arms",
+            "talent": "Improved Overpower",
+            "points": "2/2",
+            "note": "+50% crit chance on Overpower — guaranteed Deep Wounds + Impale crits!"
+          },
+          {
+            "startLevel": 28,
+            "endLevel": 29,
+            "tree": "Arms",
+            "talent": "Two-Handed Weapon Specialization",
+            "points": "2/5",
+            "note": "+2% all 2H weapon damage."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 30,
+            "tree": "Arms",
+            "talent": "Sweeping Strikes",
+            "points": "1/1",
+            "note": "Next 5 melee swings strike a 2nd nearby enemy — best Lv 30 spike in WoW!"
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 33,
+            "tree": "Arms",
+            "talent": "Two-Handed Weapon Specialization",
+            "points": "5/5",
+            "note": "Finish +5% all 2H weapon damage."
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 34,
+            "tree": "Arms",
+            "talent": "Improved Charge",
+            "points": "1/2",
+            "note": "+3 bonus Rage on every Charge pull."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 39,
+            "tree": "Arms",
+            "talent": "Axe Specialization",
+            "points": "5/5",
+            "note": "+5% crit chance with 2H Axes (Corpsemaker / Whirlwind Axe / Bonebiter / Cleaver!)."
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Arms",
+            "talent": "Mortal Strike",
+            "points": "1/1",
+            "note": "Heavy instant 2H weapon attack every 6s!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Fury",
+            "talent": "Cruelty",
+            "points": "5/5",
+            "note": "+5% melee critical strike chance."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 50,
+            "tree": "Fury",
+            "talent": "Unbridled Wrath",
+            "points": "5/5",
+            "note": "40% chance on melee hit to generate bonus Rage."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 51,
+            "tree": "Fury",
+            "talent": "Piercing Howl",
+            "points": "1/1",
+            "note": "10-Rage AoE 50% movement slow — saves your life on bad pulls!"
+          },
+          {
+            "startLevel": 52,
+            "endLevel": 54,
+            "tree": "Fury",
+            "talent": "Blood Craze",
+            "points": "3/3",
+            "note": "Regenerates 3% max HP whenever you take a crit."
+          },
+          {
+            "startLevel": 55,
+            "endLevel": 55,
+            "tree": "Fury",
+            "talent": "Improved Battle Shout",
+            "points": "1/5",
+            "note": "Unlocks Tier 4 Fury."
+          },
+          {
+            "startLevel": 56,
+            "endLevel": 60,
+            "tree": "Fury",
+            "talent": "Enrage",
+            "points": "5/5",
+            "note": "+25% melee damage bonus for 12 swings after taking a crit!"
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Charge (R1)!",
+              "Rend (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Thunder Clap (R1 — R1 slow is identical, skip higher ranks!)"
+            ],
+            "skip": [
+              "Parry (train at 6/8 — cheap & mandatory!)"
+            ]
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Hamstring (R1 — NEVER upgrade higher ranks!)",
+              "Heroic Strike (R2)",
+              "Parry"
+            ],
+            "skip": []
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Defensive Stance & Taunt (Class Quest!)",
+              "Bloodrage",
+              "Rend (R2)",
+              "Sunder Armor (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Overpower (R1)!",
+              "Battle Shout (R2)",
+              "Shield Bash (R1 — interrupt utility)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 14,
+            "priority": "recommended",
+            "train": [
+              "Demoralizing Shout (R1)",
+              "Revenge (R1 — if tanking RFC)"
+            ],
+            "skip": [
+              "Mocking Blow (R1 — optional)"
+            ]
+          },
+          {
+            "level": 16,
+            "priority": "recommended",
+            "train": [
+              "Heroic Strike (R3)",
+              "Mocking Blow (R1)",
+              "Shield Block (if off-tanking dungeons)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 18,
+            "priority": "recommended",
+            "train": [
+              "Disarm (huge vs weapon-wielding humanoids!)"
+            ],
+            "skip": [
+              "Thunder Clap (R2) — SKIP!"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Cleave (R1)",
+              "Retaliation (30m CD — solos 4-mob quests!)",
+              "Rend (R3 — LAST rank of Rend you ever buy!)"
+            ],
+            "skip": [
+              "Thunder Clap (R2)"
+            ]
+          },
+          {
+            "level": 22,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R3)",
+              "Intimidating Shout",
+              "Sunder Armor (R2)"
+            ],
+            "skip": [
+              "Mocking Blow (R2) — SKIP!"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Execute (R1)!",
+              "Heroic Strike (R4)",
+              "Demoralizing Shout (R2)"
+            ],
+            "skip": [
+              "Revenge (R2)",
+              "Last Stand (Prot)"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "essential",
+            "train": [
+              "Charge (R2)"
+            ],
+            "skip": [
+              "Challenging Shout (optional for dungeons)",
+              "Rend (R4) — SKIP!"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Overpower (R2)!",
+              "Shield Wall (emergency survival)"
+            ],
+            "skip": [
+              "Thunder Clap (R3)",
+              "Shield Bash (R2)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Berserker Stance & Intercept (Class Quest!)",
+              "Sweeping Strikes (Talent!)",
+              "Cleave (R2)"
+            ],
+            "skip": [
+              "Slam (R1) — SKIP!",
+              "Revenge (R3)"
+            ],
+            "tip": "Do The Islander (Ratchet) right at 30 for Berserker Stance + start your Whirlwind Axe quest!"
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R4)",
+              "Berserker Rage (fear immunity & extra Rage!)",
+              "Execute (R2)"
+            ],
+            "skip": [
+              "Rend (R5) — SKIP!",
+              "Hamstring (R2) — SKIP!"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Sunder Armor (R3 — optional)",
+              "Demoralizing Shout (R3)",
+              "Mocking Blow (R3)"
+            ],
+            "tip": "Skip trainer detour at 34 — save gold for Lv 36 Whirlwind & Lv 40 Mount!"
+          },
+          {
+            "level": 36,
+            "priority": "essential",
+            "train": [
+              "Whirlwind! (Sweeping Strikes + Whirlwind = 4 instant 2H hits!)",
+              "Heroic Strike (R6)"
+            ],
+            "skip": [
+              "Slam (R2)"
+            ]
+          },
+          {
+            "level": 38,
+            "priority": "essential",
+            "train": [
+              "Pummel (R1 — Berserker Stance interrupt!)"
+            ],
+            "skip": [
+              "Thunder Clap (R4)",
+              "Rend (R6)",
+              "Shield Bash (R3)"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Mortal Strike (R1 — Talent!)",
+              "Execute (R3)",
+              "Cleave (R3)",
+              "Plate Armor (train AFTER buying 90g mount!)"
+            ],
+            "skip": [
+              "Mocking Blow (R4)",
+              "Revenge (R4)"
+            ],
+            "tip": "Buy your 90g Mount FIRST, then train Mortal Strike & Plate Proficiency!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R5)",
+              "Vigilance/Sunder Armor (R4)"
+            ],
+            "skip": [
+              "Slam (R3)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Overpower (R3)!"
+            ],
+            "skip": [
+              "Demoralizing Shout (R4 — optional)",
+              "Rend (R6)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Charge (R3)"
+            ],
+            "skip": [
+              "Mocking Blow (R4)",
+              "Revenge (R5)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Mortal Strike (R2)!",
+              "Execute (R4)",
+              "Heroic Strike (R7)"
+            ],
+            "skip": [
+              "Thunder Clap (R5)",
+              "Pummel (R2) — R1 interrupts identically!"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "recommended",
+            "train": [
+              "Cleave (R4)",
+              "Recklessness!"
+            ],
+            "skip": [
+              "Slam (R4)",
+              "Intercept (R2 — R1 stuns identically!)"
+            ],
+            "tip": "Pick up Voodoo Feathers Lv 50 Warrior class quest for Sunken Temple (Diamond Flask!)."
+          },
+          {
+            "level": 52,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R6)",
+              "Intimidating Shout"
+            ],
+            "skip": [
+              "Shield Bash (R3)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "essential",
+            "train": [
+              "Mortal Strike (R3)!"
+            ],
+            "skip": [
+              "Hamstring (R3)",
+              "Demoralizing Shout (R5)",
+              "Slam (R5)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "essential",
+            "train": [
+              "Execute (R5)",
+              "Heroic Strike (R8)"
+            ],
+            "skip": [
+              "Mocking Blow (R5)",
+              "Revenge (R5)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "recommended",
+            "train": [
+              "Sunder Armor (R5)"
+            ],
+            "skip": [
+              "Thunder Clap (R6)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Mortal Strike (R4)!",
+              "Overpower (R4)!",
+              "Cleave (R5)",
+              "Battle Shout (R7 — AQ20 book)",
+              "Heroic Strike (R9 — AQ20 book)"
+            ],
+            "skip": []
+          }
+        ]
+      },
+      {
+        "id": "prot",
+        "name": "Protection (1H + Shield Revenge & Instant Dungeon Tank)",
+        "shortName": "Prot",
+        "roleTag": "Ultra-Sturdy Solo & Instant Dungeon Tank",
+        "whyThisSpec": "Protection Warrior is genuinely strong in WoW Forever: Shield Spec refunds Rage on blocks, buffed Revenge hits hard for only 5 Rage while stunning mobs 45% of the time, One-Handed Weapon Spec adds +10% damage, Shield Slam lands at 40, and you form instant dungeon groups at will!",
+        "weaponProgression": "Fast/High-DPS 1H Sword/Axe/Mace (Wingblade -> Outlaw Sabre -> Sword of Omen [SM quest!] -> Vanquisher's Sword [RFD quest!] -> Thrash Blade [Mara quest!]) + High-Armor Shield with an Iron/Mithril/Thorium Shield Spike for passive reflective damage on every block!",
+        "rotationSummary": "Charge (once Tactical Mastery is picked up, or pull with Bow / Bloodrage in Defensive Stance) -> Battle Shout & Demoralizing Shout -> Shield Block on CD to force instant 5-Rage Revenge procs (+45% stun!) -> Shield Slam (40+) -> Sunder Armor / Heroic Strike dump.",
+        "goldRules": [
+          "Train EVERY rank of Revenge, Battle Shout, Sunder Armor, and Shield Slam — Revenge is the most Rage-efficient attack in the game.",
+          "Skip ALL Slam ranks, Rend past Rank 2, Overpower upgrades past R1, and Whirlwind/Hamstring upgrades.",
+          "Put a cheap Blacksmithing Shield Spike on every major shield upgrade (Commander's Crest / Aegis of the Scarlet Commander)!"
+        ],
+        "talents": [
+          {
+            "startLevel": 10,
+            "endLevel": 14,
+            "tree": "Protection",
+            "talent": "Shield Specialization",
+            "points": "5/5",
+            "note": "+5% Block chance & 100% chance to generate 1 bonus Rage on every block!"
+          },
+          {
+            "startLevel": 15,
+            "endLevel": 16,
+            "tree": "Protection",
+            "talent": "Improved Bloodrage",
+            "points": "2/2",
+            "note": "+5 instant Rage on pull for immediate Shield Block / Demoralizing Shout."
+          },
+          {
+            "startLevel": 17,
+            "endLevel": 19,
+            "tree": "Protection",
+            "talent": "Toughness",
+            "points": "3/5",
+            "note": "+6% armor from all gear & shields."
+          },
+          {
+            "startLevel": 20,
+            "endLevel": 20,
+            "tree": "Protection",
+            "talent": "Last Stand",
+            "points": "1/1",
+            "note": "+30% max HP for 20s — clutch solo & dungeon survival cooldown!"
+          },
+          {
+            "startLevel": 21,
+            "endLevel": 21,
+            "tree": "Protection",
+            "talent": "Improved Shield Block",
+            "points": "1/3",
+            "note": "Adds a 2nd charge & extra duration to Shield Block (guarantees Revenge & blocks Crushing Blows!)."
+          },
+          {
+            "startLevel": 22,
+            "endLevel": 24,
+            "tree": "Protection",
+            "talent": "Improved Revenge",
+            "points": "3/3",
+            "note": "45% chance for 5-Rage Revenge to stun your target for 3s — huge solo mitigation!"
+          },
+          {
+            "startLevel": 25,
+            "endLevel": 27,
+            "tree": "Protection",
+            "talent": "Defiance",
+            "points": "3/5",
+            "note": "+9% threat in Defensive Stance — locks multi-target dungeon threat cleanly."
+          },
+          {
+            "startLevel": 28,
+            "endLevel": 29,
+            "tree": "Protection",
+            "talent": "Toughness",
+            "points": "5/5",
+            "note": "Finish +10% armor from items."
+          },
+          {
+            "startLevel": 30,
+            "endLevel": 30,
+            "tree": "Protection",
+            "talent": "Concussion Blow",
+            "points": "1/1",
+            "note": "5-second targeted stun + high threat on a 45s cooldown!"
+          },
+          {
+            "startLevel": 31,
+            "endLevel": 33,
+            "tree": "Protection",
+            "talent": "Improved Sunder Armor",
+            "points": "3/3",
+            "note": "Reduces Sunder Armor cost to 12 Rage."
+          },
+          {
+            "startLevel": 34,
+            "endLevel": 34,
+            "tree": "Protection",
+            "talent": "Defiance",
+            "points": "4/5",
+            "note": "+12% Defensive Stance threat (unlocks Tier 6)."
+          },
+          {
+            "startLevel": 35,
+            "endLevel": 39,
+            "tree": "Protection",
+            "talent": "One-Handed Weapon Specialization",
+            "points": "5/5",
+            "note": "+10% ALL melee damage dealt while wielding a 1H weapon!"
+          },
+          {
+            "startLevel": 40,
+            "endLevel": 40,
+            "tree": "Protection",
+            "talent": "Shield Slam",
+            "points": "1/1",
+            "note": "Heavy instant 20-Rage shield nuke scaling with Block Value + dispels 1 magic buff!"
+          },
+          {
+            "startLevel": 41,
+            "endLevel": 45,
+            "tree": "Fury",
+            "talent": "Cruelty",
+            "points": "5/5",
+            "note": "+5% melee critical strike chance."
+          },
+          {
+            "startLevel": 46,
+            "endLevel": 50,
+            "tree": "Arms",
+            "talent": "Deflection",
+            "points": "5/5",
+            "note": "+5% Parry chance (mitigation + weapon swing haste resets!)."
+          },
+          {
+            "startLevel": 51,
+            "endLevel": 55,
+            "tree": "Arms",
+            "talent": "Tactical Mastery",
+            "points": "5/5",
+            "note": "Retain 25 Rage swapping between Charge/Berserker Rage and Defensive Stance!"
+          },
+          {
+            "startLevel": 56,
+            "endLevel": 56,
+            "tree": "Arms",
+            "talent": "Anger Management",
+            "points": "1/1",
+            "note": "Constant bonus Rage generation."
+          },
+          {
+            "startLevel": 57,
+            "endLevel": 57,
+            "tree": "Protection",
+            "talent": "Defiance",
+            "points": "5/5",
+            "note": "Max +15% Defensive Stance threat."
+          },
+          {
+            "startLevel": 58,
+            "endLevel": 59,
+            "tree": "Protection",
+            "talent": "Improved Taunt",
+            "points": "2/2",
+            "note": "Reduces Taunt cooldown to 8 seconds for 5-man & raid tanking."
+          },
+          {
+            "startLevel": 60,
+            "endLevel": 60,
+            "tree": "Protection",
+            "talent": "Anticipation",
+            "points": "1/5",
+            "note": "Extra Defense skill for Lv 60 boss tanking."
+          }
+        ],
+        "training": [
+          {
+            "level": 2,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 4,
+            "priority": "essential",
+            "train": [
+              "Charge (R1)",
+              "Rend (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 6,
+            "priority": "essential",
+            "train": [
+              "Thunder Clap (R1 — attack speed slow mitigation!)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 8,
+            "priority": "essential",
+            "train": [
+              "Heroic Strike (R2)",
+              "Parry",
+              "Hamstring (R1 — runner snare)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 10,
+            "priority": "essential",
+            "train": [
+              "Defensive Stance & Taunt (Class Quest!)",
+              "Sunder Armor (R1)",
+              "Bloodrage",
+              "Rend (R2 — LAST Rend rank!)"
+            ],
+            "skip": [],
+            "tip": "Do your Defensive Stance quest right at Lv 10 — your core tanking & Revenge kit starts now!"
+          },
+          {
+            "level": 12,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R2)",
+              "Shield Bash (R1 — interrupt, never need higher ranks!)",
+              "Overpower (R1)"
+            ],
+            "skip": []
+          },
+          {
+            "level": 14,
+            "priority": "essential",
+            "train": [
+              "Revenge (R1)!",
+              "Demoralizing Shout (R1)"
+            ],
+            "skip": [],
+            "tip": "Revenge deals high damage for only 5 Rage whenever you Block, Dodge, or Parry."
+          },
+          {
+            "level": 16,
+            "priority": "essential",
+            "train": [
+              "Shield Block!",
+              "Mocking Blow (R1 — backup taunt)",
+              "Heroic Strike (R3)"
+            ],
+            "skip": [],
+            "tip": "Press Shield Block to force an instant block -> guaranteed Revenge + bonus Shield Spec Rage!"
+          },
+          {
+            "level": 18,
+            "priority": "essential",
+            "train": [
+              "Disarm!"
+            ],
+            "skip": [
+              "Thunder Clap (R2)"
+            ]
+          },
+          {
+            "level": 20,
+            "priority": "essential",
+            "train": [
+              "Cleave (R1 — multi-mob dungeon threat)",
+              "Retaliation",
+              "Last Stand (Talent!)"
+            ],
+            "skip": [
+              "Rend (R3) — SKIP!"
+            ]
+          },
+          {
+            "level": 22,
+            "priority": "essential",
+            "train": [
+              "Sunder Armor (R2)",
+              "Battle Shout (R3)",
+              "Intimidating Shout"
+            ],
+            "skip": [
+              "Mocking Blow (R2)"
+            ]
+          },
+          {
+            "level": 24,
+            "priority": "essential",
+            "train": [
+              "Revenge (R2)!",
+              "Demoralizing Shout (R2)",
+              "Execute (R1)"
+            ],
+            "skip": [
+              "Heroic Strike (R4 — wait for R5 at 32)"
+            ]
+          },
+          {
+            "level": 26,
+            "priority": "recommended",
+            "train": [
+              "Challenging Shout (AoE dungeon emergency taunt)",
+              "Charge (R2)"
+            ],
+            "skip": [
+              "Rend (R4)"
+            ]
+          },
+          {
+            "level": 28,
+            "priority": "essential",
+            "train": [
+              "Shield Wall!"
+            ],
+            "skip": [
+              "Overpower (R2)",
+              "Thunder Clap (R3)",
+              "Shield Bash (R2)"
+            ]
+          },
+          {
+            "level": 30,
+            "priority": "essential",
+            "train": [
+              "Berserker Stance & Intercept (Class Quest)",
+              "Concussion Blow (Talent!)",
+              "Cleave (R2)"
+            ],
+            "skip": [
+              "Slam (R1)",
+              "Whirlwind Axe early grind (wait until 34 or grab Sword of Omen in SM!)"
+            ]
+          },
+          {
+            "level": 32,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R4)",
+              "Berserker Rage (fear immunity before pulling!)",
+              "Heroic Strike (R5)"
+            ],
+            "skip": [
+              "Rend (R5)",
+              "Hamstring (R2)",
+              "Execute (R2 — optional)"
+            ]
+          },
+          {
+            "level": 34,
+            "priority": "essential",
+            "train": [
+              "Revenge (R3)!",
+              "Sunder Armor (R3)",
+              "Demoralizing Shout (R3)"
+            ],
+            "skip": [
+              "Mocking Blow (R3)"
+            ]
+          },
+          {
+            "level": 36,
+            "priority": "skip-visit",
+            "train": [],
+            "skip": [
+              "Whirlwind (skip until after 40 mount)",
+              "Slam (R2)",
+              "Heroic Strike (R6)"
+            ],
+            "tip": "Skip trainer detour at 36 — bank gold for your Lv 40 Mount, Plate Armor & Shield Slam!"
+          },
+          {
+            "level": 38,
+            "priority": "recommended",
+            "train": [
+              "Pummel (R1 — optional)"
+            ],
+            "skip": [
+              "Thunder Clap (R4)",
+              "Shield Bash (R3)",
+              "Rend (R6)"
+            ]
+          },
+          {
+            "level": 40,
+            "priority": "essential",
+            "train": [
+              "Shield Slam (R1 — Talent!)!",
+              "Plate Armor Proficiency!",
+              "Cleave (R3)"
+            ],
+            "skip": [
+              "Execute (R3 — optional)",
+              "Mocking Blow (R4)"
+            ],
+            "tip": "Buy your 90g Mount + Plate Armor + Shield Slam R1 — Prot power spikes massively at 40!"
+          },
+          {
+            "level": 42,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R5)"
+            ],
+            "skip": [
+              "Slam (R3)"
+            ]
+          },
+          {
+            "level": 44,
+            "priority": "essential",
+            "train": [
+              "Revenge (R4)!",
+              "Demoralizing Shout (R4)"
+            ],
+            "skip": [
+              "Overpower (R3)"
+            ]
+          },
+          {
+            "level": 46,
+            "priority": "essential",
+            "train": [
+              "Sunder Armor (R4)"
+            ],
+            "skip": [
+              "Charge (R3 — optional)",
+              "Mocking Blow (R4)"
+            ]
+          },
+          {
+            "level": 48,
+            "priority": "essential",
+            "train": [
+              "Shield Slam (R2)!",
+              "Heroic Strike (R7)"
+            ],
+            "skip": [
+              "Thunder Clap (R5)",
+              "Pummel (R2)"
+            ]
+          },
+          {
+            "level": 50,
+            "priority": "recommended",
+            "train": [
+              "Cleave (R4)",
+              "Recklessness"
+            ],
+            "skip": [
+              "Slam (R4)",
+              "Intercept (R2)"
+            ],
+            "tip": "Pick up Voodoo Feathers Lv 50 Warrior class quest for Sunken Temple (Diamond Flask!)."
+          },
+          {
+            "level": 52,
+            "priority": "essential",
+            "train": [
+              "Battle Shout (R6)"
+            ],
+            "skip": [
+              "Shield Bash (R3)"
+            ]
+          },
+          {
+            "level": 54,
+            "priority": "essential",
+            "train": [
+              "Shield Slam (R3)!",
+              "Revenge (R5)!",
+              "Demoralizing Shout (R5)"
+            ],
+            "skip": [
+              "Slam (R5)",
+              "Hamstring (R3)"
+            ]
+          },
+          {
+            "level": 56,
+            "priority": "recommended",
+            "train": [
+              "Heroic Strike (R8)",
+              "Execute (R5)"
+            ],
+            "skip": [
+              "Mocking Blow (R5)"
+            ]
+          },
+          {
+            "level": 58,
+            "priority": "essential",
+            "train": [
+              "Sunder Armor (R5)!"
+            ],
+            "skip": [
+              "Thunder Clap (R6)"
+            ]
+          },
+          {
+            "level": 60,
+            "priority": "essential",
+            "train": [
+              "Shield Slam (R4)!",
+              "Revenge (R6 — AQ20 book)",
+              "Cleave (R5)",
+              "Battle Shout (R7 — AQ20 book)",
+              "Heroic Strike (R9 — AQ20 book)"
+            ],
+            "skip": []
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -16,13 +16,17 @@ import {
 import type {
   GuideAudience,
   GuideCharacterRecord,
+  GuideClassPlan,
   GuideDataset,
+  GuideLevelTraining,
   GuideLocation,
   GuidePath,
   GuideQuestObjective,
   GuideRouteSettings,
+  GuideSpecPlan,
   GuideStatePayload,
   GuideStep,
+  GuideTalentBracket,
   WowClient,
 } from "./types";
 
@@ -52,6 +56,34 @@ const RACE_CLASSES: Record<string, readonly string[]> = {
   troll: ["hunter", "mage", "priest", "rogue", "shaman", "warlock", "warrior"],
   undead: ["mage", "paladin", "priest", "rogue", "warlock", "warrior"],
 };
+
+const DEFAULT_CLASS_SPECS: Record<string, string> = {
+  druid: "feral",
+  hunter: "bm",
+  mage: "frost",
+  paladin: "ret",
+  priest: "shadow",
+  rogue: "combat",
+  shaman: "enhancement",
+  warlock: "affliction",
+  warrior: "arms",
+};
+
+function normalizeSpecForClass(cls?: string, spec?: string): string {
+  const c = (cls ?? "").toLowerCase();
+  const s = (spec ?? "").toLowerCase();
+  if (c === "warrior") return s === "prot" ? "prot" : "arms";
+  if (c === "paladin") return s === "prot" ? "prot" : "ret";
+  return DEFAULT_CLASS_SPECS[c] ?? "";
+}
+
+function parseStepTrainLevel(step: GuideStep): number | null {
+  if (step.category !== "train") return null;
+  const m = step.text.match(/train level (\d+)/i) ?? step.section.match(/level (\d+)/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return n >= 2 && n <= 60 ? n : null;
+}
 
 const CATEGORY_META: Record<
   string,
@@ -163,11 +195,13 @@ function matchesAudience(
   if (audience.anyOf && audience.anyOf.length > 0) {
     return audience.anyOf.some((rule) => matchesAudience(rule, settings));
   }
+  const effSpec = normalizeSpecForClass(settings.class, settings.spec);
   return (
     (!audience.starts || audience.starts.includes(settings.start)) &&
     (!audience.legs || audience.legs.includes(routeLeg(settings))) &&
     (!audience.races || audience.races.includes(settings.race)) &&
     (!audience.classes || audience.classes.includes(settings.class)) &&
+    (!audience.specs || audience.specs.includes(effSpec)) &&
     (!audience.excludeClasses || !audience.excludeClasses.includes(settings.class))
   );
 }
@@ -388,6 +422,9 @@ export function GuideView({
   const [installingComp, setInstallingComp] = useState(false);
 
   const [routePanelOpen, setRoutePanelOpen] = useState(false);
+  const [buildPanelOpen, setBuildPanelOpen] = useState(false);
+  const [buildTab, setBuildTab] = useState<"skills" | "talents" | "guide">("skills");
+  const [showAllSkillLevels, setShowAllSkillLevels] = useState(false);
   const [deferredOpen, setDeferredOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTab, setHelpTab] = useState<"ingame" | "how" | "backup">("ingame");
@@ -396,10 +433,13 @@ export function GuideView({
   const [newCharName, setNewCharName] = useState("");
   const [renamingChar, setRenamingChar] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
+  const [manualCatchUpLevel, setManualCatchUpLevel] = useState<string>("");
+  const [catchingUpLevel, setCatchingUpLevel] = useState(false);
 
   const [completedFilter, setCompletedFilter] =
     useState<CompletedFilterMode>("recent-5");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [chapterFilter, setChapterFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [rewindTargetId, setRewindTargetId] = useState<string>("");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
@@ -531,6 +571,49 @@ export function GuideView({
     return m;
   }, [applicableSteps]);
 
+  const classPlanByClass = useMemo(() => {
+    const m = new Map<string, GuideClassPlan>();
+    dataset?.classGuides?.forEach((cg) => m.set(cg.class.toLowerCase(), cg));
+    return m;
+  }, [dataset]);
+
+  const activeClassName = useMemo(() => {
+    return (
+      activeChar?.settings?.class ||
+      (activeChar?.live?.classFile && activeChar.live.classFile !== "UNKNOWN"
+        ? activeChar.live.classFile.toLowerCase()
+        : "")
+    );
+  }, [activeChar]);
+
+  const activeClassPlan = useMemo(
+    () => (activeClassName ? classPlanByClass.get(activeClassName) ?? null : null),
+    [classPlanByClass, activeClassName],
+  );
+
+  const activeSpecId = useMemo(
+    () => normalizeSpecForClass(activeClassName, activeChar?.settings?.spec),
+    [activeClassName, activeChar?.settings?.spec],
+  );
+
+  const activeSpecPlan: GuideSpecPlan | null = useMemo(() => {
+    if (!activeClassPlan) return null;
+    return (
+      activeClassPlan.specs.find((s) => s.id === activeSpecId) ??
+      activeClassPlan.specs[0] ??
+      null
+    );
+  }, [activeClassPlan, activeSpecId]);
+
+  useEffect(() => {
+    const liveLvl = activeChar?.live?.level ?? 0;
+    if (liveLvl >= 2 && liveLvl <= 60) {
+      setManualCatchUpLevel(String(liveLvl));
+    } else if (!manualCatchUpLevel) {
+      setManualCatchUpLevel("35");
+    }
+  }, [activeChar?.id, activeChar?.live?.level]);
+
   const pathById = useMemo(() => {
     const m = new Map<string, GuidePath>();
     dataset?.paths.forEach((p) => m.set(p.id, p));
@@ -606,8 +689,11 @@ export function GuideView({
     return applicableSteps.filter((st) => {
       const status = getStepStatus(activeChar?.progress, st);
       if (status === "deferred") return false;
-      if (!q && categoryFilter === "all") {
+      if (!q && categoryFilter === "all" && chapterFilter === "all") {
         if (status && !shownFinishedSet.has(st.id)) return false;
+      }
+      if (chapterFilter !== "all" && st.chapter !== chapterFilter) {
+        return false;
       }
       if (
         categoryFilter !== "all" &&
@@ -638,6 +724,7 @@ export function GuideView({
     activeChar?.settings,
     shownFinishedSet,
     categoryFilter,
+    chapterFilter,
     searchQuery,
   ]);
 
@@ -716,23 +803,30 @@ export function GuideView({
   }
 
   async function handleRouteField(
-    field: "race" | "class" | "start",
+    field: "race" | "class" | "start" | "spec",
     val: string,
   ) {
     if (!activeChar) return;
-    const prev = activeChar.settings ?? { race: "", class: "", start: "" };
+    const prev = activeChar.settings ?? { race: "", class: "", start: "", spec: "" };
     const next: GuideRouteSettings = { ...prev, [field]: val };
     if (field === "race") {
       if (!classAvailableForRace(val, next.class)) {
         next.class = "";
         next.start = "";
-      } else if (!next.start) {
-        next.start = val === "tauren" ? "tauren" : "durotar";
+        next.spec = "";
+      } else {
+        if (!next.start) {
+          next.start = val === "tauren" ? "tauren" : "durotar";
+        }
+        next.spec = normalizeSpecForClass(next.class, next.spec);
       }
     } else if (field === "class") {
       if (!next.start) {
         next.start = next.race === "tauren" ? "tauren" : "durotar";
       }
+      next.spec = normalizeSpecForClass(val, "");
+    } else if (field === "start") {
+      next.spec = normalizeSpecForClass(next.class, next.spec);
     }
     try {
       const st = await api.updateGuideRouteSettings(
@@ -741,11 +835,29 @@ export function GuideView({
         next,
       );
       setGuideState(st);
-      if (isRouteReady(next)) {
+      if (field === "start" && isRouteReady(next)) {
         setRoutePanelOpen(false);
       }
     } catch (err) {
       showToast(String(err), true);
+    }
+  }
+
+  async function handleLevelCatchUp(overrideLvl?: number) {
+    if (!activeChar) return;
+    setCatchingUpLevel(true);
+    try {
+      const st = await api.catchUpGuideByLevel(
+        activeClient,
+        activeChar.id,
+        overrideLvl ?? null,
+      );
+      setGuideState(st);
+      if (st.syncNote) showToast(st.syncNote);
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      setCatchingUpLevel(false);
     }
   }
 
@@ -898,9 +1010,74 @@ export function GuideView({
       matchesAudience(l.audience, settings),
     );
     const tracker = buildTrackerCommand(step, settings);
+    const trainLvl = parseStepTrainLevel(step);
+    const stepTraining: GuideLevelTraining | null =
+      trainLvl && activeSpecPlan
+        ? activeSpecPlan.training.find((t) => t.level === trainLvl) ?? null
+        : null;
+    const stepTalent: GuideTalentBracket | null =
+      trainLvl && trainLvl >= 10 && activeSpecPlan
+        ? activeSpecPlan.talents.find(
+            (tb) => trainLvl >= tb.startLevel && trainLvl <= tb.endLevel,
+          ) ?? null
+        : null;
 
     return (
       <div class="lfg-step-details">
+        {/* Opinionated Class & Spec Gold-Saver Skill Box on Training Steps */}
+        {stepTraining && activeSpecPlan && (
+          <div class={`lfg-train-plan-box prio-${stepTraining.priority}`}>
+            <div class="lfg-train-plan-head">
+              <span class={`lfg-train-verdict prio-${stepTraining.priority}`}>
+                {stepTraining.priority === "skip-visit"
+                  ? `⊘ SKIP TRAINER VISIT — SAVE MOUNT GOLD`
+                  : stepTraining.priority === "essential"
+                    ? `★ MUST TRAIN (${activeSpecPlan.shortName} Lv ${stepTraining.level})`
+                    : `● TRAIN IF PASSING TOWN (${activeSpecPlan.shortName} Lv ${stepTraining.level})`}
+              </span>
+              <span class="meta">
+                {choiceLabel(activeClassName)} · {activeSpecPlan.name}
+              </span>
+            </div>
+            {stepTraining.train.length > 0 && (
+              <div class="lfg-train-group">
+                <strong class="train-lbl">Train:</strong>
+                <div class="lfg-skill-chips">
+                  {stepTraining.train.map((sk, si) => (
+                    <span key={si} class="lfg-skill-chip train">
+                      ✓ {sk}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {stepTraining.skip.length > 0 && (
+              <div class="lfg-train-group">
+                <strong class="skip-lbl">Skip (Save Gold):</strong>
+                <div class="lfg-skill-chips">
+                  {stepTraining.skip.map((sk, si) => (
+                    <span key={si} class="lfg-skill-chip skip">
+                      ⊘ {sk}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {stepTalent && (
+              <div class="lfg-train-talent-line">
+                <strong>Lv {trainLvl} Talent Point:</strong> {stepTalent.tree} —{" "}
+                <span class="talent-hl">
+                  {stepTalent.talent} ({stepTalent.points})
+                </span>{" "}
+                <span class="meta">— {stepTalent.note}</span>
+              </div>
+            )}
+            {stepTraining.tip && (
+              <div class="lfg-train-tip">💡 {stepTraining.tip}</div>
+            )}
+          </div>
+        )}
+
         {/* Live Companion Quest Status Pills */}
         {qids.length > 0 && activeChar?.live && activeChar.live.lastSeen > 0 && (
           <div class="lfg-live-quest-pills">
@@ -1128,6 +1305,14 @@ export function GuideView({
                 >
                   {catMeta.short}
                 </span>
+                {step.targetLevel && (
+                  <span class="lfg-lvl-pill">Lv {step.targetLevel}</span>
+                )}
+                {step.essential && (
+                  <span class="lfg-tag essential" title="Preserved during level catch-up">
+                    ★ Essential
+                  </span>
+                )}
                 {step.secondaryCategories.map((sc) => (
                   <span key={sc} class="lfg-tag">
                     + {CATEGORY_META[sc]?.short ?? sc}
@@ -1196,7 +1381,7 @@ export function GuideView({
         <div class="stage-title-group">
           <h1 class="stage-title">Leveling Guide</h1>
           <div class="stage-subtitle">
-            WoW Forever 1–30 Route (rizzydoors.com/guide) • Synced with{" "}
+            WoW Forever 1–60 Route & Class Skill Planner • Synced with{" "}
             <strong>{activeClient.name}</strong> & In-Game HUD
           </div>
         </div>
@@ -1327,11 +1512,24 @@ export function GuideView({
                               c.live && c.live.level > 0
                                 ? `Lv ${c.live.level}`
                                 : "";
+                            const cPlan = clsName
+                              ? classPlanByClass.get(clsName)
+                              : undefined;
+                            const cSpecShort =
+                              cPlan?.specs.find(
+                                (sp) =>
+                                  sp.id ===
+                                  normalizeSpecForClass(
+                                    clsName,
+                                    c.settings?.spec,
+                                  ),
+                              )?.shortName ?? "";
                             const subParts = [
                               lvl,
                               c.settings?.race
                                 ? choiceLabel(c.settings.race)
                                 : "",
+                              cSpecShort,
                               clsName ? choiceLabel(clsName) : "",
                             ].filter(Boolean);
                             const realmLabel =
@@ -1459,8 +1657,21 @@ export function GuideView({
                     >
                       <span>
                         {ready
-                          ? `${choiceLabel(activeChar.settings!.race)} ${choiceLabel(activeChar.settings!.class)} · ${activeChar.settings!.start === "tauren" ? "Mulgore" : "Durotar"} ▾`
+                          ? `${choiceLabel(activeChar.settings!.race)} ${activeSpecPlan ? `${activeSpecPlan.shortName} ` : ""}${choiceLabel(activeChar.settings!.class)} · ${activeChar.settings!.start === "tauren" ? "Mulgore" : "Durotar"} ▾`
                           : "Configure Route ▾"}
+                      </span>
+                    </button>
+                  )}
+
+                  {activeChar && activeSpecPlan && (
+                    <button
+                      type="button"
+                      class={buildPanelOpen ? "primary" : ""}
+                      onClick={() => setBuildPanelOpen((o) => !o)}
+                      title="View opinionated leveling spec, 10–60 talents, and 2–60 gold-saving skill training plan"
+                    >
+                      <span>
+                        ⚔ Build & Skills ({activeSpecPlan.shortName}) ▾
                       </span>
                     </button>
                   )}
@@ -1678,7 +1889,7 @@ export function GuideView({
                   ) && (
                     <div class="lfg-choice-group">
                       <span class="lfg-choice-label">
-                        3. Continuation Route (Levels 6–30)
+                        3. Continuation Route (Levels 6–30 Leg, then 30–60 Unified)
                       </span>
                       <div class="lfg-choice-row">
                         {STARTS.map((s) => (
@@ -1694,6 +1905,33 @@ export function GuideView({
                           </button>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {activeClassPlan && activeSpecPlan && (
+                    <div class="lfg-choice-group">
+                      <span class="lfg-choice-label">
+                        4. Leveling Spec & Gold-Saver Skill Plan
+                        {activeClassPlan.specs.length > 1
+                          ? ` — Both ${activeClassPlan.specs.map((s) => s.shortName).join(" & ")} are viable in WoW Forever`
+                          : " — Opinionated Meta Leveling Build"}
+                      </span>
+                      <div class="lfg-choice-row">
+                        {activeClassPlan.specs.map((sp) => (
+                          <button
+                            type="button"
+                            key={sp.id}
+                            class={activeSpecId === sp.id ? "primary" : ""}
+                            onClick={() => void handleRouteField("spec", sp.id)}
+                          >
+                            {sp.name}
+                          </button>
+                        ))}
+                      </div>
+                      <p class="meta" style={{ marginTop: "6px" }}>
+                        <strong>{activeSpecPlan.roleTag}:</strong>{" "}
+                        {activeSpecPlan.whyThisSpec}
+                      </p>
                     </div>
                   )}
 
@@ -1731,6 +1969,308 @@ export function GuideView({
               </div>
             ) : (
               <>
+                {/* Compact Active Spec, Talent & Next Skill Strip + Full 1–60 Build Panel */}
+                {activeSpecPlan && activeClassPlan && (() => {
+                  const charLvl = activeChar.live?.level && activeChar.live.level > 0
+                    ? activeChar.live.level
+                    : summaryInfo.nextStep?.targetLevel ?? 1;
+                  const curTalent =
+                    activeSpecPlan.talents.find(
+                      (tb) =>
+                        Math.max(10, Math.min(60, charLvl)) >= tb.startLevel &&
+                        Math.max(10, Math.min(60, charLvl)) <= tb.endLevel,
+                    ) ?? null;
+                  const nextEvenLvl = Math.min(
+                    60,
+                    Math.max(2, charLvl % 2 === 0 ? charLvl : charLvl + 1),
+                  );
+                  const nextSkillMilestone =
+                    activeSpecPlan.training.find(
+                      (t) => t.level === nextEvenLvl,
+                    ) ?? null;
+
+                  return (
+                    <div class="lfg-panel lfg-build-panel">
+                      <div class="lfg-build-summary-bar">
+                        <div class="lfg-build-summary-left">
+                          <span class="lfg-spec-badge">
+                            ⚔ {choiceLabel(activeClassName)}:{" "}
+                            {activeSpecPlan.name}
+                          </span>
+                          {activeClassPlan.specs.length > 1 && (
+                            <div class="lfg-spec-inline-switch">
+                              {activeClassPlan.specs.map((sp) => (
+                                <button
+                                  type="button"
+                                  key={sp.id}
+                                  class={
+                                    activeSpecId === sp.id
+                                      ? "primary"
+                                      : "ghost-sm"
+                                  }
+                                  onClick={() =>
+                                    void handleRouteField("spec", sp.id)
+                                  }
+                                >
+                                  {sp.shortName}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {curTalent && (
+                            <span class="lfg-build-quick-chip talent">
+                              <strong>
+                                {charLvl >= 10
+                                  ? `Lv ${Math.min(60, charLvl)} Talent:`
+                                  : "Lv 10 First Talent:"}
+                              </strong>{" "}
+                              {curTalent.tree} — {curTalent.talent} (
+                              {curTalent.points})
+                            </span>
+                          )}
+                          {nextSkillMilestone && (
+                            <span
+                              class={`lfg-build-quick-chip prio-${nextSkillMilestone.priority}`}
+                            >
+                              <strong>Lv {nextEvenLvl} Skills:</strong>{" "}
+                              {nextSkillMilestone.priority === "skip-visit"
+                                ? "⊘ Skip Trainer Visit (Save Gold)"
+                                : nextSkillMilestone.train.slice(0, 2).join(", ") +
+                                  (nextSkillMilestone.train.length > 2
+                                    ? ` +${nextSkillMilestone.train.length - 2}`
+                                    : "")}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          class={buildPanelOpen ? "primary" : ""}
+                          onClick={() => setBuildPanelOpen((o) => !o)}
+                        >
+                          <span>
+                            {buildPanelOpen
+                              ? "Hide 1–60 Class Plan ▴"
+                              : "1–60 Skills & Talents ▾"}
+                          </span>
+                        </button>
+                      </div>
+
+                      {buildPanelOpen && (
+                        <div class="lfg-build-drawer">
+                          <div class="lfg-build-tabs-row">
+                            <div class="tabs-row">
+                              <button
+                                type="button"
+                                class={buildTab === "skills" ? "primary" : ""}
+                                onClick={() => setBuildTab("skills")}
+                              >
+                                Gold-Saver Skills (Lv 2–60)
+                              </button>
+                              <button
+                                type="button"
+                                class={buildTab === "talents" ? "primary" : ""}
+                                onClick={() => setBuildTab("talents")}
+                              >
+                                Talent Roadmap (Lv 10–60)
+                              </button>
+                              <button
+                                type="button"
+                                class={buildTab === "guide" ? "primary" : ""}
+                                onClick={() => setBuildTab("guide")}
+                              >
+                                Rotation, Weapons & Gold Rules
+                              </button>
+                            </div>
+                            {buildTab === "skills" && (
+                              <button
+                                type="button"
+                                class="ghost-sm"
+                                onClick={() =>
+                                  setShowAllSkillLevels((v) => !v)
+                                }
+                              >
+                                {showAllSkillLevels
+                                  ? "Show Current & Upcoming Only"
+                                  : "Show All Levels (2–60)"}
+                              </button>
+                            )}
+                          </div>
+
+                          {buildTab === "skills" && (
+                            <div class="lfg-training-table">
+                              {activeSpecPlan.training
+                                .filter(
+                                  (m) =>
+                                    showAllSkillLevels ||
+                                    m.level >= Math.max(2, charLvl - 2),
+                                )
+                                .map((m) => {
+                                  const isCurrent = m.level === nextEvenLvl;
+                                  return (
+                                    <div
+                                      key={m.level}
+                                      class={`lfg-training-row prio-${m.priority} ${isCurrent ? "is-current" : ""}`}
+                                    >
+                                      <div class="lfg-training-lvl">
+                                        <strong>Lv {m.level}</strong>
+                                        <span
+                                          class={`lfg-train-verdict prio-${m.priority}`}
+                                        >
+                                          {m.priority === "skip-visit"
+                                            ? "⊘ Skip Visit"
+                                            : m.priority === "essential"
+                                              ? "★ Must Train"
+                                              : "● If In Town"}
+                                        </span>
+                                      </div>
+                                      <div class="lfg-training-cols">
+                                        {m.train.length > 0 ? (
+                                          <div class="lfg-skill-chips">
+                                            {m.train.map((sk, i) => (
+                                              <span
+                                                key={i}
+                                                class="lfg-skill-chip train"
+                                              >
+                                                ✓ {sk}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        ) : (
+                                          <div class="lfg-skip-visit-note">
+                                            Save travel time & mount gold — no
+                                            worthwhile {activeSpecPlan.shortName}{" "}
+                                            upgrades unlock at Level {m.level}.
+                                          </div>
+                                        )}
+                                        {m.skip.length > 0 && (
+                                          <div class="lfg-skill-chips">
+                                            {m.skip.map((sk, i) => (
+                                              <span
+                                                key={i}
+                                                class="lfg-skill-chip skip"
+                                              >
+                                                ⊘ Skip: {sk}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                        {m.tip && (
+                                          <div class="lfg-train-tip">
+                                            💡 {m.tip}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                          )}
+
+                          {buildTab === "talents" && (
+                            <div class="lfg-talents-list">
+                              {activeSpecPlan.talents.map((tb, idx) => {
+                                const isHere =
+                                  charLvl >= tb.startLevel &&
+                                  charLvl <= tb.endLevel;
+                                const isPast = charLvl > tb.endLevel;
+                                return (
+                                  <div
+                                    key={idx}
+                                    class={`lfg-talent-row ${isHere ? "is-here" : ""} ${isPast ? "is-past" : ""}`}
+                                  >
+                                    <span class="lfg-talent-lvls">
+                                      {tb.startLevel === tb.endLevel
+                                        ? `Lv ${tb.startLevel}`
+                                        : `Lv ${tb.startLevel}–${tb.endLevel}`}
+                                    </span>
+                                    <span class="lfg-talent-tree">
+                                      {tb.tree}
+                                    </span>
+                                    <strong class="lfg-talent-name">
+                                      {tb.talent} ({tb.points})
+                                    </strong>
+                                    {isHere && (
+                                      <span class="lfg-next-pill">
+                                        CURRENT POINT
+                                      </span>
+                                    )}
+                                    <span class="meta">— {tb.note}</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {buildTab === "guide" && (
+                            <div class="lfg-spec-guide-cards">
+                              <div class="lfg-spec-card">
+                                <h4>
+                                  Why {activeSpecPlan.name} ({activeSpecPlan.roleTag})
+                                </h4>
+                                <p>{activeSpecPlan.whyThisSpec}</p>
+                              </div>
+                              <div class="lfg-spec-card">
+                                <h4>Leveling Rotation & Pull Rhythm</h4>
+                                <p>{activeSpecPlan.rotationSummary}</p>
+                              </div>
+                              <div class="lfg-spec-card">
+                                <h4>1–60 Weapon & Stat Progression</h4>
+                                <p>{activeSpecPlan.weaponProgression}</p>
+                              </div>
+                              <div class="lfg-spec-card">
+                                <h4>Mount Gold Optimization Rules</h4>
+                                <ul class="lfg-bullet-list">
+                                  {activeSpecPlan.goldRules.map((gr, gi) => (
+                                    <li key={gi}>{gr}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Dynamic Level Catch-Up Banner when character outlevels current step (e.g. after dungeon runs) */}
+                {activeChar.live &&
+                  activeChar.live.level >= 3 &&
+                  summaryInfo.nextStep?.targetLevel &&
+                  activeChar.live.level >=
+                    summaryInfo.nextStep.targetLevel + 2 && (
+                    <div class="lfg-catchup-banner">
+                      <div>
+                        <strong>
+                          ⚡ Level {activeChar.live.level} Detected on Level{" "}
+                          {summaryInfo.nextStep.targetLevel} Route Steps
+                        </strong>
+                        <p>
+                          Outleveled this bracket (e.g. from dungeon runs or
+                          grinding)? Smart Catch-Up fast-forwards low-XP filler
+                          steps while preserving{" "}
+                          <strong>quests in your quest log</strong>,{" "}
+                          <strong>flight paths</strong>,{" "}
+                          <strong>class quests</strong>, and your{" "}
+                          <strong>latest essential skill training</strong> (with
+                          1-click Undo).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        class="primary"
+                        disabled={catchingUpLevel}
+                        onClick={() => void handleLevelCatchUp()}
+                      >
+                        <span>
+                          {catchingUpLevel
+                            ? "Catching Up…"
+                            : `⚡ Catch Up to Lv ${activeChar.live.level}`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
                 {/* WHAT'S NEXT Hero Spotlight Card */}
                 {summaryInfo.nextStep ? (
                   <div class="lfg-hero-next">
@@ -1741,6 +2281,11 @@ export function GuideView({
                           {stepNumberMap.get(summaryInfo.nextStep.id)} OF{" "}
                           {summaryInfo.total}
                         </span>
+                        {summaryInfo.nextStep.targetLevel && (
+                          <span class="lfg-lvl-pill">
+                            Lv {summaryInfo.nextStep.targetLevel}
+                          </span>
+                        )}
                         <span
                           class="lfg-cat-pill"
                           style={{
@@ -1904,13 +2449,43 @@ export function GuideView({
                     >
                       {applicableSteps.map((st, idx) => (
                         <option key={st.id} value={st.id}>
-                          {idx + 1}. {resolveStepText(st, activeChar.settings)}
+                          {idx + 1}. {st.targetLevel ? `[Lv ${st.targetLevel}] ` : ""}
+                          {resolveStepText(st, activeChar.settings)}
                         </option>
                       ))}
                     </select>
                     <button type="submit">
                       <span>Set Active Step</span>
                     </button>
+                    <div class="lfg-manual-catchup">
+                      <span class="meta">Catch Up Lv:</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={60}
+                        value={manualCatchUpLevel}
+                        onInput={(e) =>
+                          setManualCatchUpLevel(
+                            (e.currentTarget as HTMLInputElement).value,
+                          )
+                        }
+                        title="Fast-forward route to match a character level (2–60) while keeping essential unlocks & active quests"
+                      />
+                      <button
+                        type="button"
+                        disabled={catchingUpLevel}
+                        onClick={() => {
+                          const n = Number(manualCatchUpLevel);
+                          if (n >= 2 && n <= 60) {
+                            void handleLevelCatchUp(n);
+                          } else {
+                            showToast("Enter a level between 2 and 60.", true);
+                          }
+                        }}
+                      >
+                        <span>⚡ Catch Up</span>
+                      </button>
+                    </div>
                   </form>
 
                   {/* Deferred / Do Later Drawer */}
@@ -2060,6 +2635,45 @@ export function GuideView({
                     ))}
                   </div>
                 </div>
+
+                {dataset && dataset.chapters.length > 1 && (
+                  <div class="lfg-cat-filter-row">
+                    <button
+                      type="button"
+                      class={chapterFilter === "all" ? "primary" : ""}
+                      onClick={() => setChapterFilter("all")}
+                    >
+                      All Brackets (1–60)
+                    </button>
+                    {dataset.chapters.map((ch) => {
+                      const shortMap: Record<string, string> = {
+                        opening: "1–22 Opening",
+                        "level-30": "22–30",
+                        "level-35": "30–35",
+                        "level-40": "35–40",
+                        "level-45": "40–45",
+                        "level-50": "45–50",
+                        "level-55": "50–55",
+                        "level-60": "55–60",
+                      };
+                      return (
+                        <button
+                          type="button"
+                          key={ch.id}
+                          class={chapterFilter === ch.id ? "primary" : ""}
+                          onClick={() =>
+                            setChapterFilter((cur) =>
+                              cur === ch.id ? "all" : ch.id,
+                            )
+                          }
+                          title={ch.title}
+                        >
+                          {shortMap[ch.id] ?? ch.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <div class="lfg-cat-filter-row">
                   <button
@@ -2213,9 +2827,11 @@ export function GuideView({
                       <strong>In-Game HUD & Commands:</strong> Left-click the
                       gold <strong>LF</strong> minimap button or type{" "}
                       <code>/lfguide</code> (or <code>/lc guide</code>) to
-                      toggle the movable Leveling Guide HUD. Type{" "}
-                      <code>/lc sync</code> to force a quest-log catch-up, or{" "}
-                      <code>/lc resetpos</code> to reset HUD position.
+                      toggle the movable Leveling Guide HUD. Click{" "}
+                      <strong>Build</strong> on the HUD to inspect your current
+                      spec, talent point, and gold-saving skill list, or type{" "}
+                      <code>/lc catchup</code> (or <code>/lc sync</code>) to
+                      fast-forward after dungeon runs.
                     </li>
                     <li>
                       <strong>Two-Way Sync with Desktop:</strong> In-game, steps
@@ -2234,10 +2850,25 @@ export function GuideView({
                   <h4>Following the Route</h4>
                   <ol class="wcl-ordered-steps">
                     <li>
-                      <strong>Race vs. Route:</strong> Your <strong>Race</strong>{" "}
-                      determines your opening quests (levels 1–6). Your{" "}
-                      <strong>Continuation Route</strong> (Mulgore or Durotar)
-                      determines your route from level 6 through 30.
+                      <strong>Race, Route & Leveling Spec (1–60):</strong> Your{" "}
+                      <strong>Race</strong> determines your opening quests
+                      (levels 1–6). Your <strong>Continuation Route</strong>{" "}
+                      (Mulgore or Durotar) determines your 6–30 Kalimdor leg
+                      before converging on the unified 30–60 route. Every class
+                      includes an opinionated meta leveling spec (plus dual{" "}
+                      <strong>Arms / Protection</strong> Warrior and{" "}
+                      <strong>Retribution / Protection</strong> Paladin builds)
+                      that tells you which skills to train vs. skip to afford
+                      your Level 40 & 60 mounts on time.
+                    </li>
+                    <li>
+                      <strong>Dynamic Level Catch-Up:</strong> If you grind out
+                      2+ levels in a dungeon, click{" "}
+                      <strong>⚡ Catch Up to Lv X</strong> (or let Auto-Sync
+                      catch up at +3 levels) to skip outleveled filler while
+                      preserving quests currently in your quest log, flight
+                      paths, class quests, and your latest essential skill
+                      training.
                     </li>
                     <li>
                       <strong>Objective Labels:</strong>{" "}

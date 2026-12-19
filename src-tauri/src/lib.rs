@@ -3044,6 +3044,21 @@ fn redo_guide_progress(
 }
 
 #[tauri::command]
+fn catch_up_guide_by_level(
+    state: State<'_, AppState>,
+    client: Option<WowClient>,
+    character_id: String,
+    override_level: Option<u32>,
+) -> Result<GuideStatePayload, String> {
+    state.guide.catch_up_by_level(
+        &state.store,
+        client.as_ref(),
+        &character_id,
+        override_level,
+    )
+}
+
+#[tauri::command]
 fn export_guide_backup(state: State<'_, AppState>) -> Result<String, String> {
     state.guide.export_backup_json(&state.store)
 }
@@ -3272,6 +3287,7 @@ pub fn run() {
             set_guide_step_note,
             undo_guide_progress,
             redo_guide_progress,
+            catch_up_guide_by_level,
             export_guide_backup,
             import_guide_backup,
         ])

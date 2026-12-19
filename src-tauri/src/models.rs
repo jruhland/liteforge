@@ -809,6 +809,8 @@ pub struct GuideAudience {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude_classes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub any_of: Option<Vec<GuideAudience>>,
@@ -982,6 +984,63 @@ pub struct GuideStep {
     pub locations: Option<Vec<GuideLocation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profession_milestone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_level: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub essential: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideTalentBracket {
+    pub start_level: u32,
+    pub end_level: u32,
+    pub tree: String,
+    pub talent: String,
+    pub points: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideLevelTraining {
+    pub level: u32,
+    pub priority: String,
+    #[serde(default)]
+    pub train: Vec<String>,
+    #[serde(default)]
+    pub skip: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideSpecPlan {
+    pub id: String,
+    pub name: String,
+    pub short_name: String,
+    pub role_tag: String,
+    pub why_this_spec: String,
+    pub weapon_progression: String,
+    pub rotation_summary: String,
+    #[serde(default)]
+    pub gold_rules: Vec<String>,
+    #[serde(default)]
+    pub talents: Vec<GuideTalentBracket>,
+    #[serde(default)]
+    pub training: Vec<GuideLevelTraining>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideClassPlan {
+    #[serde(rename = "class")]
+    pub class_name: String,
+    pub default_spec: String,
+    pub specs: Vec<GuideSpecPlan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -995,6 +1054,8 @@ pub struct GuideDataset {
     pub paths: Vec<GuidePath>,
     #[serde(default)]
     pub chapters: Vec<GuideChapter>,
+    #[serde(default)]
+    pub class_guides: Vec<GuideClassPlan>,
     pub steps: Vec<GuideStep>,
 }
 
@@ -1006,6 +1067,8 @@ pub struct GuideRouteSettings {
     pub class_name: String,
     #[serde(default)]
     pub start: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub spec: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

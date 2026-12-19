@@ -3776,3 +3776,378 @@ textarea:focus {
   flex-direction: column;
   gap: 8px;
 }
+
+/* 1-60 Class Specs, Gold-Saver Skill Plans & Dynamic Level Catch-Up */
+.lfg-lvl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.lfg-tag.essential {
+  background: rgba(212, 168, 83, 0.14);
+  border-color: rgba(212, 168, 83, 0.4);
+  color: var(--gold-bright);
+}
+
+.lfg-catchup-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 16px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(212, 168, 83, 0.14), rgba(245, 158, 11, 0.06));
+  border: 1px solid rgba(212, 168, 83, 0.45);
+}
+
+.lfg-catchup-banner strong {
+  color: var(--gold-bright);
+  font-size: 13.5px;
+}
+
+.lfg-catchup-banner p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.lfg-manual-catchup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+
+.lfg-manual-catchup input[type="number"] {
+  width: 58px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #0c0c10;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.lfg-build-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lfg-build-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lfg-build-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lfg-spec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  background: rgba(168, 85, 247, 0.14);
+  border: 1px solid rgba(168, 85, 247, 0.4);
+  color: #e9d5ff;
+}
+
+.lfg-spec-inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lfg-build-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.lfg-build-quick-chip.talent {
+  border-color: rgba(168, 85, 247, 0.32);
+  color: #ddd6fe;
+}
+
+.lfg-build-quick-chip.prio-skip-visit {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fde68a;
+}
+
+.lfg-build-quick-chip.prio-essential {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.08);
+  color: #bbf7d0;
+}
+
+.lfg-build-drawer {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lfg-build-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lfg-training-table {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 390px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.lfg-training-row {
+  display: grid;
+  grid-template-columns: 118px 1fr;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #0c0c11;
+  border: 1px solid var(--border);
+}
+
+.lfg-training-row.is-current {
+  border-color: rgba(212, 168, 83, 0.55);
+  background: rgba(212, 168, 83, 0.07);
+}
+
+.lfg-training-row.prio-skip-visit {
+  background: rgba(245, 158, 11, 0.05);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+.lfg-training-lvl {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.lfg-training-cols {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lfg-train-verdict {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.lfg-train-verdict.prio-essential {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.lfg-train-verdict.prio-recommended {
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.lfg-train-verdict.prio-skip-visit {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.lfg-skill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.lfg-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.lfg-skill-chip.train {
+  background: rgba(34, 197, 94, 0.11);
+  border: 1px solid rgba(34, 197, 94, 0.32);
+  color: #dcfce7;
+}
+
+.lfg-skill-chip.skip {
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: var(--text-muted);
+}
+
+.lfg-skip-visit-note {
+  font-size: 12.5px;
+  color: #fde68a;
+}
+
+.lfg-train-plan-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(168, 85, 247, 0.07);
+  border: 1px solid rgba(168, 85, 247, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.lfg-train-plan-box.prio-skip-visit {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.lfg-train-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lfg-train-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.lfg-train-group .train-lbl {
+  color: #4ade80;
+}
+
+.lfg-train-group .skip-lbl {
+  color: var(--text-muted);
+}
+
+.lfg-train-talent-line {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  padding-top: 3px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.lfg-train-talent-line .talent-hl {
+  color: #e9d5ff;
+  font-weight: 700;
+}
+
+.lfg-train-tip {
+  font-size: 12px;
+  color: #fde68a;
+}
+
+.lfg-talents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 390px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.lfg-talent-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #0c0c11;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.lfg-talent-row.is-here {
+  border-color: rgba(168, 85, 247, 0.6);
+  background: rgba(168, 85, 247, 0.12);
+}
+
+.lfg-talent-row.is-past {
+  opacity: 0.72;
+}
+
+.lfg-talent-lvls {
+  min-width: 66px;
+  font-weight: 700;
+  color: #7dd3fc;
+}
+
+.lfg-talent-tree {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+}
+
+.lfg-talent-name {
+  color: #f3e8ff;
+}
+
+.lfg-spec-guide-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.lfg-spec-card {
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: #0c0c11;
+  border: 1px solid var(--border);
+}
+
+.lfg-spec-card h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--gold-bright);
+}
+
+.lfg-spec-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.48;
+}

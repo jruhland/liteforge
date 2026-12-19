@@ -367,6 +367,16 @@ export const api = {
       client,
       characterId,
     }),
+  catchUpGuideByLevel: (
+    client: WowClient | null,
+    characterId: string,
+    overrideLevel?: number | null,
+  ) =>
+    invoke<GuideStatePayload>("catch_up_guide_by_level", {
+      client,
+      characterId,
+      overrideLevel: overrideLevel ?? null,
+    }),
   exportGuideBackup: () => invoke<string>("export_guide_backup"),
   importGuideBackup: (client: WowClient | null, rawJson: string) =>
     invoke<GuideStatePayload>("import_guide_backup", { client, rawJson }),

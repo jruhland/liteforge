@@ -515,6 +515,7 @@ export interface GuideAudience {
   legs?: string[];
   races?: string[];
   classes?: string[];
+  specs?: string[];
   excludeClasses?: string[];
   anyOf?: GuideAudience[];
 }
@@ -627,6 +628,45 @@ export interface GuideStep {
   locationNote?: string;
   locations?: GuideLocation[];
   professionMilestone?: string;
+  sourceUrl?: string;
+  targetLevel?: number;
+  essential?: boolean;
+}
+
+export interface GuideTalentBracket {
+  startLevel: number;
+  endLevel: number;
+  tree: string;
+  talent: string;
+  points: string;
+  note: string;
+}
+
+export interface GuideLevelTraining {
+  level: number;
+  priority: "essential" | "recommended" | "skip-visit" | string;
+  train: string[];
+  skip: string[];
+  tip?: string;
+}
+
+export interface GuideSpecPlan {
+  id: string;
+  name: string;
+  shortName: string;
+  roleTag: string;
+  whyThisSpec: string;
+  weaponProgression: string;
+  rotationSummary: string;
+  goldRules: string[];
+  talents: GuideTalentBracket[];
+  training: GuideLevelTraining[];
+}
+
+export interface GuideClassPlan {
+  class: string;
+  defaultSpec: string;
+  specs: GuideSpecPlan[];
 }
 
 export interface GuideDataset {
@@ -635,6 +675,7 @@ export interface GuideDataset {
   sourceRevision?: string;
   paths: GuidePath[];
   chapters: GuideChapter[];
+  classGuides: GuideClassPlan[];
   steps: GuideStep[];
 }
 
@@ -642,6 +683,7 @@ export interface GuideRouteSettings {
   race: string;
   class: string;
   start: string;
+  spec?: string;
 }
 
 export interface GuideActiveQuestLive {
