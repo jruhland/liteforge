@@ -1,15 +1,17 @@
 use crate::models::{
-    AllMarketSearchResult, CooldownProfit, ItemCandlesResponse, MarketItemTrend, MarketListItem,
-    MarketPricePoint, MarketSnapshot, MarketSyncResult, OhlcCandle, WowClient,
+    AllMarketSearchResult, CooldownProfit, ItemCandlesResponse, LiteForgeAuthSession,
+    MarketAutoSyncResult, MarketItemTrend, MarketListItem, MarketPricePoint, MarketSnapshot,
+    MarketSyncResult, OhlcCandle, WowClient, WowFlavor,
 };
 use flate2::{write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
@@ -38,6 +40,8 @@ struct CachedMarketItem {
 struct MarketCacheFile {
     /// Fingerprint of all source SavedVariables files (Auctionator + Auctioneer)
     source_path: String,
+    #[serde(default)]
+    source_sha256: String,
     mtime: u64,
     file_size: u64,
     realms: Vec<String>,
@@ -61,13 +65,40 @@ struct RemoteRealmEntry {
 struct RemoteFlavorCache {
     server_url: String,
     flavor: String,
+    #[serde(default)]
+    all_realm_names: Vec<String>,
     realms: Vec<RemoteRealmEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientUploadRecord {
+    file_sha256: String,
+    #[serde(default)]
+    realm_hashes: HashMap<String, String>,
+    server_url: String,
+    region: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uploader_battletag: Option<String>,
+    last_uploaded_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedMarketUploadState {
+    #[serde(default)]
+    clients: HashMap<String, ClientUploadRecord>,
 }
 
 static MEM_MARKET_CACHE: OnceLock<Mutex<HashMap<String, MarketCacheFile>>> = OnceLock::new();
 static MEM_REMOTE_CACHE: OnceLock<Mutex<HashMap<String, (Instant, RemoteFlavorCache)>>> =
     OnceLock::new();
 static MEM_NAME_CACHE: OnceLock<Mutex<Option<HashMap<u32, String>>>> = OnceLock::new();
+static AUTO_SYNC_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn auto_sync_lock() -> &'static tokio::sync::Mutex<()> {
+    AUTO_SYNC_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 fn mem_market_cache() -> &'static Mutex<HashMap<String, MarketCacheFile>> {
     MEM_MARKET_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1490,7 +1521,225 @@ fn client_cache_filename(client: &WowClient) -> String {
     format!("market-cache-{:016x}.json", hash)
 }
 
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Streams the raw scan file(s) being parsed (`Auctionator.lua`, `Auc-Stat-Simple.lua`,
+/// `Auc-Stat-StdDev.lua`) through SHA-256 in deterministic path order.
+fn compute_ah_sources_sha256(sources: &[AhSourceFile]) -> Option<String> {
+    if sources.is_empty() {
+        return None;
+    }
+    let mut ordered: Vec<&AhSourceFile> = sources.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .cmp(&b.path.to_string_lossy().to_ascii_lowercase())
+    });
+
+    let mut hasher = Sha256::new();
+    let mut hashed_any = false;
+    let mut buf = [0u8; 64 * 1024];
+
+    for src in ordered {
+        let Ok(mut file) = fs::File::open(&src.path) else {
+            continue;
+        };
+        let kind_tag: u8 = match src.kind {
+            AhSourceKind::Auctionator => 1,
+            AhSourceKind::AucStatSimple => 2,
+            AhSourceKind::AucStatStdDev => 3,
+        };
+        hasher.update([kind_tag]);
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
+                    hashed_any = true;
+                }
+                Err(_) => break,
+            }
+        }
+        hasher.update([0xff]);
+    }
+
+    if !hashed_any {
+        return None;
+    }
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+/// Computes a canonical SHA-256 digest of a parsed realm/ruleset's items so `/reload`
+/// SavedVariables rewrites with identical prices never trigger redundant uploads.
+fn compute_realm_items_sha256(items: &[CachedMarketItem]) -> String {
+    let mut sorted: Vec<&CachedMarketItem> = items.iter().collect();
+    sorted.sort_by_key(|it| it.id);
+    let mut hasher = Sha256::new();
+    for it in sorted {
+        hasher.update(it.id.to_le_bytes());
+        hasher.update(it.c.to_le_bytes());
+        hasher.update(it.q.unwrap_or(u32::MAX).to_le_bytes());
+        hasher.update((it.hl.len() as u32).to_le_bytes());
+        for &(day, lo, hi) in &it.hl {
+            hasher.update(day.to_le_bytes());
+            hasher.update(lo.to_le_bytes());
+            hasher.update(hi.to_le_bytes());
+        }
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn upload_state_path(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("market-upload-state.json")
+}
+
+fn load_upload_state(cache_dir: &Path) -> PersistedMarketUploadState {
+    fs::read_to_string(upload_state_path(cache_dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_upload_state(cache_dir: &Path, state: &PersistedMarketUploadState) {
+    let _ = fs::create_dir_all(cache_dir);
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let _ = fs::write(upload_state_path(cache_dir), json);
+    }
+}
+
+/// Discovers character realm / ruleset directories under `WTF/Account/<Account>/<RealmOrRuleset>/`
+/// so all of a player's rulesets (in WoW Forever) or servers (in Retail / Classic) appear in the
+/// Market selector even before their first AH scan on an alt ruleset/server.
+fn discover_wtf_realms(client: &WowClient) -> Vec<String> {
+    let mut candidate_roots: Vec<PathBuf> = Vec::new();
+    let direct = Path::new(&client.path).join("WTF").join("Account");
+    if direct.is_dir() {
+        candidate_roots.push(direct);
+    }
+    if let Some(via_addons) = Path::new(&client.addons_path)
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("WTF").join("Account"))
+    {
+        if via_addons.is_dir() && !candidate_roots.contains(&via_addons) {
+            candidate_roots.push(via_addons);
+        }
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    for root in candidate_roots {
+        let Ok(acc_entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for acc_ent in acc_entries.flatten() {
+            if !acc_ent.path().is_dir() {
+                continue;
+            }
+            let acc_name = acc_ent.file_name().to_string_lossy().to_string();
+            if acc_name.starts_with('.') || acc_name.eq_ignore_ascii_case("SavedVariables") {
+                continue;
+            }
+            let Ok(realm_entries) = fs::read_dir(acc_ent.path()) else {
+                continue;
+            };
+            for realm_ent in realm_entries.flatten() {
+                let realm_path = realm_ent.path();
+                if !realm_path.is_dir() {
+                    continue;
+                }
+                let realm_name = realm_ent.file_name().to_string_lossy().trim().to_string();
+                if realm_name.is_empty()
+                    || realm_name.starts_with('.')
+                    || realm_name.eq_ignore_ascii_case("SavedVariables")
+                    || realm_name.eq_ignore_ascii_case("macros-cache.txt")
+                {
+                    continue;
+                }
+                let has_char_dir = fs::read_dir(&realm_path)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|ce| {
+                        let cname = ce.file_name().to_string_lossy().to_string();
+                        ce.path().is_dir()
+                            && !cname.starts_with('.')
+                            && !cname.eq_ignore_ascii_case("SavedVariables")
+                            && !cname.eq_ignore_ascii_case("Unknown")
+                    });
+                if has_char_dir && !out.iter().any(|r| r.eq_ignore_ascii_case(&realm_name)) {
+                    out.push(realm_name);
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    out
+}
+
+/// Derives `(ruleset, realm)` coordinates for market queries & server uploads:
+/// - In **WoW Forever** (`WowFlavor::Forever`), players have rulesets (e.g. `PvP-Horde`,
+///   `PvP-Alliance`, `PvE`, `Hardcore-Horde`, `Roleplay PvP-Horde`), so we extract the
+///   normalized ruleset slug (`"pvp"`, `"pve"`, `"hardcore"`, `"roleplay-pvp"`, etc.) alongside
+///   the exact ruleset/faction AH key.
+/// - In **Retail & Classic** (`Retail`, `Classic`, `ClassicEra`, `ClassicAnniversary`, PTRs),
+///   the server (`realm`, e.g. `Illidan`, `Area 52`, `Whitemane-Horde`) is used directly with
+///   `"default"` ruleset so server data is never fragmented by stale ruleset settings.
+pub fn derive_upload_coordinates(flavor: WowFlavor, realm_or_ruleset: &str) -> (String, String) {
+    let norm_realm = normalize_realm_key(realm_or_ruleset, None);
+    if flavor == WowFlavor::Forever {
+        let mut base = norm_realm.as_str().trim();
+        for suffix in ["-Horde", "-Alliance", "-Neutral", " Horde", " Alliance", " Neutral"] {
+            if base.len() > suffix.len()
+                && base[base.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            {
+                base = base[..base.len() - suffix.len()].trim();
+                break;
+            }
+        }
+        let lower = base.to_ascii_lowercase();
+        let slug: String = match lower.as_str() {
+            "" | "default" => "pvp".to_string(),
+            "hc" | "hardcore" => "hardcore".to_string(),
+            "pvp" => "pvp".to_string(),
+            "pve" | "normal" => "pve".to_string(),
+            "rp-pvp" | "rppvp" | "roleplay pvp" | "roleplay-pvp" => "roleplay-pvp".to_string(),
+            "rp" | "roleplay" => "roleplay".to_string(),
+            other => {
+                let cleaned: String = other
+                    .chars()
+                    .map(|c| if c == ' ' { '-' } else { c })
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .take(24)
+                    .collect();
+                if cleaned.is_empty() {
+                    "pvp".to_string()
+                } else {
+                    cleaned
+                }
+            }
+        };
+        (slug, norm_realm)
+    } else {
+        ("default".to_string(), norm_realm)
+    }
+}
+
 fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<MarketCacheFile> {
+    load_or_build_market_cache_with_sha(client, cache_dir, None)
+}
+
+fn load_or_build_market_cache_with_sha(
+    client: &WowClient,
+    cache_dir: &Path,
+    precomputed_sha256: Option<&str>,
+) -> Option<MarketCacheFile> {
     let sources = find_all_ah_source_files(client);
     if sources.is_empty() {
         return None;
@@ -1505,12 +1754,20 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
     let newest_mtime = sources.iter().map(|f| f.mtime).max().unwrap_or(0);
     let total_size: u64 = sources.iter().map(|f| f.size).sum();
 
+    let sha_matches = |cached_sha: &str| -> bool {
+        match precomputed_sha256 {
+            Some(expected) => !cached_sha.is_empty() && cached_sha == expected,
+            None => true,
+        }
+    };
+
     // 1. Hot path: in-memory cache per client (0 ms)
     if let Ok(guard) = mem_market_cache().lock() {
         if let Some(cached) = guard.get(&client.id) {
             if cached.source_path == source_fp
                 && cached.mtime == newest_mtime
                 && cached.file_size == total_size
+                && sha_matches(&cached.source_sha256)
             {
                 return Some(cached.clone());
             }
@@ -1524,6 +1781,7 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
             if cached.source_path == source_fp
                 && cached.mtime == newest_mtime
                 && cached.file_size == total_size
+                && sha_matches(&cached.source_sha256)
             {
                 if let Ok(mut guard) = mem_market_cache().lock() {
                     guard.insert(client.id.clone(), cached.clone());
@@ -1532,6 +1790,11 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
             }
         }
     }
+
+    let source_sha256 = precomputed_sha256
+        .map(|s| s.to_string())
+        .or_else(|| compute_ah_sources_sha256(&sources))
+        .unwrap_or_default();
 
     // 3. Cold / updated scan path: stream & normalize all Auctionator + Auctioneer files
     let mut name_to_id: HashMap<String, u32> = HashMap::new();
@@ -1598,6 +1861,7 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
 
     let built = MarketCacheFile {
         source_path: source_fp,
+        source_sha256,
         mtime: newest_mtime,
         file_size: total_size,
         realms,
@@ -2304,6 +2568,7 @@ async fn load_or_fetch_remote_market(
     cache_dir: &Path,
     server_url: Option<&str>,
     preferred_region: &str,
+    preferred_realm: Option<&str>,
     extra_ids: &[u32],
 ) -> Option<RemoteFlavorCache> {
     let base = server_url
@@ -2324,13 +2589,28 @@ async fn load_or_fetch_remote_market(
         }
     }
 
-    // 1. Check in-memory TTL cache (and top up any newly added custom item IDs if using batch-candles fallback)
+    // 1. Check in-memory TTL cache (unless a known remote preferred_realm wasn't fetched yet)
     let cached_hit = mem_remote_cache()
         .lock()
         .ok()
         .and_then(|g| g.get(&mem_key).cloned());
     if let Some((fetched_at, mut cached)) = cached_hit {
-        if fetched_at.elapsed() < REMOTE_MARKET_TTL {
+        let missing_pref_realm = preferred_realm
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|pref| {
+                cached
+                    .all_realm_names
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(pref))
+                    && !cached
+                        .realms
+                        .iter()
+                        .any(|r| r.realm.eq_ignore_ascii_case(pref))
+            })
+            .unwrap_or(false);
+
+        if !missing_pref_realm && fetched_at.elapsed() < REMOTE_MARKET_TTL {
             let mut topped_up = false;
             for r in &mut cached.realms {
                 if !r.is_full_dump {
@@ -2406,14 +2686,35 @@ async fn load_or_fetch_remote_market(
     } else {
         preferred_region.trim()
     };
+    let pref_realm_norm = preferred_realm
+        .map(|s| normalize_realm_key(s, None))
+        .filter(|s| !s.is_empty());
+
     summaries.sort_by(|a, b| {
+        let a_pref = pref_realm_norm
+            .as_deref()
+            .map(|p| normalize_realm_key(&a.realm, None).eq_ignore_ascii_case(p))
+            .unwrap_or(false);
+        let b_pref = pref_realm_norm
+            .as_deref()
+            .map(|p| normalize_realm_key(&b.realm, None).eq_ignore_ascii_case(p))
+            .unwrap_or(false);
         let a_reg = a.region.eq_ignore_ascii_case(pref_reg);
         let b_reg = b.region.eq_ignore_ascii_case(pref_reg);
-        b_reg
-            .cmp(&a_reg)
+        b_pref
+            .cmp(&a_pref)
+            .then_with(|| b_reg.cmp(&a_reg))
             .then_with(|| b.item_count.cmp(&a.item_count))
             .then_with(|| b.last_updated.cmp(&a.last_updated))
     });
+
+    let mut all_realm_names: Vec<String> = Vec::new();
+    for s in &summaries {
+        let norm = normalize_realm_key(&s.realm, None);
+        if !norm.is_empty() && !all_realm_names.iter().any(|r| r.eq_ignore_ascii_case(&norm)) {
+            all_realm_names.push(norm);
+        }
+    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -2433,7 +2734,7 @@ async fn load_or_fetch_remote_market(
     }
 
     let mut remote_realms = Vec::new();
-    for s in summaries.into_iter().take(8) {
+    for s in summaries.into_iter().take(12) {
         let market_url = format!(
             "{}/api/v1/market?flavor={}&region={}&ruleset={}&realm={}&days=30",
             base,
@@ -2510,6 +2811,7 @@ async fn load_or_fetch_remote_market(
     let built = RemoteFlavorCache {
         server_url: base.to_string(),
         flavor: flavor_wire.to_string(),
+        all_realm_names,
         realms: remote_realms,
     };
     if let Ok(mut g) = mem_remote_cache().lock() {
@@ -2526,9 +2828,12 @@ async fn load_or_fetch_remote_market(
 
 struct EffectiveMarketData {
     has_local_scan: bool,
+    local_scan_sha256: Option<String>,
+    last_auto_uploaded_at: Option<u64>,
     source: String,
     realms: Vec<String>,
     active_realm: String,
+    active_ruleset: String,
     last_scanned_at: Option<u64>,
     total_scanned_items: usize,
     items: Vec<CachedMarketItem>,
@@ -2574,8 +2879,29 @@ async fn resolve_effective_market(
     _ruleset: &str,
 ) -> EffectiveMarketData {
     let local = load_or_build_market_cache(client, cache_dir);
-    let remote =
-        load_or_fetch_remote_market(http, client, cache_dir, server_url, region, extra_ids).await;
+    let remote = load_or_fetch_remote_market(
+        http,
+        client,
+        cache_dir,
+        server_url,
+        region,
+        preferred_realm,
+        extra_ids,
+    )
+    .await;
+
+    let upload_rec = load_upload_state(cache_dir)
+        .clients
+        .get(&client.id)
+        .cloned();
+    let last_auto_uploaded_at = upload_rec
+        .as_ref()
+        .map(|r| r.last_uploaded_at)
+        .filter(|&ts| ts > 0);
+    let local_scan_sha256 = local
+        .as_ref()
+        .map(|l| l.source_sha256.clone())
+        .filter(|s| !s.is_empty());
 
     let has_local_scan = local.is_some();
     let mut realms: Vec<String> = Vec::new();
@@ -2590,14 +2916,33 @@ async fn resolve_effective_market(
                 realms.push(r.realm.clone());
             }
         }
+        for name in &rem.all_realm_names {
+            if !realms.iter().any(|existing| existing.eq_ignore_ascii_case(name)) {
+                realms.push(name.clone());
+            }
+        }
+    }
+    // Also surface any unscanned rulesets (WoW Forever) or servers (Retail/Classic) found in WTF character dirs
+    for wtf_r in discover_wtf_realms(client) {
+        let prefix_dash = format!("{}-", wtf_r.to_ascii_lowercase());
+        let already_covered = realms.iter().any(|existing| {
+            existing.eq_ignore_ascii_case(&wtf_r)
+                || existing.to_ascii_lowercase().starts_with(&prefix_dash)
+        });
+        if !already_covered {
+            realms.push(wtf_r);
+        }
     }
 
     if realms.is_empty() {
         return EffectiveMarketData {
             has_local_scan: false,
+            local_scan_sha256,
+            last_auto_uploaded_at,
             source: String::new(),
             realms,
             active_realm: String::new(),
+            active_ruleset: String::new(),
             last_scanned_at: None,
             total_scanned_items: 0,
             items: Vec::new(),
@@ -2608,6 +2953,7 @@ async fn resolve_effective_market(
         .and_then(|pref| realms.iter().find(|r| r.eq_ignore_ascii_case(pref)).cloned())
         .or_else(|| realms.first().cloned())
         .unwrap_or_default();
+    let (active_ruleset, _) = derive_upload_coordinates(client.flavor, &active_realm);
 
     let local_realm = local.as_ref().and_then(|l| {
         l.by_realm
@@ -2628,9 +2974,12 @@ async fn resolve_effective_market(
             let ts = l_ts.max(r_entry.last_updated);
             EffectiveMarketData {
                 has_local_scan,
+                local_scan_sha256,
+                last_auto_uploaded_at,
                 source: "hybrid".to_string(),
                 realms,
                 active_realm,
+                active_ruleset,
                 last_scanned_at: if ts > 0 { Some(ts) } else { None },
                 total_scanned_items: total,
                 items: merged,
@@ -2638,18 +2987,24 @@ async fn resolve_effective_market(
         }
         (Some((l_items, l_ts)), None) => EffectiveMarketData {
             has_local_scan,
+            local_scan_sha256,
+            last_auto_uploaded_at,
             source: "local".to_string(),
             realms,
             active_realm,
+            active_ruleset,
             last_scanned_at: if l_ts > 0 { Some(l_ts) } else { None },
             total_scanned_items: l_items.len(),
             items: l_items.to_vec(),
         },
         (None, Some(r_entry)) => EffectiveMarketData {
             has_local_scan,
+            local_scan_sha256,
+            last_auto_uploaded_at,
             source: "community".to_string(),
             realms,
             active_realm,
+            active_ruleset,
             last_scanned_at: if r_entry.last_updated > 0 {
                 Some(r_entry.last_updated)
             } else {
@@ -2660,14 +3015,305 @@ async fn resolve_effective_market(
         },
         (None, None) => EffectiveMarketData {
             has_local_scan,
+            local_scan_sha256,
+            last_auto_uploaded_at,
             source: String::new(),
             realms,
             active_realm,
+            active_ruleset,
             last_scanned_at: None,
             total_scanned_items: 0,
             items: Vec::new(),
         },
     }
+}
+
+async fn upload_realm_items_to_server(
+    http: &reqwest::Client,
+    client: &WowClient,
+    realm_key: &str,
+    realm_items: &[CachedMarketItem],
+    scanned_at: u64,
+    base_url: &str,
+    region: &str,
+    auth_session: Option<&LiteForgeAuthSession>,
+) -> Result<MarketSyncResult, String> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UploadItem<'a> {
+        item_id: u32,
+        current_copper: u64,
+        available_qty: Option<u32>,
+        history: &'a [(u32, u64, u64)],
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UploadPayload<'a> {
+        flavor: &'a str,
+        region: &'a str,
+        ruleset: &'a str,
+        realm: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uploader: Option<String>,
+        scanned_at: u64,
+        items: Vec<UploadItem<'a>>,
+    }
+
+    let (derived_ruleset, norm_realm) = derive_upload_coordinates(client.flavor, realm_key);
+    // Attribute uploads exclusively to the signed-in Battle.net BattleTag (never computer OS USERNAME/USER).
+    let uploader = auth_session
+        .map(|s| s.user.battletag.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let payload = UploadPayload {
+        flavor: flavor_wire_name(client.flavor),
+        region: if region.trim().is_empty() {
+            "us"
+        } else {
+            region.trim()
+        },
+        ruleset: &derived_ruleset,
+        realm: &norm_realm,
+        uploader,
+        scanned_at,
+        items: realm_items
+            .iter()
+            .map(|it| UploadItem {
+                item_id: it.id,
+                current_copper: it.c,
+                available_qty: it.q,
+                history: &it.hl,
+            })
+            .collect(),
+    };
+
+    let json_bytes =
+        serde_json::to_vec(&payload).map_err(|e| format!("Failed encoding upload: {}", e))?;
+    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(&json_bytes)
+        .map_err(|e| format!("Failed compressing upload: {}", e))?;
+    let gz_bytes = enc
+        .finish()
+        .map_err(|e| format!("Failed finishing gzip: {}", e))?;
+
+    let url = format!("{}/api/v1/upload", base_url);
+    let mut req = http
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Content-Encoding", "gzip")
+        .header("User-Agent", "LiteForge/1.0")
+        .body(gz_bytes);
+    if let Some(sess) = auth_session {
+        if !sess.token.trim().is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", sess.token.trim()));
+        }
+    }
+    let resp = req.send().await.map_err(|_| {
+        "Could not connect to the market server. Please check your internet connection.".to_string()
+    })?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Market server could not accept the upload right now (status {}).",
+            resp.status().as_u16()
+        ));
+    }
+
+    let res = resp
+        .json::<MarketSyncResult>()
+        .await
+        .map_err(|_| "Received an invalid response from the market server.".to_string())?;
+
+    // Clear remote cache TTL so subsequent reads immediately reflect the fresh upload
+    if let Ok(mut g) = mem_remote_cache().lock() {
+        g.clear();
+    }
+    Ok(res)
+}
+
+/// Hashes the client's local AH scan file(s) (`Auctionator.lua` / `Auc-Stat-*.lua`) with SHA-256
+/// and automatically uploads any ruleset (WoW Forever) or server (Retail / Classic) whose scan
+/// data is new since the last upload.
+pub async fn check_and_auto_sync_client(
+    http: &reqwest::Client,
+    client: &WowClient,
+    cache_dir: &Path,
+    preferred_realm: Option<&str>,
+    server_url: &str,
+    region: &str,
+    auth_session: Option<&LiteForgeAuthSession>,
+) -> Result<MarketAutoSyncResult, String> {
+    let _guard = auto_sync_lock().lock().await;
+
+    let base = server_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Ok(MarketAutoSyncResult {
+            client_id: client.id.clone(),
+            uploaded: false,
+            uploaded_realms: Vec::new(),
+            total_accepted: 0,
+            file_sha256: None,
+            last_uploaded_at: None,
+        });
+    }
+
+    let sources = find_all_ah_source_files(client);
+    let Some(file_sha256) = compute_ah_sources_sha256(&sources) else {
+        return Ok(MarketAutoSyncResult {
+            client_id: client.id.clone(),
+            uploaded: false,
+            uploaded_realms: Vec::new(),
+            total_accepted: 0,
+            file_sha256: None,
+            last_uploaded_at: None,
+        });
+    };
+
+    let norm_region = if region.trim().is_empty() {
+        "us".to_string()
+    } else {
+        region.trim().to_ascii_lowercase()
+    };
+
+    let mut state = load_upload_state(cache_dir);
+    let existing = state.clients.get(&client.id).cloned().unwrap_or_default();
+
+    // Fast SHA-256 gate: if the scan file(s) we parse have the exact same SHA-256 digest as our
+    // last completed sync for this server & region, skip without parsing Lua or touching the network.
+    if existing.file_sha256 == file_sha256
+        && existing.server_url == base
+        && existing.region == norm_region
+    {
+        return Ok(MarketAutoSyncResult {
+            client_id: client.id.clone(),
+            uploaded: false,
+            uploaded_realms: Vec::new(),
+            total_accepted: 0,
+            file_sha256: Some(file_sha256),
+            last_uploaded_at: if existing.last_uploaded_at > 0 {
+                Some(existing.last_uploaded_at)
+            } else {
+                None
+            },
+        });
+    }
+
+    let Some(cache) = load_or_build_market_cache_with_sha(client, cache_dir, Some(&file_sha256))
+    else {
+        return Ok(MarketAutoSyncResult {
+            client_id: client.id.clone(),
+            uploaded: false,
+            uploaded_realms: Vec::new(),
+            total_accepted: 0,
+            file_sha256: Some(file_sha256),
+            last_uploaded_at: if existing.last_uploaded_at > 0 {
+                Some(existing.last_uploaded_at)
+            } else {
+                None
+            },
+        });
+    };
+
+    // Prioritize the user's selected ruleset/server first, followed by any other rulesets/servers
+    // in the scan file that have new data.
+    let mut ordered_realms: Vec<String> = Vec::with_capacity(cache.realms.len());
+    if let Some(pref) = preferred_realm {
+        if let Some(matched) = cache.realms.iter().find(|r| r.eq_ignore_ascii_case(pref)) {
+            ordered_realms.push(matched.clone());
+        }
+    }
+    for r in &cache.realms {
+        if !ordered_realms.iter().any(|x| x.eq_ignore_ascii_case(r)) {
+            ordered_realms.push(r.clone());
+        }
+    }
+
+    let same_destination = existing.server_url == base && existing.region == norm_region;
+    let mut next_rec = if same_destination {
+        existing.clone()
+    } else {
+        ClientUploadRecord {
+            server_url: base.to_string(),
+            region: norm_region.clone(),
+            ..Default::default()
+        }
+    };
+    next_rec.server_url = base.to_string();
+    next_rec.region = norm_region;
+
+    let mut uploaded_realms = Vec::new();
+    let mut total_accepted = 0usize;
+    let mut first_err: Option<String> = None;
+
+    for realm_key in &ordered_realms {
+        let Some(items) = cache.by_realm.get(realm_key) else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        let r_lower = realm_key.to_ascii_lowercase();
+        let r_hash = compute_realm_items_sha256(items);
+        if same_destination && next_rec.realm_hashes.get(&r_lower) == Some(&r_hash) {
+            continue;
+        }
+
+        match upload_realm_items_to_server(
+            http,
+            client,
+            realm_key,
+            items,
+            cache.mtime,
+            base,
+            region,
+            auth_session,
+        )
+        .await
+        {
+            Ok(res) => {
+                let ts = now_unix_secs();
+                next_rec.realm_hashes.insert(r_lower, r_hash);
+                next_rec.last_uploaded_at = ts;
+                next_rec.uploader_battletag = auth_session
+                    .map(|s| s.user.battletag.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                uploaded_realms.push(realm_key.clone());
+                total_accepted += res.accepted;
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+
+    if first_err.is_none() {
+        // All changed realms succeeded (or file rewrite had identical parsed prices): mark file SHA-256 synced!
+        next_rec.file_sha256 = file_sha256.clone();
+    }
+    state.clients.insert(client.id.clone(), next_rec.clone());
+    save_upload_state(cache_dir, &state);
+
+    if let Some(err) = first_err {
+        if uploaded_realms.is_empty() {
+            return Err(err);
+        }
+    }
+
+    Ok(MarketAutoSyncResult {
+        client_id: client.id.clone(),
+        uploaded: !uploaded_realms.is_empty(),
+        uploaded_realms,
+        total_accepted,
+        file_sha256: Some(file_sha256),
+        last_uploaded_at: if next_rec.last_uploaded_at > 0 {
+            Some(next_rec.last_uploaded_at)
+        } else {
+            None
+        },
+    })
 }
 
 pub async fn sync_market_to_server(
@@ -2677,8 +3323,8 @@ pub async fn sync_market_to_server(
     preferred_realm: Option<&str>,
     server_url: &str,
     region: &str,
-    ruleset: &str,
-    auth_session: Option<&crate::models::LiteForgeAuthSession>,
+    _ruleset: &str,
+    auth_session: Option<&LiteForgeAuthSession>,
 ) -> Result<MarketSyncResult, String> {
     let base = server_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -2701,96 +3347,51 @@ pub async fn sync_market_to_server(
         .get(&active_realm)
         .ok_or_else(|| format!("No items cached for realm {}", active_realm))?;
 
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct UploadItem<'a> {
-        item_id: u32,
-        current_copper: u64,
-        available_qty: Option<u32>,
-        history: &'a [(u32, u64, u64)],
-    }
+    let res = upload_realm_items_to_server(
+        http,
+        client,
+        &active_realm,
+        realm_items,
+        cache.mtime,
+        base,
+        region,
+        auth_session,
+    )
+    .await?;
 
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct UploadPayload<'a> {
-        flavor: &'a str,
-        region: &'a str,
-        ruleset: &'a str,
-        realm: &'a str,
-        uploader: String,
-        scanned_at: u64,
-        items: Vec<UploadItem<'a>>,
-    }
-
-    let uploader = auth_session
-        .map(|s| s.user.battletag.clone())
-        .or_else(|| {
-            std::env::var("USERNAME")
-                .or_else(|_| std::env::var("USER"))
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| "player".to_string());
-
-    let payload = UploadPayload {
-        flavor: flavor_wire_name(client.flavor),
-        region: if region.trim().is_empty() { "us" } else { region.trim() },
-        ruleset: if ruleset.trim().is_empty() { "default" } else { ruleset.trim() },
-        realm: &active_realm,
-        uploader,
-        scanned_at: cache.mtime,
-        items: realm_items
-            .iter()
-            .map(|it| UploadItem {
-                item_id: it.id,
-                current_copper: it.c,
-                available_qty: it.q,
-                history: &it.hl,
-            })
-            .collect(),
+    // Record the uploaded realm hash so the 10-minute auto-sync won't redundantly re-upload it
+    let mut state = load_upload_state(cache_dir);
+    let norm_region = if region.trim().is_empty() {
+        "us".to_string()
+    } else {
+        region.trim().to_ascii_lowercase()
     };
-
-    let json_bytes =
-        serde_json::to_vec(&payload).map_err(|e| format!("Failed encoding upload: {}", e))?;
-    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
-    enc.write_all(&json_bytes)
-        .map_err(|e| format!("Failed compressing upload: {}", e))?;
-    let gz_bytes = enc
-        .finish()
-        .map_err(|e| format!("Failed finishing gzip: {}", e))?;
-
-    let url = format!("{}/api/v1/upload", base);
-    let mut req = http
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("Content-Encoding", "gzip")
-        .header("User-Agent", "LiteForge/1.0")
-        .body(gz_bytes);
-    if let Some(sess) = auth_session {
-        req = req.header("Authorization", format!("Bearer {}", sess.token));
+    let rec = state.clients.entry(client.id.clone()).or_default();
+    rec.server_url = base.to_string();
+    rec.region = norm_region;
+    rec.last_uploaded_at = now_unix_secs();
+    rec.uploader_battletag = auth_session
+        .map(|s| s.user.battletag.trim().to_string())
+        .filter(|s| !s.is_empty());
+    rec.realm_hashes.insert(
+        active_realm.to_ascii_lowercase(),
+        compute_realm_items_sha256(realm_items),
+    );
+    let all_realms_synced = cache.realms.iter().all(|r| {
+        cache
+            .by_realm
+            .get(r)
+            .map(|its| {
+                rec.realm_hashes.get(&r.to_ascii_lowercase())
+                    == Some(&compute_realm_items_sha256(its))
+            })
+            .unwrap_or(true)
+    });
+    if all_realms_synced && !cache.source_sha256.is_empty() {
+        rec.file_sha256 = cache.source_sha256.clone();
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|_| "Could not connect to the market server. Please check your internet connection.".to_string())?;
+    save_upload_state(cache_dir, &state);
 
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Market server could not accept the upload right now (status {}).",
-            resp.status().as_u16()
-        ));
-    }
-
-    let res = resp
-        .json::<MarketSyncResult>()
-        .await
-        .map_err(|_| "Received an invalid response from the market server.".to_string())?;
-
-    // Clear remote cache TTL so subsequent reads immediately reflect the fresh upload
-    if let Ok(mut g) = mem_remote_cache().lock() {
-        g.clear();
-    }
     Ok(res)
 }
 
@@ -2803,7 +3404,7 @@ pub async fn get_item_candles(
     days: u32,
     server_url: Option<&str>,
     region: &str,
-    ruleset: &str,
+    _ruleset: &str,
 ) -> ItemCandlesResponse {
     let cache = load_or_build_market_cache(client, cache_dir);
     let remote = load_or_fetch_remote_market(
@@ -2812,6 +3413,7 @@ pub async fn get_item_candles(
         cache_dir,
         server_url,
         region,
+        preferred_realm,
         &[item_id],
     )
     .await;
@@ -2826,7 +3428,8 @@ pub async fn get_item_candles(
         })
         .unwrap_or_default();
 
-    // Match server realm coordinates (region/ruleset) if discovered via /api/v1/realms
+    // Match server realm coordinates (region/ruleset) if discovered via /api/v1/realms,
+    // otherwise derive ruleset from Forever ruleset or Retail/Classic server.
     let matched_remote = remote.as_ref().and_then(|rem| {
         rem.realms
             .iter()
@@ -2835,9 +3438,10 @@ pub async fn get_item_candles(
     let eff_region = matched_remote
         .map(|r| r.region.as_str())
         .unwrap_or_else(|| if region.trim().is_empty() { "us" } else { region.trim() });
+    let (derived_ruleset, _) = derive_upload_coordinates(client.flavor, &active_realm);
     let eff_ruleset = matched_remote
         .map(|r| r.ruleset.as_str())
-        .unwrap_or_else(|| if ruleset.trim().is_empty() { "default" } else { ruleset.trim() });
+        .unwrap_or(derived_ruleset.as_str());
 
     // 1. Try community server first if configured
     if let Some(base) = server_url
@@ -2978,7 +3582,20 @@ pub async fn read_market_snapshot(
     .await;
 
     if eff.items.is_empty() {
-        return empty_snapshot();
+        return MarketSnapshot {
+            has_data: false,
+            has_local_scan: eff.has_local_scan,
+            source: eff.source,
+            realms: eff.realms,
+            active_realm: eff.active_realm,
+            active_ruleset: eff.active_ruleset,
+            last_scanned_at: eff.last_scanned_at,
+            last_auto_uploaded_at: eff.last_auto_uploaded_at,
+            local_scan_sha256: eff.local_scan_sha256,
+            total_scanned_items: 0,
+            items: Vec::new(),
+            cooldown_profits: Vec::new(),
+        };
     }
 
     let by_id: HashMap<u32, &CachedMarketItem> =
@@ -3080,13 +3697,17 @@ pub async fn read_market_snapshot(
         source: eff.source,
         realms: eff.realms,
         active_realm: eff.active_realm,
+        active_ruleset: eff.active_ruleset,
         last_scanned_at: eff.last_scanned_at,
+        last_auto_uploaded_at: eff.last_auto_uploaded_at,
+        local_scan_sha256: eff.local_scan_sha256,
         total_scanned_items: eff.total_scanned_items,
         items,
         cooldown_profits,
     }
 }
 
+#[allow(dead_code)]
 fn empty_snapshot() -> MarketSnapshot {
     MarketSnapshot {
         has_data: false,
@@ -3094,7 +3715,10 @@ fn empty_snapshot() -> MarketSnapshot {
         source: String::new(),
         realms: Vec::new(),
         active_realm: String::new(),
+        active_ruleset: String::new(),
         last_scanned_at: None,
+        last_auto_uploaded_at: None,
+        local_scan_sha256: None,
         total_scanned_items: 0,
         items: Vec::new(),
         cooldown_profits: Vec::new(),
@@ -3995,5 +4619,264 @@ AucAdvancedStatStdDevData = {
         assert_eq!(item.q, Some(180));
         assert_eq!(item.sig, "buy");
         assert_eq!(item.h.len(), 2);
+    }
+
+    #[test]
+    fn derives_forever_rulesets_and_retail_classic_servers_cleanly() {
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::Forever, "PvP Horde"),
+            ("pvp".to_string(), "PvP-Horde".to_string())
+        );
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::Forever, "PvP-Alliance"),
+            ("pvp".to_string(), "PvP-Alliance".to_string())
+        );
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::Forever, "PvE"),
+            ("pve".to_string(), "PvE".to_string())
+        );
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::Forever, "Hardcore Horde"),
+            ("hardcore".to_string(), "Hardcore-Horde".to_string())
+        );
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::Forever, "HC-Alliance"),
+            ("hardcore".to_string(), "HC-Alliance".to_string())
+        );
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::Forever, "Roleplay PvP-Horde"),
+            ("roleplay-pvp".to_string(), "Roleplay PvP-Horde".to_string())
+        );
+
+        // Retail & Classic use server (realm) directly with "default" ruleset
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::Retail, "Area 52"),
+            ("default".to_string(), "Area 52".to_string())
+        );
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::ClassicAnniversary, "Nightslayer Horde"),
+            ("default".to_string(), "Nightslayer-Horde".to_string())
+        );
+        assert_eq!(
+            derive_upload_coordinates(WowFlavor::ClassicEra, "Whitemane-Alliance"),
+            ("default".to_string(), "Whitemane-Alliance".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_sync_hashes_scan_files_uploads_only_changed_rulesets_and_uses_battletag() {
+        use crate::models::LiteForgeAuthUser;
+        use flate2::read::GzDecoder;
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let wow_dir = tmp.path().join("_forever_");
+        let addons_dir = wow_dir.join("Interface").join("AddOns");
+        let sv_dir = wow_dir
+            .join("WTF")
+            .join("Account")
+            .join("12345#1")
+            .join("SavedVariables");
+        let cache_dir = tmp.path().join("cache");
+        fs::create_dir_all(&addons_dir).unwrap();
+        fs::create_dir_all(&sv_dir).unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let auc_path = sv_dir.join("Auctionator.lua");
+        fs::write(
+            &auc_path,
+            r#"AUCTIONATOR_PRICE_DATABASE = {
+["__dbversion"] = 6,
+["PvP Horde"] = {
+  ["12360"] = { ["m"] = 650000, ["h"] = { ["2530"] = 650000 } },
+},
+["PvE"] = {
+  ["12360"] = { ["m"] = 520000, ["h"] = { ["2530"] = 520000 } },
+},
+}
+"#,
+        )
+        .unwrap();
+
+        // Spin up local HTTP mock server recording every /api/v1/upload body + auth header
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received: Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let rec_clone = received.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let mut expected_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr_str = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr_str.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        expected_len = v.trim().parse::<usize>().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(he), Some(cl)) = (header_end, expected_len) {
+                        if raw.len() >= he + cl {
+                            break;
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    let hdr_str = String::from_utf8_lossy(&raw[..he]);
+                    let mut auth_hdr = None;
+                    for line in hdr_str.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("authorization") {
+                                auth_hdr = Some(v.trim().to_string());
+                            }
+                        }
+                    }
+                    let body = &raw[he..];
+                    let mut dec = GzDecoder::new(body);
+                    let mut json_bytes = Vec::new();
+                    if dec.read_to_end(&mut json_bytes).is_ok() {
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&json_bytes) {
+                            rec_clone.lock().unwrap().push((auth_hdr, val));
+                        }
+                    }
+                }
+                let resp_body = r#"{"ok":true,"accepted":1,"day":"2026-12-19"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = WowClient {
+            id: format!("test-forever-{}", port),
+            name: "WoW Forever".to_string(),
+            flavor: WowFlavor::Forever,
+            flavor_dir: "_forever_".to_string(),
+            path: wow_dir.to_string_lossy().to_string(),
+            addons_path: addons_dir.to_string_lossy().to_string(),
+            manual: true,
+        };
+        let http = reqwest::Client::new();
+        let server_url = format!("http://127.0.0.1:{}", port);
+        let auth = LiteForgeAuthSession {
+            token: "tok_test_123".to_string(),
+            user: LiteForgeAuthUser {
+                id: 7,
+                bnet_sub: "bnet_7".to_string(),
+                battletag: "Kaizoku#11304".to_string(),
+                created_at: 1_797_600_000,
+            },
+            logged_in_at: 1_797_600_000,
+        };
+
+        // 1. Initial check hashes Auctionator.lua and uploads both Forever rulesets (PvE prioritized first)
+        let r1 = check_and_auto_sync_client(
+            &http,
+            &client,
+            &cache_dir,
+            Some("PvE"),
+            &server_url,
+            "us",
+            Some(&auth),
+        )
+        .await
+        .unwrap();
+        assert!(r1.uploaded);
+        assert_eq!(r1.uploaded_realms, vec!["PvE".to_string(), "PvP-Horde".to_string()]);
+        assert_eq!(r1.total_accepted, 2);
+        let sha1 = r1.file_sha256.clone().expect("file sha256 recorded");
+
+        {
+            let calls = received.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].0.as_deref(), Some("Bearer tok_test_123"));
+            assert_eq!(calls[0].1["ruleset"], "pve");
+            assert_eq!(calls[0].1["realm"], "PvE");
+            assert_eq!(calls[0].1["uploader"], "Kaizoku#11304");
+            assert_eq!(calls[1].1["ruleset"], "pvp");
+            assert_eq!(calls[1].1["realm"], "PvP-Horde");
+            assert_eq!(calls[1].1["uploader"], "Kaizoku#11304");
+        }
+
+        // 2. Subsequent 10m check with unchanged file SHA-256 performs zero uploads
+        let r2 = check_and_auto_sync_client(
+            &http,
+            &client,
+            &cache_dir,
+            Some("PvE"),
+            &server_url,
+            "us",
+            Some(&auth),
+        )
+        .await
+        .unwrap();
+        assert!(!r2.uploaded);
+        assert_eq!(r2.file_sha256.as_deref(), Some(sha1.as_str()));
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        // 3. Updating ONLY PvP-Horde in Auctionator.lua (and without Battle.net login) uploads ONLY PvP-Horde
+        //    and NEVER leaks computer OS USERNAME/USER!
+        fs::write(
+            &auc_path,
+            r#"AUCTIONATOR_PRICE_DATABASE = {
+["__dbversion"] = 6,
+["PvP Horde"] = {
+  ["12360"] = { ["m"] = 695000, ["h"] = { ["2530"] = 695000 } },
+},
+["PvE"] = {
+  ["12360"] = { ["m"] = 520000, ["h"] = { ["2530"] = 520000 } },
+},
+}
+"#,
+        )
+        .unwrap();
+
+        let r3 = check_and_auto_sync_client(
+            &http,
+            &client,
+            &cache_dir,
+            None,
+            &server_url,
+            "us",
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(r3.uploaded);
+        assert_eq!(r3.uploaded_realms, vec!["PvP-Horde".to_string()]);
+        assert_ne!(r3.file_sha256.as_deref(), Some(sha1.as_str()));
+
+        {
+            let calls = received.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert!(calls[2].0.is_none());
+            assert_eq!(calls[2].1["ruleset"], "pvp");
+            assert_eq!(calls[2].1["realm"], "PvP-Horde");
+            assert!(
+                calls[2].1.get("uploader").is_none(),
+                "Unauthenticated upload must never send OS USERNAME"
+            );
+        }
     }
 }

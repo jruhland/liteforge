@@ -442,7 +442,6 @@ export function App() {
   const [bgAutoUpdateDraft, setBgAutoUpdateDraft] = useState(false);
   const [marketServerUrlDraft, setMarketServerUrlDraft] = useState("");
   const [marketRegionDraft, setMarketRegionDraft] = useState("us");
-  const [marketRulesetDraft, setMarketRulesetDraft] = useState("default");
   const [wclClientIdDraft, setWclClientIdDraft] = useState("");
   const [wclClientSecretDraft, setWclClientSecretDraft] = useState("");
   const [openParsesHelpOnEnter, setOpenParsesHelpOnEnter] = useState(false);
@@ -764,6 +763,7 @@ export function App() {
     let cleanupTray = () => {};
     let cleanupProgress = () => {};
     let cleanupBg = () => {};
+    let cleanupMarketAuto = () => {};
 
     void api
       .subscribeDeeplinks((dl) => void processDeeplink(dl))
@@ -852,11 +852,26 @@ export function App() {
       })
       .then((fn) => (cleanupBg = fn));
 
+    void api
+      .onMarketAutoUploaded((ev) => {
+        if (!ev.uploaded) return;
+        const c = activeClientRef.current;
+        if (c && c.id === ev.clientId) {
+          void refreshMarket(c);
+        }
+        const scopeLabel = ev.uploadedRealms.join(", ");
+        setStatusMsg(
+          `Auto-uploaded market scan${scopeLabel ? ` for ${scopeLabel}` : ""} (${plural(ev.totalAccepted, "item")})`,
+        );
+      })
+      .then((fn) => (cleanupMarketAuto = fn));
+
     return () => {
       cleanupDl();
       cleanupTray();
       cleanupProgress();
       cleanupBg();
+      cleanupMarketAuto();
     };
   }, []);
 
@@ -882,6 +897,7 @@ export function App() {
         setAppVersion(ver);
         setMarketCatalog(catalog);
         setConfig(cfg);
+        configRef.current = cfg;
         setCfKeyDraft(cfg.curseforgeApiKey ?? "");
         setChannelDraft(cfg.defaultChannel);
         setCloseToTrayDraft(cfg.closeToTray);
@@ -890,7 +906,6 @@ export function App() {
         setBgAutoUpdateDraft(cfg.autoUpdateInBackground);
         setMarketServerUrlDraft(cfg.marketServerUrl ?? "");
         setMarketRegionDraft(cfg.marketRegion ?? "us");
-        setMarketRulesetDraft(cfg.marketRuleset ?? "default");
         setWclClientIdDraft(cfg.wclClientId ?? "");
         setWclClientSecretDraft(cfg.wclClientSecret ?? "");
         setApiKeyStatus(keyStat);
@@ -1129,6 +1144,7 @@ export function App() {
       lastFocusRefresh = now;
       void refreshTradeskills(c);
       void refreshMarket(c);
+      void api.checkMarketAutoSync(c, null).catch(() => {});
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -1174,8 +1190,10 @@ export function App() {
       refreshHealth(activeClient);
       refreshSavedVars(activeClient);
       void refreshTradeskills(activeClient);
-      setMarketRealm(null);
-      void refreshMarket(activeClient, null);
+      const savedRealm =
+        configRef.current?.marketSelectedRealms?.[activeClient.id] ?? null;
+      setMarketRealm(savedRealm);
+      void refreshMarket(activeClient, savedRealm);
     } else {
       setInstalled([]);
       setBackups([]);
@@ -1409,15 +1427,32 @@ export function App() {
     }
   }
 
-  async function handleSyncMarket() {
-    if (!activeClient) return;
+  async function handleSelectMarketRealm(client: WowClient, nextRealm: string) {
+    setMarketRealm(nextRealm);
+    const curCfg = configRef.current;
+    if (curCfg) {
+      const nextCfg: AppConfig = {
+        ...curCfg,
+        marketSelectedRealms: {
+          ...(curCfg.marketSelectedRealms ?? {}),
+          [client.id]: nextRealm,
+        },
+      };
+      setConfig(nextCfg);
+      configRef.current = nextCfg;
+      await api.saveConfig(nextCfg).catch(() => {});
+      await refreshMarket(client, nextRealm, nextCfg);
+    } else {
+      await refreshMarket(client, nextRealm);
+    }
+    void api.checkMarketAutoSync(client, nextRealm).catch(() => {});
+  }
+
+  async function handleManualMarketRefresh(client: WowClient) {
     setSyncingMarket(true);
-    setError(null);
     try {
-      const res = await api.syncMarketToServer(activeClient, marketRealm);
-      setStatusMsg(`Uploaded prices for ${plural(res.accepted, "item")}`);
-    } catch (e) {
-      setError(friendlyError(e));
+      await api.checkMarketAutoSync(client, marketRealm).catch(() => {});
+      await refreshMarket(client);
     } finally {
       setSyncingMarket(false);
     }
@@ -1758,7 +1793,14 @@ export function App() {
     setShowBnetLoginModal(false);
     void api
       .getConfig()
-      .then((freshCfg) => setConfig(freshCfg))
+      .then((freshCfg) => {
+        setConfig(freshCfg);
+        configRef.current = freshCfg;
+        const c = activeClientRef.current;
+        if (c) {
+          void api.checkMarketAutoSync(c, null).catch(() => {});
+        }
+      })
       .catch(() => {});
     setStatusMsg(
       `Signed in with Battle.net as ${st.user?.battletag ?? "Account"}`,
@@ -2591,7 +2633,6 @@ export function App() {
       autoUpdateInBackground: bgAutoUpdateDraft,
       marketServerUrl: marketServerUrlDraft.trim() || null,
       marketRegion: marketRegionDraft,
-      marketRuleset: marketRulesetDraft,
       wclClientId: wclClientIdDraft.trim() || null,
       wclClientSecret: wclClientSecretDraft.trim() || null,
     };
@@ -3450,9 +3491,12 @@ export function App() {
                   <div class="settings-card">
                     <h4>Community Market Server</h4>
                     <div class="meta">
-                      Automatically loads historic Auction House prices even
-                      without Auctionator installed, and lets you upload local
-                      scans to keep community prices fresh.
+                      Automatically loads historic Auction House prices and
+                      checks local scan file SHA-256 hashes every 10 minutes to
+                      auto-upload new scans by{" "}
+                      <strong>Ruleset</strong> (WoW Forever) or{" "}
+                      <strong>Server</strong> (Retail &amp; Classic) under your
+                      Battle.net BattleTag.
                     </div>
                     <div class="field">
                       <label>Server URL</label>
@@ -3465,35 +3509,19 @@ export function App() {
                         }
                       />
                     </div>
-                    <div style={{ display: "flex", gap: "10px" }}>
-                      <div class="field" style={{ flex: 1 }}>
-                        <label>Region</label>
-                        <select
-                          value={marketRegionDraft}
-                          onChange={(e) =>
-                            setMarketRegionDraft(e.currentTarget.value)
-                          }
-                        >
-                          <option value="us">US</option>
-                          <option value="eu">EU</option>
-                          <option value="kr">KR</option>
-                          <option value="tw">TW</option>
-                        </select>
-                      </div>
-                      <div class="field" style={{ flex: 1 }}>
-                        <label>Ruleset</label>
-                        <select
-                          value={marketRulesetDraft}
-                          onChange={(e) =>
-                            setMarketRulesetDraft(e.currentTarget.value)
-                          }
-                        >
-                          <option value="default">Default</option>
-                          <option value="pvp">PvP</option>
-                          <option value="pve">PvE</option>
-                          <option value="hc">Hardcore</option>
-                        </select>
-                      </div>
+                    <div class="field">
+                      <label>Region</label>
+                      <select
+                        value={marketRegionDraft}
+                        onChange={(e) =>
+                          setMarketRegionDraft(e.currentTarget.value)
+                        }
+                      >
+                        <option value="us">US</option>
+                        <option value="eu">EU</option>
+                        <option value="kr">KR</option>
+                        <option value="tw">TW</option>
+                      </select>
                     </div>
                   </div>
 
@@ -3838,35 +3866,69 @@ export function App() {
                 </div>
               </div>
               <div class="header-actions">
-                {market?.realms && market.realms.length > 1 && (
-                  <select
-                    value={market.activeRealm}
-                    onChange={(e) => {
-                      const nextRealm = e.currentTarget.value;
-                      setMarketRealm(nextRealm);
-                      void refreshMarket(activeClient, nextRealm);
+                {market?.realms && market.realms.length > 0 && (
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
                     }}
-                    title="Select realm"
+                    title={
+                      activeClient.flavor === "forever"
+                        ? "Select WoW Forever ruleset for prices & automatic uploads"
+                        : "Select server for prices & automatic uploads"
+                    }
                   >
-                    {market.realms.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
+                    <span class="meta" style={{ fontWeight: 600 }}>
+                      {activeClient.flavor === "forever"
+                        ? "Ruleset:"
+                        : "Server:"}
+                    </span>
+                    <select
+                      value={market.activeRealm}
+                      onChange={(e) => {
+                        const nextRealm = e.currentTarget.value;
+                        void handleSelectMarketRealm(activeClient, nextRealm);
+                      }}
+                    >
+                      {market.realms.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 )}
                 {market?.hasLocalScan && (
-                  <button
-                    class="primary"
-                    disabled={syncingMarket}
-                    onClick={() => void handleSyncMarket()}
-                    title="Upload your local Auctionator / Auctioneer scan to the community market server"
-                  >
-                    <ShareIcon />
-                    <span>{syncingMarket ? "Uploading..." : "Upload Scan"}</span>
-                  </button>
+                  <>
+                    <span
+                      class={`pill ${syncingMarket ? "" : "ok"}`}
+                      title={
+                        market.localScanSha256
+                          ? `SHA-256 ${market.localScanSha256.slice(0, 10)}… • Checked automatically every 10 minutes${market.lastAutoUploadedAt ? ` • Last uploaded ${new Date(market.lastAutoUploadedAt * 1000).toLocaleString()}` : ""}`
+                          : "Local Auctionator / Auctioneer scan files are hashed and auto-uploaded every 10 minutes"
+                      }
+                    >
+                      {syncingMarket
+                        ? "Checking Scan..."
+                        : `Auto-Sync (10m)${authStatus?.loggedIn && authStatus.user ? ` • ${authStatus.user.battletag}` : ""}`}
+                    </span>
+                    {!authStatus?.loggedIn && (
+                      <button
+                        class="ghost"
+                        onClick={() => requestBattleNetLogin()}
+                        title="Sign in with Battle.net so automatic market uploads show your BattleTag"
+                      >
+                        <UserIcon />
+                        <span>Link BattleTag</span>
+                      </button>
+                    )}
+                  </>
                 )}
-                <button onClick={() => void refreshMarket(activeClient)}>
+                <button
+                  disabled={syncingMarket}
+                  onClick={() => void handleManualMarketRefresh(activeClient)}
+                >
                   <RefreshIcon />
                   <span>Refresh</span>
                 </button>
@@ -7417,8 +7479,8 @@ export function App() {
                 <p class="meta" style={{ margin: 0, lineHeight: 1.5 }}>
                   Sign in via the LiteForge server page with Blizzard Battle.net
                   to link your BattleTag across <strong>Leveling Packs</strong>,{" "}
-                  <strong>Addon Packs</strong>, and{" "}
-                  <strong>Combat Logs</strong>. Your browser will return to
+                  <strong>Addon Packs</strong>, <strong>Market Uploads</strong>,
+                  and <strong>Combat Logs</strong>. Your browser will return to
                   LiteForge automatically.
                 </p>
 

@@ -186,6 +186,111 @@ pub(crate) fn sanitize_part(s: &str, max_len: usize) -> String {
     }
 }
 
+/// Normalizes upload `ruleset` based on flavor:
+/// - In WoW Forever (`"forever"`), derives the ruleset slug (`"pvp"`, `"pve"`, `"hardcore"`,
+///   `"roleplay-pvp"`, etc.) from the selected Forever ruleset when `"default"` / empty is passed.
+/// - In Retail & Classic flavors, uses `"default"` so data is keyed cleanly by Server (`realm`).
+fn normalize_upload_ruleset(flavor: &str, raw_ruleset: &str, realm: &str) -> String {
+    if flavor != "forever" {
+        return "default".to_string();
+    }
+    let clean_rs = sanitize_part(raw_ruleset, 24).replace(' ', "-");
+    if !clean_rs.is_empty() && clean_rs != "default" {
+        return match clean_rs.as_str() {
+            "hc" => "hardcore".to_string(),
+            _ => clean_rs,
+        };
+    }
+
+    let mut base = realm.trim();
+    for suffix in ["-Horde", "-Alliance", "-Neutral", " Horde", " Alliance", " Neutral"] {
+        if base.len() > suffix.len()
+            && base[base.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            base = base[..base.len() - suffix.len()].trim();
+            break;
+        }
+    }
+    let lower = base.to_ascii_lowercase();
+    match lower.as_str() {
+        "" | "default" => "pvp".to_string(),
+        "hc" | "hardcore" => "hardcore".to_string(),
+        "pvp" => "pvp".to_string(),
+        "pve" | "normal" => "pve".to_string(),
+        "rp-pvp" | "rppvp" | "roleplay pvp" | "roleplay-pvp" => "roleplay-pvp".to_string(),
+        "rp" | "roleplay" => "roleplay".to_string(),
+        other => sanitize_part(other, 24).replace(' ', "-"),
+    }
+}
+
+fn migrate_legacy_forever_rulesets(conn: &mut Connection) {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT region, realm FROM candles WHERE flavor = 'forever' AND ruleset = 'default'",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            pairs.extend(rows.flatten());
+        }
+    }
+
+    if !pairs.is_empty() {
+        if let Ok(tx) = conn.transaction() {
+            for (region, realm) in &pairs {
+                let derived = normalize_upload_ruleset("forever", "default", realm);
+                if derived == "default" {
+                    continue;
+                }
+                let _ = tx.execute(
+                    "INSERT INTO candles (
+                        flavor, region, ruleset, realm, item_id, day,
+                        open_copper, high_copper, low_copper, close_copper,
+                        volume_qty, sample_count, first_seen_ts, last_seen_ts
+                     )
+                     SELECT
+                        flavor, region, ?1, realm, item_id, day,
+                        open_copper, high_copper, low_copper, close_copper,
+                        volume_qty, sample_count, first_seen_ts, last_seen_ts
+                     FROM candles
+                     WHERE flavor = 'forever' AND region = ?2 AND ruleset = 'default' AND realm = ?3
+                     ON CONFLICT(flavor, region, ruleset, realm, item_id, day) DO UPDATE SET
+                        open_copper   = CASE WHEN excluded.first_seen_ts < candles.first_seen_ts THEN excluded.open_copper ELSE candles.open_copper END,
+                        high_copper   = MAX(candles.high_copper, excluded.high_copper),
+                        low_copper    = MIN(candles.low_copper, excluded.low_copper),
+                        close_copper  = CASE WHEN excluded.last_seen_ts >= candles.last_seen_ts THEN excluded.close_copper ELSE candles.close_copper END,
+                        volume_qty    = COALESCE(candles.volume_qty, excluded.volume_qty),
+                        sample_count  = candles.sample_count + excluded.sample_count,
+                        first_seen_ts = MIN(candles.first_seen_ts, excluded.first_seen_ts),
+                        last_seen_ts  = MAX(candles.last_seen_ts, excluded.last_seen_ts)",
+                    params![derived, region, realm],
+                );
+                let _ = tx.execute(
+                    "DELETE FROM candles WHERE flavor = 'forever' AND region = ?1 AND ruleset = 'default' AND realm = ?2",
+                    params![region, realm],
+                );
+            }
+            let _ = tx.commit();
+        }
+    }
+
+    let mut log_realms: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT realm FROM uploads_log WHERE flavor = 'forever' AND ruleset = 'default'",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            log_realms.extend(rows.flatten());
+        }
+    }
+    for realm in log_realms {
+        let derived = normalize_upload_ruleset("forever", "default", &realm);
+        if derived != "default" {
+            let _ = conn.execute(
+                "UPDATE uploads_log SET ruleset = ?1 WHERE flavor = 'forever' AND ruleset = 'default' AND realm = ?2",
+                params![derived, realm],
+            );
+        }
+    }
+}
+
 /// Convert Unix timestamp (seconds) to UTC "YYYY-MM-DD" without external chrono dependency.
 pub(crate) fn unix_secs_to_ymd(secs: i64) -> String {
     let z = secs.div_euclid(86_400) + 719_468;
@@ -216,7 +321,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     if let Some(parent) = db_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let conn = Connection::open(db_path)?;
+    let mut conn = Connection::open(db_path)?;
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -263,6 +368,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
         "ALTER TABLE uploads_log ADD COLUMN uploader TEXT NOT NULL DEFAULT 'anonymous'",
         [],
     );
+    migrate_legacy_forever_rulesets(&mut conn);
     packs_auth::init_auth_and_packs_tables(&conn)?;
     logs_server::init_logs_tables(&conn)?;
     Ok(conn)
@@ -307,11 +413,11 @@ fn upsert_payload(
 ) -> Result<(usize, String), String> {
     let flavor = sanitize_part(&payload.flavor, 32);
     let region = sanitize_part(&payload.region, 16);
-    let ruleset = sanitize_part(&payload.ruleset, 24);
     let realm = payload.realm.trim().to_string();
     if realm.is_empty() {
         return Err("realm is required".to_string());
     }
+    let ruleset = normalize_upload_ruleset(&flavor, &payload.ruleset, &realm);
 
     let scan_ts = payload.scanned_at.unwrap_or(ts) as i64;
     let today = unix_secs_to_ymd(scan_ts);
@@ -544,7 +650,7 @@ async fn upload_scan(
     let day = unix_secs_to_ymd(payload.scanned_at.unwrap_or(ts) as i64);
     let flavor = sanitize_part(&payload.flavor, 32);
     let region = sanitize_part(&payload.region, 16);
-    let ruleset = sanitize_part(&payload.ruleset, 24);
+    let ruleset = normalize_upload_ruleset(&flavor, &payload.ruleset, payload.realm.trim());
 
     let backup_rel = match write_backup_gz(
         &state.backups_dir,
@@ -567,9 +673,8 @@ async fn upload_scan(
     };
 
     let mut db = state.db.lock().unwrap();
-    if let Some(authed) = packs_auth::authenticate_headers(&db, &headers) {
-        payload.uploader = Some(authed.battletag);
-    }
+    // Attribute uploads exclusively via verified Battle.net login (never unauthenticated OS computer usernames).
+    payload.uploader = packs_auth::authenticate_headers(&db, &headers).map(|authed| authed.battletag);
     match upsert_payload(&mut db, &payload, &backup_rel, ts) {
         Ok((accepted, day)) => (
             StatusCode::OK,
@@ -1390,5 +1495,69 @@ mod tests {
     fn converts_unix_timestamps_to_ymd() {
         assert_eq!(unix_secs_to_ymd(1_577_836_800), "2020-01-01");
         assert_eq!(unix_secs_to_ymd(1_733_529_600), "2024-12-07");
+    }
+
+    #[test]
+    fn normalizes_and_migrates_forever_rulesets_vs_retail_servers() {
+        assert_eq!(normalize_upload_ruleset("forever", "default", "PvP-Horde"), "pvp");
+        assert_eq!(normalize_upload_ruleset("forever", "", "PvE"), "pve");
+        assert_eq!(
+            normalize_upload_ruleset("forever", "default", "Hardcore-Alliance"),
+            "hardcore"
+        );
+        assert_eq!(normalize_upload_ruleset("retail", "pvp", "Area 52"), "default");
+        assert_eq!(
+            normalize_upload_ruleset("classic_anniversary", "pvp", "Nightslayer-Horde"),
+            "default"
+        );
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE candles (
+                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
+                realm TEXT NOT NULL, item_id INTEGER NOT NULL, day TEXT NOT NULL,
+                open_copper INTEGER NOT NULL, high_copper INTEGER NOT NULL,
+                low_copper INTEGER NOT NULL, close_copper INTEGER NOT NULL,
+                volume_qty INTEGER, sample_count INTEGER NOT NULL DEFAULT 1,
+                first_seen_ts INTEGER NOT NULL, last_seen_ts INTEGER NOT NULL,
+                PRIMARY KEY (flavor, region, ruleset, realm, item_id, day)
+            );
+            CREATE TABLE uploads_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
+                realm TEXT NOT NULL, uploader TEXT NOT NULL DEFAULT 'anonymous',
+                item_count INTEGER NOT NULL,
+                backup_file TEXT NOT NULL, uploaded_at INTEGER NOT NULL
+            );
+            INSERT INTO candles VALUES ('forever','us','default','PvP-Horde',12360,'2026-12-18',600000,650000,590000,640000,15,2,1797600000,1797610000);
+            INSERT INTO uploads_log (flavor, region, ruleset, realm, uploader, item_count, backup_file, uploaded_at)
+                VALUES ('forever','us','default','PvP-Horde','Kaizoku#11304',7661,'b.json.gz',1797685485);
+            ",
+        )
+        .unwrap();
+
+        migrate_legacy_forever_rulesets(&mut conn);
+
+        let migrated_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM candles WHERE flavor='forever' AND ruleset='pvp' AND realm='PvP-Horde'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let legacy_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM candles WHERE flavor='forever' AND ruleset='default'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let log_ruleset: String = conn
+            .query_row("SELECT ruleset FROM uploads_log WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(migrated_count, 1);
+        assert_eq!(legacy_count, 0);
+        assert_eq!(log_ruleset, "pvp");
     }
 }

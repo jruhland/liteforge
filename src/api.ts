@@ -39,6 +39,7 @@ import type {
   LevelingPackSummary,
   LevelingPacksState,
   LiteForgeAuthStatus,
+  MarketAutoSyncResult,
   MarketListItem,
   MarketSnapshot,
   MarketSyncResult,
@@ -233,6 +234,8 @@ export const api = {
     invoke<MarketListItem>("resolve_market_item", { input }),
   syncMarketToServer: (client: WowClient, realm: string | null) =>
     invoke<MarketSyncResult>("sync_market_to_server", { client, realm }),
+  checkMarketAutoSync: (client: WowClient, realm: string | null) =>
+    invoke<MarketAutoSyncResult>("check_market_auto_sync", { client, realm }),
   getItemCandles: (
     client: WowClient,
     realm: string | null,
@@ -519,6 +522,10 @@ export const api = {
     listen<boolean>("background-update-tick", (e) => cb(e.payload)).catch(
       () => () => {},
     ),
+  onMarketAutoUploaded: (cb: (ev: MarketAutoSyncResult) => void) =>
+    listen<MarketAutoSyncResult>("market-auto-uploaded", (e) =>
+      cb(e.payload),
+    ).catch(() => () => {}),
 
   pickFolder: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });

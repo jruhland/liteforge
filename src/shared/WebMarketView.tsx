@@ -305,20 +305,37 @@ export function WebMarketView(props: WebMarketViewProps) {
             </p>
           </div>
           {subTab === "prices" && realms.length > 0 && (
-            <select
-              class="lf-select"
-              value={String(selectedIdx)}
-              onChange={(e) => setSelectedIdx(Number(e.currentTarget.value))}
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
             >
-              {realms.map((r, idx) => (
-                <option
-                  key={`${r.flavor}:${r.realm}:${idx}`}
-                  value={String(idx)}
-                >
-                  {r.realm} ({r.flavor} · {r.itemCount.toLocaleString()} items)
-                </option>
-              ))}
-            </select>
+              <span class="meta" style={{ fontWeight: 600 }}>
+                {(activeRealm?.flavor ?? props.activeFlavor) === "forever"
+                  ? "Ruleset:"
+                  : "Server:"}
+              </span>
+              <select
+                class="lf-select"
+                value={String(selectedIdx)}
+                onChange={(e) => setSelectedIdx(Number(e.currentTarget.value))}
+              >
+                {realms.map((r, idx) => (
+                  <option
+                    key={`${r.flavor}:${r.ruleset}:${r.realm}:${idx}`}
+                    value={String(idx)}
+                  >
+                    {r.realm} ({r.flavor}
+                    {r.ruleset && r.ruleset !== "default"
+                      ? ` · ${r.ruleset}`
+                      : ""}{" "}
+                    · {r.itemCount.toLocaleString()} items)
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
         </div>
 
@@ -420,7 +437,7 @@ export function WebMarketView(props: WebMarketViewProps) {
                   <tr>
                     <th>Uploaded</th>
                     <th>Uploader</th>
-                    <th>Realm</th>
+                    <th>Ruleset / Server</th>
                     <th>Flavor</th>
                     <th>Region / Ruleset</th>
                     <th style={{ textAlign: "right" }}>Items Updated</th>
@@ -436,7 +453,11 @@ export function WebMarketView(props: WebMarketViewProps) {
                     >
                       <td class="meta">{fmtUploadTime(u.uploadedAt)}</td>
                       <td>
-                        <span class="lf-codex-chip">{u.uploader}</span>
+                        <span class="lf-codex-chip">
+                          {u.uploader === "anonymous"
+                            ? "Anonymous"
+                            : u.uploader}
+                        </span>
                       </td>
                       <td>
                         <strong>{u.realm}</strong>
@@ -445,7 +466,10 @@ export function WebMarketView(props: WebMarketViewProps) {
                         <span class="lf-codex-chip forever">{u.flavor}</span>
                       </td>
                       <td class="meta">
-                        {u.region} / {u.ruleset}
+                        {u.region.toUpperCase()}
+                        {u.ruleset && u.ruleset !== "default"
+                          ? ` / ${u.ruleset}`
+                          : ""}
                       </td>
                       <td style={{ textAlign: "right" }}>
                         <strong style={{ color: "#34d399" }}>

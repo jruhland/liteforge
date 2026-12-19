@@ -2396,12 +2396,15 @@ async fn read_market_snapshot(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or(Some(models::DEFAULT_MARKET_SERVER_URL));
+    let pref_realm = realm
+        .as_deref()
+        .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
     let cache_dir = state.store.data_dir();
     Ok(market::read_market_snapshot(
         &state.http,
         &client,
         &cache_dir,
-        realm.as_deref(),
+        pref_realm,
         &extras,
         server_url,
         &cfg.market_region,
@@ -2426,12 +2429,15 @@ async fn search_all_market_items(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or(Some(models::DEFAULT_MARKET_SERVER_URL));
+    let pref_realm = realm
+        .as_deref()
+        .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
     let cache_dir = state.store.data_dir();
     Ok(market::search_all_market_items(
         &state.http,
         &client,
         &cache_dir,
-        realm.as_deref(),
+        pref_realm,
         &query,
         signal_filter.as_deref(),
         sort_by.as_deref(),
@@ -2477,18 +2483,54 @@ async fn sync_market_to_server(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(models::DEFAULT_MARKET_SERVER_URL);
+    let pref_realm = realm
+        .as_deref()
+        .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
     let cache_dir = state.store.data_dir();
     market::sync_market_to_server(
         &state.http,
         &client,
         &cache_dir,
-        realm.as_deref(),
+        pref_realm,
         server_url,
         &cfg.market_region,
         &cfg.market_ruleset,
         cfg.auth_session.as_ref(),
     )
     .await
+}
+
+#[tauri::command]
+async fn check_market_auto_sync(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    client: WowClient,
+    realm: Option<String>,
+) -> Result<models::MarketAutoSyncResult, String> {
+    let cfg = state.store.load_config();
+    let server_url = cfg
+        .market_server_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(models::DEFAULT_MARKET_SERVER_URL);
+    let pref_realm = realm
+        .as_deref()
+        .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
+    let cache_dir = state.store.data_dir();
+    let res = market::check_and_auto_sync_client(
+        &state.http,
+        &client,
+        &cache_dir,
+        pref_realm,
+        server_url,
+        &cfg.market_region,
+        cfg.auth_session.as_ref(),
+    )
+    .await?;
+    if res.uploaded {
+        let _ = app.emit("market-auto-uploaded", &res);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -2505,12 +2547,15 @@ async fn get_item_candles(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or(Some(models::DEFAULT_MARKET_SERVER_URL));
+    let pref_realm = realm
+        .as_deref()
+        .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
     let cache_dir = state.store.data_dir();
     Ok(market::get_item_candles(
         &state.http,
         &client,
         &cache_dir,
-        realm.as_deref(),
+        pref_realm,
         item_id,
         days.unwrap_or(30),
         server_url,
@@ -3637,6 +3682,48 @@ pub fn run() {
                 }
             });
 
+            // Automatic Market AH scan uploader: hashes local Auctionator / Auctioneer scan
+            // files (SHA-256) on startup and every 10 minutes, uploading any new ruleset
+            // (WoW Forever) or server (Retail / Classic) scan under the user's BattleTag.
+            let market_bg_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                loop {
+                    let (http, cache_dir, cfg, clients) = {
+                        let st = market_bg_handle.state::<AppState>();
+                        let cfg = st.store.load_config();
+                        let clients = discovery::discover_clients(&cfg.custom_paths);
+                        (st.http.clone(), st.store.data_dir(), cfg, clients)
+                    };
+                    let server_url = cfg
+                        .market_server_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(models::DEFAULT_MARKET_SERVER_URL)
+                        .to_string();
+                    for client in clients {
+                        let pref_realm = cfg.market_selected_realms.get(&client.id).map(String::as_str);
+                        if let Ok(res) = market::check_and_auto_sync_client(
+                            &http,
+                            &client,
+                            &cache_dir,
+                            pref_realm,
+                            &server_url,
+                            &cfg.market_region,
+                            cfg.auth_session.as_ref(),
+                        )
+                        .await
+                        {
+                            if res.uploaded {
+                                let _ = market_bg_handle.emit("market-auto-uploaded", &res);
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+                }
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -3693,6 +3780,7 @@ pub fn run() {
             get_market_catalog,
             resolve_market_item,
             sync_market_to_server,
+            check_market_auto_sync,
             get_item_candles,
             launch_wow_client,
             is_wow_running,

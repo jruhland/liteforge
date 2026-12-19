@@ -130,6 +130,7 @@ export interface AppConfig {
   marketServerUrl?: string | null;
   marketRegion?: string;
   marketRuleset?: string;
+  marketSelectedRealms?: Record<string, string>;
   wclClientId?: string | null;
   wclClientSecret?: string | null;
   wclLinkedCharacters?: WclLinkedCharacter[];
@@ -259,7 +260,10 @@ export interface MarketSnapshot {
   source?: "local" | "community" | "hybrid" | string;
   realms: string[];
   activeRealm: string;
+  activeRuleset?: string;
   lastScannedAt: number | null;
+  lastAutoUploadedAt?: number | null;
+  localScanSha256?: string | null;
   totalScannedItems?: number;
   items: MarketItemTrend[];
   cooldownProfits: CooldownProfit[];
@@ -292,6 +296,15 @@ export interface MarketSyncResult {
   ok: boolean;
   accepted: number;
   day: string;
+}
+
+export interface MarketAutoSyncResult {
+  clientId: string;
+  uploaded: boolean;
+  uploadedRealms: string[];
+  totalAccepted: number;
+  fileSha256: string | null;
+  lastUploadedAt: number | null;
 }
 
 export interface SavedVarItem {

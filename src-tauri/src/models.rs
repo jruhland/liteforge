@@ -323,6 +323,8 @@ pub struct AppConfig {
     #[serde(default = "default_market_ruleset")]
     pub market_ruleset: String,
     #[serde(default)]
+    pub market_selected_realms: HashMap<String, String>,
+    #[serde(default)]
     pub wcl_client_id: Option<String>,
     #[serde(default)]
     pub wcl_client_secret: Option<String>,
@@ -355,6 +357,7 @@ impl Default for AppConfig {
             market_server_url: default_market_server_url(),
             market_region: default_market_region(),
             market_ruleset: default_market_ruleset(),
+            market_selected_realms: HashMap::new(),
             wcl_client_id: None,
             wcl_client_secret: None,
             wcl_linked_characters: Vec::new(),
@@ -450,7 +453,13 @@ pub struct MarketSnapshot {
     pub source: String,
     pub realms: Vec<String>,
     pub active_realm: String,
+    #[serde(default)]
+    pub active_ruleset: String,
     pub last_scanned_at: Option<u64>,
+    #[serde(default)]
+    pub last_auto_uploaded_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_scan_sha256: Option<String>,
     #[serde(default)]
     pub total_scanned_items: usize,
     pub items: Vec<MarketItemTrend>,
@@ -492,6 +501,17 @@ pub struct MarketSyncResult {
     pub ok: bool,
     pub accepted: usize,
     pub day: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketAutoSyncResult {
+    pub client_id: String,
+    pub uploaded: bool,
+    pub uploaded_realms: Vec<String>,
+    pub total_accepted: usize,
+    pub file_sha256: Option<String>,
+    pub last_uploaded_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
