@@ -1725,9 +1725,23 @@ export function normalizeTalentsForClass(
       ) || incoming?.trees?.[idx];
     const cleanRanks: Record<string, number> = {};
     if (matched?.ranks) {
+      const nameIndex = new Map<string, TalentNodeDef>();
+      for (const nd of def.nodes) {
+        nameIndex.set(nd.name.trim().toLowerCase(), nd);
+      }
       for (const [k, v] of Object.entries(matched.ranks)) {
-        if (typeof v === "number" && v > 0) {
+        if (typeof v !== "number" || v <= 0) continue;
+        if (/^\d+:\d+$/.test(k)) {
           cleanRanks[k] = v;
+        } else {
+          const rawName = k.startsWith("name:") ? k.slice(5) : k;
+          const hit = nameIndex.get(rawName.trim().toLowerCase());
+          if (hit) {
+            cleanRanks[talentNodeKey(hit.tier, hit.col)] = Math.min(
+              v,
+              hit.maxRank,
+            );
+          }
         }
       }
     }

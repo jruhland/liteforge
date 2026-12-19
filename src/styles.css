@@ -10538,6 +10538,16 @@ a.lf-dropdown-sync-btn {
   user-select: none;
 }
 
+.lf-wow-tree-empty-note {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #fde68a;
+  background: rgba(245, 197, 66, 0.08);
+  border-bottom: 1px solid rgba(245, 197, 66, 0.22);
+}
+
 .lf-wow-tree-canvas.horizontal {
   padding: 12px 14px 14px;
 }

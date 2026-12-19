@@ -462,6 +462,54 @@ pub fn hydrate_equipment_from_codex(
     }
 }
 
+fn parse_bnet_spec_talent_ranks(spec: &Value) -> HashMap<String, i64> {
+    let mut ranks = HashMap::new();
+    let Some(list) = spec.get("talents").and_then(|x| x.as_array()) else {
+        return ranks;
+    };
+    for t in list {
+        let rank = t
+            .get("talent_rank")
+            .or_else(|| t.get("rank"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0);
+        if rank <= 0 {
+            continue;
+        }
+        // Prefer explicit 0-indexed grid coordinates when present
+        let tier_opt = t
+            .get("tier")
+            .or_else(|| t.get("row"))
+            .or_else(|| t.pointer("/talent/tier"))
+            .or_else(|| t.pointer("/talent/row"))
+            .and_then(|x| x.as_i64());
+        let col_opt = t
+            .get("column")
+            .or_else(|| t.get("col"))
+            .or_else(|| t.pointer("/talent/column"))
+            .or_else(|| t.pointer("/talent/col"))
+            .and_then(|x| x.as_i64());
+        if let (Some(tier), Some(col)) = (tier_opt, col_opt) {
+            if tier >= 0 && col >= 0 {
+                ranks.insert(format!("{tier}:{col}"), rank);
+                continue;
+            }
+        }
+        // Otherwise store normalized spell/talent name so the frontend resolves it to tier:col
+        let tname = t
+            .pointer("/spell_tooltip/spell/name")
+            .or_else(|| t.pointer("/talent/name"))
+            .or_else(|| t.get("name"))
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+        if !tname.is_empty() {
+            ranks.insert(format!("name:{tname}"), rank);
+        }
+    }
+    ranks
+}
+
 fn summarize_talents(talents: &ArmoryTalentsPayload) -> (String, String) {
     let mut best_spec = talents.spec_name.trim().to_string();
     if !talents.trees.is_empty() {
@@ -1623,11 +1671,12 @@ pub async fn sync_user_characters_from_bnet(
                                         .and_then(|x| x.as_i64())
                                         .unwrap_or(0);
                                     if !tname.is_empty() {
+                                        let ranks = parse_bnet_spec_talent_ranks(sp);
                                         incoming.talents.trees.push(ArmoryTalentTreeAllocation {
                                             name: tname,
                                             points: pts,
                                             icon: String::new(),
-                                            ranks: HashMap::new(),
+                                            ranks,
                                         });
                                     }
                                 }
@@ -2962,5 +3011,33 @@ mod tests {
         assert_eq!(incoming.faction.as_deref(), Some("Alliance"));
         assert_eq!(incoming.talents.spec_name, "Restoration");
         assert_eq!(incoming.fallback_avg_ilvl, Some(78));
+    }
+
+    #[test]
+    fn parses_bnet_spec_talent_ranks_by_coords_and_name() {
+        let spec_json = serde_json::json!({
+            "specialization_name": "Fury",
+            "spent_points": 8,
+            "talents": [
+                {
+                    "talent": { "id": 100, "name": "Cruelty" },
+                    "spell_tooltip": { "spell": { "name": "Cruelty" } },
+                    "talent_rank": 5
+                },
+                {
+                    "tier": 1,
+                    "column": 2,
+                    "talent_rank": 3
+                },
+                {
+                    "talent": { "name": "Zero Rank" },
+                    "talent_rank": 0
+                }
+            ]
+        });
+        let ranks = parse_bnet_spec_talent_ranks(&spec_json);
+        assert_eq!(ranks.get("name:cruelty"), Some(&5));
+        assert_eq!(ranks.get("1:2"), Some(&3));
+        assert!(!ranks.contains_key("name:zero rank"));
     }
 }

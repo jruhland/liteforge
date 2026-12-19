@@ -1090,6 +1090,12 @@ function WowTabbedTalentFrame({
             ) : null}
           </div>
 
+          {!editable && activeAlloc.points > 0 && sumTreeRanks(activeRanks) === 0 ? (
+            <div className="lf-wow-tree-empty-note" role="status">
+              Only tree point totals (<strong>{activeAlloc.points}</strong> pts) were returned for this import. Click <strong>Sync Now</strong> or log in with LiteForge Companion to capture individual talent ranks.
+            </div>
+          ) : null}
+
           {(() => {
             const isLegacy = system === "legacy";
             const slotCount = 4;
