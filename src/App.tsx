@@ -45,6 +45,8 @@ import {
 } from "./icons";
 import { GuideView } from "./GuideView";
 import { ParsesView } from "./ParsesView";
+import { setSharedServerBase, sharedClient } from "./shared/client";
+import { CodexView } from "./shared/CodexView";
 import type {
   AddonDetails,
   AddonHealthIssue,
@@ -235,6 +237,7 @@ export function App() {
     | "packs"
     | "tradeskills"
     | "market"
+    | "codex"
     | "parses"
     | "guide"
     | "backups"
@@ -917,6 +920,18 @@ export function App() {
     })();
   }, []);
 
+  useEffect(() => {
+    setSharedServerBase(config?.marketServerUrl);
+  }, [config?.marketServerUrl]);
+
+  useEffect(() => {
+    if (!activeClient) return;
+    const t = setTimeout(() => {
+      void sharedClient.syncPassiveCodexFromClient(activeClient).catch(() => {});
+    }, 1800);
+    return () => clearTimeout(t);
+  }, [activeClient?.id]);
+
   // Periodic in-app checks while LiteForge is open:
   // - Addon updates every 5 minutes
   // - LiteForge app / Hot-UI OTA updates every 1 hour
@@ -934,6 +949,7 @@ export function App() {
         setInstalled(list);
         void refreshTradeskills(c);
         void refreshMarket(c);
+        void sharedClient.syncPassiveCodexFromClient(c).catch(() => {});
         const pending = list.filter(
           (a) => a.status === "update_available" && !a.pinned && a.externalId,
         );
@@ -2745,6 +2761,12 @@ export function App() {
         run: () => setPageView("parses"),
       });
       items.push({
+        id: "nav:codex",
+        label: "Open LiteForge Codex DB (Items, Quests, NPCs & Drop Rates)",
+        group: "Navigate",
+        run: () => setPageView("codex"),
+      });
+      items.push({
         id: "nav:guide",
         label: "Open WoW Forever Leveling Guide & Companion Sync",
         group: "Navigate",
@@ -3121,6 +3143,13 @@ export function App() {
           >
             <MapIcon />
             <span>Guide</span>
+          </button>
+          <button
+            class={`nav-item ${pageView === "codex" ? "active" : ""}`}
+            onClick={() => setPageView("codex")}
+          >
+            <GlobeIcon />
+            <span>Codex</span>
           </button>
         </nav>
 
@@ -3730,6 +3759,23 @@ export function App() {
             }}
             externalHelpOpen={openParsesHelpOnEnter}
             onExternalHelpHandled={() => setOpenParsesHelpOnEnter(false)}
+          />
+        ) : pageView === "codex" ? (
+          <CodexView
+            defaultFlavor={activeClient?.flavor ?? "forever"}
+            activeDesktopClient={activeClient}
+            onJumpToMarket={(q) => {
+              setMarketTab("trends");
+              setActiveMarketListId("all_ah");
+              setAllAhSignal("all");
+              setMarketQuery(q);
+              setPageView("market");
+              if (activeClient) void refreshMarket(activeClient);
+            }}
+            showToast={(msg, isErr) => {
+              if (isErr) setError(msg);
+              else setStatusMsg(msg);
+            }}
           />
         ) : pageView === "guide" && activeClient ? (
           <GuideView

@@ -6,6 +6,16 @@ on:
       - main
     paths:
       - "server/**"
+      - "src/shared/**"
+      - "src/webEntry.tsx"
+      - "src/icons.tsx"
+      - "src/marketHelpers.tsx"
+      - "src/styles.css"
+      - "index.web.html"
+      - "vite.web.config.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".dockerignore"
       - ".github/workflows/deploy-server.yml"
   workflow_dispatch:
 
@@ -25,7 +35,6 @@ jobs:
         uses: superfly/flyctl-actions/setup-flyctl@master
 
       - name: Deploy to Fly.io
-        working-directory: server
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy --remote-only --ha=false
+        run: flyctl deploy --config server/fly.toml --dockerfile server/Dockerfile --remote-only --ha=false

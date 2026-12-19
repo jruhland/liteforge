@@ -4437,3 +4437,611 @@ textarea:focus {
   gap: 7px;
   flex-wrap: wrap;
 }
+
+/* ============================================================================
+   Shared LiteForge Codex DB, Wowhead-Style Tooltips, Zone Radar & Web SPA
+   ============================================================================ */
+
+.web-app-shell {
+  width: 100vw;
+  height: 100vh;
+}
+
+.lf-web-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 9999;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: #14161f;
+  border: 1px solid rgba(212, 168, 83, 0.45);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  max-width: 420px;
+}
+
+.lf-web-toast.err {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+.lf-codex-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.lf-codex-body {
+  overflow-y: auto;
+  padding: 16px 22px 28px;
+}
+
+.lf-codex-stats-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.lf-codex-stats-strip strong {
+  color: var(--text);
+}
+
+.gold-accent {
+  color: #d4a853;
+}
+
+.lf-codex-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 11px;
+}
+
+.lf-select {
+  background: #11131a;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.lf-kind-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #0d0e13;
+  border: 1px solid var(--border);
+}
+
+.lf-kind-pills button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 5px 11px;
+  font-size: 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.lf-kind-pills button.active {
+  background: rgba(129, 140, 248, 0.18);
+  color: #eef2ff;
+  font-weight: 600;
+}
+
+.lf-zone-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 10px 0 2px;
+  scrollbar-width: thin;
+}
+
+.lf-zone-pills-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  margin-right: 2px;
+}
+
+.lf-zone-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: #101219;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.lf-zone-pill.forever {
+  border-color: rgba(212, 168, 83, 0.35);
+}
+
+.lf-zone-pill.active {
+  background: rgba(212, 168, 83, 0.18);
+  border-color: rgba(212, 168, 83, 0.65);
+  color: #f6dca0;
+}
+
+.lf-zone-pill-lvl {
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+
+.lf-codex-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+}
+
+.lf-codex-chip.forever {
+  color: #f5cf7e;
+  border-color: rgba(212, 168, 83, 0.45);
+  background: rgba(212, 168, 83, 0.13);
+}
+
+.lf-codex-chip.live {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.lf-codex-chip.horde {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.lf-codex-chip.alliance {
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.4);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.lf-codex-chip.boss {
+  color: #f9a8d4;
+  border-color: rgba(236, 72, 153, 0.45);
+  background: rgba(236, 72, 153, 0.13);
+  margin-left: 6px;
+}
+
+.lf-codex-chip.elite {
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  margin-left: 6px;
+}
+
+.lf-codex-chip.rare {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.45);
+  background: rgba(167, 139, 250, 0.13);
+  margin-left: 6px;
+}
+
+.lf-kind-tag {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.lf-kind-tag.item {
+  background: rgba(168, 85, 247, 0.16);
+  color: #d8b4fe;
+}
+
+.lf-kind-tag.quest {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+
+.lf-kind-tag.npc {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+.lf-kind-tag.object {
+  background: rgba(52, 211, 153, 0.15);
+  color: #6ee7b7;
+}
+
+.lf-results-caption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.lf-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.lf-data-table th {
+  text-align: left;
+  padding: 9px 11px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.lf-data-table td {
+  padding: 9px 11px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  vertical-align: middle;
+}
+
+.lf-data-table tr.clickable {
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.lf-data-table tr.clickable:hover,
+.lf-data-table tr.selected-row {
+  background: rgba(129, 140, 248, 0.08);
+}
+
+.lf-codex-breadcrumb {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.lf-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: #13151e;
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.lf-mini-btn:hover {
+  border-color: rgba(129, 140, 248, 0.5);
+  background: #181b26;
+}
+
+.lf-entity-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .lf-entity-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lf-entity-main,
+.lf-entity-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.lf-section-card {
+  padding: 15px 17px;
+  border-radius: 11px;
+  background: #0e1017;
+  border: 1px solid var(--border);
+}
+
+.lf-section-card h3,
+.lf-section-card h4 {
+  margin: 0 0 10px;
+  color: var(--text);
+}
+
+/* Authentic Dark WoW Item Tooltip */
+.lf-wow-tooltip {
+  padding: 15px 18px;
+  border-radius: 11px;
+  background: linear-gradient(180deg, #0b0d16 0%, #07080e 100%);
+  border: 1.5px solid rgba(212, 168, 83, 0.45);
+  max-width: 520px;
+}
+
+.lf-wow-tooltip-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.lf-wow-tooltip-title {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.lf-wow-tooltip-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lf-wow-ilvl {
+  font-size: 12px;
+  color: #ffd100;
+  font-weight: 600;
+}
+
+.lf-wow-tooltip-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+  color: #eef2f9;
+}
+
+.lf-wow-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  line-height: 1.42;
+}
+
+.lf-wow-line.effect {
+  color: #1eff00;
+}
+
+.lf-wow-line.flavor {
+  color: #ffd100;
+  font-style: italic;
+}
+
+.lf-wow-line.muted {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.lf-wow-sell-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* Stylized Dark Zone Coordinate Radar Map */
+.lf-zone-radar-card {
+  padding: 13px 15px;
+  border-radius: 11px;
+  background: #0e1017;
+  border: 1px solid var(--border);
+}
+
+.lf-zone-radar-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lf-zone-coords {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #d4a853;
+}
+
+.lf-zone-radar-canvas {
+  position: relative;
+  margin-top: 10px;
+  width: 100%;
+  height: 170px;
+  border-radius: 9px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 35% 35%, rgba(212, 168, 83, 0.11), transparent 60%),
+    radial-gradient(circle at 75% 70%, rgba(99, 102, 241, 0.12), transparent 55%),
+    #090b11;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lf-zone-grid-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.lf-zone-grid-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.lf-zone-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #f5cf7e;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.85));
+}
+
+.lf-zone-pin-tag {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(10, 12, 18, 0.92);
+  border: 1px solid rgba(212, 168, 83, 0.5);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lf-quest-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.lf-quest-text-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.lf-quest-text-block p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  white-space: pre-line;
+}
+
+.lf-quest-rewards-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.lf-item-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.lf-item-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #131621;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  text-align: left;
+}
+
+.lf-item-pill:hover {
+  border-color: rgba(212, 168, 83, 0.5);
+}
+
+.lf-link-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lf-link-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #131621;
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.lf-link-row:hover {
+  border-color: rgba(129, 140, 248, 0.5);
+}
+
+.lf-link-row.current {
+  border-color: rgba(212, 168, 83, 0.55);
+  background: rgba(212, 168, 83, 0.1);
+  cursor: default;
+}
+
+.lf-market-price-big {
+  font-size: 18px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.lf-pack-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.lf-web-pack-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.lf-parse-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}

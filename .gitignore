@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-ota/
+dist-web/
 src-tauri/target/
 src-tauri/gen/
 server/target/

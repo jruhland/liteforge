@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod codex;
 pub mod community;
 pub mod companion;
 pub mod deeplink;
@@ -3297,6 +3298,22 @@ fn delete_local_leveling_pack(
         .delete_local_pack(&state.store, client.as_ref(), &pack_id)
 }
 
+#[tauri::command]
+async fn sync_codex_from_client(
+    state: State<'_, AppState>,
+    client: WowClient,
+) -> Result<codex::CodexSyncSummary, String> {
+    codex::sync_client_codex(&state.http, &state.store, &client).await
+}
+
+#[tauri::command]
+async fn codex_fetch_json(
+    state: State<'_, AppState>,
+    rel_path_and_query: String,
+) -> Result<serde_json::Value, String> {
+    codex::fetch_codex_json(&state.http, &state.store, &rel_path_and_query).await
+}
+
 fn versions_look_same(installed: &str, remote: &str) -> bool {
     let a = installed
         .trim()
@@ -3530,6 +3547,8 @@ pub fn run() {
             encode_leveling_pack_share_code,
             import_leveling_pack_input,
             delete_local_leveling_pack,
+            sync_codex_from_client,
+            codex_fetch_json,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LiteForge")

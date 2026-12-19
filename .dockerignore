@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+dist
+dist-ota
+dist-web
+src-tauri
+server/target
+server/data
+addon
+docs
+*.log
+.DS_Store

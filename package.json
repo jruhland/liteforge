@@ -1,11 +1,12 @@
 {
   "name": "liteforge",
   "private": true,
-  "version": "0.30.0",
+  "version": "0.31.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:web": "tsc && vite build --config vite.web.config.ts",
     "build:ota": "vite build --config vite.ota.config.ts && node scripts/package-ota-ui.mjs",
     "preview": "vite preview",
     "tauri": "tauri",

@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
+mod codex_db;
 mod packs_auth;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
@@ -28,6 +29,7 @@ const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
 pub(crate) struct AppState {
     pub(crate) db: Mutex<Connection>,
     pub(crate) backups_dir: PathBuf,
+    pub(crate) web_dist_dir: PathBuf,
     pub(crate) http: reqwest::Client,
 }
 
@@ -209,7 +211,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     if let Some(parent) = db_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let conn = Connection::open(db_path)?;
+    let mut conn = Connection::open(db_path)?;
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -257,6 +259,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
         [],
     );
     packs_auth::init_auth_and_packs_tables(&conn)?;
+    codex_db::init_codex_tables(&mut conn)?;
     Ok(conn)
 }
 
@@ -878,6 +881,59 @@ async fn dashboard_ui() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
 }
 
+async fn serve_spa_index(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    for candidate in ["index.web.html", "index.html"] {
+        let p = state.web_dist_dir.join(candidate);
+        if let Ok(html) = fs::read_to_string(&p) {
+            return (
+                StatusCode::OK,
+                [
+                    ("content-type", "text/html; charset=utf-8"),
+                    ("cache-control", "no-cache"),
+                ],
+                html,
+            )
+                .into_response();
+        }
+    }
+    Html(DASHBOARD_HTML).into_response()
+}
+
+async fn serve_web_asset(
+    State(state): State<Arc<AppState>>,
+    AxumPath(rel): AxumPath<String>,
+) -> impl IntoResponse {
+    if rel.contains("..") || rel.contains('\\') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let asset_path = state.web_dist_dir.join("assets").join(rel.trim_start_matches('/'));
+    let Ok(bytes) = fs::read(&asset_path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = if rel.ends_with(".js") || rel.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if rel.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if rel.ends_with(".svg") {
+        "image/svg+xml"
+    } else if rel.ends_with(".png") {
+        "image/png"
+    } else if rel.ends_with(".woff2") {
+        "font/woff2"
+    } else {
+        "application/octet-stream"
+    };
+    (
+        StatusCode::OK,
+        [
+            ("content-type", mime),
+            ("cache-control", "public, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 const DASHBOARD_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
@@ -988,15 +1044,19 @@ async fn main() {
     let backups_dir = data_dir.join("backups");
     fs::create_dir_all(&backups_dir).expect("failed to create backups directory");
 
+    let web_dist_dir = PathBuf::from(
+        std::env::var("LITEFORGE_WEB_DIST").unwrap_or_else(|_| "../dist-web".to_string()),
+    );
     let conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("LiteForgeServer/0.29")
+        .user_agent("LiteForgeServer/0.31")
         .build()
         .expect("failed to build HTTP client");
     let state = Arc::new(AppState {
         db: Mutex::new(conn),
         backups_dir,
+        web_dist_dir,
         http,
     });
 
@@ -1006,7 +1066,17 @@ async fn main() {
         .allow_headers(Any);
 
     let app = Router::new()
-        .route("/", get(dashboard_ui))
+        .route("/", get(serve_spa_index))
+        .route("/status", get(dashboard_ui))
+        .route("/assets/{*path}", get(serve_web_asset))
+        .route("/db", get(serve_spa_index))
+        .route("/db/{*path}", get(serve_spa_index))
+        .route("/logs", get(serve_spa_index))
+        .route("/logs/{*path}", get(serve_spa_index))
+        .route("/market", get(serve_spa_index))
+        .route("/market/{*path}", get(serve_spa_index))
+        .route("/packs", get(serve_spa_index))
+        .route("/packs/{*path}", get(serve_spa_index))
         .route("/health", get(health))
         .route("/api/v1/upload", post(upload_scan))
         .route("/api/v1/uploads", get(list_uploads))
@@ -1014,6 +1084,14 @@ async fn main() {
         .route("/api/v1/candles", get(get_batch_candles))
         .route("/api/v1/item/{item_id}/candles", get(get_single_item_candles))
         .route("/api/v1/realms", get(list_realms))
+        .route("/api/v1/db/stats", get(codex_db::get_codex_stats))
+        .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
+        .route("/api/v1/db/search", get(codex_db::search_codex))
+        .route("/api/v1/db/item/{item_id}", get(codex_db::get_codex_item))
+        .route("/api/v1/db/quest/{quest_id}", get(codex_db::get_codex_quest))
+        .route("/api/v1/db/npc/{npc_id}", get(codex_db::get_codex_npc))
+        .route("/api/v1/db/object/{object_id}", get(codex_db::get_codex_object))
+        .route("/api/v1/db/ingest", post(codex_db::ingest_codex_batch))
         .route("/api/v1/auth/config", get(packs_auth::get_auth_config))
         .route("/api/v1/auth/bnet/start", post(packs_auth::start_bnet_oauth))
         .route("/api/v1/auth/bnet/callback", get(packs_auth::bnet_oauth_callback))

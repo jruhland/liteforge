@@ -3492,7 +3492,384 @@ local function createMinimapButton()
 end
 
 -- ============================================================================
--- 5. Event Dispatcher & Slash Commands
+-- 5. Passive Global Codex Collector (Items, Quests, NPCs, Drops & Vendors)
+-- ============================================================================
+
+local MAX_CODEX_ITEMS = 600
+local MAX_CODEX_NPCS = 500
+local MAX_CODEX_QUESTS = 300
+local seenLootGuids = {}
+local lastUnitScanAt = 0
+local codexScanTip = nil
+
+local function detectClientFlavorTag()
+  if isForeverClient() then return "forever" end
+  local toc = getClientTocVersion()
+  if toc >= 100000 then return "retail" end
+  if toc >= 50000 then return "mop" end
+  if toc >= 40000 then return "cata" end
+  if toc >= 20000 then return "tbc" end
+  return "classic"
+end
+
+local function ensureCodexStore()
+  if type(LiteForgeCompanionDB) ~= "table" then
+    LiteForgeCompanionDB = { schemaVersion = 3, characters = {} }
+  end
+  if type(LiteForgeCompanionDB.codex) ~= "table" then
+    LiteForgeCompanionDB.codex = {}
+  end
+  local cx = LiteForgeCompanionDB.codex
+  cx.flavor = detectClientFlavorTag()
+  cx.toc = getClientTocVersion()
+  cx.realm = (GetRealmName and GetRealmName()) or cx.realm or ""
+  if type(cx.items) ~= "table" then cx.items = {} end
+  if type(cx.quests) ~= "table" then cx.quests = {} end
+  if type(cx.npcs) ~= "table" then cx.npcs = {} end
+  return cx
+end
+
+local function trimCodexMap(tbl, maxEntries)
+  local count = 0
+  local oldestKey, oldestTs = nil, nil
+  for k, v in pairs(tbl) do
+    count = count + 1
+    local ts = (type(v) == "table" and tonumber(v.ts)) or 0
+    if not oldestTs or ts < oldestTs then
+      oldestTs = ts
+      oldestKey = k
+    end
+  end
+  if count > maxEntries and oldestKey ~= nil then
+    tbl[oldestKey] = nil
+  end
+end
+
+local function parseNpcIdFromGuid(guid)
+  if type(guid) ~= "string" or guid == "" then return nil end
+  local nid = string.match(guid, "^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+    or string.match(guid, "^Vehicle%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+  local num = nid and tonumber(nid)
+  if num and num > 0 then return num end
+  return nil
+end
+
+local function parseItemIdFromLink(link)
+  if type(link) == "number" and link > 0 then return math.floor(link) end
+  if type(link) ~= "string" then return nil end
+  local iid = string.match(link, "item:(%d+)")
+  local num = iid and tonumber(iid)
+  if num and num > 0 then return num end
+  return nil
+end
+
+local function getCodexScanTooltip()
+  if codexScanTip then return codexScanTip end
+  if not CreateFrame or not WorldFrame then return nil end
+  local ok, tip = pcall(function()
+    local t = CreateFrame("GameTooltip", "LiteForgeCodexScanTip", nil, "GameTooltipTemplate")
+    if t and t.SetOwner then
+      t:SetOwner(WorldFrame, "ANCHOR_NONE")
+    end
+    return t
+  end)
+  if ok and tip then
+    codexScanTip = tip
+    return tip
+  end
+  return nil
+end
+
+local function scanItemTooltipLines(itemId)
+  local tip = getCodexScanTooltip()
+  if not tip or not tip.SetHyperlink or not tip.NumLines then return nil end
+  local lines = {}
+  pcall(function()
+    tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+    tip:ClearLines()
+    tip:SetHyperlink("item:" .. tostring(itemId))
+    local num = math.min(20, tonumber(tip:NumLines()) or 0)
+    for i = 2, num do
+      local leftFs = _G["LiteForgeCodexScanTipTextLeft" .. tostring(i)]
+      local rightFs = _G["LiteForgeCodexScanTipTextRight" .. tostring(i)]
+      local lt = leftFs and leftFs.GetText and leftFs:GetText()
+      local rt = rightFs and rightFs.IsShown and rightFs:IsShown() and rightFs.GetText and rightFs:GetText()
+      if type(lt) == "string" and lt ~= "" then
+        local cleanL = string.gsub(lt, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        if type(rt) == "string" and rt ~= "" then
+          local cleanR = string.gsub(rt, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+          lines[#lines + 1] = cleanL .. "   " .. cleanR
+        else
+          lines[#lines + 1] = cleanL
+        end
+      end
+    end
+  end)
+  return (#lines > 0) and lines or nil
+end
+
+local function recordCodexItem(linkOrId)
+  local itemId = parseItemIdFromLink(linkOrId)
+  if not itemId or not GetItemInfo then return nil end
+  local cx = ensureCodexStore()
+  local key = tostring(itemId)
+  local existing = cx.items[key]
+  if existing and type(existing.lines) == "table" and #existing.lines > 0 then
+    return itemId
+  end
+  local ok, name, _, quality, iLevel, reqLevel, itemType, itemSubType, _, equipLoc, icon, sellPrice, classID, subClassID =
+    pcall(GetItemInfo, itemId)
+  if not ok or type(name) ~= "string" or name == "" then return itemId end
+
+  local lines = nil
+  if not (InCombatLockdown and InCombatLockdown()) then
+    lines = scanItemTooltipLines(itemId)
+  end
+
+  cx.items[key] = {
+    id = itemId,
+    name = name,
+    quality = tonumber(quality) or 1,
+    ilvl = tonumber(iLevel) or 0,
+    rlvl = tonumber(reqLevel) or 0,
+    type = tostring(itemType or ""),
+    subType = tostring(itemSubType or ""),
+    equipLoc = tostring(equipLoc or ""),
+    icon = icon and tostring(icon) or "",
+    sell = tonumber(sellPrice) or 0,
+    cls = tonumber(classID) or 0,
+    sub = tonumber(subClassID) or 0,
+    lines = lines or (existing and existing.lines) or nil,
+    ts = (time and time()) or 0,
+  }
+  cx.updatedAt = (time and time()) or 0
+  trimCodexMap(cx.items, MAX_CODEX_ITEMS)
+  return itemId
+end
+
+local function recordCodexNpcUnit(unit)
+  if not UnitGUID or not UnitName or not UnitExists then return nil end
+  local okE, exists = pcall(UnitExists, unit)
+  if not okE or not exists then return nil end
+  if UnitIsPlayer and UnitIsPlayer(unit) then return nil end
+  local guid = UnitGUID(unit)
+  local npcId = parseNpcIdFromGuid(guid)
+  if not npcId then return nil end
+  local name = UnitName(unit)
+  if type(name) ~= "string" or name == "" or name == "Unknown" then return nil end
+
+  local cx = ensureCodexStore()
+  local key = tostring(npcId)
+  local entry = cx.npcs[key] or { id = npcId, kills = 0, drops = {}, vendor = {} }
+  entry.name = name
+
+  local lvl = (UnitLevel and tonumber(UnitLevel(unit))) or 0
+  if lvl and lvl > 0 then
+    entry.minL = (entry.minL and entry.minL > 0) and math.min(entry.minL, lvl) or lvl
+    entry.maxL = (entry.maxL and entry.maxL > 0) and math.max(entry.maxL, lvl) or lvl
+  elseif lvl == -1 then
+    entry.maxL = math.max(entry.maxL or 0, 63)
+  end
+
+  local cls = (UnitClassification and UnitClassification(unit)) or "normal"
+  if cls == "worldboss" or cls == "Boss" then entry.rank = 3
+  elseif cls == "rareelite" then entry.rank = 2
+  elseif cls == "rare" then entry.rank = 4
+  elseif cls == "elite" then entry.rank = math.max(entry.rank or 0, 1)
+  else entry.rank = entry.rank or 0 end
+
+  local curZone, _, px, py = getPlayerMapCoords()
+  if type(curZone) == "string" and curZone ~= "" then
+    entry.zone = curZone
+    if px and py and (not entry.x or entry.x == 0) then
+      entry.x = math.floor(px * 10 + 0.5) / 10
+      entry.y = math.floor(py * 10 + 0.5) / 10
+    end
+  end
+  entry.ts = (time and time()) or 0
+  cx.npcs[key] = entry
+  cx.updatedAt = entry.ts
+  trimCodexMap(cx.npcs, MAX_CODEX_NPCS)
+  return npcId, guid, entry
+end
+
+local function scanCodexLoot()
+  if not GetNumLootItems then return end
+  local num = tonumber(GetNumLootItems()) or 0
+  if num <= 0 then return end
+
+  local cx = ensureCodexStore()
+  local countedCorpseGuids = {}
+  local fallbackNpcId, fallbackGuid = nil, nil
+  if UnitGUID and UnitExists and UnitExists("target") and UnitIsDead and UnitIsDead("target") then
+    fallbackGuid = UnitGUID("target")
+    fallbackNpcId = parseNpcIdFromGuid(fallbackGuid)
+    if fallbackNpcId then
+      recordCodexNpcUnit("target")
+    end
+  end
+
+  for slot = 1, num do
+    local link = GetLootSlotLink and GetLootSlotLink(slot)
+    local itemId = link and recordCodexItem(link)
+    local slotHandled = false
+    if GetLootSourceInfo then
+      local okS, s1, s2, s3, s4 = pcall(GetLootSourceInfo, slot)
+      if okS and type(s1) == "string" then
+        local sources = { { s1, s2 }, { s3, s4 } }
+        for _, pair in ipairs(sources) do
+          local sGuid = pair[1]
+          local nid = parseNpcIdFromGuid(sGuid)
+          if nid then
+            slotHandled = true
+            local nKey = tostring(nid)
+            local nEntry = cx.npcs[nKey] or { id = nid, name = "", kills = 0, drops = {}, vendor = {}, ts = (time and time()) or 0 }
+            cx.npcs[nKey] = nEntry
+            if not seenLootGuids[sGuid] and not countedCorpseGuids[sGuid] then
+              countedCorpseGuids[sGuid] = true
+              nEntry.kills = (tonumber(nEntry.kills) or 0) + 1
+            end
+            if itemId and not seenLootGuids[sGuid] then
+              if type(nEntry.drops) ~= "table" then nEntry.drops = {} end
+              local ik = tostring(itemId)
+              nEntry.drops[ik] = (tonumber(nEntry.drops[ik]) or 0) + 1
+            end
+          end
+        end
+      end
+    end
+
+    if not slotHandled and fallbackNpcId and fallbackGuid and not seenLootGuids[fallbackGuid] then
+      local nEntry = cx.npcs[tostring(fallbackNpcId)]
+      if nEntry then
+        if not countedCorpseGuids[fallbackGuid] then
+          countedCorpseGuids[fallbackGuid] = true
+          nEntry.kills = (tonumber(nEntry.kills) or 0) + 1
+        end
+        if itemId then
+          if type(nEntry.drops) ~= "table" then nEntry.drops = {} end
+          local ik = tostring(itemId)
+          nEntry.drops[ik] = (tonumber(nEntry.drops[ik]) or 0) + 1
+        end
+      end
+    end
+  end
+
+  for g, _ in pairs(countedCorpseGuids) do
+    seenLootGuids[g] = true
+  end
+  if fallbackGuid and not GetLootSourceInfo then
+    seenLootGuids[fallbackGuid] = true
+  end
+  cx.updatedAt = (time and time()) or 0
+end
+
+local function scanCodexMerchant()
+  if not GetMerchantNumItems then return end
+  local npcId, _, nEntry = recordCodexNpcUnit("npc")
+  if not npcId or not nEntry then
+    npcId, _, nEntry = recordCodexNpcUnit("target")
+  end
+  local num = math.min(120, tonumber(GetMerchantNumItems()) or 0)
+  for i = 1, num do
+    local link = GetMerchantItemLink and GetMerchantItemLink(i)
+    local itemId = link and recordCodexItem(link)
+    if itemId and nEntry and GetMerchantItemInfo then
+      local okI, _, _, price, quantity, _, _, extendedCost = pcall(GetMerchantItemInfo, i)
+      if okI and type(price) == "number" and price > 0 and not extendedCost then
+        if type(nEntry.vendor) ~= "table" then nEntry.vendor = {} end
+        local unitPrice = (type(quantity) == "number" and quantity > 1) and math.floor(price / quantity + 0.5) or price
+        nEntry.vendor[tostring(itemId)] = unitPrice
+      end
+    end
+  end
+end
+
+local function scanCodexOpenQuest(isCompleteStage)
+  if not GetQuestID then return end
+  local okQ, qid = pcall(GetQuestID)
+  if not okQ or type(qid) ~= "number" or qid <= 0 then return end
+  local title = (GetTitleText and GetTitleText()) or ""
+  if type(title) ~= "string" or title == "" then return end
+
+  local cx = ensureCodexStore()
+  local key = tostring(qid)
+  local qEntry = cx.quests[key] or { id = qid }
+  qEntry.name = title
+
+  local curZone, _, px, py = getPlayerMapCoords()
+  if type(curZone) == "string" and curZone ~= "" and (not qEntry.zone or qEntry.zone == "") then
+    qEntry.zone = curZone
+  end
+  local npcId = recordCodexNpcUnit("npc") or recordCodexNpcUnit("target")
+  local npcName = (UnitName and (UnitName("npc") or UnitName("target"))) or ""
+  if isCompleteStage then
+    if npcId then qEntry.endNpcId = npcId end
+    if npcName ~= "" then qEntry.endNpc = npcName end
+  else
+    if npcId then qEntry.startNpcId = npcId end
+    if npcName ~= "" then qEntry.startNpc = npcName end
+    if px and py then
+      qEntry.x = math.floor(px * 10 + 0.5) / 10
+      qEntry.y = math.floor(py * 10 + 0.5) / 10
+    end
+  end
+
+  local objTxt = GetObjectiveText and GetObjectiveText()
+  if type(objTxt) == "string" and objTxt ~= "" then
+    qEntry.obj = string.sub(objTxt, 1, 500)
+  end
+  local descTxt = GetQuestText and GetQuestText()
+  if type(descTxt) == "string" and descTxt ~= "" and (not qEntry.desc or qEntry.desc == "") then
+    qEntry.desc = string.sub(descTxt, 1, 650)
+  end
+  local money = GetRewardMoney and tonumber(GetRewardMoney())
+  if money and money > 0 then qEntry.money = money end
+  local xp = GetRewardXP and tonumber(GetRewardXP())
+  if xp and xp > 0 then qEntry.xp = xp end
+
+  if GetNumQuestRewards and GetQuestItemLink then
+    local nRew = math.min(8, tonumber(GetNumQuestRewards()) or 0)
+    if nRew > 0 then
+      local rList = {}
+      for i = 1, nRew do
+        local iid = recordCodexItem(GetQuestItemLink("reward", i))
+        if iid then rList[#rList + 1] = iid end
+      end
+      if #rList > 0 then qEntry.rewards = rList end
+    end
+  end
+  if GetNumQuestChoices and GetQuestItemLink then
+    local nCh = math.min(8, tonumber(GetNumQuestChoices()) or 0)
+    if nCh > 0 then
+      local cList = {}
+      for i = 1, nCh do
+        local iid = recordCodexItem(GetQuestItemLink("choice", i))
+        if iid then cList[#cList + 1] = iid end
+      end
+      if #cList > 0 then qEntry.choices = cList end
+    end
+  end
+
+  qEntry.ts = (time and time()) or 0
+  cx.quests[key] = qEntry
+  cx.updatedAt = qEntry.ts
+  trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+end
+
+-- Hook GameTooltip item hover passively out-of-combat when available
+if GameTooltip and GameTooltip.HookScript and GameTooltip.GetItem then
+  pcall(function()
+    GameTooltip:HookScript("OnTooltipSetItem", function(tip)
+      if InCombatLockdown and InCombatLockdown() then return end
+      local _, link = tip:GetItem()
+      if link then pcall(recordCodexItem, link) end
+    end)
+  end)
+end
+
+-- ============================================================================
+-- 6. Event Dispatcher & Slash Commands
 -- ============================================================================
 
 local tradeSkillScanSeq = 0
@@ -3598,6 +3975,12 @@ for _, ev in ipairs({
   "LEARNED_SPELL_IN_TAB",
   "MERCHANT_SHOW",
   "MERCHANT_CLOSED",
+  "LOOT_READY",
+  "LOOT_OPENED",
+  "QUEST_DETAIL",
+  "QUEST_COMPLETE",
+  "PLAYER_TARGET_CHANGED",
+  "UPDATE_MOUSEOVER_UNIT",
   "QUEST_ACCEPTED",
   "QUEST_TURNED_IN",
   "QUEST_REMOVED",
@@ -3707,10 +4090,25 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     end
   elseif event == "MERCHANT_SHOW" then
     merchantSessionOpened = true
+    pcall(scanCodexMerchant)
   elseif event == "MERCHANT_CLOSED" then
     if merchantSessionOpened then
       merchantSessionOpened = false
       pcall(checkActiveStepWorldAutoProgress, event)
+    end
+  elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
+    pcall(scanCodexLoot)
+  elseif event == "QUEST_DETAIL" then
+    pcall(scanCodexOpenQuest, false)
+  elseif event == "QUEST_COMPLETE" then
+    pcall(scanCodexOpenQuest, true)
+  elseif event == "PLAYER_TARGET_CHANGED" or event == "UPDATE_MOUSEOVER_UNIT" then
+    if not (InCombatLockdown and InCombatLockdown()) then
+      local now = (GetTime and GetTime()) or 0
+      if event == "PLAYER_TARGET_CHANGED" or (now - lastUnitScanAt) >= 0.75 then
+        lastUnitScanAt = now
+        pcall(recordCodexNpcUnit, event == "PLAYER_TARGET_CHANGED" and "target" or "mouseover")
+      end
     end
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
     if arg1 ~= "player" then return end
