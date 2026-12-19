@@ -454,9 +454,12 @@ fn enrich_dataset(mut ds: GuideDataset) -> GuideDataset {
     let exp_ch_ids: HashSet<&str> = expansion.chapters.iter().map(|c| c.id.as_str()).collect();
     let exp_path_ids: HashSet<&str> = expansion.paths.iter().map(|p| p.id.as_str()).collect();
 
-    ds.steps.retain(|s| !exp_step_ids.contains(s.id.as_str()));
+    ds.steps
+        .retain(|s| !exp_step_ids.contains(s.id.as_str()) && !s.id.starts_with("s1-3"));
     ds.chapters.retain(|c| !exp_ch_ids.contains(c.id.as_str()));
-    ds.paths.retain(|p| !exp_path_ids.contains(p.id.as_str()));
+    ds.paths.retain(|p| {
+        !exp_path_ids.contains(p.id.as_str()) && p.id != "dungeon-forever-endgame"
+    });
 
     ds.chapters.extend(expansion.chapters);
     ds.paths.extend(expansion.paths);
@@ -3828,10 +3831,10 @@ LiteForgeCompanionDB = {
         }
         assert_eq!(total_specs, 11);
 
-        // Verify Arms vs Prot Warrior and Ret vs Prot Paladin diverge on gold-optimized skills
+        // Verify Arms vs Prot Warrior and Ret vs Prot Paladin diverge on Forever 1.60.1 gold-optimized skills
         assert_eq!(
             training_for_spec_level("warrior", "arms", 34).map(|t| t.priority.as_str()),
-            Some("skip-visit")
+            Some("recommended")
         );
         assert_eq!(
             training_for_spec_level("warrior", "prot", 34).map(|t| t.priority.as_str()),
@@ -3839,10 +3842,18 @@ LiteForgeCompanionDB = {
         );
         assert_eq!(
             training_for_spec_level("warrior", "prot", 36).map(|t| t.priority.as_str()),
-            Some("skip-visit")
+            Some("recommended")
         );
         assert_eq!(
             training_for_spec_level("warrior", "arms", 36).map(|t| t.priority.as_str()),
+            Some("essential")
+        );
+        assert_eq!(
+            training_for_spec_level("paladin", "ret", 38).map(|t| t.priority.as_str()),
+            Some("skip-visit")
+        );
+        assert_eq!(
+            training_for_spec_level("paladin", "prot", 38).map(|t| t.priority.as_str()),
             Some("essential")
         );
         assert!(training_for_spec_level("paladin", "ret", 40)
@@ -3854,7 +3865,7 @@ LiteForgeCompanionDB = {
             .unwrap()
             .train
             .iter()
-            .any(|s| s.contains("Consecration")));
+            .any(|s| s.contains("Hammer of the Righteous")));
     }
 
     #[test]
@@ -4066,5 +4077,89 @@ LiteForgeCompanionDB = {
             char_undone.progress.is_empty(),
             "Undo after catch_up_by_level restores pre-catch-up progress"
         );
+    }
+
+    #[test]
+    fn forever_questiedb_and_160_authenticity_no_mc_no_shapers_and_hyjal_at_57() {
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().to_path_buf());
+        let svc = GuideService::new(&store);
+        let (ds, _) = svc.get_dataset();
+
+        let serialized = serde_json::to_string(&ds).unwrap().to_ascii_lowercase();
+        for banned in [
+            "molten core",
+            "attunement to the core",
+            "shaper's terrace",
+            "shapers terrace",
+            "dungeon-forever-endgame",
+            "aq20",
+            "sanctity aura",
+            "blessing of sanctuary",
+            "tiger's fury",
+            "curse of agony",
+        ] {
+            assert!(
+                !serialized.contains(banned),
+                "Guide dataset must not contain Classic-only / unoptimized reference '{banned}'"
+            );
+        }
+        assert!(
+            !ds.steps.iter().any(|s| matches!(s.quest_id, Some(7848 | 3504))),
+            "Blacklisted / phase-locked quests #7848 and #3504 must not be present"
+        );
+
+        // Mount Hyjal begins right at Level 57 and spans 57..=60 across verified Forever quests
+        let hyjal_steps: Vec<&GuideStep> = ds
+            .steps
+            .iter()
+            .filter(|s| {
+                s.locations
+                    .as_ref()
+                    .is_some_and(|locs| locs.iter().any(|l| l.zone == "Mount Hyjal"))
+            })
+            .collect();
+        assert!(
+            hyjal_steps.len() >= 100,
+            "expected comprehensive Mount Hyjal 57-60 quest route, got {}",
+            hyjal_steps.len()
+        );
+        let min_hyjal_lvl = hyjal_steps.iter().filter_map(|s| s.target_level).min();
+        let max_hyjal_lvl = hyjal_steps.iter().filter_map(|s| s.target_level).max();
+        assert_eq!(min_hyjal_lvl, Some(57), "Mount Hyjal must start at Level 57");
+        assert_eq!(max_hyjal_lvl, Some(60), "Mount Hyjal must carry through Level 60");
+
+        // Verified Forever custom zones & dungeons are included
+        let quest_ids: HashSet<u32> = ds.steps.iter().filter_map(|s| s.quest_id).collect();
+        for expected_qid in [
+            93680, // Key to the City (Forever Dalaran)
+            95141, // Report to Rog'mar (Forever Riverglades)
+            93786, // A Message in Blood (Riverglades)
+            86746, // The Legashi Threat (Revamped Forever Azshara)
+            92066, // The Twin Bears (Blackmaw Hold)
+            95309, // No Orc Left Behind (Alcaz Prison)
+            92859, // Shroud of the Winter Wilds (Hyjal unlock)
+            96830, // Farsight Guided (Hyjal)
+            93269, // Top of the Post (18-slot bag & +5% move speed clasp at Lv 57)
+            93825, // Barkbound Blessings (Barkskin Burrow)
+            95248, // To the Summit of Eternity
+            96301, // Power Wash (Summit of Eternity Lv 60 finale)
+        ] {
+            assert!(
+                quest_ids.contains(&expected_qid),
+                "Expected verified Forever QuestieDB quest #{expected_qid} in guide"
+            );
+        }
+
+        let path_ids: HashSet<&str> = ds.paths.iter().map(|p| p.id.as_str()).collect();
+        for expected_path in [
+            "dungeon-cod",
+            "dungeon-tdc",
+            "dungeon-kroldok",
+            "dungeon-alcaz",
+            "dungeon-blackmaw",
+        ] {
+            assert!(path_ids.contains(expected_path), "Missing Forever dungeon path {expected_path}");
+        }
     }
 }

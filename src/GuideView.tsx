@@ -2654,7 +2654,7 @@ export function GuideView({
                         "level-45": "40–45",
                         "level-50": "45–50",
                         "level-55": "50–55",
-                        "level-60": "55–60",
+                        "level-60": "55–60 · Hyjal",
                       };
                       return (
                         <button
