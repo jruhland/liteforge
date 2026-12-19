@@ -6,11 +6,13 @@ use flate2::{write::GzEncoder, Compression};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 const CODEX_LEDGER_FILE: &str = "codex_sync_ledger.json";
@@ -26,11 +28,33 @@ fn codex_sync_lock() -> &'static tokio::sync::Mutex<()> {
 #[serde(rename_all = "camelCase")]
 struct FileSyncCursor {
     #[serde(default)]
+    last_file_sha256: String,
+    #[serde(default)]
+    cached_flavor: String,
+    #[serde(default)]
+    cached_local_items: usize,
+    #[serde(default)]
+    cached_local_quests: usize,
+    #[serde(default)]
+    cached_local_npcs: usize,
+    #[serde(default)]
+    cached_local_objects: usize,
+    #[serde(default)]
+    cached_local_spells: usize,
+    #[serde(default)]
     item_ts: HashMap<String, u64>,
+    #[serde(default)]
+    item_hashes: HashMap<String, String>,
     #[serde(default)]
     quest_ts: HashMap<String, u64>,
     #[serde(default)]
+    quest_hashes: HashMap<String, String>,
+    #[serde(default)]
     npc_ts: HashMap<String, u64>,
+    #[serde(default)]
+    npc_hashes: HashMap<String, String>,
+    #[serde(default)]
+    npc_spawn_cells: HashMap<String, HashSet<String>>,
     #[serde(default)]
     npc_kills: HashMap<String, i64>,
     #[serde(default)]
@@ -38,11 +62,17 @@ struct FileSyncCursor {
     #[serde(default)]
     object_ts: HashMap<String, u64>,
     #[serde(default)]
+    object_hashes: HashMap<String, String>,
+    #[serde(default)]
+    object_spawn_cells: HashMap<String, HashSet<String>>,
+    #[serde(default)]
     object_opens: HashMap<String, i64>,
     #[serde(default)]
     object_drops: HashMap<String, HashMap<String, i64>>,
     #[serde(default)]
     spell_ts: HashMap<String, u64>,
+    #[serde(default)]
+    spell_hashes: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -50,6 +80,10 @@ struct FileSyncCursor {
 struct CodexSyncLedger {
     #[serde(default)]
     files: HashMap<String, FileSyncCursor>,
+    #[serde(default)]
+    last_uploaded_batch_sha256: HashMap<String, String>,
+    #[serde(default)]
+    last_uploaded_at: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +114,25 @@ pub struct CodexSyncSummary {
     pub pending_spells: usize,
     #[serde(default)]
     pub pending_drop_samples: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_uploaded_at: Option<u64>,
+}
+
+impl CodexSyncSummary {
+    pub fn uploaded_any(&self) -> bool {
+        self.uploaded_items > 0
+            || self.uploaded_quests > 0
+            || self.uploaded_npcs > 0
+            || self.uploaded_objects > 0
+            || self.uploaded_spells > 0
+            || self.uploaded_drop_samples > 0
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,10 +230,10 @@ struct OutgoingIngestNpc {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spawns: Vec<OutgoingSpawnPin>,
     kill_delta: i64,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    drop_deltas: HashMap<String, i64>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    vendor_prices: HashMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    drop_deltas: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vendor_prices: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,8 +250,8 @@ struct OutgoingIngestObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spawns: Vec<OutgoingSpawnPin>,
     open_delta: i64,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    drop_deltas: HashMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    drop_deltas: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +282,8 @@ struct OutgoingIngestSpell {
 struct SpooledFlavorBatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     realm: Option<String>,
+    #[serde(default)]
+    source_watermarks: Vec<String>,
     #[serde(default)]
     items: HashMap<String, OutgoingIngestItem>,
     #[serde(default)]
@@ -280,6 +335,8 @@ struct OutgoingIngestPayload {
     realm: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contributor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch_sha256: Option<String>,
     items: Vec<OutgoingIngestItem>,
     quests: Vec<OutgoingIngestQuest>,
     npcs: Vec<OutgoingIngestNpc>,
@@ -287,6 +344,34 @@ struct OutgoingIngestPayload {
     objects: Vec<OutgoingIngestObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spells: Vec<OutgoingIngestSpell>,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn json_sha256<T: Serialize>(val: &T) -> String {
+    serde_json::to_vec(val)
+        .map(|b| sha256_hex(&b))
+        .unwrap_or_default()
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn spawn_cell_key(zone: &str, x: f64, y: f64) -> String {
+    let gx = (x * 2.0).round() as i64;
+    let gy = (y * 2.0).round() as i64;
+    format!("{}:{}:{}", zone.trim().to_ascii_lowercase(), gx, gy)
 }
 
 fn normalize_codex_flavor(client_flavor: WowFlavor, lua_flavor: Option<&str>) -> String {
@@ -684,6 +769,8 @@ pub async fn sync_client_codex(
         }
     }
 
+    sv_files.sort();
+
     let mut batch_flavor = normalize_codex_flavor(client.flavor, None);
     let mut batch_realm: Option<String> = None;
 
@@ -699,10 +786,39 @@ pub async fn sync_client_codex(
     let mut out_objects: Vec<OutgoingIngestObject> = Vec::new();
     let mut out_spells: Vec<OutgoingIngestSpell> = Vec::new();
 
+    let mut combined_hasher = Sha256::new();
+    let mut hashed_any_file = false;
+    let mut changed_file_watermarks: Vec<String> = Vec::new();
+    let mut ledger_dirty = false;
+
     for sv_path in sv_files {
-        let Ok(raw) = fs::read_to_string(&sv_path) else {
+        let Ok(raw_bytes) = fs::read(&sv_path) else {
             continue;
         };
+        let file_key = sv_path.to_string_lossy().to_string();
+        let file_sha = sha256_hex(&raw_bytes);
+        combined_hasher.update(file_key.as_bytes());
+        combined_hasher.update(b":");
+        combined_hasher.update(&raw_bytes);
+        combined_hasher.update(b"\n");
+        hashed_any_file = true;
+
+        // Layer 1 fast-path: skip Lua parsing entirely when LiteForgeCompanion.lua SHA-256 is unchanged
+        if let Some(existing) = proposed_ledger.files.get(&file_key) {
+            if !existing.last_file_sha256.is_empty() && existing.last_file_sha256 == file_sha {
+                local_items += existing.cached_local_items;
+                local_quests += existing.cached_local_quests;
+                local_npcs += existing.cached_local_npcs;
+                local_objects += existing.cached_local_objects;
+                local_spells += existing.cached_local_spells;
+                if !existing.cached_flavor.is_empty() {
+                    batch_flavor = existing.cached_flavor.clone();
+                }
+                continue;
+            }
+        }
+
+        let raw = String::from_utf8_lossy(&raw_bytes);
         let Some(root) = parse_lua_global_table(&raw, "LiteForgeCompanionDB") else {
             continue;
         };
@@ -717,11 +833,20 @@ pub async fn sync_client_codex(
             batch_realm = val_str(codex.get("realm"));
         }
 
-        let file_key = sv_path.to_string_lossy().to_string();
         let cursor = proposed_ledger.files.entry(file_key).or_default();
+        cursor.last_file_sha256 = file_sha.clone();
+        cursor.cached_flavor = batch_flavor.clone();
+        cursor.cached_local_items = 0;
+        cursor.cached_local_quests = 0;
+        cursor.cached_local_npcs = 0;
+        cursor.cached_local_objects = 0;
+        cursor.cached_local_spells = 0;
+        changed_file_watermarks.push(file_sha);
+        ledger_dirty = true;
 
         if let Some(items_obj) = codex.get("items").and_then(|v| v.as_table()) {
             local_items += items_obj.len();
+            cursor.cached_local_items = items_obj.len();
             for (ik, iv) in items_obj {
                 let Some(obj) = iv.as_table() else { continue };
                 let id = val_i64(obj.get("id"))
@@ -734,12 +859,7 @@ pub async fn sync_client_codex(
                     continue;
                 }
                 let ts = val_u64(obj.get("ts")).max(1);
-                let prev_ts = cursor.item_ts.get(ik).copied().unwrap_or(0);
-                if ts <= prev_ts {
-                    continue;
-                }
-                cursor.item_ts.insert(ik.clone(), ts);
-                out_items.push(OutgoingIngestItem {
+                let candidate = OutgoingIngestItem {
                     id,
                     name,
                     quality: val_i64(obj.get("quality")),
@@ -753,12 +873,26 @@ pub async fn sync_client_codex(
                     icon: val_str(obj.get("icon")),
                     sell_copper: val_i64(obj.get("sell")),
                     tooltip_lines: val_str_vec(obj.get("lines")),
-                });
+                };
+                // Layer 2 per-entity SHA-256 content dedupe: ignore repeat scans with identical item data
+                let content_hash = json_sha256(&candidate);
+                let prev_ts = cursor.item_ts.get(ik).copied().unwrap_or(0);
+                let is_unchanged = match cursor.item_hashes.get(ik) {
+                    Some(prev_h) => prev_h == &content_hash,
+                    None => prev_ts > 0 && ts <= prev_ts,
+                };
+                cursor.item_ts.insert(ik.clone(), ts);
+                cursor.item_hashes.insert(ik.clone(), content_hash);
+                if is_unchanged {
+                    continue;
+                }
+                out_items.push(candidate);
             }
         }
 
         if let Some(quests_obj) = codex.get("quests").and_then(|v| v.as_table()) {
             local_quests += quests_obj.len();
+            cursor.cached_local_quests = quests_obj.len();
             for (qk, qv) in quests_obj {
                 let Some(obj) = qv.as_table() else { continue };
                 let id = val_i64(obj.get("id"))
@@ -771,12 +905,7 @@ pub async fn sync_client_codex(
                     continue;
                 }
                 let ts = val_u64(obj.get("ts")).max(1);
-                let prev_ts = cursor.quest_ts.get(qk).copied().unwrap_or(0);
-                if ts <= prev_ts {
-                    continue;
-                }
-                cursor.quest_ts.insert(qk.clone(), ts);
-                out_quests.push(OutgoingIngestQuest {
+                let candidate = OutgoingIngestQuest {
                     id,
                     name,
                     quest_level: val_i64(obj.get("qlvl")),
@@ -790,12 +919,25 @@ pub async fn sync_client_codex(
                     end_npc_id: val_i64(obj.get("endNpcId")),
                     reward_items: val_i64_vec(obj.get("rewards")),
                     choice_items: val_i64_vec(obj.get("choices")),
-                });
+                };
+                let content_hash = json_sha256(&candidate);
+                let prev_ts = cursor.quest_ts.get(qk).copied().unwrap_or(0);
+                let is_unchanged = match cursor.quest_hashes.get(qk) {
+                    Some(prev_h) => prev_h == &content_hash,
+                    None => prev_ts > 0 && ts <= prev_ts,
+                };
+                cursor.quest_ts.insert(qk.clone(), ts);
+                cursor.quest_hashes.insert(qk.clone(), content_hash);
+                if is_unchanged {
+                    continue;
+                }
+                out_quests.push(candidate);
             }
         }
 
         if let Some(npcs_obj) = codex.get("npcs").and_then(|v| v.as_table()) {
             local_npcs += npcs_obj.len();
+            cursor.cached_local_npcs = npcs_obj.len();
             for (nk, nv) in npcs_obj {
                 let Some(obj) = nv.as_table() else { continue };
                 let id = val_i64(obj.get("id"))
@@ -817,7 +959,7 @@ pub async fn sync_client_codex(
                 };
                 cursor.npc_kills.insert(nk.clone(), cur_kills);
 
-                let mut drop_deltas: HashMap<String, i64> = HashMap::new();
+                let mut drop_deltas: BTreeMap<String, i64> = BTreeMap::new();
                 if let Some(drops_obj) = obj.get("drops").and_then(|v| v.as_table()) {
                     let prev_map = cursor.npc_drops.entry(nk.clone()).or_default();
                     for (dk, dv) in drops_obj {
@@ -835,43 +977,106 @@ pub async fn sync_client_codex(
                     }
                 }
 
-                let mut vendor_prices: HashMap<String, i64> = HashMap::new();
-                let mut spawns = Vec::new();
-                if ts > prev_ts {
-                    spawns = val_spawns_vec(obj.get("spawns"));
-                    if let Some(vend_obj) = obj.get("vendor").and_then(|v| v.as_table()) {
-                        for (vk, vv) in vend_obj {
-                            if let Some(p) = val_i64(Some(vv)) {
-                                if p > 0 {
-                                    vendor_prices.insert(vk.clone(), p);
-                                }
+                let mut all_vendor_prices: BTreeMap<String, i64> = BTreeMap::new();
+                if let Some(vend_obj) = obj.get("vendor").and_then(|v| v.as_table()) {
+                    for (vk, vv) in vend_obj {
+                        if let Some(p) = val_i64(Some(vv)) {
+                            if p > 0 {
+                                all_vendor_prices.insert(vk.clone(), p);
                             }
                         }
                     }
                 }
 
-                if ts <= prev_ts
+                let sub_name = val_str(obj.get("sub"));
+                let creature_type = val_str(obj.get("ctype"));
+                let max_health = val_i64(obj.get("maxHp"));
+                let faction = val_str(obj.get("fac"));
+                let min_level =
+                    val_i64(obj.get("minL")).or_else(|| val_i64(obj.get("minLvl")));
+                let max_level =
+                    val_i64(obj.get("maxL")).or_else(|| val_i64(obj.get("maxLvl")));
+                let rank = val_i64(obj.get("rank"));
+                let zone = val_str(obj.get("zone"));
+                let raw_x = obj.get("x").and_then(|v| v.as_f64());
+                let raw_y = obj.get("y").and_then(|v| v.as_f64());
+
+                let mut raw_spawns = val_spawns_vec(obj.get("spawns"));
+                if let (Some(z), Some(px), Some(py)) = (zone.as_deref(), raw_x, raw_y) {
+                    if px > 0.0 && py > 0.0 {
+                        raw_spawns.push(OutgoingSpawnPin {
+                            zone: z.to_string(),
+                            x: px,
+                            y: py,
+                            count: 1,
+                        });
+                    }
+                }
+                let seen_cells = cursor.npc_spawn_cells.entry(nk.clone()).or_default();
+                let is_legacy_unseeded_cells = seen_cells.is_empty() && prev_ts > 0 && ts <= prev_ts;
+                let mut new_spawns: Vec<OutgoingSpawnPin> = Vec::new();
+                for sp in raw_spawns {
+                    if sp.x <= 0.0 || sp.y <= 0.0 || sp.zone.trim().is_empty() {
+                        continue;
+                    }
+                    let cell_key = spawn_cell_key(&sp.zone, sp.x, sp.y);
+                    if seen_cells.insert(cell_key) && !is_legacy_unseeded_cells && new_spawns.len() < 24 {
+                        new_spawns.push(OutgoingSpawnPin {
+                            zone: sp.zone,
+                            x: sp.x,
+                            y: sp.y,
+                            count: 1,
+                        });
+                    }
+                }
+
+                let meta_hash = json_sha256(&(
+                    id,
+                    &name,
+                    &sub_name,
+                    &creature_type,
+                    max_health,
+                    &faction,
+                    min_level,
+                    max_level,
+                    rank,
+                    &zone,
+                    &all_vendor_prices,
+                ));
+                let meta_changed = match cursor.npc_hashes.get(nk) {
+                    Some(prev_h) => prev_h != &meta_hash,
+                    None => prev_ts == 0 || ts > prev_ts,
+                };
+                cursor.npc_ts.insert(nk.clone(), ts);
+                cursor.npc_hashes.insert(nk.clone(), meta_hash);
+
+                if !meta_changed
+                    && new_spawns.is_empty()
                     && kill_delta == 0
                     && drop_deltas.is_empty()
-                    && vendor_prices.is_empty()
                 {
                     continue;
                 }
-                cursor.npc_ts.insert(nk.clone(), ts);
+
+                let vendor_prices = if meta_changed {
+                    all_vendor_prices
+                } else {
+                    BTreeMap::new()
+                };
                 out_npcs.push(OutgoingIngestNpc {
                     id,
                     name,
-                    sub_name: val_str(obj.get("sub")),
-                    creature_type: val_str(obj.get("ctype")),
-                    max_health: val_i64(obj.get("maxHp")),
-                    faction: val_str(obj.get("fac")),
-                    min_level: val_i64(obj.get("minL")),
-                    max_level: val_i64(obj.get("maxL")),
-                    rank: val_i64(obj.get("rank")),
-                    zone: val_str(obj.get("zone")),
-                    x: obj.get("x").and_then(|v| v.as_f64()),
-                    y: obj.get("y").and_then(|v| v.as_f64()),
-                    spawns,
+                    sub_name,
+                    creature_type,
+                    max_health,
+                    faction,
+                    min_level,
+                    max_level,
+                    rank,
+                    zone,
+                    x: if new_spawns.is_empty() { None } else { raw_x },
+                    y: if new_spawns.is_empty() { None } else { raw_y },
+                    spawns: new_spawns,
                     kill_delta,
                     drop_deltas,
                     vendor_prices,
@@ -881,6 +1086,7 @@ pub async fn sync_client_codex(
 
         if let Some(objs_obj) = codex.get("objects").and_then(|v| v.as_table()) {
             local_objects += objs_obj.len();
+            cursor.cached_local_objects = objs_obj.len();
             for (ok, ov) in objs_obj {
                 let Some(obj) = ov.as_table() else { continue };
                 let id = val_i64(obj.get("id"))
@@ -902,7 +1108,7 @@ pub async fn sync_client_codex(
                 };
                 cursor.object_opens.insert(ok.clone(), cur_opens);
 
-                let mut drop_deltas: HashMap<String, i64> = HashMap::new();
+                let mut drop_deltas: BTreeMap<String, i64> = BTreeMap::new();
                 if let Some(drops_obj) = obj.get("drops").and_then(|v| v.as_table()) {
                     let prev_map = cursor.object_drops.entry(ok.clone()).or_default();
                     for (dk, dv) in drops_obj {
@@ -920,23 +1126,56 @@ pub async fn sync_client_codex(
                     }
                 }
 
-                let spawns = if ts > prev_ts {
-                    val_spawns_vec(obj.get("spawns"))
-                } else {
-                    Vec::new()
-                };
+                let zone = val_str(obj.get("zone"));
+                let raw_x = obj.get("x").and_then(|v| v.as_f64());
+                let raw_y = obj.get("y").and_then(|v| v.as_f64());
+                let mut raw_spawns = val_spawns_vec(obj.get("spawns"));
+                if let (Some(z), Some(px), Some(py)) = (zone.as_deref(), raw_x, raw_y) {
+                    if px > 0.0 && py > 0.0 {
+                        raw_spawns.push(OutgoingSpawnPin {
+                            zone: z.to_string(),
+                            x: px,
+                            y: py,
+                            count: 1,
+                        });
+                    }
+                }
+                let seen_cells = cursor.object_spawn_cells.entry(ok.clone()).or_default();
+                let is_legacy_unseeded_cells = seen_cells.is_empty() && prev_ts > 0 && ts <= prev_ts;
+                let mut new_spawns: Vec<OutgoingSpawnPin> = Vec::new();
+                for sp in raw_spawns {
+                    if sp.x <= 0.0 || sp.y <= 0.0 || sp.zone.trim().is_empty() {
+                        continue;
+                    }
+                    let cell_key = spawn_cell_key(&sp.zone, sp.x, sp.y);
+                    if seen_cells.insert(cell_key) && !is_legacy_unseeded_cells && new_spawns.len() < 24 {
+                        new_spawns.push(OutgoingSpawnPin {
+                            zone: sp.zone,
+                            x: sp.x,
+                            y: sp.y,
+                            count: 1,
+                        });
+                    }
+                }
 
-                if ts <= prev_ts && open_delta == 0 && drop_deltas.is_empty() {
+                let meta_hash = json_sha256(&(id, &name, &zone));
+                let meta_changed = match cursor.object_hashes.get(ok) {
+                    Some(prev_h) => prev_h != &meta_hash,
+                    None => prev_ts == 0 || ts > prev_ts,
+                };
+                cursor.object_ts.insert(ok.clone(), ts);
+                cursor.object_hashes.insert(ok.clone(), meta_hash);
+
+                if !meta_changed && new_spawns.is_empty() && open_delta == 0 && drop_deltas.is_empty() {
                     continue;
                 }
-                cursor.object_ts.insert(ok.clone(), ts);
                 out_objects.push(OutgoingIngestObject {
                     id,
                     name,
-                    zone: val_str(obj.get("zone")),
-                    x: obj.get("x").and_then(|v| v.as_f64()),
-                    y: obj.get("y").and_then(|v| v.as_f64()),
-                    spawns,
+                    zone,
+                    x: if new_spawns.is_empty() { None } else { raw_x },
+                    y: if new_spawns.is_empty() { None } else { raw_y },
+                    spawns: new_spawns,
                     open_delta,
                     drop_deltas,
                 });
@@ -945,6 +1184,7 @@ pub async fn sync_client_codex(
 
         if let Some(spells_obj) = codex.get("spells").and_then(|v| v.as_table()) {
             local_spells += spells_obj.len();
+            cursor.cached_local_spells = spells_obj.len();
             for (sk, sv) in spells_obj {
                 let Some(obj) = sv.as_table() else { continue };
                 let id = val_i64(obj.get("id"))
@@ -957,12 +1197,7 @@ pub async fn sync_client_codex(
                     continue;
                 }
                 let ts = val_u64(obj.get("ts")).max(1);
-                let prev_ts = cursor.spell_ts.get(sk).copied().unwrap_or(0);
-                if ts <= prev_ts {
-                    continue;
-                }
-                cursor.spell_ts.insert(sk.clone(), ts);
-                out_spells.push(OutgoingIngestSpell {
+                let candidate = OutgoingIngestSpell {
                     id,
                     name,
                     rank_text: val_str(obj.get("rank")),
@@ -973,10 +1208,33 @@ pub async fn sync_client_codex(
                     cast_time_text: val_str(obj.get("cast")),
                     cooldown_text: val_str(obj.get("cd")),
                     tooltip_lines: val_str_vec(obj.get("lines")),
-                });
+                };
+                let content_hash = json_sha256(&candidate);
+                let prev_ts = cursor.spell_ts.get(sk).copied().unwrap_or(0);
+                let is_unchanged = match cursor.spell_hashes.get(sk) {
+                    Some(prev_h) => prev_h == &content_hash,
+                    None => prev_ts > 0 && ts <= prev_ts,
+                };
+                cursor.spell_ts.insert(sk.clone(), ts);
+                cursor.spell_hashes.insert(sk.clone(), content_hash);
+                if is_unchanged {
+                    continue;
+                }
+                out_spells.push(candidate);
             }
         }
     }
+
+    let combined_file_sha256 = if hashed_any_file {
+        let digest = combined_hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            hex.push_str(&format!("{:02x}", b));
+        }
+        Some(hex)
+    } else {
+        None
+    };
 
     // Stage 1: Persist any newly harvested Companion SavedVariables observations into LiteForge's
     // durable local disk spool (`codex_local_spool.json`) before attempting any Cloud upload.
@@ -989,6 +1247,14 @@ pub async fn sync_client_codex(
 
     if harvested_any {
         let entry = spool.flavors.entry(batch_flavor.clone()).or_default();
+        for wm in changed_file_watermarks {
+            if !entry.source_watermarks.contains(&wm) {
+                entry.source_watermarks.push(wm);
+                if entry.source_watermarks.len() > 32 {
+                    entry.source_watermarks.remove(0);
+                }
+            }
+        }
         merge_into_spooled_batch(
             entry,
             batch_realm,
@@ -999,6 +1265,9 @@ pub async fn sync_client_codex(
             out_spells,
         );
         save_local_spool(store, &spool)?;
+        save_ledger(store, &proposed_ledger);
+    } else if ledger_dirty {
+        // Persist updated file SHA-256 and per-entity hashes even when all changes were deduped
         save_ledger(store, &proposed_ledger);
     }
 
@@ -1044,6 +1313,13 @@ pub async fn sync_client_codex(
             pending_objects: p_objs,
             pending_spells: p_spells,
             pending_drop_samples: p_drops,
+            client_id: Some(client.id.clone()),
+            file_sha256: combined_file_sha256,
+            batch_sha256: proposed_ledger
+                .last_uploaded_batch_sha256
+                .get(&batch_flavor)
+                .cloned(),
+            last_uploaded_at: proposed_ledger.last_uploaded_at.get(&batch_flavor).copied(),
         });
     };
 
@@ -1083,6 +1359,13 @@ pub async fn sync_client_codex(
             pending_objects: 0,
             pending_spells: 0,
             pending_drop_samples: 0,
+            client_id: Some(client.id.clone()),
+            file_sha256: combined_file_sha256,
+            batch_sha256: proposed_ledger
+                .last_uploaded_batch_sha256
+                .get(&batch_flavor)
+                .cloned(),
+            last_uploaded_at: proposed_ledger.last_uploaded_at.get(&batch_flavor).copied(),
         });
     }
 
@@ -1112,15 +1395,49 @@ pub async fn sync_client_codex(
         let Some(spooled) = spool.flavors.get(&fl).cloned() else {
             continue;
         };
+        let mut items: Vec<OutgoingIngestItem> = spooled.items.into_values().collect();
+        let mut quests: Vec<OutgoingIngestQuest> = spooled.quests.into_values().collect();
+        let mut npcs: Vec<OutgoingIngestNpc> = spooled.npcs.into_values().collect();
+        let mut objects: Vec<OutgoingIngestObject> = spooled.objects.into_values().collect();
+        let mut spells: Vec<OutgoingIngestSpell> = spooled.spells.into_values().collect();
+        items.sort_by_key(|x| x.id);
+        quests.sort_by_key(|x| x.id);
+        npcs.sort_by_key(|x| x.id);
+        objects.sort_by_key(|x| x.id);
+        spells.sort_by_key(|x| x.id);
+
+        // Layer 3 batch SHA-256 dedupe: deterministic digest over sorted entities + source watermarks
+        let batch_sha = json_sha256(&(
+            &fl,
+            &spooled.realm,
+            &items,
+            &quests,
+            &npcs,
+            &objects,
+            &spells,
+            &spooled.source_watermarks,
+        ));
+        if proposed_ledger
+            .last_uploaded_batch_sha256
+            .get(&fl)
+            .map(|prev| prev == &batch_sha)
+            .unwrap_or(false)
+        {
+            spool.flavors.remove(&fl);
+            save_local_spool(store, &spool)?;
+            continue;
+        }
+
         let payload = OutgoingIngestPayload {
             flavor: fl.clone(),
             realm: spooled.realm,
             contributor: Some(sess.user.battletag.clone()),
-            items: spooled.items.into_values().collect(),
-            quests: spooled.quests.into_values().collect(),
-            npcs: spooled.npcs.into_values().collect(),
-            objects: spooled.objects.into_values().collect(),
-            spells: spooled.spells.into_values().collect(),
+            batch_sha256: Some(batch_sha.clone()),
+            items,
+            quests,
+            npcs,
+            objects,
+            spells,
         };
 
         let json_bytes = serde_json::to_vec(&payload)
@@ -1154,6 +1471,13 @@ pub async fn sync_client_codex(
                 total_up_objs += parsed.objects_upserted;
                 total_up_spells += parsed.spells_upserted;
                 total_up_drops += parsed.drop_samples_added;
+                proposed_ledger
+                    .last_uploaded_batch_sha256
+                    .insert(fl.clone(), batch_sha);
+                proposed_ledger
+                    .last_uploaded_at
+                    .insert(fl.clone(), now_unix_secs());
+                save_ledger(store, &proposed_ledger);
                 spool.flavors.remove(&fl);
                 save_local_spool(store, &spool)?;
             }
@@ -1206,6 +1530,13 @@ pub async fn sync_client_codex(
         pending_objects: p_objs,
         pending_spells: p_spells,
         pending_drop_samples: p_drops,
+        client_id: Some(client.id.clone()),
+        file_sha256: combined_file_sha256,
+        batch_sha256: proposed_ledger
+            .last_uploaded_batch_sha256
+            .get(&batch_flavor)
+            .cloned(),
+        last_uploaded_at: proposed_ledger.last_uploaded_at.get(&batch_flavor).copied(),
     })
 }
 
@@ -1554,5 +1885,260 @@ mod tests {
         assert_eq!(calls[0].1["flavor"], "forever");
         assert_eq!(calls[0].1["npcs"][0]["killDelta"], 5);
         assert_eq!(calls[0].1["npcs"][0]["dropDeltas"]["19019"], 2);
+        assert_eq!(
+            calls[0].1["batchSha256"].as_str().map(str::len),
+            Some(64),
+            "Outgoing payload must include 64-char SHA-256 batch hash"
+        );
+    }
+
+    #[tokio::test]
+    async fn hashes_saved_variables_and_entity_contents_to_prevent_duplicate_uploads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wow_dir = tmp.path().join("WoWForever");
+        let addons_dir = wow_dir.join("Interface").join("AddOns");
+        let sv_dir = wow_dir
+            .join("WTF")
+            .join("Account")
+            .join("HERO")
+            .join("SavedVariables");
+        fs::create_dir_all(&addons_dir).unwrap();
+        fs::create_dir_all(&sv_dir).unwrap();
+
+        let sv_path = sv_dir.join("LiteForgeCompanion.lua");
+        fs::write(
+            &sv_path,
+            r#"LiteForgeCompanionDB = {
+  ["codex"] = {
+    ["flavor"] = "forever",
+    ["realm"] = "PvP-Horde",
+    ["items"] = {
+      ["19019"] = {
+        ["id"] = 19019,
+        ["name"] = "Thunderfury, Blessed Blade of the Windseeker",
+        ["quality"] = 5,
+        ["ilvl"] = 80,
+        ["ts"] = 100,
+      },
+    },
+    ["npcs"] = {
+      ["14435"] = {
+        ["id"] = 14435,
+        ["name"] = "Prince Thunderaan",
+        ["minL"] = 63,
+        ["maxL"] = 63,
+        ["zone"] = "Silithus",
+        ["spawns"] = {
+          ["Silithus:44:38"] = { ["zone"] = "Silithus", ["x"] = 22.1, ["y"] = 19.0, ["c"] = 1 },
+        },
+        ["kills"] = 1,
+        ["drops"] = {},
+        ["ts"] = 100,
+      },
+    },
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec_clone = received.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let mut expected_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr_str = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr_str.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        expected_len = v.trim().parse::<usize>().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(he), Some(cl)) = (header_end, expected_len) {
+                        if raw.len() >= he + cl {
+                            break;
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    let body = &raw[he..];
+                    let mut dec = GzDecoder::new(body);
+                    let mut json_bytes = Vec::new();
+                    if dec.read_to_end(&mut json_bytes).is_ok() {
+                        if let Ok(val) = serde_json::from_slice::<Value>(&json_bytes) {
+                            rec_clone.lock().unwrap().push(val);
+                        }
+                    }
+                }
+                let resp_body = r#"{"itemsUpserted":1,"questsUpserted":0,"npcsUpserted":1,"objectsUpserted":0,"spellsUpserted":0,"dropSamplesAdded":0}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let store = Store::with_dir(tmp.path().join("store"));
+        let mut cfg = store.load_config();
+        cfg.market_server_url = Some(format!("http://127.0.0.1:{}", port));
+        cfg.auth_session = Some(LiteForgeAuthSession {
+            token: "tok_hash_test".to_string(),
+            user: LiteForgeAuthUser {
+                id: 7,
+                bnet_sub: "bnet_7".to_string(),
+                battletag: "Kaizoku#11304".to_string(),
+                created_at: 1_797_600_000,
+            },
+            logged_in_at: 1_797_600_000,
+        });
+        store.save_config(&cfg).unwrap();
+
+        let client = WowClient {
+            id: "test-forever-hash".to_string(),
+            name: "WoW Forever".to_string(),
+            flavor: WowFlavor::Forever,
+            flavor_dir: "_forever_".to_string(),
+            path: wow_dir.to_string_lossy().to_string(),
+            addons_path: addons_dir.to_string_lossy().to_string(),
+            manual: true,
+        };
+        let http = Client::new();
+
+        // 1. Initial upload succeeds and records file SHA-256 + batch SHA-256
+        let r1 = sync_client_codex(&http, &store, &client).await.unwrap();
+        assert!(r1.uploaded_any());
+        assert_eq!(received.lock().unwrap().len(), 1);
+        let sha_a = r1.file_sha256.clone().expect("file sha256 recorded");
+        let batch_a = r1.batch_sha256.clone().expect("batch sha256 recorded");
+
+        // 2. Unchanged file SHA-256 on next 10-minute poll performs zero uploads (Layer 1 fast-path)
+        let r2 = sync_client_codex(&http, &store, &client).await.unwrap();
+        assert!(!r2.uploaded_any());
+        assert_eq!(r2.file_sha256.as_deref(), Some(sha_a.as_str()));
+        assert_eq!(r2.local_items_tracked, 1);
+        assert_eq!(r2.local_npcs_tracked, 1);
+        assert_eq!(received.lock().unwrap().len(), 1);
+
+        // 3. Re-hovering the same item & NPC bumps Lua `ts` and `spawns.c` (changing file SHA-256)
+        //    without any new metadata or kills -> Layer 2 entity content hash skips 100% of duplicates!
+        fs::write(
+            &sv_path,
+            r#"LiteForgeCompanionDB = {
+  ["codex"] = {
+    ["flavor"] = "forever",
+    ["realm"] = "PvP-Horde",
+    ["items"] = {
+      ["19019"] = {
+        ["id"] = 19019,
+        ["name"] = "Thunderfury, Blessed Blade of the Windseeker",
+        ["quality"] = 5,
+        ["ilvl"] = 80,
+        ["ts"] = 950,
+      },
+    },
+    ["npcs"] = {
+      ["14435"] = {
+        ["id"] = 14435,
+        ["name"] = "Prince Thunderaan",
+        ["minL"] = 63,
+        ["maxL"] = 63,
+        ["zone"] = "Silithus",
+        ["spawns"] = {
+          ["Silithus:44:38"] = { ["zone"] = "Silithus", ["x"] = 22.1, ["y"] = 19.0, ["c"] = 14 },
+        },
+        ["kills"] = 1,
+        ["drops"] = {},
+        ["ts"] = 950,
+      },
+    },
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        let r3 = sync_client_codex(&http, &store, &client).await.unwrap();
+        assert!(!r3.uploaded_any(), "Must not re-upload unchanged entities on ts bump");
+        assert_ne!(r3.file_sha256.as_deref(), Some(sha_a.as_str()));
+        assert_eq!(received.lock().unwrap().len(), 1);
+
+        // 4. Logging a newly discovered item + enriching 19019 with tooltip lines uploads ONLY the new/changed items!
+        fs::write(
+            &sv_path,
+            r#"LiteForgeCompanionDB = {
+  ["codex"] = {
+    ["flavor"] = "forever",
+    ["realm"] = "PvP-Horde",
+    ["items"] = {
+      ["19019"] = {
+        ["id"] = 19019,
+        ["name"] = "Thunderfury, Blessed Blade of the Windseeker",
+        ["quality"] = 5,
+        ["ilvl"] = 80,
+        ["lines"] = { [1] = "Chance on hit: Blasts your enemy with lightning." },
+        ["ts"] = 1200,
+      },
+      ["18564"] = {
+        ["id"] = 18564,
+        ["name"] = "Bindings of the Windseeker",
+        ["quality"] = 5,
+        ["ilvl"] = 70,
+        ["ts"] = 1200,
+      },
+    },
+    ["npcs"] = {
+      ["14435"] = {
+        ["id"] = 14435,
+        ["name"] = "Prince Thunderaan",
+        ["minL"] = 63,
+        ["maxL"] = 63,
+        ["zone"] = "Silithus",
+        ["spawns"] = {
+          ["Silithus:44:38"] = { ["zone"] = "Silithus", ["x"] = 22.1, ["y"] = 19.0, ["c"] = 15 },
+        },
+        ["kills"] = 1,
+        ["drops"] = {},
+        ["ts"] = 1200,
+      },
+    },
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        let r4 = sync_client_codex(&http, &store, &client).await.unwrap();
+        assert!(r4.uploaded_any());
+        assert_ne!(r4.batch_sha256.as_deref(), Some(batch_a.as_str()));
+        let calls = received.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            calls[1]["npcs"].as_array().unwrap().len(),
+            0,
+            "Unchanged NPC must not be re-uploaded alongside new items"
+        );
     }
 }

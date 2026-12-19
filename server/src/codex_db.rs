@@ -8,6 +8,7 @@ use axum::{
 use flate2::{write::GzEncoder, Compression};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -575,6 +576,8 @@ pub struct CodexIngestPayload {
     #[serde(default)]
     pub contributor: Option<String>,
     #[serde(default)]
+    pub batch_sha256: Option<String>,
+    #[serde(default)]
     pub items: Vec<CodexIngestItem>,
     #[serde(default)]
     pub quests: Vec<CodexIngestQuest>,
@@ -596,6 +599,10 @@ pub struct CodexIngestResponse {
     pub objects_upserted: usize,
     pub spells_upserted: usize,
     pub drop_samples_added: i64,
+    #[serde(default)]
+    pub duplicate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_sha256: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1110,6 +1117,7 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
             spells_upserted  INTEGER NOT NULL DEFAULT 0,
             drop_samples     INTEGER NOT NULL,
             archive_file     TEXT NOT NULL DEFAULT '',
+            batch_sha256     TEXT NOT NULL DEFAULT '',
             created_at       INTEGER NOT NULL
         );
 
@@ -1127,6 +1135,16 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
             ON codex_comments (flavor, entity_kind, entity_id, created_at DESC);
         ",
     )?;
+    // Safe migration for existing Codex databases created before batch_sha256 existed
+    let _ = conn.execute(
+        "ALTER TABLE codex_contributions ADD COLUMN batch_sha256 TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_codex_contrib_sha256
+         ON codex_contributions (flavor, contributor, batch_sha256)",
+        [],
+    );
     Ok(())
 }
 
@@ -1463,11 +1481,68 @@ fn archive_codex_batch_gz(
 // Core Ingest & Query Logic
 // ============================================================================
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn resolve_batch_sha256(payload: &CodexIngestPayload, raw_bytes: Option<&[u8]>) -> String {
+    if let Some(explicit) = payload.batch_sha256.as_deref().map(str::trim) {
+        if explicit.len() == 64 && explicit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return explicit.to_ascii_lowercase();
+        }
+    }
+    if let Some(raw) = raw_bytes {
+        return sha256_hex(raw);
+    }
+    serde_json::to_vec(payload)
+        .map(|b| sha256_hex(&b))
+        .unwrap_or_default()
+}
+
+fn has_codex_contribution_hash(
+    conn: &Connection,
+    flavor: &str,
+    contributor: &str,
+    batch_sha256: &str,
+) -> bool {
+    if batch_sha256.is_empty() {
+        return false;
+    }
+    conn.query_row(
+        "SELECT 1 FROM codex_contributions
+         WHERE flavor = ?1 AND contributor = ?2 AND batch_sha256 = ?3
+         LIMIT 1",
+        params![flavor, contributor, batch_sha256],
+        |_| Ok(true),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 pub fn ingest_codex_payload(
     conn: &mut Connection,
     payload: &CodexIngestPayload,
     contributor: &str,
     archive_rel: &str,
+    now: i64,
+) -> rusqlite::Result<CodexIngestResponse> {
+    let batch_sha = resolve_batch_sha256(payload, None);
+    ingest_codex_payload_with_hash(conn, payload, contributor, archive_rel, &batch_sha, now)
+}
+
+pub fn ingest_codex_payload_with_hash(
+    conn: &mut Connection,
+    payload: &CodexIngestPayload,
+    contributor: &str,
+    archive_rel: &str,
+    batch_sha256: &str,
     now: i64,
 ) -> rusqlite::Result<CodexIngestResponse> {
     let flavor = sanitize_part(&payload.flavor, 24);
@@ -1477,6 +1552,20 @@ pub fn ingest_codex_payload(
     } else {
         clean_contrib
     };
+
+    if has_codex_contribution_hash(conn, &flavor, contrib_name, batch_sha256) {
+        return Ok(CodexIngestResponse {
+            ok: true,
+            items_upserted: 0,
+            quests_upserted: 0,
+            npcs_upserted: 0,
+            objects_upserted: 0,
+            spells_upserted: 0,
+            drop_samples_added: 0,
+            duplicate: true,
+            batch_sha256: (!batch_sha256.is_empty()).then(|| batch_sha256.to_string()),
+        });
+    }
 
     let tx = conn.transaction()?;
     let mut items_upserted = 0usize;
@@ -1967,8 +2056,8 @@ pub fn ingest_codex_payload(
         tx.execute(
             "INSERT INTO codex_contributions (
                 flavor, contributor, items_upserted, quests_upserted, npcs_upserted,
-                objects_upserted, spells_upserted, drop_samples, archive_file, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                objects_upserted, spells_upserted, drop_samples, archive_file, batch_sha256, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 flavor,
                 contrib_name,
@@ -1979,6 +2068,7 @@ pub fn ingest_codex_payload(
                 spells_upserted as i64,
                 drop_samples_added,
                 archive_rel,
+                batch_sha256,
                 now
             ],
         )?;
@@ -1993,6 +2083,8 @@ pub fn ingest_codex_payload(
         objects_upserted,
         spells_upserted,
         drop_samples_added,
+        duplicate: false,
+        batch_sha256: (!batch_sha256.is_empty()).then(|| batch_sha256.to_string()),
     })
 }
 
@@ -3928,15 +4020,36 @@ pub async fn ingest_codex_batch(
 
     let ts = now_secs();
     let flavor = sanitize_part(&payload.flavor, 24);
+    let batch_sha = resolve_batch_sha256(&payload, Some(&json_bytes));
+
+    {
+        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+        if has_codex_contribution_hash(&codex_db, &flavor, &authed.battletag, &batch_sha) {
+            let dup_resp = CodexIngestResponse {
+                ok: true,
+                items_upserted: 0,
+                quests_upserted: 0,
+                npcs_upserted: 0,
+                objects_upserted: 0,
+                spells_upserted: 0,
+                drop_samples_added: 0,
+                duplicate: true,
+                batch_sha256: Some(batch_sha),
+            };
+            return (StatusCode::OK, Json(serde_json::to_value(dup_resp).unwrap())).into_response();
+        }
+    }
+
     let archive_rel = archive_codex_batch_gz(&state.codex_batches_dir, &flavor, ts, &json_bytes)
         .unwrap_or_default();
 
     let mut codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    match ingest_codex_payload(
+    match ingest_codex_payload_with_hash(
         &mut codex_db,
         &payload,
         &authed.battletag,
         &archive_rel,
+        &batch_sha,
         ts as i64,
     ) {
         Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())).into_response(),
@@ -3972,6 +4085,7 @@ mod tests {
             flavor: "forever".into(),
             realm: Some("Forever".into()),
             contributor: Some("Jarrod#1234".into()),
+            batch_sha256: None,
             items: vec![CodexIngestItem {
                 id: 999_001,
                 name: "Blade of Eternal Ember".into(),
@@ -4148,5 +4262,55 @@ mod tests {
         assert_eq!(count, 1, "only crowdsourced=1 row should be migrated");
         assert!(query_item_detail(&codex_conn, None, "forever", 200).is_some());
         assert!(query_item_detail(&codex_conn, None, "forever", 100).is_none());
+    }
+
+    #[test]
+    fn deduplicates_repeated_batches_by_sha256_without_double_counting_kills_or_drops() {
+        let mut codex_conn = Connection::open_in_memory().unwrap();
+        init_codex_tables(&mut codex_conn).unwrap();
+
+        let batch_sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+        let payload = CodexIngestPayload {
+            flavor: "forever".to_string(),
+            realm: Some("PvP-Horde".to_string()),
+            contributor: Some("Kaizoku#11304".to_string()),
+            batch_sha256: Some(batch_sha.to_string()),
+            items: vec![CodexIngestItem {
+                id: 19019,
+                name: "Thunderfury, Blessed Blade of the Windseeker".to_string(),
+                quality: Some(5),
+                ..Default::default()
+            }],
+            quests: vec![],
+            npcs: vec![CodexIngestNpc {
+                id: 14435,
+                name: "Prince Thunderaan".to_string(),
+                kill_delta: 3,
+                drop_deltas: HashMap::from([("19019".to_string(), 1)]),
+                ..Default::default()
+            }],
+            objects: vec![],
+            spells: vec![],
+        };
+
+        let first = ingest_codex_payload(&mut codex_conn, &payload, "Kaizoku#11304", "b1.gz", 1000)
+            .unwrap();
+        assert!(!first.duplicate);
+        assert_eq!(first.items_upserted, 1);
+        assert_eq!(first.npcs_upserted, 1);
+        assert_eq!(first.drop_samples_added, 1);
+
+        // Re-submitting the identical batch_sha256 is short-circuited without inflating kills or drops
+        let second =
+            ingest_codex_payload(&mut codex_conn, &payload, "Kaizoku#11304", "b2.gz", 1600)
+                .unwrap();
+        assert!(second.duplicate);
+        assert_eq!(second.items_upserted, 0);
+        assert_eq!(second.npcs_upserted, 0);
+        assert_eq!(second.drop_samples_added, 0);
+
+        let npc = query_npc_detail(&codex_conn, "forever", 14435).unwrap();
+        assert_eq!(npc.kill_samples, 3);
+        assert_eq!(npc.loot[0].drop_count, 1);
     }
 }

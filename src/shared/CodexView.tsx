@@ -72,6 +72,7 @@ export interface CodexViewProps {
   activeDesktopClient?: unknown | null;
   companionInstalled?: boolean;
   companionOutdated?: boolean;
+  externalSyncSummary?: CodexSyncSummary | null;
   onInstallCompanion?: () => void;
   onOpenCompanionHub?: () => void;
   authUser?: SharedAuthUser | null;
@@ -399,6 +400,21 @@ export function CodexView(props: CodexViewProps) {
       })
       .catch(() => {});
   }, [props.activeDesktopClient, effectiveUser?.id]);
+
+  useEffect(() => {
+    if (!props.externalSyncSummary) return;
+    setSyncState(props.externalSyncSummary);
+    const upTotal =
+      props.externalSyncSummary.uploadedItems +
+      props.externalSyncSummary.uploadedQuests +
+      props.externalSyncSummary.uploadedNpcs +
+      (props.externalSyncSummary.uploadedObjects ?? 0) +
+      (props.externalSyncSummary.uploadedSpells ?? 0) +
+      props.externalSyncSummary.uploadedDropSamples;
+    if (upTotal > 0) {
+      void refreshOverview(flavor);
+    }
+  }, [props.externalSyncSummary]);
 
   // Debounced search
   useEffect(() => {

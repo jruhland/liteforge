@@ -3404,10 +3404,15 @@ fn delete_local_leveling_pack(
 
 #[tauri::command]
 async fn sync_codex_from_client(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     client: WowClient,
 ) -> Result<codex::CodexSyncSummary, String> {
-    codex::sync_client_codex(&state.http, &state.store, &client).await
+    let res = codex::sync_client_codex(&state.http, &state.store, &client).await?;
+    if res.uploaded_any() {
+        let _ = app.emit("codex-auto-uploaded", &res);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -3703,18 +3708,25 @@ pub fn run() {
                 }
             });
 
-            // Automatic Market AH scan uploader: hashes local Auctionator / Auctioneer scan
-            // files (SHA-256) on startup and every 10 minutes, uploading any new ruleset
-            // (WoW Forever) or server (Retail / Classic) scan under the user's BattleTag.
+            // Automatic 10-minute background uploader for Market AH scans & Companion Codex discoveries:
+            // hashes local Auctionator / Auctioneer scan files and LiteForgeCompanion.lua (SHA-256 +
+            // per-entity content hashing) on startup and every 10 minutes, uploading only newly logged
+            // entries under the user's verified Battle.net BattleTag (or spooling to local disk offline).
             let market_bg_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(8)).await;
                 loop {
-                    let (http, cache_dir, cfg, clients) = {
+                    let (http, store, cache_dir, cfg, clients) = {
                         let st = market_bg_handle.state::<AppState>();
                         let cfg = st.store.load_config();
                         let clients = discovery::discover_clients(&cfg.custom_paths);
-                        (st.http.clone(), st.store.data_dir(), cfg, clients)
+                        (
+                            st.http.clone(),
+                            st.store.clone(),
+                            st.store.data_dir(),
+                            cfg,
+                            clients,
+                        )
                     };
                     let server_url = cfg
                         .market_server_url
@@ -3738,6 +3750,15 @@ pub fn run() {
                         {
                             if res.uploaded {
                                 let _ = market_bg_handle.emit("market-auto-uploaded", &res);
+                            }
+                        }
+
+                        if let Ok(codex_res) =
+                            codex::sync_client_codex(&http, &store, &client).await
+                        {
+                            if codex_res.uploaded_any() {
+                                let _ =
+                                    market_bg_handle.emit("codex-auto-uploaded", &codex_res);
                             }
                         }
                     }

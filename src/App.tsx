@@ -4320,6 +4320,7 @@ export function App() {
               activeDesktopClient={activeClient}
               companionInstalled={tradeskills?.companionInstalled}
               companionOutdated={companionOutdated}
+              externalSyncSummary={companionCodexSync}
               onInstallCompanion={() => void handleInstallCompanion()}
               onOpenCompanionHub={() => setPageView("companion")}
               authUser={authStatus?.user ?? null}
