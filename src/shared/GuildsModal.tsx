@@ -42,10 +42,14 @@ export function GuildsModal(props: GuildsModalProps) {
   }
 
   useEffect(() => {
-    if (props.open) {
-      setFlavor(props.activeFlavor || "forever");
-      void refresh();
-    }
+    if (!props.open) return;
+    setFlavor(props.activeFlavor || "forever");
+    void refresh();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") props.onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, [props.open, props.authUser?.id]);
 
   if (!props.open) return null;
@@ -111,7 +115,6 @@ export function GuildsModal(props: GuildsModalProps) {
     <div className="lf-modal-backdrop" onClick={props.onClose}>
       <div
         className="lf-modal-card"
-        style={{ maxWidth: "580px", width: "92vw" }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
@@ -244,13 +247,7 @@ export function GuildsModal(props: GuildsModalProps) {
               )}
             </div>
 
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
-                gap: "12px",
-              }}
-            >
+            <div className="lf-guilds-forms-grid">
               <form
                 onSubmit={handleJoin}
                 className="lf-section-card"
@@ -287,14 +284,14 @@ export function GuildsModal(props: GuildsModalProps) {
                   value={name}
                   onChange={(e) => setName(e.currentTarget.value)}
                 />
-                <div style={{ display: "flex", gap: "6px" }}>
+                <div className="lf-guilds-create-row">
                   <input
                     type="text"
                     className="lf-input"
                     placeholder="Realm"
                     value={realm}
                     onChange={(e) => setRealm(e.currentTarget.value)}
-                    style={{ flex: 1 }}
+                    style={{ flex: 1, minWidth: 0 }}
                   />
                   <select
                     className="lf-select"

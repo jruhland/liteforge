@@ -255,15 +255,18 @@ export function WebMarketView(props: WebMarketViewProps) {
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "8px",
+                minWidth: 0,
+                maxWidth: "100%",
               }}
             >
-              <span className="meta" style={{ fontWeight: 600 }}>
+              <span className="meta" style={{ fontWeight: 600, flexShrink: 0 }}>
                 {(activeRealm?.flavor ?? props.activeFlavor) === "forever"
                   ? "Ruleset:"
                   : "Realm:"}
               </span>
               <select
                 className="lf-select"
+                style={{ minWidth: 0, maxWidth: "100%" }}
                 value={String(selectedIdx)}
                 onChange={(e) => setSelectedIdx(Number(e.currentTarget.value))}
               >

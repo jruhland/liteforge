@@ -221,11 +221,13 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   );
   const [openFlavorMenu, setOpenFlavorMenu] = useState(false);
   const [openUserMenu, setOpenUserMenu] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [guildsOpen, setGuildsOpen] = useState(false);
   const flavorMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const omniRef = useRef<HTMLDivElement>(null);
   const omniInputRef = useRef<HTMLInputElement>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   // Global Codex Omnibar state
   const [omniQuery, setOmniQuery] = useState("");
@@ -261,7 +263,40 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   }, [urlFlavor]);
 
   useEffect(() => {
+    setOpenFlavorMenu(false);
+    setOpenUserMenu(false);
+    setOmniOpen(false);
+    setMobileSearchOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (mobileSearchOpen) {
+      const t = setTimeout(() => mobileSearchInputRef.current?.focus(), 20);
+      return () => clearTimeout(t);
+    }
+  }, [mobileSearchOpen]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const isMobileViewport =
+      typeof window !== "undefined" && window.innerWidth <= 900;
+    const lockScroll =
+      guildsOpen ||
+      mobileSearchOpen ||
+      (isMobileViewport && (openFlavorMenu || openUserMenu));
+    if (!lockScroll) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [guildsOpen, mobileSearchOpen, openFlavorMenu, openUserMenu]);
+
+  useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
+      if (typeof window !== "undefined" && window.innerWidth <= 900) {
+        return;
+      }
       const t = e.target as Node;
       if (flavorMenuRef.current && !flavorMenuRef.current.contains(t)) {
         setOpenFlavorMenu(false);
@@ -281,9 +316,14 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         document.activeElement?.tagName !== "SELECT"
       ) {
         e.preventDefault();
-        omniInputRef.current?.focus();
+        if (typeof window !== "undefined" && window.innerWidth <= 900) {
+          setMobileSearchOpen(true);
+        } else {
+          omniInputRef.current?.focus();
+        }
       } else if (e.key === "Escape") {
         setOmniOpen(false);
+        setMobileSearchOpen(false);
         setOpenFlavorMenu(false);
         setOpenUserMenu(false);
       }
@@ -384,6 +424,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     e.preventDefault();
     const q = omniQuery.trim();
     setOmniOpen(false);
+    setMobileSearchOpen(false);
     void navigate({
       to: "/{-$flavor}/codex",
       params: { flavor: flavorToSlug(activeFlavor) },
@@ -441,16 +482,33 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   className={`lf-flavor-pill-btn ${openFlavorMenu ? "open" : ""}`}
-                  onClick={() => setOpenFlavorMenu((v) => !v)}
+                  onClick={() => {
+                    setOpenUserMenu(false);
+                    setMobileSearchOpen(false);
+                    setOpenFlavorMenu((v) => !v);
+                  }}
                   title="Switch active World of Warcraft release"
                 >
                   <span className={`flavor-dot ${currentFlavorInfo.id}`} />
-                  <span>{currentFlavorInfo.label}</span>
+                  <span className="lf-flavor-label-full">
+                    {currentFlavorInfo.label}
+                  </span>
+                  <span className="lf-flavor-label-short">
+                    {currentFlavorInfo.id === "forever"
+                      ? "Forever"
+                      : currentFlavorInfo.id === "classic_era"
+                        ? "Classic"
+                        : currentFlavorInfo.id === "classic_anniversary"
+                          ? "TBC"
+                          : currentFlavorInfo.id === "classic"
+                            ? "MoP"
+                            : "Retail"}
+                  </span>
                   <span className="lf-chevron">▾</span>
                 </button>
 
                 {openFlavorMenu && (
-                  <div className="lf-top-dropdown">
+                  <div className="lf-top-dropdown lf-desktop-dropdown">
                     <div className="lf-top-dropdown-label">Game Release</div>
                     {GAME_FLAVORS.map((f) => (
                       <button
@@ -468,8 +526,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 )}
               </div>
 
-              {/* PRIMARY WEBSITE SECTIONS */}
-              <nav className="lf-topbar-nav" aria-label="Main navigation">
+              {/* PRIMARY WEBSITE SECTIONS (Desktop Inline) */}
+              <nav
+                className="lf-topbar-nav lf-desktop-only"
+                aria-label="Main navigation"
+              >
                 <Link
                   to="/{-$flavor}"
                   params={{ flavor: currentFlavorInfo.slug }}
@@ -523,7 +584,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
             {/* TOP RIGHT: Global Codex Omnibar + Guilds + Login */}
             <div className="lf-topbar-right">
-              <div className="lf-omnibar-wrap" ref={omniRef}>
+              <div className="lf-omnibar-wrap lf-desktop-only" ref={omniRef}>
                 <form onSubmit={handleOmniSubmit} className="lf-omnibar-form">
                   <SearchIcon />
                   <input
@@ -557,7 +618,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                           setOmniQuery("");
                         }}
                       >
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <div
                             className="lf-omnibar-hit-name"
                             style={{
@@ -583,12 +644,31 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
               <button
                 type="button"
+                className="lf-mobile-icon-btn lf-mobile-only"
+                onClick={() => {
+                  setOpenFlavorMenu(false);
+                  setOpenUserMenu(false);
+                  setMobileSearchOpen(true);
+                }}
+                aria-label={`Search ${currentFlavorInfo.label} Codex`}
+                title={`Search ${currentFlavorInfo.label} Codex`}
+              >
+                <SearchIcon />
+              </button>
+
+              <button
+                type="button"
                 className="lf-top-guild-btn"
-                onClick={() => setGuildsOpen(true)}
+                onClick={() => {
+                  setOpenFlavorMenu(false);
+                  setOpenUserMenu(false);
+                  setMobileSearchOpen(false);
+                  setGuildsOpen(true);
+                }}
                 title="Manage Guilds & Private Sharing"
               >
                 <ShieldIcon />
-                <span>Guilds</span>
+                <span className="lf-top-btn-label">Guilds</span>
               </button>
 
               {webSession ? (
@@ -596,7 +676,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     className="lf-top-user-btn"
-                    onClick={() => setOpenUserMenu((v) => !v)}
+                    onClick={() => {
+                      setOpenFlavorMenu(false);
+                      setMobileSearchOpen(false);
+                      setOpenUserMenu((v) => !v);
+                    }}
                   >
                     <UserIcon />
                     <span className="lf-top-battletag">
@@ -606,7 +690,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   </button>
 
                   {openUserMenu && (
-                    <div className="lf-top-dropdown right">
+                    <div className="lf-top-dropdown right lf-desktop-dropdown">
                       <div className="lf-top-dropdown-label">
                         {webSession.user.battletag}
                       </div>
@@ -673,17 +757,307 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               )}
             </div>
           </div>
+
+          {/* MOBILE HORIZONTAL SECTION RAIL (Smooth touch scroll, zero clipping) */}
+          <nav
+            className="lf-mobile-subnav lf-mobile-only"
+            aria-label="Mobile section navigation"
+          >
+            <Link
+              to="/{-$flavor}"
+              params={{ flavor: currentFlavorInfo.slug }}
+              preload="intent"
+              className={`lf-topnav-link ${isNews ? "active" : ""}`}
+            >
+              News
+            </Link>
+            <Link
+              to="/{-$flavor}/codex"
+              params={{ flavor: currentFlavorInfo.slug }}
+              preload="intent"
+              className={`lf-topnav-link ${isCodex ? "active" : ""}`}
+            >
+              Codex
+            </Link>
+            <Link
+              to="/{-$flavor}/market"
+              params={{ flavor: currentFlavorInfo.slug }}
+              preload="intent"
+              className={`lf-topnav-link ${isMarket ? "active" : ""}`}
+            >
+              Market
+            </Link>
+            <Link
+              to="/{-$flavor}/logs"
+              params={{ flavor: currentFlavorInfo.slug }}
+              preload="intent"
+              className={`lf-topnav-link ${isLogs ? "active" : ""}`}
+            >
+              Logs
+            </Link>
+            <Link
+              to="/{-$flavor}/packs"
+              params={{ flavor: currentFlavorInfo.slug }}
+              preload="intent"
+              className={`lf-topnav-link ${isPacks ? "active" : ""}`}
+            >
+              Packs
+            </Link>
+            <Link
+              to="/{-$flavor}/addons"
+              params={{ flavor: currentFlavorInfo.slug }}
+              preload="intent"
+              className={`lf-topnav-link ${isAddons ? "active" : ""}`}
+            >
+              Addons
+            </Link>
+          </nav>
         </header>
 
         {/* MAIN WEBSITE CONTENT */}
-        <main className="lf-site-main">
-          {toast && (
-            <div className={`lf-web-toast ${toast.isErr ? "err" : ""}`}>
-              {toast.msg}
+        <main className="lf-site-main">{children}</main>
+
+        {/* ROOT-LEVEL TOAST & MOBILE OVERLAY SHEETS (Never trapped by header backdrop-filter) */}
+        {toast && (
+          <div className={`lf-web-toast ${toast.isErr ? "err" : ""}`}>
+            {toast.msg}
+          </div>
+        )}
+
+        {openFlavorMenu && (
+          <div
+            className="lf-mobile-sheet-backdrop lf-mobile-only"
+            onClick={() => setOpenFlavorMenu(false)}
+          >
+            <div
+              className="lf-mobile-sheet"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="lf-mobile-sheet-head">
+                <span>Switch Game Release</span>
+                <button
+                  type="button"
+                  className="lf-mobile-sheet-close"
+                  onClick={() => setOpenFlavorMenu(false)}
+                >
+                  Done
+                </button>
+              </div>
+              <div className="lf-mobile-sheet-list">
+                {GAME_FLAVORS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`lf-top-dropdown-item ${f.id === currentFlavorInfo.id ? "active" : ""}`}
+                    onClick={() => handleSelectFlavor(f.id)}
+                  >
+                    <span className={`flavor-dot ${f.id}`} />
+                    <span>{f.label}</span>
+                    <span className="lf-slug-hint">/{f.slug}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
-          {children}
-        </main>
+          </div>
+        )}
+
+        {openUserMenu && webSession && (
+          <div
+            className="lf-mobile-sheet-backdrop lf-mobile-only"
+            onClick={() => setOpenUserMenu(false)}
+          >
+            <div
+              className="lf-mobile-sheet"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="lf-mobile-sheet-head">
+                <span>{webSession.user.battletag}</span>
+                <button
+                  type="button"
+                  className="lf-mobile-sheet-close"
+                  onClick={() => setOpenUserMenu(false)}
+                >
+                  Close
+                </button>
+              </div>
+              <div className="lf-mobile-sheet-list">
+                <button
+                  type="button"
+                  className="lf-top-dropdown-item"
+                  onClick={() => {
+                    setOpenUserMenu(false);
+                    setGuildsOpen(true);
+                  }}
+                >
+                  <ShieldIcon />
+                  <span>My Guilds &amp; Invites</span>
+                </button>
+                <Link
+                  to="/{-$flavor}/logs"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  preload="intent"
+                  className="lf-top-dropdown-item"
+                  onClick={() => setOpenUserMenu(false)}
+                >
+                  <span>My Raid Logs</span>
+                </Link>
+                <Link
+                  to="/{-$flavor}/packs"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  preload="intent"
+                  className="lf-top-dropdown-item"
+                  onClick={() => setOpenUserMenu(false)}
+                >
+                  <span>My Packs</span>
+                </Link>
+                <a
+                  href="https://github.com/jruhland/liteforge/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="lf-top-dropdown-item"
+                  onClick={() => setOpenUserMenu(false)}
+                >
+                  <DownloadIcon />
+                  <span>Download Desktop App</span>
+                  <ExternalLinkIcon />
+                </a>
+                <button
+                  type="button"
+                  className="lf-top-dropdown-item danger"
+                  onClick={async () => {
+                    setOpenUserMenu(false);
+                    await sharedClient.logoutWebSession();
+                    setWebSession(null);
+                    showToast("Signed out of Battle.net");
+                  }}
+                >
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {mobileSearchOpen && (
+          <div
+            className="lf-mobile-sheet-backdrop"
+            onClick={() => setMobileSearchOpen(false)}
+          >
+            <div
+              className="lf-mobile-search-sheet"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <form
+                onSubmit={handleOmniSubmit}
+                className="lf-mobile-search-bar"
+              >
+                <SearchIcon />
+                <input
+                  ref={mobileSearchInputRef}
+                  type="search"
+                  placeholder={`Search ${currentFlavorInfo.label} items, quests, NPCs…`}
+                  value={omniQuery}
+                  onChange={(e) => setOmniQuery(e.currentTarget.value)}
+                />
+                {omniQuery && (
+                  <button
+                    type="button"
+                    className="lf-mobile-search-clear"
+                    onClick={() => setOmniQuery("")}
+                    aria-label="Clear search"
+                  >
+                    ×
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="lf-mobile-sheet-close"
+                  onClick={() => setMobileSearchOpen(false)}
+                >
+                  Cancel
+                </button>
+              </form>
+
+              {omniHits.length > 0 ? (
+                <div className="lf-mobile-search-results">
+                  {omniHits.map((hit) => (
+                    <Link
+                      key={`${hit.kind}-${hit.id}`}
+                      to="/{-$flavor}/codex/$kind/$id"
+                      params={{
+                        flavor: currentFlavorInfo.slug,
+                        kind: hit.kind,
+                        id: String(hit.id),
+                      }}
+                      preload="intent"
+                      className="lf-omnibar-hit"
+                      onClick={() => {
+                        setMobileSearchOpen(false);
+                        setOmniQuery("");
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          className="lf-omnibar-hit-name"
+                          style={{
+                            color:
+                              hit.kind === "item"
+                                ? qualityHex(hit.quality)
+                                : "var(--text)",
+                          }}
+                        >
+                          {hit.name}
+                        </div>
+                        <div className="meta">
+                          {hit.subtitle || hit.kind}
+                          {hit.zone ? ` · ${hit.zone}` : ""}
+                        </div>
+                      </div>
+                      <span className="lf-codex-chip">{hit.kind}</span>
+                    </Link>
+                  ))}
+                </div>
+              ) : omniQuery.trim().length >= 2 ? (
+                <div className="lf-mobile-search-hint">
+                  Press Search to browse all {currentFlavorInfo.label} Codex
+                  results for &ldquo;{omniQuery.trim()}&rdquo;.
+                </div>
+              ) : (
+                <div className="lf-mobile-search-quick">
+                  <span className="meta">Quick Jump:</span>
+                  <Link
+                    to="/{-$flavor}/codex"
+                    params={{ flavor: currentFlavorInfo.slug }}
+                    onClick={() => setMobileSearchOpen(false)}
+                  >
+                    Codex DB
+                  </Link>
+                  <Link
+                    to="/{-$flavor}/market"
+                    params={{ flavor: currentFlavorInfo.slug }}
+                    onClick={() => setMobileSearchOpen(false)}
+                  >
+                    AH Market
+                  </Link>
+                  <Link
+                    to="/{-$flavor}/logs"
+                    params={{ flavor: currentFlavorInfo.slug }}
+                    onClick={() => setMobileSearchOpen(false)}
+                  >
+                    Raid Logs
+                  </Link>
+                  <Link
+                    to="/{-$flavor}/addons"
+                    params={{ flavor: currentFlavorInfo.slug }}
+                    onClick={() => setMobileSearchOpen(false)}
+                  >
+                    Addons
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* WEBSITE FOOTER */}
         <footer className="lf-site-footer">
