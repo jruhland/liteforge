@@ -1722,11 +1722,15 @@ export function App() {
       pendingAfterLoginRef.current = afterLogin;
     }
     setBnetError(null);
-    void api
-      .getLiteForgeAuthStatus(false)
-      .then((st) => setAuthStatus(st))
-      .catch(() => {});
     setShowBnetLoginModal(true);
+    if (!authStatus?.loggedIn && !bnetOAuthPending && !bnetStarting) {
+      void handleStartBnetLogin();
+    } else {
+      void api
+        .getLiteForgeAuthStatus(false)
+        .then((st) => setAuthStatus(st))
+        .catch(() => {});
+    }
   }
 
   function requestOpenPublishAddonPack(draft: {
@@ -7387,6 +7391,22 @@ export function App() {
                     Sign Out
                   </button>
                   <div class="spacer" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const url = await api
+                        .getAuthenticatedWebUrl("/")
+                        .catch(
+                          () =>
+                            authStatus.serverUrl ||
+                            "https://liteforge-market.fly.dev",
+                        );
+                      await api.openExternal(url);
+                    }}
+                  >
+                    <ExternalLinkIcon />
+                    <span>Open Web App</span>
+                  </button>
                   <button onClick={() => setShowBnetLoginModal(false)}>
                     Done
                   </button>

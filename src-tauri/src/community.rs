@@ -594,6 +594,47 @@ pub async fn logout_account(http: &Client, store: &Store) -> Result<LiteForgeAut
     Ok(get_auth_status(http, store, false).await)
 }
 
+pub async fn build_authenticated_web_url(
+    http: &Client,
+    store: &Store,
+    rel_path: Option<&str>,
+) -> String {
+    let server_url = effective_server_url(store);
+    let path = rel_path
+        .map(str::trim)
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or("/");
+    let base_dest = format!("{}{}", server_url, path);
+
+    let Some(sess) = store.load_config().auth_session else {
+        return base_dest;
+    };
+    if sess.token.trim().is_empty() {
+        return base_dest;
+    }
+
+    #[derive(Deserialize)]
+    struct HandoffResp {
+        code: String,
+    }
+
+    if let Ok(resp) = http
+        .post(format!("{}/api/v1/auth/web-handoff", server_url))
+        .bearer_auth(sess.token.trim())
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(h) = resp.json::<HandoffResp>().await {
+                let sep = if base_dest.contains('?') { '&' } else { '?' };
+                return format!("{}{}auth_code={}", base_dest, sep, url_encode_param(&h.code));
+            }
+        }
+    }
+    base_dest
+}
+
 fn require_auth_session(store: &Store) -> Result<LiteForgeAuthSession, String> {
     store
         .load_config()

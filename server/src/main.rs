@@ -949,6 +949,7 @@ async fn serve_spa_index(State(state): State<Arc<AppState>>) -> axum::response::
 
 async fn spa_or_api_fallback(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     uri: Uri,
 ) -> axum::response::Response {
     let path = uri.path();
@@ -967,12 +968,11 @@ async fn spa_or_api_fallback(
             .into_response();
     }
     if path.starts_with("/auth/login") || path.starts_with("/login") {
-        return packs_auth::serve_bnet_login_page(
-            HeaderMap::new(),
-            Query(Default::default()),
-        )
-        .await
-        .into_response();
+        let q = Query::<packs_auth::ServerLoginPageQuery>::try_from_uri(&uri)
+            .unwrap_or_else(|_| Query(Default::default()));
+        return packs_auth::serve_bnet_login_page(State(state), headers, q)
+            .await
+            .into_response();
     }
     serve_spa_index(State(state)).await
 }
@@ -1252,6 +1252,7 @@ async fn main() {
         .route("/api/v1/auth/bnet/callback", get(packs_auth::bnet_oauth_callback))
         .route("/api/v1/auth/bnet/poll", get(packs_auth::poll_bnet_oauth))
         .route("/api/v1/auth/exchange", post(packs_auth::exchange_auth_code))
+        .route("/api/v1/auth/web-handoff", post(packs_auth::create_web_handoff_code))
         .route("/api/v1/auth/me", get(packs_auth::get_auth_me))
         .route("/api/v1/auth/logout", post(packs_auth::logout_auth))
         .route(

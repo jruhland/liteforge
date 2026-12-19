@@ -70,7 +70,9 @@ function saveWebAuthSession(sess: SharedAuthSession | null) {
 
 function webAuthHeaders(): Record<string, string> {
   const sess = loadWebAuthSession();
-  return sess?.token ? { Authorization: `Bearer ${sess.token}` } : {};
+  return sess?.token && sess.token !== "cookie"
+    ? { Authorization: `Bearer ${sess.token}` }
+    : {};
 }
 
 export function setSharedServerBase(baseUrl?: string | null) {
@@ -109,6 +111,7 @@ async function getJson<T>(relPathAndQuery: string): Promise<T> {
 
   const url = `${resolveApiBase()}${relPathAndQuery}`;
   const resp = await fetch(url, {
+    credentials: "same-origin",
     headers: { Accept: "application/json", ...webAuthHeaders() },
   });
   if (!resp.ok) {
@@ -195,6 +198,7 @@ export const sharedClient = {
     }
     const resp = await fetch(`${resolveApiBase()}/api/v1/db/comments`, {
       method: "POST",
+      credentials: "same-origin",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -225,6 +229,7 @@ export const sharedClient = {
       `${resolveApiBase()}/api/v1/db/comments/${commentId}`,
       {
         method: "DELETE",
+        credentials: "same-origin",
         headers: { Accept: "application/json", ...webAuthHeaders() },
       },
     );
@@ -461,6 +466,7 @@ export const sharedClient = {
     const url = `${resolveApiBase()}/api/v1/logs/upload-raw?${qs.toString()}`;
     const resp = await fetch(url, {
       method: "POST",
+      credentials: "same-origin",
       headers,
       body: bodyBlob,
     });
@@ -591,7 +597,11 @@ export const sharedClient = {
     }
     const resp = await fetch(
       `${resolveApiBase()}/api/v1/logs/reports/${encodeURIComponent(code)}`,
-      { method: "DELETE", headers: { ...webAuthHeaders() } },
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { ...webAuthHeaders() },
+      },
     );
     if (!resp.ok) {
       throw new Error(`Delete failed (HTTP ${resp.status})`);
@@ -602,14 +612,15 @@ export const sharedClient = {
   // Hosted Server Battle.net Auth Helpers (Web SPA)
   // ==========================================================================
 
-  getWebServerLoginUrl(returnToPath = "/packs"): string {
-    const safeReturn = returnToPath.startsWith("/") ? returnToPath : "/packs";
+  getWebServerLoginUrl(returnToPath = "/"): string {
+    const safeReturn = returnToPath.startsWith("/") ? returnToPath : "/";
     return `${resolveApiBase()}/auth/login?return_to=${encodeURIComponent(safeReturn)}`;
   },
 
   async exchangeWebAuthCode(code: string): Promise<SharedAuthSession> {
     const resp = await fetch(`${resolveApiBase()}/api/v1/auth/exchange`, {
       method: "POST",
+      credentials: "same-origin",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -633,12 +644,12 @@ export const sharedClient = {
 
   async verifyWebAuthSession(): Promise<SharedAuthSession | null> {
     const cur = loadWebAuthSession();
-    if (!cur) return null;
     try {
       const resp = await fetch(`${resolveApiBase()}/api/v1/auth/me`, {
+        credentials: "same-origin",
         headers: {
           Accept: "application/json",
-          Authorization: `Bearer ${cur.token}`,
+          ...webAuthHeaders(),
         },
       });
       if (resp.status === 401) {
@@ -647,7 +658,10 @@ export const sharedClient = {
       }
       if (resp.ok) {
         const user = (await resp.json()) as SharedAuthUser;
-        const updated = { token: cur.token, user };
+        const updated: SharedAuthSession = {
+          token: cur?.token || "cookie",
+          user,
+        };
         saveWebAuthSession(updated);
         return updated;
       }
@@ -658,13 +672,12 @@ export const sharedClient = {
   },
 
   async logoutWebSession(): Promise<void> {
-    const cur = loadWebAuthSession();
+    const headers = webAuthHeaders();
     saveWebAuthSession(null);
-    if (cur?.token) {
-      await fetch(`${resolveApiBase()}/api/v1/auth/logout`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${cur.token}` },
-      }).catch(() => {});
-    }
+    await fetch(`${resolveApiBase()}/api/v1/auth/logout`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+    }).catch(() => {});
   },
 };

@@ -399,6 +399,8 @@ export const api = {
   cancelBnetOAuthLogin: () => invoke<void>("cancel_bnet_oauth_login"),
   logoutLiteForgeAccount: () =>
     invoke<LiteForgeAuthStatus>("logout_liteforge_account"),
+  getAuthenticatedWebUrl: (relPath?: string | null) =>
+    invoke<string>("get_authenticated_web_url", { relPath: relPath ?? null }),
   subscribeLiteForgeAuth: async (
     onAuth: (status: LiteForgeAuthStatus) => void,
   ): Promise<() => void> => {

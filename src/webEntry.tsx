@@ -354,6 +354,12 @@ function WebApp() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const syncCookieOrLocalSession = () => {
+      void sharedClient
+        .verifyWebAuthSession()
+        .then((fresh) => setWebSession(fresh));
+    };
+
     const url = new URL(window.location.href);
     const authCode = url.searchParams.get("auth_code");
     if (authCode) {
@@ -367,12 +373,25 @@ function WebApp() {
         })
         .catch((err) => {
           showToast(String(err), true);
+          syncCookieOrLocalSession();
         });
-    } else if (webSession) {
-      void sharedClient
-        .verifyWebAuthSession()
-        .then((fresh) => setWebSession(fresh));
+    } else {
+      // Always check `/api/v1/auth/me` so an `lf_session` cookie set during Desktop sign-in
+      // automatically logs in the Web App even when localStorage is empty!
+      syncCookieOrLocalSession();
     }
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncCookieOrLocalSession();
+      }
+    };
+    window.addEventListener("focus", syncCookieOrLocalSession);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", syncCookieOrLocalSession);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   function showToast(msg: string, isErr?: boolean) {

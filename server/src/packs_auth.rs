@@ -18,6 +18,7 @@ use crate::{now_secs, sanitize_part, AppState};
 const SESSION_TTL_SECS: u64 = 90 * 86_400; // 90 days
 const OAUTH_PENDING_TTL_SECS: u64 = 600;   // 10 minutes
 const EXCHANGE_CODE_TTL_SECS: u64 = 120;   // 2 minutes single-use app callback code
+const SESSION_COOKIE_NAME: &str = "lf_session";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +46,8 @@ pub struct ServerLoginPageQuery {
     pub state: Option<String>,
     #[serde(default, alias = "return_to")]
     pub return_to: Option<String>,
+    #[serde(default)]
+    pub force: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -388,12 +391,12 @@ pub fn validate_app_callback_url(raw: &str) -> Option<String> {
 
 fn validate_web_return_to(raw: Option<&str>) -> String {
     let Some(s) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
-        return "/packs".to_string();
+        return "/".to_string();
     };
     if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() <= 200 {
         s.to_string()
     } else {
-        "/packs".to_string()
+        "/".to_string()
     }
 }
 
@@ -478,6 +481,65 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+pub fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(raw) = val.to_str() else { continue };
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if let Some(rest) = trimmed.strip_prefix(SESSION_COOKIE_NAME) {
+                if let Some(tok) = rest.strip_prefix('=') {
+                    let clean = tok.trim().trim_matches('"');
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_session_set_cookie(headers: &HeaderMap, raw_token: &str) -> String {
+    let secure = if resolve_public_base_url(headers).starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!(
+        "{}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}",
+        SESSION_COOKIE_NAME, raw_token, SESSION_TTL_SECS, secure
+    )
+}
+
+fn build_clear_session_cookie(headers: &HeaderMap) -> String {
+    let secure = if resolve_public_base_url(headers).starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!(
+        "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{}",
+        SESSION_COOKIE_NAME, secure
+    )
+}
+
+pub fn create_session_for_user(
+    conn: &Connection,
+    user_id: i64,
+    now: u64,
+) -> Result<String, String> {
+    let raw_token = format!("lf_{}", random_hex(32));
+    let token_hash = sha256_hex(&raw_token);
+    let expires_at = (now + SESSION_TTL_SECS) as i64;
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![token_hash, user_id, now as i64, expires_at],
+    )
+    .map_err(|e| format!("Failed creating session: {}", e))?;
+    Ok(raw_token)
+}
+
 pub fn authenticate_token(conn: &Connection, raw_token: &str, now: u64) -> Option<AuthUser> {
     let hash = sha256_hex(raw_token);
     conn.query_row(
@@ -499,8 +561,18 @@ pub fn authenticate_token(conn: &Connection, raw_token: &str, now: u64) -> Optio
 }
 
 pub fn authenticate_headers(conn: &Connection, headers: &HeaderMap) -> Option<AuthUser> {
-    let token = extract_bearer_token(headers)?;
-    authenticate_token(conn, &token, now_secs())
+    let now = now_secs();
+    if let Some(bearer) = extract_bearer_token(headers) {
+        if let Some(u) = authenticate_token(conn, &bearer, now) {
+            return Some(u);
+        }
+    }
+    if let Some(cookie_tok) = extract_cookie_token(headers) {
+        if let Some(u) = authenticate_token(conn, &cookie_tok, now) {
+            return Some(u);
+        }
+    }
+    None
 }
 
 pub fn upsert_bnet_user_and_session(
@@ -545,16 +617,7 @@ pub fn upsert_bnet_user_and_session(
         )
         .map_err(|e| format!("Failed reading user: {}", e))?;
 
-    let raw_token = format!("lf_{}", random_hex(32));
-    let token_hash = sha256_hex(&raw_token);
-    let expires_at = (now + SESSION_TTL_SECS) as i64;
-    conn.execute(
-        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![token_hash, user.id, now as i64, expires_at],
-    )
-    .map_err(|e| format!("Failed creating session: {}", e))?;
-
+    let raw_token = create_session_for_user(conn, user.id, now)?;
     Ok((user, raw_token))
 }
 
@@ -576,7 +639,8 @@ pub async fn get_auth_config(headers: HeaderMap) -> impl IntoResponse {
 /// (passing `?return_to=/packs`) send users here to sign in using the server's single global
 /// Battle.net Client ID & Secret.
 pub async fn serve_bnet_login_page(
-    _headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<ServerLoginPageQuery>,
 ) -> impl IntoResponse {
     let configured = server_bnet_credentials().is_some();
@@ -595,6 +659,39 @@ pub async fn serve_bnet_login_page(
         .take(96)
         .collect::<String>();
     let return_to = validate_web_return_to(q.return_to.as_deref());
+
+    // Instant SSO: if the browser already has a valid `lf_session` cookie on this server,
+    // complete Desktop or Web sign-in immediately without prompting again!
+    if !q.force.unwrap_or(false) {
+        let now = now_secs();
+        let sso_outcome = {
+            let db = state.db.lock().unwrap();
+            authenticate_headers(&db, &headers).and_then(|user| {
+                if !app_cb.is_empty() {
+                    let desktop_tok = create_session_for_user(&db, user.id, now).ok()?;
+                    let ex_code = issue_one_time_exchange_code(&db, &desktop_tok, now).ok()?;
+                    Some((user, Some(ex_code)))
+                } else {
+                    Some((user, None))
+                }
+            })
+        };
+
+        if let Some((user, maybe_ex_code)) = sso_outcome {
+            if let Some(ex_code) = maybe_ex_code {
+                let target =
+                    append_query_params(&app_cb, &[("code", &ex_code), ("state", &app_state)]);
+                return render_oauth_result_html(
+                    true,
+                    &format!("Signed in as {}", user.battletag),
+                    "Signing you into LiteForge Desktop automatically...",
+                    Some(&target),
+                )
+                .into_response();
+            }
+            return Redirect::to(&return_to).into_response();
+        }
+    }
 
     let esc = |s: &str| -> String {
         s.replace('&', "&amp;")
@@ -724,6 +821,7 @@ pub async fn serve_bnet_login_page(
 </html>"##,
         action_block = action_block,
     ))
+    .into_response()
 }
 
 /// Server-initiated OAuth 2.0 redirect (`GET /api/v1/auth/bnet/authorize`):
@@ -925,12 +1023,14 @@ fn render_oauth_result_html(
     };
     let deep_link_block = if let Some(dl) = deep_link_url {
         let escaped_dl = esc(dl);
+        let js_dl = serde_json::to_string(dl).unwrap_or_else(|_| "\"/\"".to_string());
         format!(
             r#"<div style="margin-top:18px;">
-      <a href="{dl}" style="display:inline-block;padding:10px 18px;border-radius:9px;background:#0074e0;color:#fff;text-decoration:none;font-weight:700;font-size:13.5px;">Return to LiteForge App</a>
+      <a href="{dl_html}" style="display:inline-block;padding:10px 18px;border-radius:9px;background:#0074e0;color:#fff;text-decoration:none;font-weight:700;font-size:13.5px;">Return to LiteForge App</a>
     </div>
-    <script>window.location.replace("{dl}");</script>"#,
-            dl = escaped_dl
+    <script>window.location.replace({dl_js});</script>"#,
+            dl_html = escaped_dl,
+            dl_js = js_dl
         )
     } else {
         String::new()
@@ -996,6 +1096,7 @@ struct BnetUserInfo {
 
 pub async fn bnet_oauth_callback(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<BnetCallbackQuery>,
 ) -> impl IntoResponse {
     let Some(state_key) = q.state.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
@@ -1167,36 +1268,38 @@ pub async fn bnet_oauth_callback(
     let session_result = {
         let db = state.db.lock().unwrap();
         upsert_bnet_user_and_session(&db, &bnet_sub, &battletag, now_done).and_then(
-            |(user, raw_token)| {
+            |(user, primary_token)| {
                 let _ = db.execute(
                     "UPDATE oauth_pending SET issued_token = ?1 WHERE state = ?2",
-                    params![raw_token, state_key],
+                    params![primary_token, state_key],
                 );
-                let ex_code = issue_one_time_exchange_code(&db, &raw_token, now_done)?;
-                Ok((user, ex_code))
+                let ex_code = issue_one_time_exchange_code(&db, &primary_token, now_done)?;
+                // Mint an independent browser cookie session so signing out on Web doesn't revoke Desktop (or vice versa)
+                let web_cookie_tok = create_session_for_user(&db, user.id, now_done)?;
+                Ok((user, ex_code, web_cookie_tok))
             },
         )
     };
 
     match session_result {
-        Ok((user, exchange_code)) => {
+        Ok((user, exchange_code, web_cookie_tok)) => {
+            let set_cookie = build_session_set_cookie(&headers, &web_cookie_tok);
+
             // 1. Desktop App Callback URL (`http://127.0.0.1:<port>/auth/callback` or `liteforge://auth/callback`)
+            // Render a 200 OK first-party HTML document with Set-Cookie so Safari ITP & all browsers
+            // persist `lf_session` on this domain before jumping to the Desktop callback URL!
             if let Some(cb) = app_callback.as_deref().and_then(validate_app_callback_url) {
                 let st = app_state.as_deref().unwrap_or("");
                 let target =
                     append_query_params(&cb, &[("code", &exchange_code), ("state", st)]);
-                if cb.to_ascii_lowercase().starts_with("liteforge://") {
-                    return render_oauth_result_html(
+                return (
+                    [(header::SET_COOKIE, set_cookie)],
+                    render_oauth_result_html(
                         true,
                         &format!("Signed in as {}", user.battletag),
-                        "Opening LiteForge to complete your Battle.net sign-in...",
+                        "Completing sign-in for both LiteForge Web and LiteForge Desktop...",
                         Some(&target),
-                    )
-                    .into_response();
-                }
-                return (
-                    StatusCode::FOUND,
-                    [(header::LOCATION, target)],
+                    ),
                 )
                     .into_response();
             }
@@ -1204,18 +1307,24 @@ pub async fn bnet_oauth_callback(
             // 2. Web App redirect on our server (when return_to was captured via `/auth/login`)
             if let Some(ret) = return_to.as_deref() {
                 let safe_ret = validate_web_return_to(Some(ret));
-                let web_target = append_query_params(&safe_ret, &[("auth_code", &exchange_code)]);
-                return Redirect::to(&web_target).into_response();
+                return (
+                    [(header::SET_COOKIE, set_cookie)],
+                    Redirect::to(&safe_ret),
+                )
+                    .into_response();
             }
 
             // 3. Fallback static confirmation page (legacy poll clients)
-            render_oauth_result_html(
-                true,
-                &format!("Signed in as {}", user.battletag),
-                "Your LiteForge desktop app is now linked to your Battle.net account. You can close this browser tab.",
-                None,
+            (
+                [(header::SET_COOKIE, set_cookie)],
+                render_oauth_result_html(
+                    true,
+                    &format!("Signed in as {}", user.battletag),
+                    "Your LiteForge Web and Desktop sessions are now active. You can close this browser tab.",
+                    None,
+                ),
             )
-            .into_response()
+                .into_response()
         }
         Err(e) => finish_error(e, "Account Link Failed"),
     }
@@ -1223,19 +1332,51 @@ pub async fn bnet_oauth_callback(
 
 pub async fn exchange_auth_code(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<ExchangeAuthCodeRequest>,
 ) -> impl IntoResponse {
     let now = now_secs();
     let db = state.db.lock().unwrap();
     match consume_one_time_exchange_code(&db, &req.code, now) {
-        Some((token, user)) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(ExchangeAuthCodeResponse { token, user }).unwrap()),
-        )
-            .into_response(),
+        Some((token, user)) => {
+            let set_cookie = build_session_set_cookie(&headers, &token);
+            (
+                StatusCode::OK,
+                [(header::SET_COOKIE, set_cookie)],
+                Json(serde_json::to_value(ExchangeAuthCodeResponse { token, user }).unwrap()),
+            )
+                .into_response()
+        }
         None => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Invalid or expired Battle.net sign-in code." })),
+        )
+            .into_response(),
+    }
+}
+
+/// Allows an already-signed-in LiteForge Desktop client to mint a single-use 2-minute web handoff
+/// code (`/?auth_code=lfc_...`) so opening the Web App from Desktop transfers the session seamlessly.
+pub async fn create_web_handoff_code(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let now = now_secs();
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Not signed in" })),
+        )
+            .into_response();
+    };
+    let res = create_session_for_user(&db, user.id, now)
+        .and_then(|web_tok| issue_one_time_exchange_code(&db, &web_tok, now));
+    match res {
+        Ok(code) => (StatusCode::OK, Json(serde_json::json!({ "code": code }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
         )
             .into_response(),
     }
@@ -1350,12 +1491,21 @@ pub async fn logout_auth(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if let Some(tok) = extract_bearer_token(&headers) {
-        let hash = sha256_hex(&tok);
+    {
         let db = state.db.lock().unwrap();
-        let _ = db.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash]);
+        if let Some(tok) = extract_bearer_token(&headers) {
+            let hash = sha256_hex(&tok);
+            let _ = db.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash]);
+        }
+        if let Some(cookie_tok) = extract_cookie_token(&headers) {
+            let hash = sha256_hex(&cookie_tok);
+            let _ = db.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash]);
+        }
     }
-    Json(serde_json::json!({ "ok": true }))
+    (
+        [(header::SET_COOKIE, build_clear_session_cookie(&headers))],
+        Json(serde_json::json!({ "ok": true })),
+    )
 }
 
 // ============================================================================
@@ -2088,5 +2238,23 @@ mod tests {
             consume_one_time_exchange_code(&conn, &ex_code, 1_700_000_711).is_none(),
             "exchange code cannot be replayed"
         );
+
+        // Verify browser `lf_session` cookie authenticates independently of Desktop Bearer token
+        let now_live = now_secs();
+        let web_cookie_tok = create_session_for_user(&conn, u1.id, now_live).unwrap();
+        let mut cookie_headers = HeaderMap::new();
+        cookie_headers.insert(
+            header::COOKIE,
+            format!("other=1; lf_session={}; theme=dark", web_cookie_tok)
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            extract_cookie_token(&cookie_headers),
+            Some(web_cookie_tok.clone())
+        );
+        let cookie_user = authenticate_headers(&conn, &cookie_headers)
+            .expect("Cookie lf_session authenticates Web user");
+        assert_eq!(cookie_user.battletag, u1.battletag);
     }
 }

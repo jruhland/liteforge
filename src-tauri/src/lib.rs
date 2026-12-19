@@ -3163,6 +3163,19 @@ async fn logout_liteforge_account(
 }
 
 #[tauri::command]
+async fn get_authenticated_web_url(
+    state: State<'_, AppState>,
+    rel_path: Option<String>,
+) -> Result<String, String> {
+    Ok(community::build_authenticated_web_url(
+        &state.http,
+        &state.store,
+        rel_path.as_deref(),
+    )
+    .await)
+}
+
+#[tauri::command]
 async fn search_community_packs(
     state: State<'_, AppState>,
     kind: Option<String>,
@@ -3710,6 +3723,7 @@ pub fn run() {
             poll_bnet_oauth_login,
             cancel_bnet_oauth_login,
             logout_liteforge_account,
+            get_authenticated_web_url,
             search_community_packs,
             fetch_community_pack,
             publish_addon_pack_to_server,
