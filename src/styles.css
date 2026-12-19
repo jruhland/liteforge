@@ -10630,6 +10630,20 @@ a.lf-dropdown-sync-btn {
     0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
+.lf-wow-talent-slot.unknown .lf-wow-talent-btn {
+  opacity: 0.72;
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.45);
+  background: rgba(12, 14, 22, 0.85);
+}
+
+.lf-wow-unknown-glyph {
+  font-size: 20px;
+  font-weight: 800;
+  color: rgba(148, 163, 184, 0.7);
+  line-height: 1;
+}
+
 .lf-wow-talent-btn {
   position: relative;
   width: 46px;

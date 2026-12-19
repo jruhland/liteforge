@@ -1090,252 +1090,422 @@ function WowTabbedTalentFrame({
             ) : null}
           </div>
 
-          <div
-            className="lf-wow-tree-canvas"
-            style={{
-              background: `radial-gradient(ellipse at 50% 18%, ${accentColor}1f 0%, rgba(11, 13, 20, 0.96) 72%)`,
-            }}
-          >
-            {/* SVG Prerequisite Connector Arrows */}
-            <svg
-              className="lf-wow-tree-arrows"
-              viewBox={`0 0 400 ${tierCount * 76}`}
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              {activeTreeDef.nodes.map((nd) => {
-                if (!nd.req) return null;
-                const [rTierStr, rColStr] = nd.req.split(":");
-                const rTier = Number(rTierStr);
-                const rCol = Number(rColStr);
-                if (Number.isNaN(rTier) || Number.isNaN(rCol)) return null;
-
-                const reqNode = nodeMap.get(nd.req);
-                const reqMaxed = reqNode
-                  ? (activeRanks[nd.req] || 0) >= reqNode.maxRank
-                  : false;
-                const tierUnlocked = activeAlloc.points >= nd.tier * 5;
-                const childKey = talentNodeKey(nd.tier, nd.col);
-                const childRank = activeRanks[childKey] || 0;
-
-                const stroke =
-                  childRank > 0
-                    ? "#f5c542"
-                    : reqMaxed && tierUnlocked
-                      ? "#4ade80"
-                      : "#4b5563";
-
-                const x1 = rCol * 100 + 50;
-                const y1 = rTier * 76 + 38;
-                const x2 = nd.col * 100 + 50;
-                const y2 = nd.tier * 76 + 38;
-                const iconOffset = 23;
-
-                if (rCol === nd.col) {
-                  const startY = y1 + iconOffset;
-                  const endY = y2 - iconOffset - 4;
+          {(() => {
+            const isLegacy = system === "legacy";
+            const slotCount = 4;
+            const renderTalentCell = (tier: number, col: number, cellKey: string | number) => {
+              const key = talentNodeKey(tier, col);
+              const node = nodeMap.get(key);
+              if (!node) {
+                if (isLegacy) {
                   return (
-                    <g key={`${nd.req}->${childKey}`}>
-                      <line
-                        x1={x1}
-                        y1={startY}
-                        x2={x2}
-                        y2={endY}
-                        stroke={stroke}
-                        strokeWidth="4"
-                        strokeLinecap="round"
-                      />
-                      <polygon
-                        points={`${x2},${y2 - iconOffset + 2} ${x2 - 6},${endY - 2} ${x2 + 6},${endY - 2}`}
-                        fill={stroke}
-                      />
-                    </g>
+                    <div
+                      key={cellKey}
+                      className="lf-wow-talent-slot empty-placeholder"
+                      aria-hidden="true"
+                    >
+                      <span className="lf-wow-empty-socket" />
+                    </div>
                   );
                 }
-
-                if (rTier === nd.tier) {
-                  const dir = nd.col > rCol ? 1 : -1;
-                  const startX = x1 + dir * iconOffset;
-                  const endX = x2 - dir * (iconOffset + 4);
-                  return (
-                    <g key={`${nd.req}->${childKey}`}>
-                      <line
-                        x1={startX}
-                        y1={y1}
-                        x2={endX}
-                        y2={y2}
-                        stroke={stroke}
-                        strokeWidth="4"
-                        strokeLinecap="round"
-                      />
-                      <polygon
-                        points={`${x2 - dir * (iconOffset - 2)},${y2} ${endX - dir * 2},${y2 - 6} ${endX - dir * 2},${y2 + 6}`}
-                        fill={stroke}
-                      />
-                    </g>
-                  );
-                }
-
-                // L-bend branch arrow (horizontal from parent, then down into child)
-                const dir = nd.col > rCol ? 1 : -1;
-                const startX = x1 + dir * iconOffset;
-                const endY = y2 - iconOffset - 4;
                 return (
-                  <g key={`${nd.req}->${childKey}`}>
-                    <polyline
-                      points={`${startX},${y1} ${x2},${y1} ${x2},${endY}`}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth="4"
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                    />
-                    <polygon
-                      points={`${x2},${y2 - iconOffset + 2} ${x2 - 6},${endY - 2} ${x2 + 6},${endY - 2}`}
-                      fill={stroke}
-                    />
-                  </g>
+                  <div
+                    key={cellKey}
+                    className="lf-wow-talent-slot empty"
+                  />
                 );
-              })}
-            </svg>
+              }
+              if (node.unknown) {
+                const isInspectedUnknown = inspectedKey === key;
+                return (
+                  <div
+                    key={cellKey}
+                    className={`lf-wow-talent-slot unknown ${isInspectedUnknown ? "inspected" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="lf-wow-talent-btn"
+                      aria-label="Unknown reserved Legacy node"
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === "mouse") {
+                          setInspectedKey(key);
+                        }
+                      }}
+                      onClick={() => setInspectedKey(key)}
+                    >
+                      <span className="lf-wow-unknown-glyph" aria-hidden="true">?</span>
+                    </button>
+                  </div>
+                );
+              }
+              const rank = activeRanks[key] || 0;
+              const fullRank = activeFullRanks[key] || 0;
+              const isMax = rank >= node.maxRank;
+              const canAdd = editable
+                ? canIncrementTalent(
+                    activeTreeDef,
+                    activeFullRanks,
+                    node,
+                    remainingFull,
+                  )
+                : false;
+              const canSub = editable
+                ? canDecrementTalent(activeTreeDef, activeFullRanks, node)
+                : false;
+              const isInspected = inspectedKey === key;
+              const stateClass = isMax
+                ? "maxed"
+                : rank > 0
+                  ? "active"
+                  : canAdd ||
+                      (!editable &&
+                        activeAlloc.points >= node.tier * 5 &&
+                        (!node.req ||
+                          (activeRanks[node.req] || 0) >=
+                            (nodeMap.get(node.req)?.maxRank || 1)))
+                    ? "available"
+                    : "locked";
 
-            <div className="lf-wow-tree-rows">
-              {Array.from({ length: tierCount }, (_, tier) => (
-                <div key={tier} className="lf-wow-tree-row">
-                  {[0, 1, 2, 3].map((col) => {
-                    const key = talentNodeKey(tier, col);
-                    const node = nodeMap.get(key);
-                    if (!node) {
+              // Find the first point number spent on this talent in the recorded order
+              const firstOrderIdx = cleanOrder.findIndex(
+                (st) => st.treeIdx === safeTreeIdx && st.key === key,
+              );
+
+              return (
+                <div
+                  key={cellKey}
+                  className={`lf-wow-talent-slot ${stateClass} ${isInspected ? "inspected" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="lf-wow-talent-btn"
+                    aria-label={`${node.name} (${rank}/${node.maxRank})`}
+                    onPointerDown={(e) => {
+                      lastPointerTypeRef.current =
+                        e.pointerType || "mouse";
+                    }}
+                    onPointerEnter={(e) => {
+                      if (e.pointerType === "mouse") {
+                        setInspectedKey(key);
+                      }
+                    }}
+                    onClick={() => {
+                      const touch = isTouchOrCoarseDevice();
+                      if (!editable) {
+                        setInspectedKey(key);
+                        return;
+                      }
+                      if (touch) {
+                        // On mobile/touch: first tap ONLY shows the talent tooltip without spending a point!
+                        if (inspectedKey !== key) {
+                          setInspectedKey(key);
+                          return;
+                        }
+                        mutateTalentNode(safeTreeIdx, node, 1);
+                        return;
+                      }
+                      setInspectedKey(key);
+                      mutateTalentNode(safeTreeIdx, node, 1);
+                    }}
+                    onContextMenu={(e) => {
+                      if (editable) {
+                        e.preventDefault();
+                        setInspectedKey(key);
+                        mutateTalentNode(safeTreeIdx, node, -1);
+                      }
+                    }}
+                  >
+                    <WowIcon
+                      icon={node.icon}
+                      isSpell={system === "class"}
+                      size={40}
+                      alt={node.name}
+                    />
+                    <span className="lf-wow-talent-rank">
+                      {rank}/{node.maxRank}
+                    </span>
+                    {firstOrderIdx >= 0 ? (
+                      <span
+                        className="lf-wow-talent-order-pip"
+                        title={
+                          isLegacy
+                            ? `First unlocked at Legacy Point #${firstOrderIdx + 1}`
+                            : `First learned at Level ${firstPointLevel + firstOrderIdx}`
+                        }
+                      >
+                        {isLegacy
+                          ? `#${firstOrderIdx + 1}`
+                          : `L${firstPointLevel + firstOrderIdx}`}
+                      </span>
+                    ) : null}
+                  </button>
+
+                  {editable && canSub && (!isTouchOrCoarseDevice() || isInspected || fullRank > 0) ? (
+                    <button
+                      type="button"
+                      className="lf-wow-talent-minus"
+                      aria-label={`Remove point from ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInspectedKey(key);
+                        mutateTalentNode(safeTreeIdx, node, -1);
+                      }}
+                    >
+                      −
+                    </button>
+                  ) : null}
+                </div>
+              );
+            };
+
+            return (
+              <div
+                className={`lf-wow-tree-canvas ${isLegacy ? "horizontal" : ""}`}
+                style={{
+                  background: `radial-gradient(ellipse at ${isLegacy ? "28% 50%" : "50% 18%"}, ${accentColor}1f 0%, rgba(11, 13, 20, 0.96) 72%)`,
+                }}
+              >
+                {isLegacy ? (
+                  <div
+                    className="lf-wow-legacy-tier-headers"
+                    style={{
+                      gridTemplateColumns: `repeat(${tierCount}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {Array.from({ length: tierCount }, (_, tier) => {
+                      const reqPts = tier * 5;
+                      const unlocked = activeAlloc.points >= reqPts;
                       return (
                         <div
-                          key={col}
-                          className="lf-wow-talent-slot empty"
-                        />
+                          key={tier}
+                          className={`lf-wow-legacy-tier-hdr ${unlocked ? "unlocked" : ""}`}
+                        >
+                          <span>Tier {tier + 1}</span>
+                          <small>{reqPts === 0 ? "Open" : `${reqPts} pts`}</small>
+                        </div>
                       );
+                    })}
+                  </div>
+                ) : null}
+
+                <div className="lf-wow-tree-grid-wrap">
+                  {/* SVG Prerequisite Connector Arrows */}
+                  <svg
+                    className="lf-wow-tree-arrows"
+                    viewBox={
+                      isLegacy
+                        ? `0 0 ${tierCount * 100} ${slotCount * 76}`
+                        : `0 0 400 ${tierCount * 76}`
                     }
-                    const rank = activeRanks[key] || 0;
-                    const fullRank = activeFullRanks[key] || 0;
-                    const isMax = rank >= node.maxRank;
-                    const canAdd = editable
-                      ? canIncrementTalent(
-                          activeTreeDef,
-                          activeFullRanks,
-                          node,
-                          remainingFull,
-                        )
-                      : false;
-                    const canSub = editable
-                      ? canDecrementTalent(activeTreeDef, activeFullRanks, node)
-                      : false;
-                    const isInspected = inspectedKey === key;
-                    const stateClass = isMax
-                      ? "maxed"
-                      : rank > 0
-                        ? "active"
-                        : canAdd ||
-                            (!editable &&
-                              activeAlloc.points >= node.tier * 5 &&
-                              (!node.req ||
-                                (activeRanks[node.req] || 0) >=
-                                  (nodeMap.get(node.req)?.maxRank || 1)))
-                          ? "available"
-                          : "locked";
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    {activeTreeDef.nodes.map((nd) => {
+                      if (!nd.req) return null;
+                      const [rTierStr, rColStr] = nd.req.split(":");
+                      const rTier = Number(rTierStr);
+                      const rCol = Number(rColStr);
+                      if (Number.isNaN(rTier) || Number.isNaN(rCol)) return null;
 
-                    // Find the first point number spent on this talent in the recorded order
-                    const firstOrderIdx = cleanOrder.findIndex(
-                      (st) => st.treeIdx === safeTreeIdx && st.key === key,
-                    );
+                      const reqNode = nodeMap.get(nd.req);
+                      const reqMaxed = reqNode
+                        ? (activeRanks[nd.req] || 0) >= reqNode.maxRank
+                        : false;
+                      const tierUnlocked = activeAlloc.points >= nd.tier * 5;
+                      const childKey = talentNodeKey(nd.tier, nd.col);
+                      const childRank = activeRanks[childKey] || 0;
 
-                    return (
-                      <div
-                        key={col}
-                        className={`lf-wow-talent-slot ${stateClass} ${isInspected ? "inspected" : ""}`}
-                      >
-                        <button
-                          type="button"
-                          className="lf-wow-talent-btn"
-                          aria-label={`${node.name} (${rank}/${node.maxRank})`}
-                          onPointerDown={(e) => {
-                            lastPointerTypeRef.current =
-                              e.pointerType || "mouse";
-                          }}
-                          onPointerEnter={(e) => {
-                            if (e.pointerType === "mouse") {
-                              setInspectedKey(key);
-                            }
-                          }}
-                          onClick={() => {
-                            const touch = isTouchOrCoarseDevice();
-                            if (!editable) {
-                              setInspectedKey(key);
-                              return;
-                            }
-                            if (touch) {
-                              // On mobile/touch: first tap ONLY shows the talent tooltip without spending a point!
-                              if (inspectedKey !== key) {
-                                setInspectedKey(key);
-                                return;
-                              }
-                              mutateTalentNode(safeTreeIdx, node, 1);
-                              return;
-                            }
-                            setInspectedKey(key);
-                            mutateTalentNode(safeTreeIdx, node, 1);
-                          }}
-                          onContextMenu={(e) => {
-                            if (editable) {
-                              e.preventDefault();
-                              setInspectedKey(key);
-                              mutateTalentNode(safeTreeIdx, node, -1);
-                            }
+                      const stroke =
+                        nd.unknown || reqNode?.unknown
+                          ? "#4b5563"
+                          : childRank > 0
+                            ? "#f5c542"
+                            : reqMaxed && tierUnlocked
+                              ? "#4ade80"
+                              : "#4b5563";
+
+                      const iconOffset = 23;
+
+                      if (isLegacy) {
+                        // Transposed horizontal layout: X = tier, Y = col
+                        const x1 = rTier * 100 + 50;
+                        const y1 = rCol * 76 + 38;
+                        const x2 = nd.tier * 100 + 50;
+                        const y2 = nd.col * 76 + 38;
+
+                        if (rCol === nd.col) {
+                          const dir = nd.tier > rTier ? 1 : -1;
+                          const startX = x1 + dir * iconOffset;
+                          const endX = x2 - dir * (iconOffset + 4);
+                          return (
+                            <g key={`${nd.req}->${childKey}`}>
+                              <line
+                                x1={startX}
+                                y1={y1}
+                                x2={endX}
+                                y2={y2}
+                                stroke={stroke}
+                                strokeWidth="4"
+                                strokeLinecap="round"
+                              />
+                              <polygon
+                                points={`${x2 - dir * (iconOffset - 2)},${y2} ${endX - dir * 2},${y2 - 6} ${endX - dir * 2},${y2 + 6}`}
+                                fill={stroke}
+                              />
+                            </g>
+                          );
+                        }
+
+                        if (rTier === nd.tier) {
+                          const dir = nd.col > rCol ? 1 : -1;
+                          const startY = y1 + dir * iconOffset;
+                          const endY = y2 - dir * (iconOffset + 4);
+                          return (
+                            <g key={`${nd.req}->${childKey}`}>
+                              <line
+                                x1={x1}
+                                y1={startY}
+                                x2={x2}
+                                y2={endY}
+                                stroke={stroke}
+                                strokeWidth="4"
+                                strokeLinecap="round"
+                              />
+                              <polygon
+                                points={`${x2},${y2 - dir * (iconOffset - 2)} ${x2 - 6},${endY - dir * 2} ${x2 + 6},${endY - dir * 2}`}
+                                fill={stroke}
+                              />
+                            </g>
+                          );
+                        }
+
+                        const dirY = nd.col > rCol ? 1 : -1;
+                        const dirX = nd.tier > rTier ? 1 : -1;
+                        const startY = y1 + dirY * iconOffset;
+                        const endX = x2 - dirX * (iconOffset + 4);
+                        return (
+                          <g key={`${nd.req}->${childKey}`}>
+                            <polyline
+                              points={`${x1},${startY} ${x1},${y2} ${endX},${y2}`}
+                              fill="none"
+                              stroke={stroke}
+                              strokeWidth="4"
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                            />
+                            <polygon
+                              points={`${x2 - dirX * (iconOffset - 2)},${y2} ${endX - dirX * 2},${y2 - 6} ${endX - dirX * 2},${y2 + 6}`}
+                              fill={stroke}
+                            />
+                          </g>
+                        );
+                      }
+
+                      // Classic vertical class talent layout: X = col, Y = tier
+                      const x1 = rCol * 100 + 50;
+                      const y1 = rTier * 76 + 38;
+                      const x2 = nd.col * 100 + 50;
+                      const y2 = nd.tier * 76 + 38;
+
+                      if (rCol === nd.col) {
+                        const startY = y1 + iconOffset;
+                        const endY = y2 - iconOffset - 4;
+                        return (
+                          <g key={`${nd.req}->${childKey}`}>
+                            <line
+                              x1={x1}
+                              y1={startY}
+                              x2={x2}
+                              y2={endY}
+                              stroke={stroke}
+                              strokeWidth="4"
+                              strokeLinecap="round"
+                            />
+                            <polygon
+                              points={`${x2},${y2 - iconOffset + 2} ${x2 - 6},${endY - 2} ${x2 + 6},${endY - 2}`}
+                              fill={stroke}
+                            />
+                          </g>
+                        );
+                      }
+
+                      if (rTier === nd.tier) {
+                        const dir = nd.col > rCol ? 1 : -1;
+                        const startX = x1 + dir * iconOffset;
+                        const endX = x2 - dir * (iconOffset + 4);
+                        return (
+                          <g key={`${nd.req}->${childKey}`}>
+                            <line
+                              x1={startX}
+                              y1={y1}
+                              x2={endX}
+                              y2={y2}
+                              stroke={stroke}
+                              strokeWidth="4"
+                              strokeLinecap="round"
+                            />
+                            <polygon
+                              points={`${x2 - dir * (iconOffset - 2)},${y2} ${endX - dir * 2},${y2 - 6} ${endX - dir * 2},${y2 + 6}`}
+                              fill={stroke}
+                            />
+                          </g>
+                        );
+                      }
+
+                      // L-bend branch arrow (horizontal from parent, then down into child)
+                      const dir = nd.col > rCol ? 1 : -1;
+                      const startX = x1 + dir * iconOffset;
+                      const endY = y2 - iconOffset - 4;
+                      return (
+                        <g key={`${nd.req}->${childKey}`}>
+                          <polyline
+                            points={`${startX},${y1} ${x2},${y1} ${x2},${endY}`}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth="4"
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                          <polygon
+                            points={`${x2},${y2 - iconOffset + 2} ${x2 - 6},${endY - 2} ${x2 + 6},${endY - 2}`}
+                            fill={stroke}
+                          />
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  {isLegacy ? (
+                    <div className="lf-wow-tree-rows horizontal">
+                      {[0, 1, 2, 3].map((col) => (
+                        <div
+                          key={col}
+                          className="lf-wow-tree-row horizontal"
+                          style={{
+                            gridTemplateColumns: `repeat(${tierCount}, minmax(0, 1fr))`,
                           }}
                         >
-                          <WowIcon
-                            icon={node.icon}
-                            isSpell={system === "class"}
-                            size={40}
-                            alt={node.name}
-                          />
-                          <span className="lf-wow-talent-rank">
-                            {rank}/{node.maxRank}
-                          </span>
-                          {firstOrderIdx >= 0 ? (
-                            <span
-                              className="lf-wow-talent-order-pip"
-                              title={
-                                system === "legacy"
-                                  ? `First unlocked at Legacy Point #${firstOrderIdx + 1}`
-                                  : `First learned at Level ${firstPointLevel + firstOrderIdx}`
-                              }
-                            >
-                              {system === "legacy"
-                                ? `#${firstOrderIdx + 1}`
-                                : `L${firstPointLevel + firstOrderIdx}`}
-                            </span>
-                          ) : null}
-                        </button>
-
-                        {editable && canSub && (!isTouchOrCoarseDevice() || isInspected || fullRank > 0) ? (
-                          <button
-                            type="button"
-                            className="lf-wow-talent-minus"
-                            aria-label={`Remove point from ${node.name}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setInspectedKey(key);
-                              mutateTalentNode(safeTreeIdx, node, -1);
-                            }}
-                          >
-                            −
-                          </button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
+                          {Array.from({ length: tierCount }, (_, tier) =>
+                            renderTalentCell(tier, col, `${tier}:${col}`),
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="lf-wow-tree-rows">
+                      {Array.from({ length: tierCount }, (_, tier) => (
+                        <div key={tier} className="lf-wow-tree-row">
+                          {[0, 1, 2, 3].map((col) =>
+                            renderTalentCell(tier, col, col),
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Right Pane: Authentic WoW GameTooltip + Leveling / Unlock Click Order */}
