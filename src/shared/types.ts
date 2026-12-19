@@ -290,6 +290,54 @@ export interface SharedAuthSession {
   user: SharedAuthUser;
 }
 
+export interface WebPlatformSummary {
+  ok: boolean;
+  candles: number;
+  uploads: number;
+  realms: number;
+  packs: number;
+  users: number;
+  reports: number;
+  bossKills: number;
+  codexItems: number;
+  codexQuests: number;
+  codexNpcs: number;
+}
+
+export interface WebMarketUploadEntry {
+  id: number;
+  uploader: string;
+  flavor: string;
+  region: string;
+  ruleset: string;
+  realm: string;
+  itemCount: number;
+  backupFile: string;
+  uploadedAt: number;
+}
+
+export interface WebCatalogAddon {
+  id: string;
+  provider: "curseforge" | "github" | "tukui" | string;
+  externalId: string;
+  name: string;
+  author: string;
+  summary: string;
+  downloadCount: number;
+  thumbnailUrl: string | null;
+  websiteUrl: string | null;
+  installDeeplink: string | null;
+  categories: string[];
+  lastUpdated: string | null;
+  latestVersion: string | null;
+}
+
+export interface WebAddonCatalogResponse {
+  flavor: string;
+  total: number;
+  addons: WebCatalogAddon[];
+}
+
 // ============================================================================
 // LiteForge Combat Logs Types (Shared Desktop & Web)
 // ============================================================================

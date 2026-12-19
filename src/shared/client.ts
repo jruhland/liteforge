@@ -19,7 +19,10 @@ import type {
   LogUploadResponse,
   SharedAuthSession,
   SharedAuthUser,
+  WebAddonCatalogResponse,
   WebCommunityPackListResponse,
+  WebMarketUploadEntry,
+  WebPlatformSummary,
   WebRealmMarketResponse,
   WebRealmSummary,
 } from "./types";
@@ -176,7 +179,33 @@ export const sharedClient = {
     return invoke<CodexSyncSummary>("sync_codex_from_client", { client });
   },
 
-  // Web Market & Community Packs helpers
+  // Web Platform, Addon Catalog, Market & Community Packs helpers
+  getPlatformSummary(): Promise<WebPlatformSummary> {
+    return getJson<WebPlatformSummary>("/api/v1/platform/summary");
+  },
+
+  listMarketUploads(limit = 120): Promise<WebMarketUploadEntry[]> {
+    return getJson<WebMarketUploadEntry[]>(`/api/v1/uploads?limit=${limit}`);
+  },
+
+  searchAddonCatalog(params: {
+    flavor?: string;
+    q?: string;
+    category?: string;
+    sort?: string;
+  }): Promise<WebAddonCatalogResponse> {
+    const qs = new URLSearchParams();
+    qs.set("flavor", params.flavor || "forever");
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.category && params.category !== "all") {
+      qs.set("category", params.category);
+    }
+    if (params.sort) qs.set("sort", params.sort);
+    return getJson<WebAddonCatalogResponse>(
+      `/api/v1/addons/catalog?${qs.toString()}`,
+    );
+  },
+
   listRealms(flavor?: string): Promise<WebRealmSummary[]> {
     const qs = flavor ? `?flavor=${encodeURIComponent(flavor)}` : "";
     return getJson<WebRealmSummary[]>(`/api/v1/realms${qs}`);

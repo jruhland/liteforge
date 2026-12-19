@@ -5443,3 +5443,41 @@ textarea:focus {
   color: var(--text-muted);
   word-break: break-all;
 }
+
+.lf-web-hero-card {
+  background: radial-gradient(circle at 0% 0%, rgba(245, 158, 11, 0.1) 0%, #121520 58%);
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  margin-bottom: 14px;
+}
+
+.lf-web-hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.lf-hero-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lf-desktop-download-card {
+  width: min(335px, 100%);
+  padding: 14px 16px;
+  border-radius: 11px;
+  background: rgba(12, 14, 22, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.lf-overview-pillars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}

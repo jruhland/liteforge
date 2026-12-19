@@ -3,9 +3,11 @@ import { useEffect, useState } from "preact/hooks";
 import {
   BarChartIcon,
   BrandMark,
+  CompassIcon,
   DownloadIcon,
   ExternalLinkIcon,
   GlobeIcon,
+  GridIcon,
   PackageIcon,
   TrendingUpIcon,
   UserIcon,
@@ -14,30 +16,60 @@ import { loadWebAuthSession, sharedClient } from "./shared/client";
 import { CodexView, type SelectedCodexEntity } from "./shared/CodexView";
 import { LogsView, type LogsRouteState } from "./shared/LogsView";
 import type { SharedAuthSession } from "./shared/types";
-import { WebMarketView } from "./shared/WebMarketView";
+import { WebAddonCatalogView } from "./shared/WebAddonCatalogView";
+import { WebMarketView, type WebMarketSubTab } from "./shared/WebMarketView";
+import { WebOverviewView } from "./shared/WebOverviewView";
 import { WebPacksView } from "./shared/WebPacksView";
 import "./styles.css";
 
-type WebSection = "db" | "market" | "packs" | "logs";
+type WebSection =
+  | "overview"
+  | "addons"
+  | "db"
+  | "logs"
+  | "market"
+  | "packs";
 
 interface ParsedRoute {
   section: WebSection;
   codexEntity: SelectedCodexEntity | null;
   logsRoute: LogsRouteState;
+  marketTab: WebMarketSubTab;
   flavor?: string;
 }
 
 function parseLocationRoute(): ParsedRoute {
   if (typeof window === "undefined") {
     return {
-      section: "db",
+      section: "overview",
       codexEntity: null,
       logsRoute: { mode: "reports" },
+      marketTab: "prices",
     };
   }
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   const qs = new URLSearchParams(window.location.search);
   const flavor = qs.get("flavor") || undefined;
+
+  if (path === "/" || path === "/overview" || path === "/app") {
+    return {
+      section: "overview",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
+      marketTab: "prices",
+      flavor,
+    };
+  }
+
+  if (path === "/addons" || path.startsWith("/addons/")) {
+    return {
+      section: "addons",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
+      marketTab: "prices",
+      flavor,
+    };
+  }
 
   const dbMatch = path.match(/^\/db\/(item|quest|npc|object)\/(\d+)$/i);
   if (dbMatch) {
@@ -48,6 +80,16 @@ function parseLocationRoute(): ParsedRoute {
         id: Number(dbMatch[2]),
       },
       logsRoute: { mode: "reports" },
+      marketTab: "prices",
+      flavor,
+    };
+  }
+  if (path === "/db" || path.startsWith("/db/")) {
+    return {
+      section: "db",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
+      marketTab: "prices",
       flavor,
     };
   }
@@ -62,6 +104,7 @@ function parseLocationRoute(): ParsedRoute {
         reportCode: logRepMatch[1].toUpperCase(),
         fightId: logRepMatch[2] ? Number(logRepMatch[2]) : null,
       },
+      marketTab: "prices",
       flavor,
     };
   }
@@ -70,6 +113,7 @@ function parseLocationRoute(): ParsedRoute {
       section: "logs",
       codexEntity: null,
       logsRoute: { mode: "rankings" },
+      marketTab: "prices",
       flavor,
     };
   }
@@ -83,6 +127,7 @@ function parseLocationRoute(): ParsedRoute {
         charRealm: decodeURIComponent(logCharMatch[1]),
         charName: decodeURIComponent(logCharMatch[2]),
       },
+      marketTab: "prices",
       flavor,
     };
   }
@@ -91,6 +136,21 @@ function parseLocationRoute(): ParsedRoute {
       section: "logs",
       codexEntity: null,
       logsRoute: { mode: "reports" },
+      marketTab: "prices",
+      flavor,
+    };
+  }
+
+  if (
+    path === "/uploads" ||
+    path === "/status" ||
+    path === "/market/uploads"
+  ) {
+    return {
+      section: "market",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
+      marketTab: "uploads",
       flavor,
     };
   }
@@ -99,6 +159,7 @@ function parseLocationRoute(): ParsedRoute {
       section: "market",
       codexEntity: null,
       logsRoute: { mode: "reports" },
+      marketTab: "prices",
       flavor,
     };
   }
@@ -107,13 +168,16 @@ function parseLocationRoute(): ParsedRoute {
       section: "packs",
       codexEntity: null,
       logsRoute: { mode: "reports" },
+      marketTab: "prices",
       flavor,
     };
   }
+
   return {
-    section: "db",
+    section: "overview",
     codexEntity: null,
     logsRoute: { mode: "reports" },
+    marketTab: "prices",
     flavor,
   };
 }
@@ -124,6 +188,9 @@ function WebApp() {
     loadWebAuthSession(),
   );
   const [marketJumpQuery, setMarketJumpQuery] = useState<string>("");
+  const [marketJumpRealm, setMarketJumpRealm] = useState<string>("");
+  const [codexJumpQuery, setCodexJumpQuery] = useState<string>("");
+  const [addonJumpQuery, setAddonJumpQuery] = useState<string>("");
   const [toast, setToast] = useState<{ msg: string; isErr?: boolean } | null>(
     null,
   );
@@ -181,19 +248,52 @@ function WebApp() {
           class="brand-row"
           style={{ cursor: "pointer" }}
           onClick={() =>
-            navigate("/db", {
-              section: "db",
+            navigate("/", {
+              section: "overview",
               codexEntity: null,
               logsRoute: { mode: "reports" },
+              marketTab: "prices",
             })
           }
         >
           <BrandMark />
           <span class="brand-title">LiteForge</span>
-          <span class="version-chip">WEB</span>
+          <span class="version-chip">CLOUD</span>
         </div>
 
         <nav class="nav-list" style={{ marginTop: "10px" }}>
+          <button
+            type="button"
+            class={`nav-item ${route.section === "overview" ? "active" : ""}`}
+            onClick={() =>
+              navigate("/", {
+                section: "overview",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+                marketTab: "prices",
+              })
+            }
+          >
+            <CompassIcon />
+            <span>Overview &amp; App</span>
+          </button>
+
+          <button
+            type="button"
+            class={`nav-item ${route.section === "addons" ? "active" : ""}`}
+            onClick={() =>
+              navigate("/addons", {
+                section: "addons",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+                marketTab: "prices",
+              })
+            }
+          >
+            <GridIcon />
+            <span>Addon Catalog</span>
+          </button>
+
           <button
             type="button"
             class={`nav-item ${route.section === "db" ? "active" : ""}`}
@@ -202,6 +302,7 @@ function WebApp() {
                 section: "db",
                 codexEntity: null,
                 logsRoute: { mode: "reports" },
+                marketTab: "prices",
               })
             }
           >
@@ -217,6 +318,7 @@ function WebApp() {
                 section: "logs",
                 codexEntity: null,
                 logsRoute: { mode: "reports" },
+                marketTab: "prices",
               })
             }
           >
@@ -232,11 +334,12 @@ function WebApp() {
                 section: "market",
                 codexEntity: null,
                 logsRoute: { mode: "reports" },
+                marketTab: "prices",
               })
             }
           >
             <TrendingUpIcon />
-            <span>AH Market</span>
+            <span>AH Market &amp; Uploads</span>
           </button>
 
           <button
@@ -247,6 +350,7 @@ function WebApp() {
                 section: "packs",
                 codexEntity: null,
                 logsRoute: { mode: "reports" },
+                marketTab: "prices",
               })
             }
           >
@@ -287,7 +391,7 @@ function WebApp() {
               href={sharedClient.getWebServerLoginUrl(
                 typeof window !== "undefined"
                   ? window.location.pathname
-                  : "/packs",
+                  : "/",
               )}
               style={{ textDecoration: "none", marginBottom: "6px" }}
             >
@@ -316,9 +420,85 @@ function WebApp() {
           </div>
         )}
 
-        {route.section === "db" ? (
+        {route.section === "overview" ? (
+          <WebOverviewView
+            webSession={webSession}
+            onNavigateSection={(sec, opts) => {
+              if (sec === "addons") {
+                setAddonJumpQuery(opts?.query || "");
+                navigate("/addons", {
+                  section: "addons",
+                  codexEntity: null,
+                  logsRoute: { mode: "reports" },
+                  marketTab: "prices",
+                });
+              } else if (sec === "db") {
+                setCodexJumpQuery(opts?.query || "");
+                navigate("/db", {
+                  section: "db",
+                  codexEntity: null,
+                  logsRoute: { mode: "reports" },
+                  marketTab: "prices",
+                });
+              } else if (sec === "logs") {
+                const lr: LogsRouteState = opts?.reportCode
+                  ? { mode: "reports", reportCode: opts.reportCode }
+                  : { mode: "reports" };
+                navigate(
+                  opts?.reportCode
+                    ? `/logs/report/${opts.reportCode}`
+                    : "/logs",
+                  {
+                    section: "logs",
+                    codexEntity: null,
+                    logsRoute: lr,
+                    marketTab: "prices",
+                  },
+                );
+              } else if (sec === "uploads") {
+                navigate("/uploads", {
+                  section: "market",
+                  codexEntity: null,
+                  logsRoute: { mode: "reports" },
+                  marketTab: "uploads",
+                });
+              } else if (sec === "market") {
+                if (opts?.realm) setMarketJumpRealm(opts.realm);
+                navigate("/market", {
+                  section: "market",
+                  codexEntity: null,
+                  logsRoute: { mode: "reports" },
+                  marketTab: "prices",
+                });
+              } else if (sec === "packs") {
+                navigate("/packs", {
+                  section: "packs",
+                  codexEntity: null,
+                  logsRoute: { mode: "reports" },
+                  marketTab: "prices",
+                });
+              }
+            }}
+            showToast={showToast}
+          />
+        ) : route.section === "addons" ? (
+          <WebAddonCatalogView
+            initialFlavor={route.flavor || "forever"}
+            initialQuery={addonJumpQuery}
+            onOpenAppPage={() =>
+              navigate("/", {
+                section: "overview",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+                marketTab: "prices",
+              })
+            }
+            showToast={showToast}
+          />
+        ) : route.section === "db" ? (
           <CodexView
             defaultFlavor={route.flavor || "forever"}
+            initialQuery={codexJumpQuery}
             selectedEntity={route.codexEntity}
             onSelectEntity={(ent) => {
               if (ent) {
@@ -326,6 +506,7 @@ function WebApp() {
                   section: "db",
                   codexEntity: ent,
                   logsRoute: { mode: "reports" },
+                  marketTab: "prices",
                   flavor: route.flavor,
                 });
               } else {
@@ -333,6 +514,7 @@ function WebApp() {
                   section: "db",
                   codexEntity: null,
                   logsRoute: { mode: "reports" },
+                  marketTab: "prices",
                   flavor: route.flavor,
                 });
               }
@@ -343,6 +525,7 @@ function WebApp() {
                 section: "market",
                 codexEntity: null,
                 logsRoute: { mode: "reports" },
+                marketTab: "prices",
               });
             }}
             showToast={showToast}
@@ -370,6 +553,7 @@ function WebApp() {
                 section: "logs",
                 codexEntity: null,
                 logsRoute: nextLogs,
+                marketTab: "prices",
                 flavor: route.flavor,
               });
             }}
@@ -379,6 +563,7 @@ function WebApp() {
                 section: "market",
                 codexEntity: null,
                 logsRoute: { mode: "reports" },
+                marketTab: "prices",
               });
             }}
             showToast={showToast}
@@ -386,11 +571,22 @@ function WebApp() {
         ) : route.section === "market" ? (
           <WebMarketView
             initialQuery={marketJumpQuery}
+            initialRealm={marketJumpRealm}
+            initialTab={route.marketTab}
+            onTabChange={(nextTab) => {
+              const p = nextTab === "uploads" ? "/uploads" : "/market";
+              navigate(p, {
+                ...route,
+                section: "market",
+                marketTab: nextTab,
+              });
+            }}
             onOpenCodexItem={(itemId, flav) => {
               navigate(`/db/item/${itemId}`, {
                 section: "db",
                 codexEntity: { kind: "item", id: itemId },
                 logsRoute: { mode: "reports" },
+                marketTab: "prices",
                 flavor: flav,
               });
             }}

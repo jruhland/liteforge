@@ -36,6 +36,7 @@ export interface SelectedCodexEntity {
 
 export interface CodexViewProps {
   defaultFlavor?: string;
+  initialQuery?: string;
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
   selectedEntity?: SelectedCodexEntity | null;
@@ -54,7 +55,13 @@ const FLAVOR_OPTIONS = [
 
 export function CodexView(props: CodexViewProps) {
   const [flavor, setFlavor] = useState<string>(props.defaultFlavor || "forever");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(props.initialQuery || "");
+
+  useEffect(() => {
+    if (props.initialQuery !== undefined && props.initialQuery !== "") {
+      setQuery(props.initialQuery);
+    }
+  }, [props.initialQuery]);
   const [kindFilter, setKindFilter] = useState<CodexEntityKind>("all");
   const [zoneFilter, setZoneFilter] = useState("");
   const [stats, setStats] = useState<CodexStats | null>(null);

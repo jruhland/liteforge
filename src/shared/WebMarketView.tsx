@@ -1,18 +1,47 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { GlobeIcon, RefreshIcon, SearchIcon, TrendingUpIcon } from "../icons";
+import {
+  ExternalLinkIcon,
+  GlobeIcon,
+  RefreshIcon,
+  SearchIcon,
+  TrendingUpIcon,
+  UploadIcon,
+} from "../icons";
 import { CandlestickChart, CopperPrice, Sparkline } from "../marketHelpers";
 import type { OhlcCandle } from "../types";
 import { sharedClient } from "./client";
-import type { WebRealmMarketItem, WebRealmSummary } from "./types";
+import type {
+  WebMarketUploadEntry,
+  WebRealmMarketItem,
+  WebRealmSummary,
+} from "./types";
 import { qualityHex } from "./ui";
+
+export type WebMarketSubTab = "prices" | "uploads";
 
 export interface WebMarketViewProps {
   initialQuery?: string;
+  initialTab?: WebMarketSubTab;
+  initialRealm?: string;
+  onTabChange?: (tab: WebMarketSubTab) => void;
   onOpenCodexItem?: (itemId: number, flavor: string) => void;
   showToast?: (msg: string, isErr?: boolean) => void;
 }
 
+function fmtUploadTime(unixSec: number): string {
+  if (!unixSec) return "—";
+  return new Date(unixSec * 1000).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function WebMarketView(props: WebMarketViewProps) {
+  const [subTab, setSubTab] = useState<WebMarketSubTab>(
+    props.initialTab || "prices",
+  );
   const [realms, setRealms] = useState<WebRealmSummary[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [items, setItems] = useState<WebRealmMarketItem[]>([]);
@@ -23,24 +52,76 @@ export function WebMarketView(props: WebMarketViewProps) {
   const [loading, setLoading] = useState(true);
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
 
+  // Live Auction Data Uploads Feed state (`/api/v1/uploads`)
+  const [uploads, setUploads] = useState<WebMarketUploadEntry[]>([]);
+  const [uploadFilter, setUploadFilter] = useState("");
+  const [loadingUploads, setLoadingUploads] = useState(false);
+
+  function switchSubTab(next: WebMarketSubTab) {
+    setSubTab(next);
+    props.onTabChange?.(next);
+  }
+
+  useEffect(() => {
+    if (props.initialTab && props.initialTab !== subTab) {
+      setSubTab(props.initialTab);
+    }
+  }, [props.initialTab]);
+
   useEffect(() => {
     if (props.initialQuery !== undefined) {
       setQuery(props.initialQuery);
     }
   }, [props.initialQuery]);
 
+  async function refreshUploadsFeed() {
+    setLoadingUploads(true);
+    try {
+      const list = await sharedClient.listMarketUploads(160);
+      setUploads(list);
+    } catch (err) {
+      props.showToast?.(String(err), true);
+    } finally {
+      setLoadingUploads(false);
+    }
+  }
+
   useEffect(() => {
     setLoading(true);
-    void sharedClient
-      .listRealms()
-      .then((rs) => {
+    void Promise.all([
+      sharedClient.listRealms(),
+      sharedClient.listMarketUploads(160).catch(() => [] as WebMarketUploadEntry[]),
+    ])
+      .then(([rs, up]) => {
         setRealms(rs);
+        setUploads(up);
+        if (props.initialRealm) {
+          const matchIdx = rs.findIndex(
+            (r) =>
+              r.realm.toLowerCase() === props.initialRealm!.toLowerCase(),
+          );
+          if (matchIdx >= 0) {
+            setSelectedIdx(matchIdx);
+            return;
+          }
+        }
         const foreverIdx = rs.findIndex((r) => r.flavor === "forever");
         setSelectedIdx(foreverIdx >= 0 ? foreverIdx : 0);
       })
       .catch((err) => props.showToast?.(String(err), true))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    if (props.initialRealm && realms.length > 0) {
+      const matchIdx = realms.findIndex(
+        (r) => r.realm.toLowerCase() === props.initialRealm!.toLowerCase(),
+      );
+      if (matchIdx >= 0) {
+        setSelectedIdx(matchIdx);
+      }
+    }
+  }, [props.initialRealm, realms.length]);
 
   const activeRealm = realms[selectedIdx] ?? null;
 
@@ -76,8 +157,6 @@ export function WebMarketView(props: WebMarketViewProps) {
   // Resolve names via Codex search/item lookup for visible items
   useEffect(() => {
     if (!activeRealm || items.length === 0) return;
-    const flav =
-      activeRealm.flavor === "forever" ? "forever" : "forever";
     const missing = items
       .slice(0, 60)
       .map((i) => i.id)
@@ -90,7 +169,7 @@ export function WebMarketView(props: WebMarketViewProps) {
       await Promise.all(
         missing.slice(0, 28).map(async (id) => {
           try {
-            const detail = await sharedClient.getCodexItem(id, flav);
+            const detail = await sharedClient.getCodexItem(id, "forever");
             updates[id] = { name: detail.name, quality: detail.quality };
           } catch {
             updates[id] = { name: `Item #${id}`, quality: 1 };
@@ -106,7 +185,6 @@ export function WebMarketView(props: WebMarketViewProps) {
     };
   }, [items, activeRealm?.flavor]);
 
-  // If user searches by name, also query Codex for matching item IDs!
   const [searchedIds, setSearchedIds] = useState<Set<number> | null>(null);
   useEffect(() => {
     const q = query.trim();
@@ -177,6 +255,29 @@ export function WebMarketView(props: WebMarketViewProps) {
     }));
   }, [selectedItem]);
 
+  const filteredUploads = useMemo(() => {
+    const q = uploadFilter.trim().toLowerCase();
+    if (!q) return uploads;
+    return uploads.filter(
+      (u) =>
+        u.realm.toLowerCase().includes(q) ||
+        u.uploader.toLowerCase().includes(q) ||
+        u.flavor.toLowerCase().includes(q),
+    );
+  }, [uploads, uploadFilter]);
+
+  function openRealmFromUpload(u: WebMarketUploadEntry) {
+    const idx = realms.findIndex(
+      (r) =>
+        r.flavor.toLowerCase() === u.flavor.toLowerCase() &&
+        r.realm.toLowerCase() === u.realm.toLowerCase(),
+    );
+    if (idx >= 0) {
+      setSelectedIdx(idx);
+    }
+    switchSubTab("prices");
+  }
+
   return (
     <div class="lf-codex-wrap">
       <div class="stage-header has-tabs">
@@ -184,21 +285,24 @@ export function WebMarketView(props: WebMarketViewProps) {
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <TrendingUpIcon />
-              <span>Community Auction House Market</span>
+              <span>Community Auction House Market &amp; Uploads</span>
             </h2>
             <p class="stage-sub">
               Crowdsourced intraday &amp; 30-day OHLC Auctionator price candles
-              across WoW Forever, Classic &amp; Retail realms.
+              plus real-time community scan uploads across all realms.
             </p>
           </div>
-          {realms.length > 0 && (
+          {subTab === "prices" && realms.length > 0 && (
             <select
               class="lf-select"
               value={String(selectedIdx)}
               onChange={(e) => setSelectedIdx(Number(e.currentTarget.value))}
             >
               {realms.map((r, idx) => (
-                <option key={`${r.flavor}:${r.realm}:${idx}`} value={String(idx)}>
+                <option
+                  key={`${r.flavor}:${r.realm}:${idx}`}
+                  value={String(idx)}
+                >
                   {r.realm} ({r.flavor} · {r.itemCount.toLocaleString()} items)
                 </option>
               ))}
@@ -207,29 +311,148 @@ export function WebMarketView(props: WebMarketViewProps) {
         </div>
 
         <div class="lf-codex-toolbar">
-          <div class="search-box" style={{ flex: 1 }}>
-            <SearchIcon />
-            <input
-              type="text"
-              placeholder="Filter market items by name or item ID (e.g. Arcanite Bar, Mongoose, #12360)..."
-              value={query}
-              onInput={(e) => setQuery(e.currentTarget.value)}
-            />
-            {query && (
+          <div class="lf-kind-pills">
+            <button
+              type="button"
+              class={subTab === "prices" ? "active" : ""}
+              onClick={() => switchSubTab("prices")}
+            >
+              Realm Price Explorer
+            </button>
+            <button
+              type="button"
+              class={subTab === "uploads" ? "active" : ""}
+              onClick={() => switchSubTab("uploads")}
+            >
+              Live Scan Uploads ({uploads.length})
+            </button>
+          </div>
+
+          {subTab === "prices" ? (
+            <div class="search-box" style={{ flex: 1, minWidth: "220px" }}>
+              <SearchIcon />
+              <input
+                type="text"
+                placeholder="Filter market items by name or item ID (e.g. Arcanite Bar, Mongoose, #12360)..."
+                value={query}
+                onInput={(e) => setQuery(e.currentTarget.value)}
+              />
+              {query && (
+                <button
+                  type="button"
+                  class="clear-btn"
+                  onClick={() => setQuery("")}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: "8px", flex: 1 }}>
+              <div class="search-box" style={{ flex: 1, minWidth: "200px" }}>
+                <SearchIcon />
+                <input
+                  type="text"
+                  placeholder="Filter uploads by realm, BattleTag uploader, or flavor..."
+                  value={uploadFilter}
+                  onInput={(e) => setUploadFilter(e.currentTarget.value)}
+                />
+              </div>
               <button
                 type="button"
-                class="clear-btn"
-                onClick={() => setQuery("")}
+                class="lf-mini-btn"
+                disabled={loadingUploads}
+                onClick={() => void refreshUploadsFeed()}
               >
-                ×
+                <RefreshIcon />
+                <span>Refresh Feed</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 
       <div class="stage-body lf-codex-body">
-        {loading && items.length === 0 ? (
+        {subTab === "uploads" ? (
+          <div class="lf-section-card">
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "10px",
+                flexWrap: "wrap",
+                gap: "8px",
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  Live Community Auctionator Scan Uploads
+                </h3>
+                <div class="meta">
+                  Uploaded automatically by LiteForge Desktop from{" "}
+                  <code>WTF/.../SavedVariables/Auctionator.lua</code>. Click any
+                  upload to inspect that realm’s OHLC candles.
+                </div>
+              </div>
+            </div>
+
+            {filteredUploads.length === 0 ? (
+              <div class="empty-state">
+                <UploadIcon />
+                <p>No Auction House scan uploads recorded yet.</p>
+              </div>
+            ) : (
+              <table class="lf-data-table">
+                <thead>
+                  <tr>
+                    <th>Uploaded</th>
+                    <th>Uploader</th>
+                    <th>Realm</th>
+                    <th>Flavor</th>
+                    <th>Region / Ruleset</th>
+                    <th style={{ textAlign: "right" }}>Items Updated</th>
+                    <th style={{ textAlign: "right" }}>Market</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredUploads.map((u) => (
+                    <tr
+                      key={u.id}
+                      class="clickable"
+                      onClick={() => openRealmFromUpload(u)}
+                    >
+                      <td class="meta">{fmtUploadTime(u.uploadedAt)}</td>
+                      <td>
+                        <span class="lf-codex-chip">{u.uploader}</span>
+                      </td>
+                      <td>
+                        <strong>{u.realm}</strong>
+                      </td>
+                      <td>
+                        <span class="lf-codex-chip forever">{u.flavor}</span>
+                      </td>
+                      <td class="meta">
+                        {u.region} / {u.ruleset}
+                      </td>
+                      <td style={{ textAlign: "right" }}>
+                        <strong style={{ color: "#34d399" }}>
+                          {u.itemCount.toLocaleString()}
+                        </strong>
+                      </td>
+                      <td style={{ textAlign: "right" }}>
+                        <span class="lf-mini-btn">
+                          <ExternalLinkIcon />
+                          <span>Explore Prices</span>
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ) : loading && items.length === 0 ? (
           <div class="empty-state">
             <RefreshIcon />
             <p>Loading realm market snapshot...</p>

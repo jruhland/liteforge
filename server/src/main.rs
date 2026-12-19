@@ -1,7 +1,7 @@
 use axum::{
     body::Bytes,
     extract::{Path as AxumPath, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{Html, IntoResponse},
     routing::{get, post},
     Json, Router,
@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
+mod addon_catalog;
 mod codex_db;
 mod combat_log_parser;
 mod logs_server;
@@ -440,18 +441,48 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let uploads: i64 = db
         .query_row("SELECT COUNT(*) FROM uploads_log", [], |r| r.get(0))
         .unwrap_or(0);
+    let realms: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT flavor, realm FROM candles)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     let packs: i64 = db
         .query_row("SELECT COUNT(*) FROM community_packs", [], |r| r.get(0))
         .unwrap_or(0);
     let users: i64 = db
         .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
         .unwrap_or(0);
+    let reports: i64 = db
+        .query_row("SELECT COUNT(*) FROM log_reports", [], |r| r.get(0))
+        .unwrap_or(0);
+    let boss_kills: i64 = db
+        .query_row("SELECT COALESCE(SUM(boss_kills), 0) FROM log_reports", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    let codex_items: i64 = db
+        .query_row("SELECT COUNT(*) FROM codex_items", [], |r| r.get(0))
+        .unwrap_or(0);
+    let codex_quests: i64 = db
+        .query_row("SELECT COUNT(*) FROM codex_quests", [], |r| r.get(0))
+        .unwrap_or(0);
+    let codex_npcs: i64 = db
+        .query_row("SELECT COUNT(*) FROM codex_npcs", [], |r| r.get(0))
+        .unwrap_or(0);
     Json(serde_json::json!({
         "ok": true,
         "candles": candles,
         "uploads": uploads,
+        "realms": realms,
         "packs": packs,
         "users": users,
+        "reports": reports,
+        "bossKills": boss_kills,
+        "codexItems": codex_items,
+        "codexQuests": codex_quests,
+        "codexNpcs": codex_npcs,
     }))
 }
 
@@ -881,26 +912,54 @@ async fn list_uploads(
     Json(out)
 }
 
-async fn dashboard_ui() -> Html<&'static str> {
-    Html(DASHBOARD_HTML)
-}
-
-async fn serve_spa_index(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+async fn serve_spa_index(State(state): State<Arc<AppState>>) -> axum::response::Response {
     for candidate in ["index.web.html", "index.html"] {
         let p = state.web_dist_dir.join(candidate);
         if let Ok(html) = fs::read_to_string(&p) {
             return (
                 StatusCode::OK,
-                [
-                    ("content-type", "text/html; charset=utf-8"),
-                    ("cache-control", "no-cache"),
-                ],
-                html,
+                [(header::CACHE_CONTROL, "no-cache")],
+                Html(html),
             )
                 .into_response();
         }
     }
-    Html(DASHBOARD_HTML).into_response()
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-cache")],
+        Html(DASHBOARD_HTML),
+    )
+        .into_response()
+}
+
+async fn spa_or_api_fallback(
+    State(state): State<Arc<AppState>>,
+    uri: Uri,
+) -> axum::response::Response {
+    let path = uri.path();
+    if path.starts_with("/api/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("API endpoint not found: {}", path) })),
+        )
+            .into_response();
+    }
+    if path.starts_with("/assets/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Html("<!doctype html><html><body>Asset not found</body></html>"),
+        )
+            .into_response();
+    }
+    if path.starts_with("/auth/login") || path.starts_with("/login") {
+        return packs_auth::serve_bnet_login_page(
+            HeaderMap::new(),
+            Query(Default::default()),
+        )
+        .await
+        .into_response();
+    }
+    serve_spa_index(State(state)).await
 }
 
 async fn serve_web_asset(
@@ -908,11 +967,19 @@ async fn serve_web_asset(
     AxumPath(rel): AxumPath<String>,
 ) -> impl IntoResponse {
     if rel.contains("..") || rel.contains('\\') {
-        return StatusCode::BAD_REQUEST.into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Html("<!doctype html><html><body>Invalid path</body></html>"),
+        )
+            .into_response();
     }
     let asset_path = state.web_dist_dir.join("assets").join(rel.trim_start_matches('/'));
     let Ok(bytes) = fs::read(&asset_path) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Html("<!doctype html><html><body>Asset not found</body></html>"),
+        )
+            .into_response();
     };
     let mime = if rel.ends_with(".js") || rel.ends_with(".mjs") {
         "application/javascript; charset=utf-8"
@@ -922,18 +989,26 @@ async fn serve_web_asset(
         "image/svg+xml"
     } else if rel.ends_with(".png") {
         "image/png"
+    } else if rel.ends_with(".jpg") || rel.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if rel.ends_with(".webp") {
+        "image/webp"
+    } else if rel.ends_with(".ico") {
+        "image/x-icon"
     } else if rel.ends_with(".woff2") {
         "font/woff2"
+    } else if rel.ends_with(".json") || rel.ends_with(".map") {
+        "application/json; charset=utf-8"
     } else {
         "application/octet-stream"
     };
     (
         StatusCode::OK,
         [
-            ("content-type", mime),
-            ("cache-control", "public, max-age=31536000, immutable"),
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
         ],
-        bytes,
+        Bytes::from(bytes),
     )
         .into_response()
 }
@@ -1074,7 +1149,11 @@ async fn main() {
 
     let app = Router::new()
         .route("/", get(serve_spa_index))
-        .route("/status", get(dashboard_ui))
+        .route("/status", get(serve_spa_index))
+        .route("/uploads", get(serve_spa_index))
+        .route("/addons", get(serve_spa_index))
+        .route("/addons/{*path}", get(serve_spa_index))
+        .route("/app", get(serve_spa_index))
         .route("/assets/{*path}", get(serve_web_asset))
         .route("/db", get(serve_spa_index))
         .route("/db/{*path}", get(serve_spa_index))
@@ -1085,6 +1164,8 @@ async fn main() {
         .route("/packs", get(serve_spa_index))
         .route("/packs/{*path}", get(serve_spa_index))
         .route("/health", get(health))
+        .route("/api/v1/platform/summary", get(health))
+        .route("/api/v1/addons/catalog", get(addon_catalog::search_addon_catalog))
         .route("/api/v1/upload", post(upload_scan))
         .route("/api/v1/uploads", get(list_uploads))
         .route("/api/v1/market", get(get_realm_market))
@@ -1138,6 +1219,7 @@ async fn main() {
             "/api/v1/packs/{pack_id}",
             get(packs_auth::get_community_pack).delete(packs_auth::delete_community_pack),
         )
+        .fallback(spa_or_api_fallback)
         .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES))
         .layer(cors)
         .with_state(state);
