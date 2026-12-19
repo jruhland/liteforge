@@ -335,26 +335,7 @@ fn server_bnet_credentials() -> Option<(String, String)> {
 }
 
 fn resolve_public_base_url(headers: &HeaderMap) -> String {
-    if let Ok(explicit) = std::env::var("LITEFORGE_PUBLIC_URL") {
-        let trimmed = explicit.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        let host = host.trim();
-        if !host.is_empty() {
-            let is_local = host.starts_with("localhost") || host.starts_with("127.0.0.1");
-            let proto = headers
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.split(',').next().unwrap_or("https").trim())
-                .filter(|s| *s == "http" || *s == "https")
-                .unwrap_or(if is_local { "http" } else { "https" });
-            return format!("{}://{}", proto, host);
-        }
-    }
-    "https://liteforge-market.fly.dev".to_string()
+    crate::security::resolve_secure_public_base_url(headers)
 }
 
 const BNET_OAUTH_BASE: &str = "https://oauth.battle.net";
@@ -500,19 +481,24 @@ pub fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
 }
 
 fn build_session_set_cookie(headers: &HeaderMap, raw_token: &str) -> String {
-    let secure = if resolve_public_base_url(headers).starts_with("https://") {
+    let safe_token: String = raw_token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(128)
+        .collect();
+    let secure = if crate::security::is_https_or_production(headers) {
         "; Secure"
     } else {
         ""
     };
     format!(
         "{}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}",
-        SESSION_COOKIE_NAME, raw_token, SESSION_TTL_SECS, secure
+        SESSION_COOKIE_NAME, safe_token, SESSION_TTL_SECS, secure
     )
 }
 
 fn build_clear_session_cookie(headers: &HeaderMap) -> String {
-    let secure = if resolve_public_base_url(headers).starts_with("https://") {
+    let secure = if crate::security::is_https_or_production(headers) {
         "; Secure"
     } else {
         ""
@@ -1012,9 +998,11 @@ fn render_oauth_result_html(
     title: &str,
     detail: &str,
     deep_link_url: Option<&str>,
-) -> Html<String> {
+) -> axum::response::Response {
     let accent = if ok { "#34d399" } else { "#f87171" };
     let badge = if ok { "Battle.net Connected" } else { "Sign-In Failed" };
+    let nonce = random_hex(16);
+    let csp = crate::security::build_nonce_html_csp(&nonce, false);
     let esc = |s: &str| -> String {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -1028,14 +1016,15 @@ fn render_oauth_result_html(
             r#"<div style="margin-top:18px;">
       <a href="{dl_html}" style="display:inline-block;padding:10px 18px;border-radius:9px;background:#0074e0;color:#fff;text-decoration:none;font-weight:700;font-size:13.5px;">Return to LiteForge App</a>
     </div>
-    <script>window.location.replace({dl_js});</script>"#,
+    <script nonce="{nonce}">window.location.replace({dl_js});</script>"#,
             dl_html = escaped_dl,
+            nonce = nonce,
             dl_js = js_dl
         )
     } else {
         String::new()
     };
-    Html(format!(
+    let html = Html(format!(
         r##"<!doctype html>
 <html lang="en">
 <head>
@@ -1076,7 +1065,8 @@ fn render_oauth_result_html(
         title = esc(title),
         detail = esc(detail),
         deep_link_block = deep_link_block,
-    ))
+    ));
+    ([(header::CONTENT_SECURITY_POLICY, csp)], html).into_response()
 }
 
 #[derive(Deserialize)]

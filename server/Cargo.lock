@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "liteforge-combat-log"
-version = "0.36.0"
+version = "0.36.1"
 dependencies = [
  "serde",
 ]
@@ -616,6 +616,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tower",
  "tower-http",
 ]
 

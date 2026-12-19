@@ -7,6 +7,7 @@ primary_region = "sjc"
 [env]
   LITEFORGE_BIND = "0.0.0.0:8080"
   LITEFORGE_DATA_DIR = "/data"
+  LITEFORGE_ENFORCE_HTTPS = "1"
 
 [mounts]
   source = "market_data"

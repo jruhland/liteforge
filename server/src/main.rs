@@ -1,30 +1,30 @@
 use axum::{
     body::Bytes,
-    extract::{Path as AxumPath, Query, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{header, HeaderMap, StatusCode, Uri},
+    middleware,
     response::{Html, IntoResponse},
     routing::{delete, get, post},
     Json, Router,
 };
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use flate2::{write::GzEncoder, Compression};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tower_http::cors::{Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
 mod addon_catalog;
 mod codex_db;
 mod logs_server;
 mod packs_auth;
+mod security;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
-const MAX_UPLOAD_BYTES: usize = 128 * 1024 * 1024; // 128 MB body limit (supports full-night compressed raw WoWCombatLog uploads)
 // Auctionator day 0 epoch = 2020-01-01 00:00:00 UTC (Unix timestamp 1577836800)
 const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
 
@@ -612,27 +612,20 @@ async fn upload_scan(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // Support both plain JSON and Content-Encoding: gzip
-    let is_gzip = headers
-        .get("content-encoding")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_ascii_lowercase().contains("gzip"))
-        .unwrap_or(false)
-        || (body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b);
-
-    let json_bytes: Vec<u8> = if is_gzip {
-        let mut dec = GzDecoder::new(&body[..]);
-        let mut out = Vec::new();
-        if let Err(e) = dec.read_to_end(&mut out) {
+    // Support both plain JSON and Content-Encoding: gzip (with zip-bomb cap)
+    let json_bytes: Vec<u8> = match security::maybe_decompress_gzip_bounded(
+        &headers,
+        &body,
+        security::MAX_DECOMPRESSED_INGEST_BYTES,
+    ) {
+        Ok(b) => b,
+        Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("Invalid gzip body: {}", e) })),
+                Json(serde_json::json!({ "error": e })),
             )
                 .into_response();
         }
-        out
-    } else {
-        body.to_vec()
     };
 
     let mut payload: UploadPayload = match serde_json::from_slice(&json_bytes) {
@@ -1044,10 +1037,16 @@ async fn serve_spa_index(State(state): State<Arc<AppState>>) -> axum::response::
                 .into_response();
         }
     }
+    let nonce = packs_auth::random_hex(16);
+    let csp = security::build_nonce_html_csp(&nonce, true);
+    let html = DASHBOARD_HTML.replace("<script>", &format!("<script nonce=\"{}\">", nonce));
     (
         StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-cache")],
-        Html(DASHBOARD_HTML),
+        [
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+            (header::CONTENT_SECURITY_POLICY, csp),
+        ],
+        Html(html),
     )
         .into_response()
 }
@@ -1269,10 +1268,8 @@ async fn main() {
         http,
     });
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let cors = security::build_cors_layer();
+    let security_state = security::SecurityState::default();
 
     let app = Router::new()
         .route("/", get(serve_spa_index))
@@ -1305,7 +1302,10 @@ async fn main() {
         .route("/health", get(health))
         .route("/api/v1/platform/summary", get(health))
         .route("/api/v1/addons/catalog", get(addon_catalog::search_addon_catalog))
-        .route("/api/v1/upload", post(upload_scan))
+        .route(
+            "/api/v1/upload",
+            post(upload_scan).layer(DefaultBodyLimit::max(security::BATCH_INGEST_BODY_LIMIT)),
+        )
         .route("/api/v1/uploads", get(list_uploads))
         .route("/api/v1/market", get(get_realm_market))
         .route("/api/v1/candles", get(get_batch_candles))
@@ -1327,9 +1327,21 @@ async fn main() {
             "/api/v1/db/comments/{comment_id}",
             delete(codex_db::delete_codex_comment),
         )
-        .route("/api/v1/db/ingest", post(codex_db::ingest_codex_batch))
-        .route("/api/v1/logs/upload", post(logs_server::upload_parsed_log))
-        .route("/api/v1/logs/upload-raw", post(logs_server::upload_raw_combat_log))
+        .route(
+            "/api/v1/db/ingest",
+            post(codex_db::ingest_codex_batch)
+                .layer(DefaultBodyLimit::max(security::BATCH_INGEST_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/logs/upload",
+            post(logs_server::upload_parsed_log)
+                .layer(DefaultBodyLimit::max(security::RAW_LOG_UPLOAD_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/logs/upload-raw",
+            post(logs_server::upload_raw_combat_log)
+                .layer(DefaultBodyLimit::max(security::RAW_LOG_UPLOAD_BODY_LIMIT)),
+        )
         .route("/api/v1/logs/reports", get(logs_server::list_log_reports))
         .route(
             "/api/v1/logs/reports/{code}",
@@ -1369,7 +1381,14 @@ async fn main() {
             get(packs_auth::get_community_pack).delete(packs_auth::delete_community_pack),
         )
         .fallback(spa_or_api_fallback)
-        .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES))
+        .layer(DefaultBodyLimit::max(security::DEFAULT_JSON_BODY_LIMIT))
+        .layer(RequestBodyLimitLayer::new(
+            security::RAW_LOG_UPLOAD_BODY_LIMIT,
+        ))
+        .layer(middleware::from_fn_with_state(
+            security_state,
+            security::security_middleware,
+        ))
         .layer(cors)
         .with_state(state);
 

@@ -5,12 +5,12 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use flate2::{write::GzEncoder, Compression};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -3886,25 +3886,19 @@ pub async fn ingest_codex_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let is_gzip = headers
-        .get("content-encoding")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.eq_ignore_ascii_case("gzip"))
-        .unwrap_or(false);
-
-    let json_bytes = if is_gzip || (body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b) {
-        let mut decoder = GzDecoder::new(&body[..]);
-        let mut out = Vec::new();
-        if decoder.read_to_end(&mut out).is_err() {
+    let json_bytes = match crate::security::maybe_decompress_gzip_bounded(
+        &headers,
+        &body,
+        crate::security::MAX_DECOMPRESSED_INGEST_BYTES,
+    ) {
+        Ok(b) => b,
+        Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "Invalid gzip payload" })),
+                Json(serde_json::json!({ "error": e })),
             )
                 .into_response();
         }
-        out
-    } else {
-        body.to_vec()
     };
 
     let payload: CodexIngestPayload = match serde_json::from_slice(&json_bytes) {

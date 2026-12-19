@@ -323,10 +323,16 @@ fn gzip_json<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
 }
 
 fn gunzip_json<T: for<'de> Deserialize<'de>>(gz: &[u8]) -> Result<T, String> {
-    let mut dec = GzDecoder::new(gz);
+    const MAX_PARSED_REPORT_JSON_BYTES: usize = 64 * 1024 * 1024;
+    let dec = GzDecoder::new(gz);
+    let mut limited = dec.take((MAX_PARSED_REPORT_JSON_BYTES as u64) + 1);
     let mut out = Vec::new();
-    dec.read_to_end(&mut out)
+    limited
+        .read_to_end(&mut out)
         .map_err(|e| format!("Gunzip error: {}", e))?;
+    if out.len() > MAX_PARSED_REPORT_JSON_BYTES {
+        return Err("Decompressed combat report exceeds 64 MiB limit".to_string());
+    }
     serde_json::from_slice(&out).map_err(|e| format!("JSON parse error: {}", e))
 }
 
@@ -737,7 +743,7 @@ pub async fn upload_raw_combat_log(
     let parse_res = tokio::task::spawn_blocking(move || {
         let file = fs::File::open(&raw_gz_for_parse)
             .map_err(|e| format!("Failed opening stored raw.log.gz: {}", e))?;
-        let dec = GzDecoder::new(file);
+        let dec = GzDecoder::new(file).take(crate::security::MAX_DECOMPRESSED_RAW_LOG_BYTES);
         let reader = BufReader::with_capacity(64 * 1024, dec);
         parse_combat_log_reader(reader, &q_flavor, &q_realm, q_title.as_deref())
     })
