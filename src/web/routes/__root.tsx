@@ -25,6 +25,7 @@ import {
   UserIcon,
 } from "../../icons";
 import {
+  formatPublicHandle,
   loadWebAuthSession,
   sharedClient,
   syncWebCookieUser,
@@ -147,12 +148,12 @@ export const Route = createRootRouteWithContext<{
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       {
-        title: "LiteForge — World of Warcraft News, Blue Tracker & Codex",
+        title: "LiteForge — World of Warcraft Blue Tracker, Codex & Raid Logs",
       },
       {
         name: "description",
         content:
-          "World of Warcraft Blue Post news tracker, open crowdsourced Codex database, Auction House prices, raid logs, and community packs.",
+          "World of Warcraft developer Blue Post tracker, crowdsourced Codex encyclopedia, Auction House price history, combat logs, and addon directory.",
       },
       { property: "og:site_name", content: "LiteForge" },
       { property: "og:type", content: "website" },
@@ -167,10 +168,10 @@ export const Route = createRootRouteWithContext<{
 function NotFoundPage() {
   return (
     <div className="lf-news-page">
-      <div className="lf-section-card" style={{ padding: "32px", marginTop: "24px" }}>
-        <h2 style={{ marginTop: 0 }}>Page Not Found</h2>
-        <p style={{ color: "var(--text-secondary)" }}>
-          The requested LiteForge page could not be found.
+      <div className="lf-section-card" style={{ padding: "28px", marginTop: "24px" }}>
+        <h2 style={{ marginTop: 0 }}>404 — Entry Not Found</h2>
+        <p style={{ color: "var(--web-ink-secondary)" }}>
+          The requested LiteForge page or Codex entry does not exist.
         </p>
         <Link
           to="/{-$flavor}"
@@ -178,7 +179,7 @@ function NotFoundPage() {
           className="lf-blue-read-btn"
           style={{ display: "inline-flex", textDecoration: "none" }}
         >
-          Back to News &amp; Codex
+          Return to Blue Tracker
         </Link>
       </div>
     </div>
@@ -383,7 +384,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         .exchangeWebAuthCode(authCode)
         .then((sess) => {
           setWebSession(sess);
-          showToast(`Signed in as ${sess.user.battletag}`);
+          showToast(`Signed in as ${formatPublicHandle(sess.user.battletag)}`);
         })
         .catch((err) => {
           showToast(String(err), true);
@@ -463,10 +464,9 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   return (
     <WebShellContext.Provider value={ctxValue}>
       <div className="lf-site-root">
-        {/* STICKY TOP NAVIGATION BAR */}
+        {/* ARCHITECTURAL PUBLICATION MASTHEAD */}
         <header className="lf-site-topbar">
           <div className="lf-site-topbar-inner">
-            {/* TOP LEFT: Brand + Unified Game Release Selector */}
             <div className="lf-topbar-left">
               <Link
                 to="/{-$flavor}"
@@ -478,6 +478,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 <span className="lf-site-brand-text">LiteForge</span>
               </Link>
 
+              <span className="lf-topbar-sep" aria-hidden="true" />
+
               <div className="lf-topbar-flavor" ref={flavorMenuRef}>
                 <button
                   type="button"
@@ -487,11 +489,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                     setMobileSearchOpen(false);
                     setOpenFlavorMenu((v) => !v);
                   }}
-                  title="Switch active World of Warcraft release"
+                  title="Switch World of Warcraft edition"
                 >
                   <span className={`flavor-dot ${currentFlavorInfo.id}`} />
                   <span className="lf-flavor-label-full">
-                    {currentFlavorInfo.label}
+                    {currentFlavorInfo.shortLabel}
                   </span>
                   <span className="lf-flavor-label-short">
                     {currentFlavorInfo.id === "forever"
@@ -504,12 +506,15 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                             ? "MoP"
                             : "Retail"}
                   </span>
+                  <span className="lf-edition-patch lf-desktop-only">
+                    {currentFlavorInfo.patchTag}
+                  </span>
                   <span className="lf-chevron">▾</span>
                 </button>
 
                 {openFlavorMenu && (
                   <div className="lf-top-dropdown lf-desktop-dropdown">
-                    <div className="lf-top-dropdown-label">Game Release</div>
+                    <div className="lf-top-dropdown-label">Select Edition</div>
                     {GAME_FLAVORS.map((f) => (
                       <button
                         key={f.id}
@@ -519,17 +524,18 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                       >
                         <span className={`flavor-dot ${f.id}`} />
                         <span>{f.label}</span>
-                        <span className="lf-slug-hint">/{f.slug}</span>
+                        <span className="lf-slug-hint">{f.patchTag}</span>
                       </button>
                     ))}
                   </div>
                 )}
               </div>
 
-              {/* PRIMARY WEBSITE SECTIONS (Desktop Inline) */}
+              <span className="lf-topbar-sep lf-desktop-only" aria-hidden="true" />
+
               <nav
                 className="lf-topbar-nav lf-desktop-only"
-                aria-label="Main navigation"
+                aria-label="Primary sections"
               >
                 <Link
                   to="/{-$flavor}"
@@ -582,7 +588,6 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               </nav>
             </div>
 
-            {/* TOP RIGHT: Global Codex Omnibar + Guilds + Login */}
             <div className="lf-topbar-right">
               <div className="lf-omnibar-wrap lf-desktop-only" ref={omniRef}>
                 <form onSubmit={handleOmniSubmit} className="lf-omnibar-form">
@@ -602,6 +607,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
                 {omniOpen && omniHits.length > 0 && (
                   <div className="lf-omnibar-dropdown">
+                    <div className="lf-omnibar-head">
+                      <span>{currentFlavorInfo.shortLabel} Codex Matches</span>
+                      <span>Enter for full index</span>
+                    </div>
                     {omniHits.map((hit) => (
                       <Link
                         key={`${hit.kind}-${hit.id}`}
@@ -618,24 +627,29 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                           setOmniQuery("");
                         }}
                       >
-                        <div style={{ minWidth: 0 }}>
-                          <div
-                            className="lf-omnibar-hit-name"
-                            style={{
-                              color:
-                                hit.kind === "item"
-                                  ? qualityHex(hit.quality)
-                                  : "var(--text)",
-                            }}
-                          >
-                            {hit.name}
-                          </div>
-                          <div className="meta">
-                            {hit.subtitle || hit.kind}
-                            {hit.zone ? ` · ${hit.zone}` : ""}
+                        <div className="lf-omnibar-hit-left">
+                          <span className={`lf-kind-tag ${hit.kind}`}>
+                            {hit.kind.toUpperCase()}
+                          </span>
+                          <div style={{ minWidth: 0 }}>
+                            <div
+                              className="lf-omnibar-hit-name"
+                              style={{
+                                color:
+                                  hit.kind === "item"
+                                    ? qualityHex(hit.quality)
+                                    : "var(--web-ink)",
+                              }}
+                            >
+                              {hit.name}
+                            </div>
+                            <div className="lf-omnibar-hit-meta">
+                              {hit.subtitle || hit.kind}
+                              {hit.zone ? ` · ${hit.zone}` : ""}
+                            </div>
                           </div>
                         </div>
-                        <span className="lf-codex-chip">{hit.kind}</span>
+                        <span className="lf-omnibar-hit-id">#{hit.id}</span>
                       </Link>
                     ))}
                   </div>
@@ -650,8 +664,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   setOpenUserMenu(false);
                   setMobileSearchOpen(true);
                 }}
-                aria-label={`Search ${currentFlavorInfo.label} Codex`}
-                title={`Search ${currentFlavorInfo.label} Codex`}
+                aria-label={`Search ${currentFlavorInfo.shortLabel} Codex`}
+                title={`Search ${currentFlavorInfo.shortLabel} Codex`}
               >
                 <SearchIcon />
               </button>
@@ -665,7 +679,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   setMobileSearchOpen(false);
                   setGuildsOpen(true);
                 }}
-                title="Manage Guilds & Private Sharing"
+                title="Guilds & Private Sharing"
               >
                 <ShieldIcon />
                 <span className="lf-top-btn-label">Guilds</span>
@@ -684,7 +698,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   >
                     <UserIcon />
                     <span className="lf-top-battletag">
-                      {webSession.user.battletag}
+                      {formatPublicHandle(webSession.user.battletag)}
                     </span>
                     <span className="lf-chevron">▾</span>
                   </button>
@@ -692,7 +706,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   {openUserMenu && (
                     <div className="lf-top-dropdown right lf-desktop-dropdown">
                       <div className="lf-top-dropdown-label">
-                        {webSession.user.battletag}
+                        {formatPublicHandle(webSession.user.battletag)}
                       </div>
                       <button
                         type="button"
@@ -703,7 +717,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         }}
                       >
                         <ShieldIcon />
-                        <span>My Guilds &amp; Invites</span>
+                        <span>Guilds &amp; Invites</span>
                       </button>
                       <Link
                         to="/{-$flavor}/logs"
@@ -731,7 +745,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         onClick={() => setOpenUserMenu(false)}
                       >
                         <DownloadIcon />
-                        <span>Download Desktop App</span>
+                        <span>Desktop Client</span>
                         <ExternalLinkIcon />
                       </a>
                       <button
@@ -741,7 +755,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                           setOpenUserMenu(false);
                           await sharedClient.logoutWebSession();
                           setWebSession(null);
-                          showToast("Signed out of Battle.net");
+                          showToast("Signed out");
                         }}
                       >
                         <span>Sign Out</span>
@@ -758,7 +772,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
             </div>
           </div>
 
-          {/* MOBILE HORIZONTAL SECTION RAIL (Smooth touch scroll, zero clipping) */}
+          {/* MOBILE HORIZONTAL SECTION RAIL (Flush architectural sub-bar on <= 900px) */}
           <nav
             className="lf-mobile-subnav lf-mobile-only"
             aria-label="Mobile section navigation"
@@ -817,7 +831,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         {/* MAIN WEBSITE CONTENT */}
         <main className="lf-site-main">{children}</main>
 
-        {/* ROOT-LEVEL TOAST & MOBILE OVERLAY SHEETS (Never trapped by header backdrop-filter) */}
+        {/* ROOT-LEVEL TOAST & MOBILE OVERLAY SHEETS */}
         {toast && (
           <div className={`lf-web-toast ${toast.isErr ? "err" : ""}`}>
             {toast.msg}
@@ -834,7 +848,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="lf-mobile-sheet-head">
-                <span>Switch Game Release</span>
+                <span>Select Edition</span>
                 <button
                   type="button"
                   className="lf-mobile-sheet-close"
@@ -853,7 +867,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   >
                     <span className={`flavor-dot ${f.id}`} />
                     <span>{f.label}</span>
-                    <span className="lf-slug-hint">/{f.slug}</span>
+                    <span className="lf-slug-hint">{f.patchTag}</span>
                   </button>
                 ))}
               </div>
@@ -871,7 +885,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="lf-mobile-sheet-head">
-                <span>{webSession.user.battletag}</span>
+                <span>{formatPublicHandle(webSession.user.battletag)}</span>
                 <button
                   type="button"
                   className="lf-mobile-sheet-close"
@@ -890,7 +904,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   }}
                 >
                   <ShieldIcon />
-                  <span>My Guilds &amp; Invites</span>
+                  <span>Guilds &amp; Invites</span>
                 </button>
                 <Link
                   to="/{-$flavor}/logs"
@@ -918,7 +932,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   onClick={() => setOpenUserMenu(false)}
                 >
                   <DownloadIcon />
-                  <span>Download Desktop App</span>
+                  <span>Desktop Client</span>
                   <ExternalLinkIcon />
                 </a>
                 <button
@@ -928,7 +942,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                     setOpenUserMenu(false);
                     await sharedClient.logoutWebSession();
                     setWebSession(null);
-                    showToast("Signed out of Battle.net");
+                    showToast("Signed out");
                   }}
                 >
                   <span>Sign Out</span>
@@ -955,7 +969,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 <input
                   ref={mobileSearchInputRef}
                   type="search"
-                  placeholder={`Search ${currentFlavorInfo.label} items, quests, NPCs…`}
+                  placeholder={`Search ${currentFlavorInfo.shortLabel} Codex…`}
                   value={omniQuery}
                   onChange={(e) => setOmniQuery(e.currentTarget.value)}
                 />
@@ -996,55 +1010,60 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         setOmniQuery("");
                       }}
                     >
-                      <div style={{ minWidth: 0 }}>
-                        <div
-                          className="lf-omnibar-hit-name"
-                          style={{
-                            color:
-                              hit.kind === "item"
-                                ? qualityHex(hit.quality)
-                                : "var(--text)",
-                          }}
-                        >
-                          {hit.name}
-                        </div>
-                        <div className="meta">
-                          {hit.subtitle || hit.kind}
-                          {hit.zone ? ` · ${hit.zone}` : ""}
+                      <div className="lf-omnibar-hit-left">
+                        <span className={`lf-kind-tag ${hit.kind}`}>
+                          {hit.kind.toUpperCase()}
+                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            className="lf-omnibar-hit-name"
+                            style={{
+                              color:
+                                hit.kind === "item"
+                                  ? qualityHex(hit.quality)
+                                  : "var(--web-ink)",
+                            }}
+                          >
+                            {hit.name}
+                          </div>
+                          <div className="lf-omnibar-hit-meta">
+                            {hit.subtitle || hit.kind}
+                            {hit.zone ? ` · ${hit.zone}` : ""}
+                          </div>
                         </div>
                       </div>
-                      <span className="lf-codex-chip">{hit.kind}</span>
+                      <span className="lf-omnibar-hit-id">#{hit.id}</span>
                     </Link>
                   ))}
                 </div>
               ) : omniQuery.trim().length >= 2 ? (
                 <div className="lf-mobile-search-hint">
-                  Press Search to browse all {currentFlavorInfo.label} Codex
-                  results for &ldquo;{omniQuery.trim()}&rdquo;.
+                  Press Search to browse all {currentFlavorInfo.shortLabel}{" "}
+                  Codex entries for &ldquo;{omniQuery.trim()}&rdquo;.
                 </div>
               ) : (
                 <div className="lf-mobile-search-quick">
-                  <span className="meta">Quick Jump:</span>
+                  <span className="meta">Index:</span>
                   <Link
                     to="/{-$flavor}/codex"
                     params={{ flavor: currentFlavorInfo.slug }}
                     onClick={() => setMobileSearchOpen(false)}
                   >
-                    Codex DB
+                    Codex
                   </Link>
                   <Link
                     to="/{-$flavor}/market"
                     params={{ flavor: currentFlavorInfo.slug }}
                     onClick={() => setMobileSearchOpen(false)}
                   >
-                    AH Market
+                    Market
                   </Link>
                   <Link
                     to="/{-$flavor}/logs"
                     params={{ flavor: currentFlavorInfo.slug }}
                     onClick={() => setMobileSearchOpen(false)}
                   >
-                    Raid Logs
+                    Logs
                   </Link>
                   <Link
                     to="/{-$flavor}/addons"
@@ -1059,37 +1078,126 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        {/* WEBSITE FOOTER */}
+        {/* STRUCTURED 4-COLUMN EDITORIAL FOOTER */}
         <footer className="lf-site-footer">
-          <div className="lf-site-footer-inner">
-            <div className="lf-footer-brand">
-              <BrandMark />
-              <div>
-                <strong>LiteForge</strong>
-                <div className="meta">
-                  World of Warcraft Blue Tracker, Open Codex, Market &amp; Raid
-                  Analytics.
-                </div>
+          <div className="lf-site-footer-grid">
+            <div className="lf-footer-col brand-col">
+              <div className="lf-footer-brand">
+                <BrandMark />
+                <span className="lf-footer-wordmark">LiteForge</span>
               </div>
+              <p className="lf-footer-copy">
+                Independent World of Warcraft developer Blue Tracker, crowdsourced
+                Codex encyclopedia, Auction House price index, and combat log
+                analytics.
+              </p>
             </div>
 
-            <div className="lf-footer-links">
+            <div className="lf-footer-col">
+              <div className="lf-footer-heading">Editions</div>
               {GAME_FLAVORS.map((f) => (
                 <Link
                   key={f.id}
                   to="/{-$flavor}"
                   params={{ flavor: f.slug }}
                   preload="intent"
+                  className="lf-footer-link"
                 >
-                  {f.shortLabel}
+                  <span>{f.shortLabel}</span>
+                  <span className="lf-footer-meta">{f.patchTag}</span>
                 </Link>
               ))}
+            </div>
+
+            <div className="lf-footer-col">
+              <div className="lf-footer-heading">
+                {currentFlavorInfo.shortLabel} Index
+              </div>
+              <Link
+                to="/{-$flavor}"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-footer-link"
+              >
+                Blue Tracker &amp; News
+              </Link>
+              <Link
+                to="/{-$flavor}/codex"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-footer-link"
+              >
+                Codex Encyclopedia
+              </Link>
+              <Link
+                to="/{-$flavor}/market"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-footer-link"
+              >
+                Auction House Market
+              </Link>
+              <Link
+                to="/{-$flavor}/logs"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-footer-link"
+              >
+                Combat Logs &amp; Rankings
+              </Link>
+              <Link
+                to="/{-$flavor}/packs"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-footer-link"
+              >
+                Leveling &amp; Addon Packs
+              </Link>
+              <Link
+                to="/{-$flavor}/addons"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-footer-link"
+              >
+                Addon Directory
+              </Link>
+            </div>
+
+            <div className="lf-footer-col">
+              <div className="lf-footer-heading">Tools &amp; Addons</div>
               <a
                 href="https://github.com/jruhland/liteforge/releases/latest"
                 target="_blank"
                 rel="noopener noreferrer"
+                className="lf-footer-link"
               >
-                Desktop App
+                <span>LiteForge Desktop</span>
+                <span className="lf-footer-meta">Win · Mac · Linux</span>
+              </a>
+              <a
+                href="https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="lf-footer-link"
+              >
+                <span>LiteForge Companion</span>
+                <span className="lf-footer-meta">.zip</span>
+              </a>
+              <button
+                type="button"
+                className="lf-footer-btn-link"
+                onClick={() => setGuildsOpen(true)}
+              >
+                Guilds &amp; Private Sharing
+              </button>
+              <a
+                href="https://github.com/jruhland/liteforge"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="lf-footer-link"
+              >
+                <span>Source Repository</span>
+                <span className="lf-footer-meta">GitHub</span>
               </a>
             </div>
           </div>

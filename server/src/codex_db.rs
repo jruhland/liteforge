@@ -123,17 +123,32 @@ pub struct CodexSpawnPin {
     pub seen_count: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexComment {
     pub id: i64,
     pub flavor: String,
     pub entity_kind: String,
     pub entity_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<i64>,
     pub author_user_id: i64,
+    /// Public author handle with any `#12345` BattleTag discriminator stripped.
+    pub author_name: String,
+    /// Sanitized backwards-compatible alias (never exposes `#12345` BattleTag discriminators).
     pub author_battletag: String,
     pub body: String,
+    #[serde(default)]
+    pub patch_tag: String,
+    #[serde(default)]
+    pub score: i64,
+    #[serde(default)]
+    pub viewer_vote: i64,
+    #[serde(default)]
+    pub is_deleted: bool,
     pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -622,6 +637,49 @@ pub struct PostCodexCommentRequest {
     pub kind: String,
     pub id: i64,
     pub body: String,
+    #[serde(default)]
+    pub parent_id: Option<i64>,
+    #[serde(default)]
+    pub patch_tag: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditCodexCommentRequest {
+    pub body: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoteCodexCommentRequest {
+    pub vote: i64,
+}
+
+/// Strips any `#12345` BattleTag discriminator so raw BattleTags are never exposed in public UI or API payloads.
+pub fn public_author_handle(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Adventurer".to_string();
+    }
+    if trimmed == "[deleted]" {
+        return "[deleted]".to_string();
+    }
+    let base = trimmed.split('#').next().unwrap_or(trimmed).trim();
+    if base.is_empty() {
+        "Adventurer".to_string()
+    } else {
+        base.chars().take(36).collect()
+    }
+}
+
+pub fn default_patch_for_flavor(flavor: &str) -> &'static str {
+    match flavor {
+        "classic_era" => "1.15",
+        "classic_anniversary" | "tbc" => "2.5",
+        "classic" | "mop" => "5.5",
+        "retail" => "12.0",
+        _ => "1.60",
+    }
 }
 
 // ============================================================================
@@ -871,6 +929,7 @@ fn valid_comment_kind(kind: &str) -> Option<&'static str> {
         "npc" => Some("npc"),
         "object" => Some("object"),
         "spell" => Some("spell"),
+        "zone" => Some("zone"),
         _ => None,
     }
 }
@@ -1126,16 +1185,30 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
             flavor           TEXT NOT NULL,
             entity_kind      TEXT NOT NULL,
             entity_id        INTEGER NOT NULL,
+            parent_id        INTEGER,
             author_user_id   INTEGER NOT NULL,
             author_battletag TEXT NOT NULL,
             body             TEXT NOT NULL,
+            patch_tag        TEXT NOT NULL DEFAULT '',
+            updated_at       INTEGER NOT NULL DEFAULT 0,
+            is_deleted       INTEGER NOT NULL DEFAULT 0,
             created_at       INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_codex_comments_entity
             ON codex_comments (flavor, entity_kind, entity_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS codex_comment_votes (
+            comment_id INTEGER NOT NULL,
+            user_id    INTEGER NOT NULL,
+            vote       INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (comment_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_codex_comment_votes_cid
+            ON codex_comment_votes (comment_id);
         ",
     )?;
-    // Safe migration for existing Codex databases created before batch_sha256 existed
+    // Safe migrations for existing Codex databases
     let _ = conn.execute(
         "ALTER TABLE codex_contributions ADD COLUMN batch_sha256 TEXT NOT NULL DEFAULT ''",
         [],
@@ -1143,6 +1216,18 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
     let _ = conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_codex_contrib_sha256
          ON codex_contributions (flavor, contributor, batch_sha256)",
+        [],
+    );
+    for col_sql in [
+        "ALTER TABLE codex_comments ADD COLUMN parent_id INTEGER",
+        "ALTER TABLE codex_comments ADD COLUMN patch_tag TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE codex_comments ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE codex_comments ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = conn.execute(col_sql, []);
+    }
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_codex_comments_parent ON codex_comments (parent_id)",
         [],
     );
     Ok(())
@@ -2852,30 +2937,94 @@ pub fn query_entity_comments(
     entity_kind: &str,
     entity_id: i64,
 ) -> Vec<CodexComment> {
+    query_entity_comments_for_viewer(conn, flavor, entity_kind, entity_id, None)
+}
+
+pub fn query_entity_comments_for_viewer(
+    conn: &Connection,
+    flavor: &str,
+    entity_kind: &str,
+    entity_id: i64,
+    viewer_user_id: Option<i64>,
+) -> Vec<CodexComment> {
     let mut out = Vec::new();
+    let v_uid = viewer_user_id.unwrap_or(-1);
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT id, flavor, entity_kind, entity_id, author_user_id, author_battletag, body, created_at
-         FROM codex_comments
-         WHERE flavor = ?1 AND entity_kind = ?2 AND entity_id = ?3
-         ORDER BY created_at DESC, id DESC
-         LIMIT 100",
+        "SELECT c.id, c.flavor, c.entity_kind, c.entity_id, c.parent_id,
+                c.author_user_id, c.author_battletag, c.body,
+                COALESCE(c.patch_tag, ''), COALESCE(c.is_deleted, 0),
+                c.created_at, COALESCE(c.updated_at, 0),
+                COALESCE((SELECT SUM(v.vote) FROM codex_comment_votes v WHERE v.comment_id = c.id), 0),
+                COALESCE((SELECT v.vote FROM codex_comment_votes v WHERE v.comment_id = c.id AND v.user_id = ?4), 0)
+         FROM codex_comments c
+         WHERE c.flavor = ?1 AND c.entity_kind = ?2 AND c.entity_id = ?3
+         ORDER BY c.created_at ASC, c.id ASC
+         LIMIT 300",
     ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, entity_kind, entity_id], |r| {
+        if let Ok(rows) = stmt.query_map(params![flavor, entity_kind, entity_id, v_uid], |r| {
+            let fl: String = r.get(1)?;
+            let raw_author: String = r.get(6)?;
+            let raw_body: String = r.get(7)?;
+            let raw_patch: String = r.get(8)?;
+            let is_del = r.get::<_, i64>(9).unwrap_or(0) != 0;
+            let handle = if is_del {
+                "[deleted]".to_string()
+            } else {
+                public_author_handle(&raw_author)
+            };
+            let patch_tag = if raw_patch.trim().is_empty() {
+                default_patch_for_flavor(&fl).to_string()
+            } else {
+                raw_patch
+            };
             Ok(CodexComment {
                 id: r.get(0)?,
-                flavor: r.get(1)?,
+                flavor: fl,
                 entity_kind: r.get(2)?,
                 entity_id: r.get(3)?,
-                author_user_id: r.get(4)?,
-                author_battletag: r.get(5)?,
-                body: r.get(6)?,
-                created_at: r.get(7)?,
+                parent_id: r.get(4)?,
+                author_user_id: if is_del { 0 } else { r.get(5)? },
+                author_name: handle.clone(),
+                author_battletag: handle,
+                body: if is_del {
+                    "[Comment deleted by author]".to_string()
+                } else {
+                    raw_body
+                },
+                patch_tag,
+                score: r.get(12)?,
+                viewer_vote: r.get(13)?,
+                is_deleted: is_del,
+                created_at: r.get(10)?,
+                updated_at: r.get(11)?,
             })
         }) {
             out = rows.flatten().collect();
         }
     }
     out
+}
+
+fn populate_viewer_votes(conn: &Connection, comments: &mut [CodexComment], viewer_uid: Option<i64>) {
+    let Some(uid) = viewer_uid else { return };
+    if comments.is_empty() {
+        return;
+    }
+    let mut vote_map: HashMap<i64, i64> = HashMap::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT comment_id, vote FROM codex_comment_votes WHERE user_id = ?1")
+    {
+        if let Ok(rows) = stmt.query_map(params![uid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
+            for (cid, v) in rows.flatten() {
+                vote_map.insert(cid, v);
+            }
+        }
+    }
+    for c in comments.iter_mut() {
+        if let Some(&v) = vote_map.get(&c.id) {
+            c.viewer_vote = v;
+        }
+    }
 }
 
 pub fn query_item_detail(
@@ -3621,18 +3770,8 @@ pub async fn get_codex_stats(
     let contribution_batches =
         count_q("SELECT COUNT(*) FROM codex_contributions WHERE (?1 = 1 OR flavor = ?2)");
 
-    let mut recent_contributors = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT contributor FROM codex_contributions
-         WHERE (?1 = 1 OR flavor = ?2) AND contributor != 'anonymous'
-         GROUP BY contributor
-         ORDER BY MAX(created_at) DESC
-         LIMIT 8",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, String>(0)) {
-            recent_contributors = rows.flatten().collect();
-        }
-    }
+    // Never expose uploader BattleTags from `codex_contributions` in public stats responses.
+    let recent_contributors: Vec<String> = Vec::new();
 
     Json(CodexStatsResponse {
         flavor,
@@ -3770,14 +3909,19 @@ pub async fn search_codex(
 
 pub async fn get_codex_item(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(item_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
     let market_db = state.db.lock().expect("market db mutex poisoned");
+    let viewer_uid = packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id);
+    let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_item_detail(&codex_db, Some(&market_db), &flavor, item_id) {
-        Some(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response(),
+        Some(mut detail) => {
+            populate_viewer_votes(&codex_db, &mut detail.comments, viewer_uid);
+            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("Item #{} not yet discovered in {} Codex", item_id, flavor) })),
@@ -3788,13 +3932,21 @@ pub async fn get_codex_item(
 
 pub async fn get_codex_quest(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(quest_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
+    let viewer_uid = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    };
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_quest_detail(&db, &flavor, quest_id) {
-        Some(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response(),
+        Some(mut detail) => {
+            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
+            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("Quest #{} not yet discovered in {} Codex", quest_id, flavor) })),
@@ -3805,13 +3957,21 @@ pub async fn get_codex_quest(
 
 pub async fn get_codex_npc(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(npc_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
+    let viewer_uid = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    };
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_npc_detail(&db, &flavor, npc_id) {
-        Some(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response(),
+        Some(mut detail) => {
+            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
+            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("NPC #{} not yet discovered in {} Codex", npc_id, flavor) })),
@@ -3822,13 +3982,21 @@ pub async fn get_codex_npc(
 
 pub async fn get_codex_object(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(object_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
+    let viewer_uid = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    };
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_object_detail(&db, &flavor, object_id) {
-        Some(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response(),
+        Some(mut detail) => {
+            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
+            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("Object #{} not yet discovered in {} Codex", object_id, flavor) })),
@@ -3839,13 +4007,21 @@ pub async fn get_codex_object(
 
 pub async fn get_codex_spell(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     AxumPath(spell_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
+    let viewer_uid = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    };
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match query_spell_detail(&db, &flavor, spell_id) {
-        Some(detail) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response(),
+        Some(mut detail) => {
+            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
+            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("Spell #{} not yet discovered in {} Codex", spell_id, flavor) })),
@@ -3856,6 +4032,7 @@ pub async fn get_codex_spell(
 
 pub async fn list_codex_comments(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<CodexCommentsQuery>,
 ) -> impl IntoResponse {
     let Some(kind) = valid_comment_kind(&q.kind) else {
@@ -3865,9 +4042,13 @@ pub async fn list_codex_comments(
         )
             .into_response();
     };
+    let viewer_uid = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    };
     let flavor = sanitize_part(&q.flavor, 24);
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let comments = query_entity_comments(&db, &flavor, kind, q.id);
+    let comments = query_entity_comments_for_viewer(&db, &flavor, kind, q.id, viewer_uid);
     (StatusCode::OK, Json(serde_json::json!({ "comments": comments }))).into_response()
 }
 
@@ -3895,10 +4076,10 @@ pub async fn post_codex_comment(
             .into_response();
     };
     let body = req.body.trim();
-    if body.len() < 3 || body.len() > 2000 {
+    if body.len() < 3 || body.len() > 4000 {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Comment must be between 3 and 2,000 characters." })),
+            Json(serde_json::json!({ "error": "Comment must be between 3 and 4,000 characters." })),
         )
             .into_response();
     }
@@ -3911,13 +4092,57 @@ pub async fn post_codex_comment(
     }
 
     let flavor = sanitize_part(&req.flavor, 24);
+    let patch_tag = req
+        .patch_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .take(16)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_patch_for_flavor(&flavor).to_string());
+    let handle = public_author_handle(&user.battletag);
     let now = now_secs() as i64;
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+
+    if let Some(pid) = req.parent_id {
+        let parent_exists: bool = db
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM codex_comments
+                 WHERE id = ?1 AND flavor = ?2 AND entity_kind = ?3 AND entity_id = ?4",
+                params![pid, flavor, kind, req.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !parent_exists {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "Parent comment thread not found on this Codex entry." })),
+            )
+                .into_response();
+        }
+    }
+
     if let Err(e) = db.execute(
         "INSERT INTO codex_comments (
-            flavor, entity_kind, entity_id, author_user_id, author_battletag, body, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![flavor, kind, req.id, user.id, user.battletag, body, now],
+            flavor, entity_kind, entity_id, parent_id, author_user_id,
+            author_battletag, body, patch_tag, updated_at, is_deleted, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9)",
+        params![
+            flavor,
+            kind,
+            req.id,
+            req.parent_id,
+            user.id,
+            handle,
+            body,
+            patch_tag,
+            now
+        ],
     ) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3931,12 +4156,153 @@ pub async fn post_codex_comment(
         flavor,
         entity_kind: kind.to_string(),
         entity_id: req.id,
+        parent_id: req.parent_id,
         author_user_id: user.id,
-        author_battletag: user.battletag,
+        author_name: handle.clone(),
+        author_battletag: handle,
         body: body.to_string(),
+        patch_tag,
+        score: 0,
+        viewer_vote: 0,
+        is_deleted: false,
         created_at: now,
+        updated_at: 0,
     };
     (StatusCode::OK, Json(serde_json::to_value(comment).unwrap())).into_response()
+}
+
+pub async fn edit_codex_comment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(comment_id): AxumPath<i64>,
+    Json(req): Json<EditCodexCommentRequest>,
+) -> impl IntoResponse {
+    let user = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers)
+    };
+    let Some(user) = user else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
+        )
+            .into_response();
+    };
+    let body = req.body.trim();
+    if body.len() < 3 || body.len() > 4000 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Comment must be between 3 and 4,000 characters." })),
+        )
+            .into_response();
+    }
+    let now = now_secs() as i64;
+    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let changed = db
+        .execute(
+            "UPDATE codex_comments
+             SET body = ?1, updated_at = ?2
+             WHERE id = ?3 AND author_user_id = ?4 AND COALESCE(is_deleted, 0) = 0",
+            params![body, now, comment_id, user.id],
+        )
+        .unwrap_or(0);
+    if changed == 0 {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Comment not found or not owned by you." })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "id": comment_id,
+            "body": body,
+            "updatedAt": now,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn vote_codex_comment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(comment_id): AxumPath<i64>,
+    Json(req): Json<VoteCodexCommentRequest>,
+) -> impl IntoResponse {
+    let user = {
+        let auth_db = state.db.lock().expect("auth db mutex poisoned");
+        packs_auth::authenticate_headers(&auth_db, &headers)
+    };
+    let Some(user) = user else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net to vote on Codex comments." })),
+        )
+            .into_response();
+    };
+    let desired = req.vote.clamp(-1, 1);
+    let now = now_secs() as i64;
+    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+
+    let exists: bool = db
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM codex_comments WHERE id = ?1 AND COALESCE(is_deleted, 0) = 0",
+            params![comment_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !exists {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Comment not found." })),
+        )
+            .into_response();
+    }
+
+    let current_vote: i64 = db
+        .query_row(
+            "SELECT vote FROM codex_comment_votes WHERE comment_id = ?1 AND user_id = ?2",
+            params![comment_id, user.id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let effective_vote = if desired == 0 || desired == current_vote {
+        let _ = db.execute(
+            "DELETE FROM codex_comment_votes WHERE comment_id = ?1 AND user_id = ?2",
+            params![comment_id, user.id],
+        );
+        0
+    } else {
+        let _ = db.execute(
+            "INSERT INTO codex_comment_votes (comment_id, user_id, vote, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(comment_id, user_id) DO UPDATE SET vote = excluded.vote, created_at = excluded.created_at",
+            params![comment_id, user.id, desired, now],
+        );
+        desired
+    };
+
+    let score: i64 = db
+        .query_row(
+            "SELECT COALESCE(SUM(vote), 0) FROM codex_comment_votes WHERE comment_id = ?1",
+            params![comment_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "commentId": comment_id,
+            "score": score,
+            "viewerVote": effective_vote,
+        })),
+    )
+        .into_response()
 }
 
 pub async fn delete_codex_comment(
@@ -3956,7 +4322,39 @@ pub async fn delete_codex_comment(
             .into_response();
     };
 
+    let now = now_secs() as i64;
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let has_replies: bool = db
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM codex_comments WHERE parent_id = ?1",
+            params![comment_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if has_replies {
+        let changed = db
+            .execute(
+                "UPDATE codex_comments
+                 SET is_deleted = 1, body = '[deleted]', author_battletag = '[deleted]', updated_at = ?3
+                 WHERE id = ?1 AND author_user_id = ?2",
+                params![comment_id, user.id, now],
+            )
+            .unwrap_or(0);
+        if changed == 0 {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Comment not found or not owned by you" })),
+            )
+                .into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "softDeleted": true })),
+        )
+            .into_response();
+    }
+
     let changed = db
         .execute(
             "DELETE FROM codex_comments WHERE id = ?1 AND author_user_id = ?2",
@@ -3970,7 +4368,15 @@ pub async fn delete_codex_comment(
         )
             .into_response();
     }
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+    let _ = db.execute(
+        "DELETE FROM codex_comment_votes WHERE comment_id = ?1",
+        params![comment_id],
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "softDeleted": false })),
+    )
+        .into_response()
 }
 
 pub async fn ingest_codex_batch(
@@ -4312,5 +4718,53 @@ mod tests {
         let npc = query_npc_detail(&codex_conn, "forever", 14435).unwrap();
         assert_eq!(npc.kill_samples, 3);
         assert_eq!(npc.loot[0].drop_count, 1);
+    }
+
+    #[test]
+    fn threaded_codex_comments_support_replies_votes_tombstones_and_strip_battletags() {
+        let codex_conn = init_codex_db(Path::new(":memory:"), None).unwrap();
+
+        // Insert a root comment with a raw legacy BattleTag#12345 and a child reply
+        codex_conn
+            .execute(
+                "INSERT INTO codex_comments (flavor, entity_kind, entity_id, parent_id, author_user_id, author_battletag, body, patch_tag, created_at)
+                 VALUES ('forever', 'item', 19019, NULL, 10, 'Kaizoku#11304', 'Drops from Prince Thunderaan at (42.5, 68.1).', '1.60', 1000)",
+                [],
+            )
+            .unwrap();
+        let root_id = codex_conn.last_insert_rowid();
+
+        codex_conn
+            .execute(
+                "INSERT INTO codex_comments (flavor, entity_kind, entity_id, parent_id, author_user_id, author_battletag, body, patch_tag, created_at)
+                 VALUES ('forever', 'item', 19019, ?1, 20, 'Thrall#9999', 'Confirmed on [quest=7786]!', '1.60', 1050)",
+                params![root_id],
+            )
+            .unwrap();
+        let reply_id = codex_conn.last_insert_rowid();
+
+        codex_conn
+            .execute(
+                "INSERT INTO codex_comment_votes (comment_id, user_id, vote, created_at) VALUES (?1, 20, 1, 1100), (?1, 30, 1, 1105)",
+                params![root_id],
+            )
+            .unwrap();
+
+        let thread = query_entity_comments_for_viewer(&codex_conn, "forever", "item", 19019, Some(20));
+        assert_eq!(thread.len(), 2);
+        assert_eq!(thread[0].id, root_id);
+        assert_eq!(thread[0].parent_id, None);
+        assert_eq!(thread[0].author_name, "Kaizoku");
+        assert_eq!(thread[0].author_battletag, "Kaizoku");
+        assert!(!thread[0].author_name.contains('#'));
+        assert_eq!(thread[0].score, 2);
+        assert_eq!(thread[0].viewer_vote, 1);
+        assert_eq!(thread[0].patch_tag, "1.60");
+
+        assert_eq!(thread[1].id, reply_id);
+        assert_eq!(thread[1].parent_id, Some(root_id));
+        assert_eq!(thread[1].author_name, "Thrall");
+        assert!(!thread[1].author_battletag.contains('#'));
+        assert_eq!(thread[1].viewer_vote, 0);
     }
 }

@@ -205,7 +205,6 @@ pub struct ListPacksQuery {
     pub flavor: Option<String>,
     pub faction: Option<String>,
     pub q: Option<String>,
-    pub author: Option<String>,
     pub mine: Option<bool>,
     pub scope: Option<String>,
     pub guild_id: Option<i64>,
@@ -1720,7 +1719,8 @@ fn row_to_summary(
         kind: r.get(1)?,
         slug: r.get(2)?,
         author_user_id: author_uid,
-        author_name: r.get(4)?,
+        // Never expose uploader BattleTags on uploaded community packs.
+        author_name: String::new(),
         name: r.get(5)?,
         tagline: r.get(6)?,
         description: r.get(7)?,
@@ -2067,12 +2067,32 @@ pub async fn leave_guild(
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
+fn scrub_pack_payload_author(val: &mut Value) {
+    if let Some(obj) = val.as_object_mut() {
+        for key in ["author", "authorName", "author_name", "battletag"] {
+            if obj.contains_key(key) {
+                obj.insert(key.to_string(), Value::String(String::new()));
+            }
+        }
+        for sub in ["pack", "meta"] {
+            if let Some(sub_obj) = obj.get_mut(sub).and_then(Value::as_object_mut) {
+                for key in ["author", "authorName", "author_name", "battletag"] {
+                    if sub_obj.contains_key(key) {
+                        sub_obj.insert(key.to_string(), Value::String(String::new()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn publish_pack_in_db(
     conn: &Connection,
     user: &AuthUser,
-    req: PublishPackRequest,
+    mut req: PublishPackRequest,
     now: u64,
 ) -> Result<CommunityPackSummary, String> {
+    scrub_pack_payload_author(&mut req.payload);
     let kind = req.kind.trim().to_ascii_lowercase();
     let item_count = validate_pack_payload(&kind, &req.payload)?;
 
@@ -2084,9 +2104,9 @@ pub fn publish_pack_in_db(
         let t: String = req.tagline.trim().chars().take(160).collect();
         if t.is_empty() {
             if kind == "addon" {
-                format!("{} addons by {}", item_count, user.battletag)
+                format!("{} curated addons", item_count)
             } else {
-                format!("{} leveling steps by {}", item_count, user.battletag)
+                format!("{} leveling steps", item_count)
             }
         } else {
             t
@@ -2334,13 +2354,6 @@ pub fn query_packs_in_db(
         }
         _ => {
             where_clauses.push("p.visibility = 'public'".to_string());
-            if let Some(author) = q.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                where_clauses.push("LOWER(p.author_name) LIKE ?".to_string());
-                bind_vals.push(rusqlite::types::Value::Text(format!(
-                    "%{}%",
-                    author.to_ascii_lowercase()
-                )));
-            }
         }
     }
 
@@ -2348,10 +2361,10 @@ pub fn query_packs_in_db(
         for term in search.split_whitespace().take(6) {
             let pat = format!("%{}%", term.to_ascii_lowercase());
             where_clauses.push(
-                "(LOWER(p.name) LIKE ? OR LOWER(p.tagline) LIKE ? OR LOWER(p.description) LIKE ? OR LOWER(p.author_name) LIKE ? OR LOWER(p.tags) LIKE ?)"
+                "(LOWER(p.name) LIKE ? OR LOWER(p.tagline) LIKE ? OR LOWER(p.description) LIKE ? OR LOWER(p.tags) LIKE ?)"
                     .to_string(),
             );
-            for _ in 0..5 {
+            for _ in 0..4 {
                 bind_vals.push(rusqlite::types::Value::Text(pat.clone()));
             }
         }
@@ -2455,8 +2468,9 @@ pub fn get_pack_detail_in_db(
     }
 
     let raw = gunzip_bytes(&gz)?;
-    let payload: Value = serde_json::from_slice(&raw)
+    let mut payload: Value = serde_json::from_slice(&raw)
         .map_err(|e| format!("Corrupt pack payload JSON: {}", e))?;
+    scrub_pack_payload_author(&mut payload);
 
     Ok(Some(CommunityPackDetail {
         pack: summary,
@@ -2624,7 +2638,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(addon_summary.item_count, 2);
-        assert_eq!(addon_summary.author_name, "Thrall#1234");
+        assert!(addon_summary.author_name.is_empty());
+        assert!(!addon_summary.tagline.contains('#'));
         assert!(addon_summary.is_owner);
 
         // Publish Leveling Pack under u1
@@ -2720,7 +2735,7 @@ mod tests {
         )
         .unwrap();
         assert_ne!(forked.id, lvl_summary.id);
-        assert_eq!(forked.author_name, "Sylvanas#9999");
+        assert!(forked.author_name.is_empty());
 
         // Search filters by kind, query, and mine
         let search_hyjal = query_packs_in_db(
@@ -2744,7 +2759,7 @@ mod tests {
             Some(&u2),
         );
         assert_eq!(u2_mine.total, 1);
-        assert_eq!(u2_mine.packs[0].author_name, "Sylvanas#9999");
+        assert!(u2_mine.packs[0].author_name.is_empty());
 
         // Verify strict app callback allowlist & single-use exchange code
         assert_eq!(

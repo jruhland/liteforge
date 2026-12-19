@@ -871,7 +871,7 @@ pub async fn publish_leveling_pack(
     pack_file.pack.faction = faction.trim().to_string();
     pack_file.pack.version = version.trim().to_string();
     pack_file.pack.tags = tags.clone();
-    pack_file.pack.author = sess.user.battletag.clone();
+    pack_file.pack.author = String::new();
     pack_file.dataset.title = pack_file.pack.name.clone();
 
     let server_id = if local_pack_id == BUILTIN_LEVELING_PACK_ID {

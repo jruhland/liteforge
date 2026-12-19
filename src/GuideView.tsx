@@ -1187,12 +1187,12 @@ export function GuideView({
         name: `My ${activeClient.name} Leveling Pack`,
         tagline: "Custom questing route with in-game LiteForge Companion HUD sync",
         description:
-          "Edit chapters and steps in your favorite JSON editor, then import or upload under your Battle.net BattleTag.",
+          "Edit chapters and steps in your favorite JSON editor, then import or upload to LiteForge.",
         flavor: activeClient.flavor,
         faction: "horde",
         version: "1.0.0",
         tags: [activeClient.flavor, "custom", "1-60"],
-        author: authStatus?.user?.battletag ?? "Community Author",
+        author: "",
       },
       dataset: {
         version: 1,
@@ -1420,7 +1420,7 @@ export function GuideView({
       setPacksState(ps);
       setPublishPackDraft(null);
       showToast(
-        `Published "${published.name}" (v${published.version}) under ${published.authorName}!`,
+        `Published "${published.name}" (v${published.version})!`,
       );
       if (packsTab === "community") {
         void refreshCommunityLevelingPacks();
@@ -1453,8 +1453,8 @@ export function GuideView({
       );
       showToast(
         activate
-          ? `Pulled & activated "${saved.name}" by ${cp.authorName} — synced to LiteForge Companion!`
-          : `Pulled "${saved.name}" by ${cp.authorName} to My Packs.`,
+          ? `Pulled & activated "${saved.name}" — synced to LiteForge Companion!`
+          : `Pulled "${saved.name}" to My Packs.`,
       );
     } catch (err) {
       showToast(String(err), true);
@@ -3778,10 +3778,14 @@ export function GuideView({
                             </div>
                           )}
                           <div className="community-pack-meta" style={{ marginTop: "6px" }}>
-                            <span>
-                              by <strong>{pack.author}</strong>
-                            </span>
-                            <span>•</span>
+                            {pack.isBuiltin && pack.author && (
+                              <>
+                                <span>
+                                  by <strong>{pack.author}</strong>
+                                </span>
+                                <span>•</span>
+                              </>
+                            )}
                             <span>{pack.flavor}</span>
                             {pack.tags.map((t) => (
                               <span className="pill" key={t}>
@@ -3938,9 +3942,7 @@ export function GuideView({
                               className="community-pack-meta"
                               style={{ marginTop: "6px" }}
                             >
-                              <span>
-                                by <strong>{cp.authorName}</strong>
-                              </span>
+                              <span>v{cp.version}</span>
                               <span>•</span>
                               <span>
                                 ↓ {cp.downloads.toLocaleString()} downloads
@@ -4029,8 +4031,7 @@ export function GuideView({
                     : "Upload Leveling Pack to Server"}
                 </h3>
                 <div className="meta" style={{ marginTop: "2px" }}>
-                  Publishing under{" "}
-                  <strong>{authStatus?.user?.battletag ?? "BattleTag"}</strong>
+                  Your BattleTag is never shown publicly on uploaded packs
                 </div>
               </div>
               <button

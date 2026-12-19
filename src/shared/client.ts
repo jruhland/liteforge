@@ -58,6 +58,14 @@ export function loadWebAuthSession(): SharedAuthSession | null {
   return null;
 }
 
+export function formatPublicHandle(raw?: string | null): string {
+  const s = (raw ?? "").trim();
+  if (!s) return "Adventurer";
+  if (s === "[deleted]") return "[deleted]";
+  const base = s.split("#")[0]?.trim();
+  return base || "Adventurer";
+}
+
 export function syncWebCookieUser(user: SharedAuthUser | null) {
   if (!user) return;
   const cur = loadWebAuthSession();
@@ -244,15 +252,36 @@ export const sharedClient = {
     );
   },
 
+  listCodexComments(params: {
+    flavor: string;
+    kind: string;
+    id: number;
+  }): Promise<{ comments: CodexComment[] }> {
+    const qs = new URLSearchParams({
+      flavor: params.flavor || "forever",
+      kind: params.kind,
+      id: String(params.id),
+    });
+    return getJson<{ comments: CodexComment[] }>(
+      `/api/v1/db/comments?${qs.toString()}`,
+    );
+  },
+
   async postCodexComment(params: {
     flavor: string;
     kind: string;
     id: number;
     body: string;
+    parentId?: number | null;
+    patchTag?: string;
   }): Promise<CodexComment> {
     if (isTauriDesktop()) {
       const { invoke } = await import("@tauri-apps/api/core");
-      return invoke<CodexComment>("codex_post_comment", params);
+      return invoke<CodexComment>("server_api_request", {
+        method: "POST",
+        relPathAndQuery: "/api/v1/db/comments",
+        body: params,
+      });
     }
     const resp = await fetch(`${resolveApiBase()}/api/v1/db/comments`, {
       method: "POST",
@@ -277,11 +306,96 @@ export const sharedClient = {
     return (await resp.json()) as CodexComment;
   },
 
-  async deleteCodexComment(commentId: number): Promise<void> {
+  async editCodexComment(
+    commentId: number,
+    body: string,
+  ): Promise<{ ok: boolean; id: number; body: string; updatedAt: number }> {
+    const rel = `/api/v1/db/comments/${commentId}/edit`;
     if (isTauriDesktop()) {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("codex_delete_comment", { commentId });
-      return;
+      return invoke("server_api_request", {
+        method: "POST",
+        relPathAndQuery: rel,
+        body: { body },
+      });
+    }
+    const resp = await fetch(`${resolveApiBase()}${rel}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify({ body }),
+    });
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return resp.json();
+  },
+
+  async voteCodexComment(
+    commentId: number,
+    vote: -1 | 0 | 1,
+  ): Promise<{
+    ok: boolean;
+    commentId: number;
+    score: number;
+    viewerVote: number;
+  }> {
+    const rel = `/api/v1/db/comments/${commentId}/vote`;
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke("server_api_request", {
+        method: "POST",
+        relPathAndQuery: rel,
+        body: { vote },
+      });
+    }
+    const resp = await fetch(`${resolveApiBase()}${rel}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify({ vote }),
+    });
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return resp.json();
+  },
+
+  async deleteCodexComment(
+    commentId: number,
+  ): Promise<{ ok: boolean; softDeleted?: boolean }> {
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<{ ok: boolean; softDeleted?: boolean }>(
+        "server_api_request",
+        {
+          method: "DELETE",
+          relPathAndQuery: `/api/v1/db/comments/${commentId}`,
+          body: null,
+        },
+      );
     }
     const resp = await fetch(
       `${resolveApiBase()}/api/v1/db/comments/${commentId}`,
@@ -301,6 +415,10 @@ export const sharedClient = {
       }
       throw new Error(errMsg);
     }
+    return (await resp.json().catch(() => ({ ok: true }))) as {
+      ok: boolean;
+      softDeleted?: boolean;
+    };
   },
 
   async syncPassiveCodexFromClient(client: unknown): Promise<CodexSyncSummary> {

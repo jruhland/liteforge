@@ -61,10 +61,17 @@ export interface CodexComment {
   flavor: string;
   entityKind: string;
   entityId: number;
+  parentId?: number | null;
   authorUserId: number;
+  authorName?: string;
   authorBattletag: string;
   body: string;
+  patchTag?: string;
+  score?: number;
+  viewerVote?: number;
+  isDeleted?: boolean;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface CodexSearchResponse {

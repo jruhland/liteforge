@@ -890,12 +890,11 @@ export function LogsView(props: LogsViewProps) {
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <BarChartIcon />
-              <span>LiteForge Logs</span>
-              <span className="lf-codex-chip forever">Native Raid Analytics</span>
+              <span>Combat Logs</span>
             </h2>
             <p className="stage-sub">
-              Fast WoWCombatLog.txt boss parses, ability breakdowns, 12s death
-              recaps, buff uptimes, rankings &amp; automated Raid Coach.
+              Encounter timelines, spell breakdowns, death recaps, buff uptimes,
+              and boss rankings.
             </p>
           </div>
           <div
@@ -987,14 +986,12 @@ export function LogsView(props: LogsViewProps) {
               >
                 <div>
                   <h3 style={{ margin: "0 0 4px" }}>
-                    Cloud Combat Log Upload &amp; Local Archiving
+                    Upload Combat Log
                   </h3>
                   <div className="meta">
-                    Type <code>/combatlog</code> in-game before pulling bosses.
-                    Uploading sends the compressed raw{" "}
-                    <code>WoWCombatLog.txt</code> to LiteForge Cloud for full
-                    Web viewing, Raw Events exploration, boss rankings &amp;
-                    local <code>.txt.gz</code> rotation.
+                    Enable <code>/combatlog</code> before raid pulls. Upload{" "}
+                    <code>WoWCombatLog.txt</code> or <code>.gz</code> for
+                    encounter analysis, boss rankings, and raw event inspection.
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
@@ -1527,7 +1524,7 @@ export function LogsView(props: LogsViewProps) {
                       <th>Zone / Raid</th>
                       <th>Bosses</th>
                       <th>Players</th>
-                      <th>Uploaded By</th>
+                      <th>Duration</th>
                       <th style={{ textAlign: "right" }}>Date</th>
                     </tr>
                   </thead>
@@ -1582,7 +1579,7 @@ export function LogsView(props: LogsViewProps) {
                           )}
                         </td>
                         <td>{r.playerCount}</td>
-                        <td className="meta">{r.authorName}</td>
+                        <td className="meta">{fmtDur(r.durationMs)}</td>
                         <td style={{ textAlign: "right" }} className="meta">
                           {fmtDateShort(r.createdAt)}
                         </td>
@@ -1819,10 +1816,7 @@ export function LogsView(props: LogsViewProps) {
                         <span className="lf-codex-chip forever">
                           {overview.zoneName}
                         </span>
-                        <span className="meta">
-                          {overview.realm} • Uploaded by{" "}
-                          <strong>{overview.authorName}</strong>
-                        </span>
+                        <span className="meta">{overview.realm}</span>
                       </div>
                       <div className="meta" style={{ marginTop: "4px" }}>
                         {overview.bossKills} Boss Kills • {overview.wipes} Wipes

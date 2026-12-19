@@ -19,7 +19,7 @@ export const Route = createFileRoute("/{-$flavor}/logs/report/$code/")({
       ? `${ov.title} — ${ov.zoneName} (${ov.bossKills} Boss Kills) — LiteForge Logs`
       : `Raid Report ${loaderData?.code ?? ""} — LiteForge Logs`;
     const desc = ov
-      ? `${ov.zoneName} raid log on ${ov.realm} uploaded by ${ov.authorName}: ${ov.bossKills} boss kills, ${ov.wipes} wipes, ${ov.participants.length} raiders.`
+      ? `${ov.zoneName} raid log on ${ov.realm}: ${ov.bossKills} boss kills, ${ov.wipes} wipes, ${ov.participants.length} raiders.`
       : "Combat log raid analysis, timelines, deaths, buffs, and Raid Coach on LiteForge Logs.";
     return {
       meta: [

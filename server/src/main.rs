@@ -1448,6 +1448,14 @@ async fn main() {
             delete(codex_db::delete_codex_comment),
         )
         .route(
+            "/api/v1/db/comments/{comment_id}/edit",
+            post(codex_db::edit_codex_comment),
+        )
+        .route(
+            "/api/v1/db/comments/{comment_id}/vote",
+            post(codex_db::vote_codex_comment),
+        )
+        .route(
             "/api/v1/db/ingest",
             post(codex_db::ingest_codex_batch)
                 .layer(DefaultBodyLimit::max(security::BATCH_INGEST_BODY_LIMIT)),

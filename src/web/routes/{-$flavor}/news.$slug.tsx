@@ -1,5 +1,5 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
-import { ExternalLinkIcon, GlobeIcon } from "../../../icons";
+import { ExternalLinkIcon } from "../../../icons";
 import { sharedClient } from "../../../shared/client";
 import {
   flavorToSlug,
@@ -53,26 +53,24 @@ function NewsArticleRouteComponent() {
 
   return (
     <div className="lf-news-page">
-      <div className="lf-news-layout" style={{ paddingTop: "22px" }}>
+      <div className="lf-news-layout" style={{ paddingTop: "24px" }}>
         <article className="lf-news-main">
-          <div style={{ marginBottom: "14px" }}>
-            <Link
-              to="/{-$flavor}"
-              params={{ flavor: flSlug }}
-              preload="intent"
-              className="lf-rail-link"
-              style={{ fontSize: "13px" }}
-            >
-              ← Back to {fl.label} News &amp; Blue Tracker
+          <nav className="lf-breadcrumb" aria-label="Breadcrumb">
+            <Link to="/{-$flavor}" params={{ flavor: flSlug }} preload="intent">
+              {fl.label}
             </Link>
-          </div>
+            <span>/</span>
+            <Link to="/{-$flavor}" params={{ flavor: flSlug }} preload="intent">
+              Blue Tracker
+            </Link>
+            <span>/</span>
+            <span>{post.badge}</span>
+          </nav>
 
           <div className="lf-blue-article-card">
             <div className="lf-blue-meta-top">
-              <span className="lf-blue-badge blue">{post.badge}</span>
-              <span className="lf-blue-cat">
-                {fl.label} · {post.categoryLabel}
-              </span>
+              <span className="lf-blue-badge">{post.badge}</span>
+              <span className="lf-blue-cat">{post.categoryLabel}</span>
               <span className="lf-blue-time">{pubDate}</span>
             </div>
 
@@ -99,8 +97,7 @@ function NewsArticleRouteComponent() {
                 href={post.sourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="lf-mini-btn"
-                style={{ textDecoration: "none" }}
+                className="lf-blue-read-btn"
               >
                 <span>Original Blizzard Forum Post</span>
                 <ExternalLinkIcon />
@@ -115,34 +112,41 @@ function NewsArticleRouteComponent() {
         </article>
 
         <aside className="lf-news-rail">
-          <div className="lf-rail-card">
+          <div className="lf-rail-module">
             <div className="lf-rail-header">
-              <div className="lf-rail-title">
-                <GlobeIcon />
-                <span>{fl.label} Codex</span>
-              </div>
+              <span className="lf-rail-kicker">
+                {fl.shortLabel} Codex Cross-Reference
+              </span>
             </div>
-            <p className="meta" style={{ margin: "0 0 12px", lineHeight: 1.5 }}>
-              Look up items, quests, spells, NPC drops, and spawn maps mentioned
-              in this {fl.shortLabel} update.
+            <p className="meta" style={{ margin: 0, lineHeight: 1.55 }}>
+              Look up items, quests, spells, NPC drop tables, and spawn
+              coordinates for {fl.label} ({fl.patchTag}).
             </p>
             <Link
               to="/{-$flavor}/codex"
               params={{ flavor: flSlug }}
               preload="intent"
               className="lf-blue-read-btn"
-              style={{ width: "100%", justifyContent: "center" }}
+              style={{ justifyContent: "center" }}
             >
-              Explore {fl.shortLabel} Codex →
+              Open {fl.shortLabel} Codex →
             </Link>
           </div>
 
           {related.length > 0 && (
-            <div className="lf-rail-card">
+            <div className="lf-rail-module">
               <div className="lf-rail-header">
-                <div className="lf-rail-title">
-                  <span>More {fl.shortLabel} Blue Posts</span>
-                </div>
+                <span className="lf-rail-kicker">
+                  More {fl.shortLabel} Dispatches
+                </span>
+                <Link
+                  to="/{-$flavor}"
+                  params={{ flavor: flSlug }}
+                  preload="intent"
+                  className="lf-rail-link"
+                >
+                  All →
+                </Link>
               </div>
               <div className="lf-rail-list">
                 {related.map((r) => (
@@ -158,7 +162,7 @@ function NewsArticleRouteComponent() {
                   >
                     <div>
                       <div className="lf-rail-row-title">{r.title}</div>
-                      <div className="meta">
+                      <div className="lf-rail-row-meta">
                         {r.badge} · {r.authorName}
                       </div>
                     </div>

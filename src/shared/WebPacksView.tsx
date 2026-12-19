@@ -116,12 +116,12 @@ export function WebPacksView(props: {
               <PackageIcon />
               <span>Leveling Routes &amp; Addon Packs</span>
               <span className="lf-codex-chip forever">
-                {showAllFlavors ? "All Releases" : getFlavorInfo(flavor).label}
+                {showAllFlavors ? "All Editions" : getFlavorInfo(flavor).label}
               </span>
             </h2>
             <p className="stage-sub">
-              Public community packs, private personal backups, and mandatory
-              guild raid stacks.
+              Community leveling routes, curated addon stacks, and private guild
+              raid configurations.
             </p>
           </div>
           <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
@@ -231,7 +231,7 @@ export function WebPacksView(props: {
             <SearchIcon />
             <input
               type="text"
-              placeholder="Search packs by name, class, raid, or author..."
+              placeholder="Search packs by name, class, zone, or tag..."
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
@@ -304,8 +304,8 @@ export function WebPacksView(props: {
                     </div>
                   )}
                   <div className="meta" style={{ marginTop: "6px" }}>
-                    by <strong>{p.authorName}</strong> · v{p.version} ·{" "}
-                    {p.itemCount} {p.kind === "addon" ? "addons" : "steps"} ·{" "}
+                    v{p.version} · {p.itemCount}{" "}
+                    {p.kind === "addon" ? "addons" : "steps"} ·{" "}
                     {p.downloads.toLocaleString()} downloads
                   </div>
                 </div>

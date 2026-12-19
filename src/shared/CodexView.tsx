@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CopyIcon,
   GlobeIcon,
   RefreshIcon,
   SearchIcon,
   ShareIcon,
-  TrashIcon,
   TrendingUpIcon,
   UploadIcon,
   UserIcon,
 } from "../icons";
 import { CopperPrice } from "../marketHelpers";
+import { CodexCommentsSection, hashZoneEntityId } from "./CodexComments";
 import {
   DEFAULT_SERVER_BASE,
   isTauriDesktop,
@@ -23,7 +23,6 @@ import {
   normalizeGameFlavor,
 } from "./flavors";
 import type {
-  CodexComment,
   CodexEntityKind,
   CodexItemDetail,
   CodexNpcDetail,
@@ -81,191 +80,6 @@ export interface CodexViewProps {
   onSelectEntity?: (entity: SelectedCodexEntity | null) => void;
   onJumpToMarket?: (itemName: string, itemId?: number) => void;
   showToast?: (msg: string, isErr?: boolean) => void;
-}
-
-function CodexCommentsSection(props: {
-  flavor: string;
-  kind: SelectedCodexEntity["kind"];
-  entityId: number;
-  initialComments?: CodexComment[];
-  authUser?: SharedAuthUser | null;
-  onRequestLogin?: () => void;
-  notify: (msg: string, isErr?: boolean) => void;
-}) {
-  const [comments, setComments] = useState<CodexComment[]>(
-    props.initialComments ?? [],
-  );
-  const [draft, setDraft] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    setComments(props.initialComments ?? []);
-  }, [props.flavor, props.kind, props.entityId, props.initialComments]);
-
-  const effectiveUser =
-    props.authUser !== undefined
-      ? props.authUser
-      : loadWebAuthSession()?.user ?? null;
-
-  async function handlePost(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const body = draft.trim();
-    if (body.length < 3) return;
-    setSubmitting(true);
-    try {
-      const created = await sharedClient.postCodexComment({
-        flavor: props.flavor === "all" ? "forever" : props.flavor,
-        kind: props.kind,
-        id: props.entityId,
-        body,
-      });
-      setComments((prev) => [created, ...prev]);
-      setDraft("");
-      props.notify("Posted comment to LiteForge Codex!");
-    } catch (err) {
-      props.notify(String(err), true);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleDelete(commentId: number) {
-    try {
-      await sharedClient.deleteCodexComment(commentId);
-      setComments((prev) => prev.filter((c) => c.id !== commentId));
-      props.notify("Deleted comment.");
-    } catch (err) {
-      props.notify(String(err), true);
-    }
-  }
-
-  return (
-    <div className="lf-section-card" style={{ marginTop: "14px" }}>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: "8px",
-          marginBottom: "10px",
-          flexWrap: "wrap",
-        }}
-      >
-        <h3 style={{ margin: 0 }}>
-          Community Tips &amp; Comments ({comments.length})
-        </h3>
-        {!effectiveUser &&
-          (isTauriDesktop() && props.onRequestLogin ? (
-            <button
-              type="button"
-              className="lf-mini-btn"
-              onClick={() => props.onRequestLogin?.()}
-            >
-              <UserIcon />
-              <span>Sign in with Battle.net to Comment</span>
-            </button>
-          ) : !isTauriDesktop() ? (
-            <a
-              href={sharedClient.getWebServerLoginUrl(
-                typeof window !== "undefined"
-                  ? window.location.pathname + window.location.search
-                  : "/db",
-              )}
-              className="lf-mini-btn"
-              style={{ textDecoration: "none" }}
-            >
-              <UserIcon />
-              <span>Sign in with Battle.net to Comment</span>
-            </a>
-          ) : null)}
-      </div>
-
-      {effectiveUser && (
-        <form onSubmit={(e) => void handlePost(e)} style={{ marginBottom: "12px" }}>
-          <textarea
-            className="lf-input"
-            rows={3}
-            style={{
-              width: "100%",
-              resize: "vertical",
-              padding: "9px 11px",
-              fontFamily: "inherit",
-              marginBottom: "8px",
-            }}
-            placeholder={`Share drop tips, coordinates, or strategies as ${effectiveUser.battletag}...`}
-            value={draft}
-            onChange={(e) => setDraft(e.currentTarget.value)}
-          />
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <button
-              type="submit"
-              className="primary"
-              disabled={submitting || draft.trim().length < 3}
-            >
-              <span>{submitting ? "Posting..." : "Post Comment"}</span>
-            </button>
-          </div>
-        </form>
-      )}
-
-      {comments.length === 0 ? (
-        <p className="meta" style={{ margin: 0 }}>
-          No community comments yet. Be the first to share tips, drop
-          locations, or quest notes!
-        </p>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-          {comments.map((c) => (
-            <div
-              key={c.id}
-              style={{
-                padding: "10px 12px",
-                borderRadius: "8px",
-                background: "rgba(255,255,255,0.025)",
-                border: "1px solid rgba(255,255,255,0.07)",
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: "8px",
-                  marginBottom: "5px",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <strong className="gold-accent">{c.authorBattletag}</strong>
-                  <span className="meta">
-                    {new Date(c.createdAt * 1000).toLocaleDateString()}
-                  </span>
-                </div>
-                {effectiveUser && effectiveUser.id === c.authorUserId && (
-                  <button
-                    type="button"
-                    className="lf-mini-btn"
-                    onClick={() => void handleDelete(c.id)}
-                    title="Delete your comment"
-                  >
-                    <TrashIcon />
-                  </button>
-                )}
-              </div>
-              <div
-                style={{
-                  whiteSpace: "pre-wrap",
-                  lineHeight: 1.5,
-                  fontSize: "13px",
-                }}
-              >
-                {c.body}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function CodexView(props: CodexViewProps) {
@@ -592,17 +406,14 @@ export function CodexView(props: CodexViewProps) {
       <div className="stage-header has-tabs">
         <div className="stage-title-row">
           <div>
-            <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <GlobeIcon />
-              <span>LiteForge Codex</span>
+            <h2 style={{ display: "flex", alignItems: "center", gap: "8px", margin: 0 }}>
+              <span>{getFlavorInfo(flavor).label} Codex</span>
               <span className="lf-codex-chip forever">
-                {getFlavorInfo(flavor).label}
+                Patch {getFlavorInfo(flavor).patchTag}
               </span>
             </h2>
-            <p className="stage-sub">
-              Live persistent server database of items, searchable tooltip
-              stats, spells, quests, multi-pin NPC &amp; node spawn maps, real
-              drop rates, and Battle.net comments.
+            <p className="stage-sub" style={{ marginTop: "4px" }}>
+              Items, spells, quests, NPC loot tables, object nodes, and community notes.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -1054,9 +865,11 @@ export function CodexView(props: CodexViewProps) {
                     flavor={itemDetail.flavor}
                     kind="item"
                     entityId={itemDetail.id}
+                    entityName={itemDetail.name}
                     initialComments={itemDetail.comments}
                     authUser={props.authUser}
                     onRequestLogin={props.onRequestLogin}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                     notify={notify}
                   />
                 </div>
@@ -1194,9 +1007,11 @@ export function CodexView(props: CodexViewProps) {
                     flavor={spellDetail.flavor}
                     kind="spell"
                     entityId={spellDetail.id}
+                    entityName={spellDetail.name}
                     initialComments={spellDetail.comments}
                     authUser={props.authUser}
                     onRequestLogin={props.onRequestLogin}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                     notify={notify}
                   />
                 </div>
@@ -1398,9 +1213,11 @@ export function CodexView(props: CodexViewProps) {
                     flavor={questDetail.flavor}
                     kind="quest"
                     entityId={questDetail.id}
+                    entityName={questDetail.name}
                     initialComments={questDetail.comments}
                     authUser={props.authUser}
                     onRequestLogin={props.onRequestLogin}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                     notify={notify}
                   />
                 </div>
@@ -1681,9 +1498,11 @@ export function CodexView(props: CodexViewProps) {
                     flavor={npcDetail.flavor}
                     kind="npc"
                     entityId={npcDetail.id}
+                    entityName={npcDetail.name}
                     initialComments={npcDetail.comments}
                     authUser={props.authUser}
                     onRequestLogin={props.onRequestLogin}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                     notify={notify}
                   />
                 </div>
@@ -1836,9 +1655,11 @@ export function CodexView(props: CodexViewProps) {
                     flavor={objectDetail.flavor}
                     kind="object"
                     entityId={objectDetail.id}
+                    entityName={objectDetail.name}
                     initialComments={objectDetail.comments}
                     authUser={props.authUser}
                     onRequestLogin={props.onRequestLogin}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                     notify={notify}
                   />
                 </div>
@@ -1922,15 +1743,9 @@ export function CodexView(props: CodexViewProps) {
             <div className="lf-results-caption">
               <span>
                 {query.trim() || zoneFilter
-                  ? `Showing ${results.length} matches`
-                  : `Recently Discovered & Verified Entries (${results.length})`}
+                  ? `Showing ${results.length} matches${zoneFilter ? ` in ${zoneFilter}` : ""}`
+                  : `Indexed Entries (${results.length})`}
               </span>
-              {stats && stats.recentContributors.length > 0 && (
-                <span className="meta">
-                  Recent contributors:{" "}
-                  <strong>{stats.recentContributors.slice(0, 4).join(", ")}</strong>
-                </span>
-              )}
             </div>
             <table className="lf-data-table">
               <thead>
@@ -2011,6 +1826,20 @@ export function CodexView(props: CodexViewProps) {
                 ))}
               </tbody>
             </table>
+
+            {zoneFilter && (
+              <CodexCommentsSection
+                flavor={flavor}
+                kind="zone"
+                entityId={hashZoneEntityId(zoneFilter)}
+                entityName={zoneFilter}
+                loadOnMount
+                authUser={props.authUser}
+                onRequestLogin={props.onRequestLogin}
+                onSelectEntity={(ent) => selectEntity(ent)}
+                notify={notify}
+              />
+            )}
           </div>
         )}
       </div>

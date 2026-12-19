@@ -2074,7 +2074,7 @@ export function App() {
       setConfig(freshCfg);
       setPublishAddonDraft(null);
       setStatusMsg(
-        `Published "${summary.name}" (v${summary.version}) under ${summary.authorName}`,
+        `Published "${summary.name}" (v${summary.version})`,
       );
       if (packsSubTab === "community") {
         void refreshCommunityAddonPacks();
@@ -2118,7 +2118,7 @@ export function App() {
           })),
         });
       } else {
-        setStatusMsg(`Pulled "${saved.name}" by ${cp.authorName} to My Packs`);
+        setStatusMsg(`Pulled "${saved.name}" to My Packs`);
       }
     } catch (err) {
       setError(friendlyError(err));
@@ -3906,7 +3906,7 @@ export function App() {
                                 : "Companion SavedVariables & entity contents are SHA-256 hashed and auto-uploaded every 10 minutes"
                             }
                           >
-                            Auto-Sync (10m) • {authStatus.user.battletag}
+                            Auto-Sync (10m)
                           </span>
                         ) : (
                           <span className="pill">
@@ -3922,7 +3922,7 @@ export function App() {
                         of combat. LiteForge hashes file &amp; entity contents
                         (SHA-256) every 10 minutes to prevent duplicates—spooling
                         discoveries locally while logged out and syncing
-                        automatically under your Battle.net BattleTag.
+                        automatically without exposing your BattleTag.
                       </div>
                     </div>
                     <div className="settings-actions" style={{ marginTop: 0 }}>
@@ -4420,7 +4420,7 @@ export function App() {
                       {syncingMarket
                         ? "Checking Scan..."
                         : authStatus?.loggedIn && authStatus.user
-                          ? `Auto-Sync (10m) • ${authStatus.user.battletag}`
+                          ? "Auto-Sync (10m)"
                           : "Saved Locally (Sign in to Sync)"}
                     </span>
                     {!authStatus?.loggedIn && (
@@ -5853,7 +5853,7 @@ export function App() {
                   title={
                     authStatus?.loggedIn
                       ? `Signed in as ${authStatus.user?.battletag}`
-                      : "Sign in with Battle.net to upload packs under your BattleTag"
+                      : "Sign in with Battle.net to upload and sync packs"
                   }
                 >
                   <UserIcon />
@@ -6078,9 +6078,7 @@ export function App() {
                             )}
 
                             <div className="community-pack-meta">
-                              <span>
-                                by <strong>{cp.authorName}</strong>
-                              </span>
+                              <span>v{cp.version}</span>
                               <span>•</span>
                               <span>{cp.flavor}</span>
                               <span>•</span>
@@ -6229,10 +6227,7 @@ export function App() {
                                     <span className="pill">v{pack.version}</span>
                                   )}
                                 </div>
-                                <p className="pack-tagline">
-                                  {pack.tagline}
-                                  {pack.author ? ` • by ${pack.author}` : ""}
-                                </p>
+                                <p className="pack-tagline">{pack.tagline}</p>
                               </div>
                               <span
                                 className={`pill ${pack.isCustom ? "gold" : ""}`}
@@ -8081,9 +8076,8 @@ export function App() {
                     : "Upload Addon Pack to Server"}
                 </h3>
                 <div className="meta" style={{ marginTop: "2px" }}>
-                  Publishing as{" "}
-                  <strong>{authStatus?.user?.battletag ?? "BattleTag"}</strong>{" "}
-                  • {plural(publishAddonDraft.addons.length, "addon")}
+                  Your BattleTag is never shown publicly on uploaded packs •{" "}
+                  {plural(publishAddonDraft.addons.length, "addon")}
                 </div>
               </div>
               <button

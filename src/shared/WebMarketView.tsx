@@ -242,11 +242,11 @@ export function WebMarketView(props: WebMarketViewProps) {
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <TrendingUpIcon />
-              <span>Auction House Market &amp; Price History</span>
+              <span>Auction House Market</span>
             </h2>
             <p className="stage-sub">
-              Daily OHLC candlestick charts, supply depth, and 30-day buyout
-              trends across realms.
+              30-day OHLC buyout candles, realm pricing snapshots, and item
+              supply trends.
             </p>
           </div>
           {realms.length > 0 && (

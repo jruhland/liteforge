@@ -110,15 +110,14 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <GridIcon />
-              <span>WoW Addon Catalog</span>
+              <span>Addon Directory</span>
               <span className="lf-codex-chip forever">
                 {getFlavorInfo(flavor).label}
               </span>
             </h2>
             <p className="stage-sub">
-              Search CurseForge, GitHub Releases &amp; TukUI/ElvUI addons across
-              WoW Forever, Classic &amp; Retail—install in 1 click with
-              LiteForge Desktop.
+              Indexed releases across CurseForge, GitHub, and TukUI/ElvUI for{" "}
+              {getFlavorInfo(flavor).label}.
             </p>
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>

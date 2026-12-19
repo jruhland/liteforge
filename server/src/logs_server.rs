@@ -543,7 +543,7 @@ pub fn store_parsed_report(
         zone_name: clean_zone.clone(),
         flavor: flavor.clone(),
         realm: clean_realm.clone(),
-        author_name: clean_author.clone(),
+        author_name: String::new(),
         author_user_id,
         started_at,
         duration_ms: report.duration_ms,
@@ -942,10 +942,10 @@ pub async fn list_log_reports(
     }
     if has_search {
         where_parts.push(
-            "(LOWER(r.title) LIKE ? OR LOWER(r.zone_name) LIKE ? OR LOWER(r.author_name) LIKE ? OR LOWER(r.code) LIKE ?)"
+            "(LOWER(r.title) LIKE ? OR LOWER(r.zone_name) LIKE ? OR LOWER(r.code) LIKE ?)"
                 .to_string(),
         );
-        for _ in 0..4 {
+        for _ in 0..3 {
             bind_vals.push(rusqlite::types::Value::Text(search.clone()));
         }
     }
@@ -1017,7 +1017,8 @@ pub async fn list_log_reports(
                 zone_name: r.get(2)?,
                 flavor: r.get(3)?,
                 realm: r.get(4)?,
-                author_name: r.get(5)?,
+                // Never expose uploader BattleTags in public or shared report listings.
+                author_name: String::new(),
                 author_user_id: r.get(6)?,
                 started_at: r.get(7)?,
                 duration_ms: r.get::<_, i64>(8)?.max(0) as u64,
@@ -1204,6 +1205,8 @@ pub async fn get_log_report_overview(
 
     match gunzip_json::<LogReportOverview>(&gz) {
         Ok(mut ov) => {
+            // Never expose uploader BattleTags on report overview payloads.
+            ov.author_name = String::new();
             ov.visibility = vis;
             ov.guild_id = gid;
             ov.guild_name = gname;
