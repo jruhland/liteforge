@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { CopyIcon, MapIcon } from "../icons";
+import { resolveApiBase } from "./client";
 import type { CodexSpawnPin, CodexZoneMapPin } from "./types";
 
 // ============================================================================
@@ -104,8 +105,10 @@ const ZONE_AREA_IDS: Record<string, number> = {
 };
 
 export function resolveZoneMapImageUrls(zoneName: string): string[] {
-  const norm = zoneName.trim().toLowerCase();
+  const clean = zoneName.trim();
+  const norm = clean.toLowerCase();
   if (!norm) return [];
+  const selfHosted = `${resolveApiBase()}/api/v1/db/zone-map?zone=${encodeURIComponent(clean)}`;
   let areaId = ZONE_AREA_IDS[norm];
   if (!areaId) {
     for (const [k, id] of Object.entries(ZONE_AREA_IDS)) {
@@ -115,15 +118,17 @@ export function resolveZoneMapImageUrls(zoneName: string): string[] {
       }
     }
   }
-  if (!areaId) return [];
-  // Mount Hyjal (616) & post-Classic zones exist on the main maps endpoint; try Classic first for authentic Vanilla terrain
+  if (!areaId) return [selfHosted];
+  // Prefer self-hosted CASC / crowdsourced custom Forever stitched map first, with CDN AreaTable fallbacks
   if (areaId === 616 || areaId >= 3400) {
     return [
+      selfHosted,
       `https://wow.zamimg.com/images/wow/maps/enus/normal/${areaId}.jpg`,
       `https://wow.zamimg.com/images/wow/classic/maps/enus/normal/${areaId}.jpg`,
     ];
   }
   return [
+    selfHosted,
     `https://wow.zamimg.com/images/wow/classic/maps/enus/normal/${areaId}.jpg`,
     `https://wow.zamimg.com/images/wow/maps/enus/normal/${areaId}.jpg`,
   ];

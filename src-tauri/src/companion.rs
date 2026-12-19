@@ -167,6 +167,16 @@ fn write_bundled_companion_suite(addons_root: &Path, app_ver: &str) -> Result<()
         );
     }
 
+    // Ensure stub Codex back-scan queue file exists in LiteForgeCompanion_Codex before Codex sync populates it
+    let codex_dir = addons_root.join("LiteForgeCompanion_Codex");
+    let queue_stub = codex_dir.join("LiteForgeCodexQueue.lua");
+    if !queue_stub.is_file() {
+        let _ = fs::write(
+            &queue_stub,
+            "LiteForgeCodexQueue = LiteForgeCodexQueue or nil\n",
+        );
+    }
+
     // Clean up legacy <= 0.34.0 guide files inside the Core folder
     let core_dir = addons_root.join("LiteForgeCompanion");
     let _ = fs::remove_file(core_dir.join("LiteForgeGuideData.lua"));

@@ -73,6 +73,8 @@ struct FileSyncCursor {
     spell_ts: HashMap<String, u64>,
     #[serde(default)]
     spell_hashes: HashMap<String, String>,
+    #[serde(default)]
+    zone_map_hashes: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -277,6 +279,18 @@ struct OutgoingIngestSpell {
     tooltip_lines: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingIngestZoneMap {
+    zone: String,
+    ui_map_id: i64,
+    layer_width: i64,
+    layer_height: i64,
+    tile_width: i64,
+    tile_height: i64,
+    tiles: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SpooledFlavorBatch {
@@ -294,6 +308,8 @@ struct SpooledFlavorBatch {
     objects: HashMap<String, OutgoingIngestObject>,
     #[serde(default)]
     spells: HashMap<String, OutgoingIngestSpell>,
+    #[serde(default)]
+    zone_maps: HashMap<String, OutgoingIngestZoneMap>,
 }
 
 impl SpooledFlavorBatch {
@@ -303,6 +319,7 @@ impl SpooledFlavorBatch {
             && self.npcs.is_empty()
             && self.objects.is_empty()
             && self.spells.is_empty()
+            && self.zone_maps.is_empty()
     }
 
     fn total_drop_samples(&self) -> i64 {
@@ -344,6 +361,8 @@ struct OutgoingIngestPayload {
     objects: Vec<OutgoingIngestObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spells: Vec<OutgoingIngestSpell>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    zone_maps: Vec<OutgoingIngestZoneMap>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -443,6 +462,7 @@ fn merge_into_spooled_batch(
     npcs: Vec<OutgoingIngestNpc>,
     objects: Vec<OutgoingIngestObject>,
     spells: Vec<OutgoingIngestSpell>,
+    zone_maps: Vec<OutgoingIngestZoneMap>,
 ) {
     if batch.realm.is_none() {
         batch.realm = realm;
@@ -669,6 +689,13 @@ fn merge_into_spooled_batch(
             }
         }
     }
+
+    for zm in zone_maps {
+        if !zm.zone.is_empty() && !zm.tiles.is_empty() {
+            let key = zm.zone.to_ascii_lowercase();
+            batch.zone_maps.insert(key, zm);
+        }
+    }
 }
 
 fn val_i64(v: Option<&LuaVal>) -> Option<i64> {
@@ -785,6 +812,7 @@ pub async fn sync_client_codex(
     let mut out_npcs: Vec<OutgoingIngestNpc> = Vec::new();
     let mut out_objects: Vec<OutgoingIngestObject> = Vec::new();
     let mut out_spells: Vec<OutgoingIngestSpell> = Vec::new();
+    let mut out_zone_maps: Vec<OutgoingIngestZoneMap> = Vec::new();
 
     let mut combined_hasher = Sha256::new();
     let mut hashed_any_file = false;
@@ -1223,6 +1251,37 @@ pub async fn sync_client_codex(
                 out_spells.push(candidate);
             }
         }
+
+        if let Some(zmaps_obj) = codex.get("zoneMaps").and_then(|v| v.as_table()) {
+            for (zk, zv) in zmaps_obj {
+                let Some(obj) = zv.as_table() else { continue };
+                let Some(zone) = val_str(obj.get("zone")) else {
+                    continue;
+                };
+                let tiles = val_i64_vec(obj.get("tiles"));
+                if tiles.is_empty() {
+                    continue;
+                }
+                let ui_map_id = val_i64(obj.get("id"))
+                    .or_else(|| zk.parse::<i64>().ok())
+                    .unwrap_or(0);
+                let candidate = OutgoingIngestZoneMap {
+                    zone,
+                    ui_map_id,
+                    layer_width: val_i64(obj.get("lw")).unwrap_or(1002),
+                    layer_height: val_i64(obj.get("lh")).unwrap_or(668),
+                    tile_width: val_i64(obj.get("tw")).unwrap_or(256),
+                    tile_height: val_i64(obj.get("th")).unwrap_or(256),
+                    tiles,
+                };
+                let content_hash = json_sha256(&candidate);
+                if cursor.zone_map_hashes.get(zk) == Some(&content_hash) {
+                    continue;
+                }
+                cursor.zone_map_hashes.insert(zk.clone(), content_hash);
+                out_zone_maps.push(candidate);
+            }
+        }
     }
 
     let combined_file_sha256 = if hashed_any_file {
@@ -1243,7 +1302,8 @@ pub async fn sync_client_codex(
         || !out_quests.is_empty()
         || !out_npcs.is_empty()
         || !out_objects.is_empty()
-        || !out_spells.is_empty();
+        || !out_spells.is_empty()
+        || !out_zone_maps.is_empty();
 
     if harvested_any {
         let entry = spool.flavors.entry(batch_flavor.clone()).or_default();
@@ -1263,6 +1323,7 @@ pub async fn sync_client_codex(
             out_npcs,
             out_objects,
             out_spells,
+            out_zone_maps,
         );
         save_local_spool(store, &spool)?;
         save_ledger(store, &proposed_ledger);
@@ -1288,6 +1349,10 @@ pub async fn sync_client_codex(
         }
         (p_items, p_quests, p_npcs, p_objs, p_spells, p_drops)
     };
+
+    // Keep `LiteForgeCodexQueue.lua` refreshed with uncataloged Market & local Auctionator item IDs
+    // so the in-game Companion addon back-scans live client tooltips & icons automatically.
+    refresh_companion_codex_queue_file(http, store, client, &batch_flavor, &proposed_ledger).await;
 
     // Stage 2: Require Battle.net login to upload Codex discoveries to the server.
     // While logged out, observations stay safely queued on local disk so signing in catches up!
@@ -1400,11 +1465,13 @@ pub async fn sync_client_codex(
         let mut npcs: Vec<OutgoingIngestNpc> = spooled.npcs.into_values().collect();
         let mut objects: Vec<OutgoingIngestObject> = spooled.objects.into_values().collect();
         let mut spells: Vec<OutgoingIngestSpell> = spooled.spells.into_values().collect();
+        let mut zone_maps: Vec<OutgoingIngestZoneMap> = spooled.zone_maps.into_values().collect();
         items.sort_by_key(|x| x.id);
         quests.sort_by_key(|x| x.id);
         npcs.sort_by_key(|x| x.id);
         objects.sort_by_key(|x| x.id);
         spells.sort_by_key(|x| x.id);
+        zone_maps.sort_by(|a, b| a.zone.cmp(&b.zone));
 
         // Layer 3 batch SHA-256 dedupe: deterministic digest over sorted entities + source watermarks
         let batch_sha = json_sha256(&(
@@ -1415,6 +1482,7 @@ pub async fn sync_client_codex(
             &npcs,
             &objects,
             &spells,
+            &zone_maps,
             &spooled.source_watermarks,
         ));
         if proposed_ledger
@@ -1438,6 +1506,7 @@ pub async fn sync_client_codex(
             npcs,
             objects,
             spells,
+            zone_maps,
         };
 
         let json_bytes = serde_json::to_vec(&payload)
@@ -1538,6 +1607,87 @@ pub async fn sync_client_codex(
             .cloned(),
         last_uploaded_at: proposed_ledger.last_uploaded_at.get(&batch_flavor).copied(),
     })
+}
+
+async fn refresh_companion_codex_queue_file(
+    http: &Client,
+    store: &Store,
+    client: &WowClient,
+    flavor: &str,
+    ledger: &CodexSyncLedger,
+) {
+    let codex_addon_dir = std::path::Path::new(&client.addons_path).join("LiteForgeCompanion_Codex");
+    if !codex_addon_dir.is_dir() {
+        return;
+    }
+
+    let mut candidate_ids: std::collections::BTreeSet<u32> =
+        crate::market::collect_local_ah_item_ids(client, &store.data_dir())
+            .into_iter()
+            .collect();
+
+    let missing_url = format!(
+        "{}/api/v1/db/missing-market-items?flavor={}&limit=15000",
+        effective_server_url(store),
+        flavor
+    );
+    if let Ok(resp) = http
+        .get(&missing_url)
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(arr) = val.get("itemIds").and_then(|v| v.as_array()) {
+                    for id_val in arr {
+                        if let Some(id) = id_val.as_u64() {
+                            if id > 0 && id < 5_000_000 {
+                                candidate_ids.insert(id as u32);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut already_local: HashSet<u32> = HashSet::new();
+    for cursor in ledger.files.values() {
+        if cursor.cached_flavor == flavor || cursor.cached_flavor.is_empty() {
+            for k in cursor.item_hashes.keys() {
+                if let Ok(id) = k.parse::<u32>() {
+                    already_local.insert(id);
+                }
+            }
+        }
+    }
+
+    let queued: Vec<u32> = candidate_ids
+        .into_iter()
+        .filter(|id| !already_local.contains(id))
+        .take(20_000)
+        .collect();
+
+    let ids_csv = queued
+        .iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let lua_body = format!(
+        "LiteForgeCodexQueue = {{ flavor = {:?}, count = {}, itemIds = {{{}}} }}\n",
+        flavor,
+        queued.len(),
+        ids_csv
+    );
+
+    let queue_path = codex_addon_dir.join("LiteForgeCodexQueue.lua");
+    let unchanged = fs::read_to_string(&queue_path)
+        .map(|prev| prev == lua_body)
+        .unwrap_or(false);
+    if !unchanged {
+        let _ = fs::write(&queue_path, lua_body);
+    }
 }
 
 pub async fn fetch_codex_json(

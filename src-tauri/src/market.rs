@@ -1735,6 +1735,23 @@ fn load_or_build_market_cache(client: &WowClient, cache_dir: &Path) -> Option<Ma
     load_or_build_market_cache_with_sha(client, cache_dir, None)
 }
 
+/// Returns all distinct item IDs present in the client's local Auctionator / Auctioneer SavedVariables
+/// (using the 0ms memory / 3ms disk MarketCacheFile). Used to feed `LiteForgeCodexQueue.lua` so the
+/// in-game Companion addon can back-scan full live tooltips & icons for every local AH item.
+pub fn collect_local_ah_item_ids(client: &WowClient, cache_dir: &Path) -> HashSet<u32> {
+    let mut ids = HashSet::new();
+    if let Some(cache) = load_or_build_market_cache(client, cache_dir) {
+        for items in cache.by_realm.values() {
+            for it in items {
+                if it.id > 0 {
+                    ids.insert(it.id);
+                }
+            }
+        }
+    }
+    ids
+}
+
 fn load_or_build_market_cache_with_sha(
     client: &WowClient,
     cache_dir: &Path,

@@ -1,10 +1,11 @@
 ## Interface: 120001, 110200, 50500, 20505, 11507, 16001
 ## Title: |cFFD4A853LiteForge|r Companion [|cFFC084FCCodex Collector|r]
-## Notes: Passively collects item tooltips, spells, quests, NPC spawns, vendors & loot drops out of combat.
+## Notes: Passively collects item tooltips, AH catalogs, completed quests, spells, NPC spawns, zone maps, vendors & loot drops out of combat.
 ## Author: LiteForge
-## Version: 0.41.1
+## Version: 0.42.0
 ## Dependencies: LiteForgeCompanion
 ## Group: LiteForgeCompanion
 ## X-Part-Of: LiteForgeCompanion
 
+LiteForgeCodexQueue.lua
 Codex.lua

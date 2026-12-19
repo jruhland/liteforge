@@ -407,7 +407,7 @@ fn slugify(input: &str) -> String {
     }
 }
 
-fn server_bnet_credentials() -> Option<(String, String)> {
+pub(crate) fn server_bnet_credentials() -> Option<(String, String)> {
     let cid = std::env::var("LITEFORGE_BNET_CLIENT_ID")
         .or_else(|_| std::env::var("BNET_CLIENT_ID"))
         .ok()

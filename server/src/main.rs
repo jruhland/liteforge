@@ -23,6 +23,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 mod addon_catalog;
 mod codex_db;
 mod logs_server;
+mod media;
 mod news;
 mod packs_auth;
 mod security;
@@ -1492,6 +1493,13 @@ async fn main() {
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))
         .route("/api/v1/db/search", get(codex_db::search_codex))
+        .route(
+            "/api/v1/db/missing-market-items",
+            get(codex_db::list_missing_market_items),
+        )
+        .route("/api/v1/db/items/brief", get(codex_db::get_codex_items_brief))
+        .route("/api/v1/db/icon/{spec}", get(media::get_codex_icon))
+        .route("/api/v1/db/zone-map", get(media::get_codex_zone_map))
         .route("/api/v1/db/item/{item_id}", get(codex_db::get_codex_item))
         .route("/api/v1/db/quest/{quest_id}", get(codex_db::get_codex_quest))
         .route("/api/v1/db/npc/{npc_id}", get(codex_db::get_codex_npc))

@@ -7,7 +7,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { CopperPrice } from "../marketHelpers";
-import { sharedClient } from "./client";
+import { resolveApiBase, sharedClient } from "./client";
 import type { CodexItemDetail, CodexSpellDetail } from "./types";
 import {
   cleanWowTooltipLines,
@@ -35,10 +35,19 @@ export function normalizeWowIconSlug(raw?: string | null): string {
 }
 
 export function buildWowIconUrls(rawIcon?: string | null): string[] {
-  const slug = normalizeWowIconSlug(rawIcon);
+  const trimmed = (rawIcon ?? "").trim();
+  if (!trimmed || trimmed === "0") return [];
+  if (/^https?:\/\//i.test(trimmed)) {
+    return [trimmed];
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return [`${resolveApiBase()}/api/v1/db/icon/${trimmed}`];
+  }
+  const slug = normalizeWowIconSlug(trimmed);
   if (!slug) return [];
   return [
     `https://render.worldofwarcraft.com/us/icons/56/${slug}.jpg`,
+    `${resolveApiBase()}/api/v1/db/icon/${slug}`,
     `https://wow.zamimg.com/images/wow/icons/large/${slug}.jpg`,
   ];
 }

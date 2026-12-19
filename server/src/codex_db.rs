@@ -663,6 +663,24 @@ pub struct CodexIngestSpell {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct CodexIngestZoneMap {
+    pub zone: String,
+    #[serde(default)]
+    pub ui_map_id: i64,
+    #[serde(default)]
+    pub layer_width: i64,
+    #[serde(default)]
+    pub layer_height: i64,
+    #[serde(default)]
+    pub tile_width: i64,
+    #[serde(default)]
+    pub tile_height: i64,
+    #[serde(default)]
+    pub tiles: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct CodexIngestPayload {
     #[serde(default = "default_forever_flavor")]
     pub flavor: String,
@@ -682,6 +700,8 @@ pub struct CodexIngestPayload {
     pub objects: Vec<CodexIngestObject>,
     #[serde(default)]
     pub spells: Vec<CodexIngestSpell>,
+    #[serde(default)]
+    pub zone_maps: Vec<CodexIngestZoneMap>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1286,6 +1306,20 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_codex_comment_votes_cid
             ON codex_comment_votes (comment_id);
+
+        CREATE TABLE IF NOT EXISTS codex_zone_maps (
+            flavor       TEXT NOT NULL,
+            zone_key     TEXT NOT NULL,
+            zone_name    TEXT NOT NULL,
+            ui_map_id    INTEGER NOT NULL DEFAULT 0,
+            layer_width  INTEGER NOT NULL DEFAULT 1002,
+            layer_height INTEGER NOT NULL DEFAULT 668,
+            tile_width   INTEGER NOT NULL DEFAULT 256,
+            tile_height  INTEGER NOT NULL DEFAULT 256,
+            tiles_json   TEXT NOT NULL DEFAULT '[]',
+            updated_at   INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (flavor, zone_key)
+        );
         ",
     )?;
     // Safe migrations for existing Codex databases
@@ -1741,7 +1775,7 @@ pub fn ingest_codex_payload_with_hash(
     let mut drop_samples_added = 0i64;
 
     // 1. Items
-    for item in payload.items.iter().take(2000) {
+    for item in payload.items.iter().take(15_000) {
         if item.id <= 0 || item.name.trim().is_empty() {
             continue;
         }
@@ -1842,7 +1876,7 @@ pub fn ingest_codex_payload_with_hash(
     }
 
     // 2. Quests & Normalized Relations
-    for q in payload.quests.iter().take(1000) {
+    for q in payload.quests.iter().take(8_000) {
         if q.id <= 0 || q.name.trim().is_empty() {
             continue;
         }
@@ -2215,6 +2249,54 @@ pub fn ingest_codex_payload_with_hash(
             ],
         )?;
         spells_upserted += 1;
+    }
+
+    // 6. Zone Map Tile Definitions (supports custom WoW Forever & live client map art)
+    for zm in payload.zone_maps.iter().take(128) {
+        let zname = zm.zone.trim();
+        let zkey = crate::media::normalize_zone_key(zname);
+        let clean_tiles: Vec<i64> = zm
+            .tiles
+            .iter()
+            .copied()
+            .filter(|&t| t > 0)
+            .take(64)
+            .collect();
+        if zkey.is_empty() || clean_tiles.is_empty() {
+            continue;
+        }
+        let lw = zm.layer_width.clamp(256, 4096);
+        let lh = zm.layer_height.clamp(256, 4096);
+        let tw = zm.tile_width.clamp(64, 1024);
+        let th = zm.tile_height.clamp(64, 1024);
+        let tiles_json = serde_json::to_string(&clean_tiles).unwrap_or_else(|_| "[]".into());
+        tx.execute(
+            "INSERT INTO codex_zone_maps (
+                flavor, zone_key, zone_name, ui_map_id, layer_width, layer_height,
+                tile_width, tile_height, tiles_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(flavor, zone_key) DO UPDATE SET
+                zone_name = excluded.zone_name,
+                ui_map_id = CASE WHEN excluded.ui_map_id > 0 THEN excluded.ui_map_id ELSE codex_zone_maps.ui_map_id END,
+                layer_width = excluded.layer_width,
+                layer_height = excluded.layer_height,
+                tile_width = excluded.tile_width,
+                tile_height = excluded.tile_height,
+                tiles_json = excluded.tiles_json,
+                updated_at = excluded.updated_at",
+            params![
+                flavor,
+                zkey,
+                zname,
+                zm.ui_map_id.max(0),
+                lw,
+                lh,
+                tw,
+                th,
+                tiles_json,
+                now
+            ],
+        )?;
     }
 
     if items_upserted > 0
@@ -4646,6 +4728,155 @@ pub fn notify_market_codex_bridge() {
     BRIDGE_WAKE_FLAG.store(true, Ordering::Relaxed);
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingMarketItemsQuery {
+    #[serde(default = "default_forever_flavor")]
+    pub flavor: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+pub async fn list_missing_market_items(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<MissingMarketItemsQuery>,
+) -> impl IntoResponse {
+    let flavor = sanitize_part(&q.flavor, 24);
+    let max_out = q.limit.unwrap_or(15_000).clamp(1, 25_000);
+
+    let market_ids: Vec<i64> = {
+        let db = state.db.lock().expect("market db mutex poisoned");
+        db.prepare(
+            "SELECT item_id
+             FROM candles
+             WHERE flavor = ?1 AND item_id > 0
+             GROUP BY item_id
+             ORDER BY MAX(last_seen_ts) DESC
+             LIMIT 30000",
+        )
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![flavor], |r| r.get::<_, i64>(0))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default()
+    };
+
+    let verified_ids: std::collections::HashSet<i64> = {
+        let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
+        codex
+            .prepare(
+                "SELECT item_id
+                 FROM codex_items
+                 WHERE flavor = ?1
+                   AND crowdsourced = 1
+                   AND name != ''
+                   AND tooltip_json != ''
+                   AND tooltip_json != '[]'",
+            )
+            .ok()
+            .and_then(|mut st| {
+                st.query_map(params![flavor], |r| r.get::<_, i64>(0))
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
+    };
+
+    let total_market = market_ids.len();
+    let all_missing: Vec<i64> = market_ids
+        .into_iter()
+        .filter(|id| !verified_ids.contains(id))
+        .collect();
+    let missing_count = all_missing.len();
+    let item_ids: Vec<i64> = all_missing.into_iter().take(max_out).collect();
+
+    Json(serde_json::json!({
+        "flavor": flavor,
+        "totalMarketItems": total_market,
+        "missingCount": missing_count,
+        "itemIds": item_ids,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexItemsBriefQuery {
+    #[serde(default = "default_forever_flavor")]
+    pub flavor: String,
+    #[serde(default)]
+    pub ids: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexItemBrief {
+    pub id: i64,
+    pub name: String,
+    pub quality: i64,
+    pub item_level: i64,
+    pub req_level: i64,
+    pub type_label: String,
+    pub subtype_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    pub crowdsourced: bool,
+}
+
+pub async fn get_codex_items_brief(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<CodexItemsBriefQuery>,
+) -> impl IntoResponse {
+    let flavor = sanitize_part(&q.flavor, 24);
+    let parsed_ids: Vec<i64> = q
+        .ids
+        .split(',')
+        .filter_map(|s| s.trim().parse::<i64>().ok())
+        .filter(|&id| id > 0)
+        .take(400)
+        .collect();
+
+    let mut out: HashMap<String, CodexItemBrief> = HashMap::new();
+    if parsed_ids.is_empty() {
+        return Json(serde_json::json!({ "flavor": flavor, "items": out }));
+    }
+
+    let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
+    if let Ok(mut stmt) = codex.prepare(
+        "SELECT item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, crowdsourced
+         FROM codex_items
+         WHERE flavor = ?1 AND item_id = ?2",
+    ) {
+        for id in parsed_ids {
+            if let Ok(Some(brief)) = stmt
+                .query_row(params![flavor, id], |r| {
+                    let raw_icon: String = r.get(7)?;
+                    Ok(CodexItemBrief {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        quality: r.get(2)?,
+                        item_level: r.get(3)?,
+                        req_level: r.get(4)?,
+                        type_label: r.get(5)?,
+                        subtype_label: r.get(6)?,
+                        icon: normalize_wow_icon_slug(&raw_icon),
+                        crowdsourced: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                    })
+                })
+                .optional()
+            {
+                out.insert(id.to_string(), brief);
+            }
+        }
+    }
+
+    Json(serde_json::json!({
+        "flavor": flavor,
+        "items": out,
+    }))
+}
+
 /// Normalizes WoW icon texture paths (`Interface\Icons\INV_Sword_39`, `inv_sword_39.blp`, etc.)
 /// into lowercase canonical icon slugs (`inv_sword_39`).
 pub fn normalize_wow_icon_slug(raw: &str) -> String {
@@ -5588,6 +5819,281 @@ fn data_envs_for_flavor(flavor: &str) -> &'static [u8] {
     }
 }
 
+static BNET_DATA_TOKEN_CACHE: std::sync::OnceLock<tokio::sync::RwLock<Option<(String, u64)>>> =
+    std::sync::OnceLock::new();
+
+fn bnet_token_lock() -> &'static tokio::sync::RwLock<Option<(String, u64)>> {
+    BNET_DATA_TOKEN_CACHE.get_or_init(|| tokio::sync::RwLock::new(None))
+}
+
+pub fn bnet_static_namespace_for_flavor(flavor: &str) -> &'static str {
+    match flavor {
+        "forever" | "classic_era" => "static-classic1x-us",
+        "classic_anniversary" | "classic" => "static-classic-us",
+        "retail" => "static-us",
+        _ => "static-classic1x-us",
+    }
+}
+
+async fn get_or_refresh_bnet_data_token(http: &reqwest::Client) -> Option<String> {
+    let (client_id, client_secret) = packs_auth::server_bnet_credentials()?;
+    let now = now_secs();
+    {
+        let r = bnet_token_lock().read().await;
+        if let Some((tok, exp)) = r.as_ref() {
+            if *exp > now + 120 {
+                return Some(tok.clone());
+            }
+        }
+    }
+    let mut w = bnet_token_lock().write().await;
+    if let Some((tok, exp)) = w.as_ref() {
+        if *exp > now + 120 {
+            return Some(tok.clone());
+        }
+    }
+    let resp = http
+        .post("https://oauth.battle.net/token")
+        .basic_auth(&client_id, Some(&client_secret))
+        .form(&[("grant_type", "client_credentials")])
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = resp.json().await.ok()?;
+    let tok = val.get("access_token")?.as_str()?.trim().to_string();
+    let ttl = val.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(3600);
+    if tok.is_empty() {
+        return None;
+    }
+    *w = Some((tok.clone(), now + ttl));
+    Some(tok)
+}
+
+fn bnet_quality_to_num(qtype: &str) -> i64 {
+    match qtype.to_ascii_uppercase().as_str() {
+        "POOR" => 0,
+        "COMMON" => 1,
+        "UNCOMMON" => 2,
+        "RARE" => 3,
+        "EPIC" => 4,
+        "LEGENDARY" => 5,
+        "ARTIFACT" => 6,
+        "HEIRLOOM" => 7,
+        _ => 1,
+    }
+}
+
+fn extract_bnet_preview_tooltip_lines(v: &serde_json::Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let Some(p) = v.get("preview_item") else {
+        return lines;
+    };
+    let push_str = |lines: &mut Vec<String>, s: Option<&str>| {
+        if let Some(txt) = s.map(str::trim).filter(|t| !t.is_empty()) {
+            lines.push(txt.to_string());
+        }
+    };
+    push_str(&mut lines, p.pointer("/binding/name").and_then(|x| x.as_str()));
+    push_str(&mut lines, p.get("unique_equipped").and_then(|x| x.as_str()));
+
+    let inv_name = p
+        .pointer("/inventory_type/name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    let sub_name = p
+        .pointer("/item_subclass/name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    if !inv_name.is_empty() && !sub_name.is_empty() && sub_name != "Miscellaneous" {
+        lines.push(format!("{}   {}", inv_name, sub_name));
+    } else if !inv_name.is_empty() {
+        lines.push(inv_name.to_string());
+    }
+    push_str(
+        &mut lines,
+        p.pointer("/armor/display/display_string")
+            .and_then(|x| x.as_str()),
+    );
+    let dmg = p
+        .pointer("/weapon/damage/display_string")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    let spd = p
+        .pointer("/weapon/attack_speed/display_string")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    if !dmg.is_empty() && !spd.is_empty() {
+        lines.push(format!("{}   {}", dmg, spd));
+    } else if !dmg.is_empty() {
+        lines.push(dmg.to_string());
+    }
+    push_str(
+        &mut lines,
+        p.pointer("/weapon/dps/display_string")
+            .and_then(|x| x.as_str()),
+    );
+    if let Some(stats) = p.get("stats").and_then(|x| x.as_array()) {
+        for st in stats {
+            push_str(
+                &mut lines,
+                st.pointer("/display/display_string")
+                    .and_then(|x| x.as_str()),
+            );
+        }
+    }
+    push_str(
+        &mut lines,
+        p.pointer("/durability/display_string")
+            .and_then(|x| x.as_str()),
+    );
+    push_str(
+        &mut lines,
+        p.pointer("/requirements/playable_classes/display_string")
+            .and_then(|x| x.as_str()),
+    );
+    push_str(
+        &mut lines,
+        p.pointer("/requirements/level/display_string")
+            .and_then(|x| x.as_str()),
+    );
+    if let Some(spells) = p.get("spells").and_then(|x| x.as_array()) {
+        for sp in spells {
+            push_str(&mut lines, sp.get("description").and_then(|x| x.as_str()));
+        }
+    }
+    if let Some(desc) = p
+        .get("description")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("\"{}\"", desc));
+    }
+    lines
+}
+
+async fn fetch_bnet_official_item_tooltip(
+    http: &reqwest::Client,
+    flavor: &str,
+    item_id: i64,
+) -> Option<HydratedTooltipItem> {
+    let token = get_or_refresh_bnet_data_token(http).await?;
+    let ns = bnet_static_namespace_for_flavor(flavor);
+    let url = format!(
+        "https://us.api.blizzard.com/data/wow/item/{}?namespace={}&locale=en_US",
+        item_id, ns
+    );
+    let resp = http
+        .get(&url)
+        .bearer_auth(&token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: serde_json::Value = resp.json().await.ok()?;
+    let name = v.get("name")?.as_str()?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let quality = v
+        .pointer("/quality/type")
+        .and_then(|x| x.as_str())
+        .map(bnet_quality_to_num)
+        .unwrap_or(1);
+    let item_level = v.get("level").and_then(|x| x.as_i64()).unwrap_or(0);
+    let req_level = v.get("required_level").and_then(|x| x.as_i64()).unwrap_or(0);
+    let item_class = v.pointer("/item_class/id").and_then(|x| x.as_i64()).unwrap_or(0);
+    let item_subclass = v
+        .pointer("/item_subclass/id")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    let (def_t, def_st) = item_class_labels(item_class, item_subclass);
+    let type_label = v
+        .pointer("/item_class/name")
+        .and_then(|x| x.as_str())
+        .unwrap_or(def_t)
+        .to_string();
+    let subtype_label = v
+        .pointer("/item_subclass/name")
+        .and_then(|x| x.as_str())
+        .unwrap_or(def_st)
+        .to_string();
+    let sell_copper = v
+        .get("sell_price")
+        .and_then(|x| x.as_i64())
+        .or_else(|| {
+            v.pointer("/preview_item/sell_price/value")
+                .and_then(|x| x.as_i64())
+        })
+        .unwrap_or(0);
+    let tooltip_lines = extract_bnet_preview_tooltip_lines(&v);
+    let equip_loc = infer_equip_loc_from_lines(&tooltip_lines).to_string();
+
+    let media_url = format!(
+        "https://us.api.blizzard.com/data/wow/media/item/{}?namespace={}&locale=en_US",
+        item_id, ns
+    );
+    let mut icon = String::new();
+    if let Ok(mresp) = http
+        .get(&media_url)
+        .bearer_auth(&token)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+    {
+        if mresp.status().is_success() {
+            if let Ok(mv) = mresp.json::<serde_json::Value>().await {
+                if let Some(assets) = mv.get("assets").and_then(|a| a.as_array()) {
+                    for asset in assets {
+                        if asset.get("key").and_then(|k| k.as_str()) == Some("icon") {
+                            if let Some(val_url) = asset.get("value").and_then(|u| u.as_str()) {
+                                icon = normalize_wow_icon_slug(val_url);
+                                if !icon.is_empty() {
+                                    break;
+                                }
+                            }
+                            if let Some(fdid) = asset.get("file_data_id").and_then(|f| f.as_i64())
+                            {
+                                if fdid > 0 {
+                                    icon = fdid.to_string();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Some(HydratedTooltipItem {
+        id: item_id,
+        name,
+        quality,
+        icon,
+        item_level,
+        req_level,
+        item_class,
+        item_subclass,
+        type_label,
+        subtype_label,
+        equip_loc,
+        sell_copper,
+        tooltip_lines,
+    })
+}
+
 async fn fetch_upstream_item_tooltip(
     http: &reqwest::Client,
     flavor: &str,
@@ -5595,6 +6101,10 @@ async fn fetch_upstream_item_tooltip(
 ) -> Option<HydratedTooltipItem> {
     if item_id <= 0 || (flavor == "forever" && item_id >= 50_000) {
         return None;
+    }
+    // Primary authoritative source: Official Blizzard Battle.net Game Data API
+    if let Some(official) = fetch_bnet_official_item_tooltip(http, flavor, item_id).await {
+        return Some(official);
     }
     for &env in data_envs_for_flavor(flavor) {
         let url = format!(
@@ -6009,6 +6519,7 @@ mod tests {
                 ],
                 ..Default::default()
             }],
+            zone_maps: vec![],
         };
 
         let res = ingest_codex_payload(
@@ -6122,6 +6633,7 @@ mod tests {
             }],
             objects: vec![],
             spells: vec![],
+            zone_maps: vec![],
         };
 
         let first = ingest_codex_payload(&mut codex_conn, &payload, "Kaizoku#11304", "b1.gz", 1000)

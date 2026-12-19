@@ -1,4 +1,5 @@
--- LiteForgeCompanion_Codex: Disableable child addon for passive out-of-combat Codex discovery.
+-- LiteForgeCompanion_Codex: Disableable child addon for passive out-of-combat Codex discovery,
+-- Auction House catalog back-scanning, character completed-quest back-scanning, and zone map capture.
 local LFC = _G.LiteForgeCompanionCore
 if not LFC then return end
 
@@ -7,17 +8,19 @@ local isForeverClient = LFC.isForeverClient
 local getPlayerMapCoords = LFC.getPlayerMapCoords
 
 -- ============================================================================
--- 5. Passive Global Codex Collector (Items, Spells, Quests, NPCs, Objects & Drops)
---    Writes purely to local disk (`WTF/Account/.../SavedVariables/LiteForgeCompanion.lua`)
---    so players accumulate discoveries offline and catch up when LiteForge Desktop
---    syncs under a signed-in Battle.net account.
+-- Passive & Back-Scanned Global Codex Collector
+-- Writes purely to local disk (`WTF/Account/.../SavedVariables/LiteForgeCompanion.lua`)
+-- so players accumulate discoveries offline and catch up automatically when
+-- LiteForge Desktop syncs under a signed-in Battle.net account.
 -- ============================================================================
 
-local MAX_CODEX_ITEMS = 12000
-local MAX_CODEX_NPCS = 8000
-local MAX_CODEX_QUESTS = 5000
-local MAX_CODEX_OBJECTS = 4000
-local MAX_CODEX_SPELLS = 5000
+local MAX_CODEX_ITEMS = 30000
+local MAX_CODEX_NPCS = 12000
+local MAX_CODEX_QUESTS = 12000
+local MAX_CODEX_OBJECTS = 6000
+local MAX_CODEX_SPELLS = 8000
+local MAX_BACKSCAN_QUEUE = 25000
+
 local seenLootGuids = {}
 local lastUnitScanAt = 0
 local lastHoveredWorldObjectName = nil
@@ -25,6 +28,26 @@ local lastHoveredWorldObjectAt = 0
 local passiveSweepPending = false
 local lastPassiveSweepAt = 0
 local codexScanTip = nil
+
+-- O(1) head-indexed background back-scan queues (paused automatically in combat)
+local pendingItemQueue = {}
+local itemQueueHead = 1
+local queuedItemSet = {}
+local itemAttemptCount = {}
+
+local pendingQuestQueue = {}
+local questQueueHead = 1
+local queuedQuestSet = {}
+local questAttemptCount = {}
+
+local backscanTicker = nil
+local ahDatabaseHarvested = false
+
+local function isPlayerInCombat()
+  if InCombatLockdown and InCombatLockdown() then return true end
+  if UnitAffectingCombat and UnitAffectingCombat("player") then return true end
+  return false
+end
 
 local function detectClientFlavorTag()
   if isForeverClient() then return "forever" end
@@ -51,7 +74,15 @@ local function ensureCodexStore()
   if type(cx.npcs) ~= "table" then cx.npcs = {} end
   if type(cx.objects) ~= "table" then cx.objects = {} end
   if type(cx.spells) ~= "table" then cx.spells = {} end
+  if type(cx.zoneMaps) ~= "table" then cx.zoneMaps = {} end
   return cx
+end
+
+local function countTableKeys(tbl)
+  if type(tbl) ~= "table" then return 0 end
+  local n = 0
+  for _ in pairs(tbl) do n = n + 1 end
+  return n
 end
 
 local function trimCodexMap(tbl, maxEntries)
@@ -68,6 +99,14 @@ local function trimCodexMap(tbl, maxEntries)
   if count > maxEntries and oldestKey ~= nil then
     tbl[oldestKey] = nil
   end
+end
+
+local function stripColorCodes(s)
+  if type(s) ~= "string" or s == "" then return "" end
+  local clean = string.gsub(s, "|c%x%x%x%x%x%x%x%x", "")
+  clean = string.gsub(clean, "|r", "")
+  clean = string.gsub(clean, "^%s*(.-)%s*$", "%1")
+  return clean
 end
 
 local function parseNpcIdFromGuid(guid)
@@ -115,8 +154,11 @@ local function parseItemIdFromLink(link)
   if type(link) == "number" and link > 0 then return math.floor(link) end
   if type(link) ~= "string" then return nil end
   local iid = string.match(link, "item:(%d+)")
+    or string.match(link, "^(%d+)$")
+    or string.match(link, "^g:(%d+)")
+    or string.match(link, "^(%d+):")
   local num = iid and tonumber(iid)
-  if num and num > 0 then return num end
+  if num and num > 0 and num < 5000000 then return math.floor(num) end
   return nil
 end
 
@@ -144,17 +186,21 @@ local function scanItemTooltipLines(itemId)
   pcall(function()
     tip:SetOwner(WorldFrame, "ANCHOR_NONE")
     tip:ClearLines()
-    tip:SetHyperlink("item:" .. tostring(itemId))
-    local num = math.min(20, tonumber(tip:NumLines()) or 0)
+    if tip.SetItemByID then
+      tip:SetItemByID(itemId)
+    else
+      tip:SetHyperlink("item:" .. tostring(itemId))
+    end
+    local num = math.min(24, tonumber(tip:NumLines()) or 0)
     for i = 2, num do
       local leftFs = _G["LiteForgeCodexScanTipTextLeft" .. tostring(i)]
       local rightFs = _G["LiteForgeCodexScanTipTextRight" .. tostring(i)]
       local lt = leftFs and leftFs.GetText and leftFs:GetText()
       local rt = rightFs and rightFs.IsShown and rightFs:IsShown() and rightFs.GetText and rightFs:GetText()
-      if type(lt) == "string" and lt ~= "" then
-        local cleanL = string.gsub(lt, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-        if type(rt) == "string" and rt ~= "" then
-          local cleanR = string.gsub(rt, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      local cleanL = stripColorCodes(lt)
+      local cleanR = stripColorCodes(rt)
+      if cleanL ~= "" and cleanL ~= RETRIEVING_ITEM_INFO and cleanL ~= "Retrieving item information" then
+        if cleanR ~= "" then
           lines[#lines + 1] = cleanL .. "   " .. cleanR
         else
           lines[#lines + 1] = cleanL
@@ -165,44 +211,604 @@ local function scanItemTooltipLines(itemId)
   return (#lines > 0) and lines or nil
 end
 
+local function getInstantItemMeta(itemId)
+  local fn = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if not fn then return nil, nil, nil, nil, nil, nil end
+  local ok, _, itemType, itemSubType, itemEquipLoc, iconFdid, classID, subClassID = pcall(fn, itemId)
+  if not ok then return nil, nil, nil, nil, nil, nil end
+  return itemType, itemSubType, itemEquipLoc, iconFdid, classID, subClassID
+end
+
+local function isItemFullyCataloged(entry)
+  return type(entry) == "table"
+    and type(entry.name) == "string"
+    and entry.name ~= ""
+    and type(entry.icon) == "string"
+    and entry.icon ~= ""
+    and type(entry.lines) == "table"
+    and #entry.lines > 0
+end
+
 local function recordCodexItem(linkOrId)
   local itemId = parseItemIdFromLink(linkOrId)
-  if not itemId or not GetItemInfo then return nil end
+  if not itemId then return nil, false end
+  local getInfo = GetItemInfo or (C_Item and C_Item.GetItemInfo)
+  if not getInfo then return nil, false end
+
   local cx = ensureCodexStore()
   local key = tostring(itemId)
   local existing = cx.items[key]
-  if existing and type(existing.lines) == "table" and #existing.lines > 0 then
-    return itemId
+  if isItemFullyCataloged(existing) then
+    return itemId, true
   end
+
   local ok, name, _, quality, iLevel, reqLevel, itemType, itemSubType, _, equipLoc, icon, sellPrice, classID, subClassID =
-    pcall(GetItemInfo, itemId)
-  if not ok or type(name) ~= "string" or name == "" then return itemId end
+    pcall(getInfo, itemId)
+  if not ok or type(name) ~= "string" or name == "" then
+    return itemId, false
+  end
+
+  local instType, instSubType, instEquip, instIcon, instCls, instSub = getInstantItemMeta(itemId)
+  local finalIcon = (icon and tostring(icon) ~= "" and tostring(icon))
+    or (instIcon and tostring(instIcon) ~= "" and tostring(instIcon))
+    or (existing and existing.icon)
+    or ""
 
   local lines = nil
-  if not (InCombatLockdown and InCombatLockdown()) then
+  if not isPlayerInCombat() then
     lines = scanItemTooltipLines(itemId)
   end
+  local finalLines = lines or (existing and existing.lines) or nil
 
   cx.items[key] = {
     id = itemId,
     name = name,
-    quality = tonumber(quality) or 1,
-    ilvl = tonumber(iLevel) or 0,
-    rlvl = tonumber(reqLevel) or 0,
-    type = tostring(itemType or ""),
-    subType = tostring(itemSubType or ""),
-    equipLoc = tostring(equipLoc or ""),
-    icon = icon and tostring(icon) or "",
-    sell = tonumber(sellPrice) or 0,
-    cls = tonumber(classID) or 0,
-    sub = tonumber(subClassID) or 0,
-    lines = lines or (existing and existing.lines) or nil,
+    quality = tonumber(quality) or (existing and existing.quality) or 1,
+    ilvl = tonumber(iLevel) or (existing and existing.ilvl) or 0,
+    rlvl = tonumber(reqLevel) or (existing and existing.rlvl) or 0,
+    type = tostring((itemType and itemType ~= "" and itemType) or instType or ""),
+    subType = tostring((itemSubType and itemSubType ~= "" and itemSubType) or instSubType or ""),
+    equipLoc = tostring((equipLoc and equipLoc ~= "" and equipLoc) or instEquip or ""),
+    icon = finalIcon,
+    sell = tonumber(sellPrice) or (existing and existing.sell) or 0,
+    cls = tonumber(classID) or tonumber(instCls) or 0,
+    sub = tonumber(subClassID) or tonumber(instSub) or 0,
+    lines = finalLines,
     ts = (time and time()) or 0,
   }
   cx.updatedAt = (time and time()) or 0
   trimCodexMap(cx.items, MAX_CODEX_ITEMS)
-  return itemId
+  return itemId, (type(finalLines) == "table" and #finalLines > 0)
 end
+
+-- ============================================================================
+-- Zone Map Tile Capture (`C_Map.GetMapArtLayerTextures`)
+-- ============================================================================
+
+local function scanCurrentZoneMapArt()
+  if not C_Map or not C_Map.GetBestMapForUnit or not C_Map.GetMapArtLayers or not C_Map.GetMapArtLayerTextures then
+    return
+  end
+  local okM, uiMapId = pcall(C_Map.GetBestMapForUnit, "player")
+  if not okM or type(uiMapId) ~= "number" or uiMapId <= 0 then return end
+
+  local cx = ensureCodexStore()
+  local key = tostring(uiMapId)
+  if cx.zoneMaps[key] and type(cx.zoneMaps[key].tiles) == "table" and #cx.zoneMaps[key].tiles > 0 then
+    return
+  end
+
+  local zoneName = ""
+  if C_Map.GetMapInfo then
+    local okI, info = pcall(C_Map.GetMapInfo, uiMapId)
+    if okI and type(info) == "table" and type(info.name) == "string" then
+      zoneName = info.name
+    end
+  end
+  if zoneName == "" and GetRealZoneText then
+    zoneName = tostring(GetRealZoneText() or "")
+  end
+  if zoneName == "" then return end
+
+  local okL, layers = pcall(C_Map.GetMapArtLayers, uiMapId)
+  local layer = (okL and type(layers) == "table") and layers[1] or nil
+  local okT, textures = pcall(C_Map.GetMapArtLayerTextures, uiMapId, 1)
+  if not layer or not okT or type(textures) ~= "table" or #textures == 0 then return end
+
+  local tiles = {}
+  for i = 1, math.min(64, #textures) do
+    local fdid = tonumber(textures[i])
+    if fdid and fdid > 0 then
+      tiles[#tiles + 1] = math.floor(fdid)
+    else
+      tiles[#tiles + 1] = 0
+    end
+  end
+  if #tiles == 0 then return end
+
+  cx.zoneMaps[key] = {
+    id = uiMapId,
+    zone = zoneName,
+    lw = tonumber(layer.layerWidth) or 1002,
+    lh = tonumber(layer.layerHeight) or 668,
+    tw = tonumber(layer.tileWidth) or 256,
+    th = tonumber(layer.tileHeight) or 256,
+    tiles = tiles,
+    ts = (time and time()) or 0,
+  }
+  cx.updatedAt = (time and time()) or 0
+end
+
+-- ============================================================================
+-- Background Back-Scanner Queue Engine (Items & Completed Quests)
+-- ============================================================================
+
+local ensureBackscanTicker -- forward decl
+
+local function enqueueItemForBackscan(rawId)
+  local itemId = parseItemIdFromLink(rawId)
+  if not itemId then return false end
+  if queuedItemSet[itemId] then return false end
+  if (itemAttemptCount[itemId] or 0) >= 3 then return false end
+
+  local cx = ensureCodexStore()
+  if isItemFullyCataloged(cx.items[tostring(itemId)]) then
+    return false
+  end
+  local pendingCount = #pendingItemQueue - itemQueueHead + 1
+  if pendingCount >= MAX_BACKSCAN_QUEUE then
+    return false
+  end
+  queuedItemSet[itemId] = true
+  pendingItemQueue[#pendingItemQueue + 1] = itemId
+  if ensureBackscanTicker then ensureBackscanTicker() end
+  return true
+end
+
+local function isQuestCataloged(qEntry)
+  return type(qEntry) == "table"
+    and type(qEntry.name) == "string"
+    and qEntry.name ~= ""
+    and ((type(qEntry.obj) == "string" and qEntry.obj ~= "") or (type(qEntry.desc) == "string" and qEntry.desc ~= ""))
+end
+
+local function enqueueQuestForBackscan(rawQid)
+  local qid = tonumber(rawQid)
+  if not qid or qid <= 0 or qid >= 5000000 then return false end
+  qid = math.floor(qid)
+  if queuedQuestSet[qid] then return false end
+  if (questAttemptCount[qid] or 0) >= 3 then return false end
+
+  local cx = ensureCodexStore()
+  if isQuestCataloged(cx.quests[tostring(qid)]) then
+    return false
+  end
+  local pendingCount = #pendingQuestQueue - questQueueHead + 1
+  if pendingCount >= MAX_BACKSCAN_QUEUE then
+    return false
+  end
+  queuedQuestSet[qid] = true
+  pendingQuestQueue[#pendingQuestQueue + 1] = qid
+  if ensureBackscanTicker then ensureBackscanTicker() end
+  return true
+end
+
+local function getCachedQuestTitleById(qid)
+  if C_QuestLog then
+    if C_QuestLog.GetTitleForQuestID then
+      local ok, t = pcall(C_QuestLog.GetTitleForQuestID, qid)
+      if ok and type(t) == "string" and t ~= "" then return t end
+    end
+    if C_QuestLog.GetQuestInfo then
+      local ok, t = pcall(C_QuestLog.GetQuestInfo, qid)
+      if ok and type(t) == "string" and t ~= "" then return t end
+    end
+  end
+  if QuestUtils_GetQuestName then
+    local ok, t = pcall(QuestUtils_GetQuestName, qid)
+    if ok and type(t) == "string" and t ~= "" then return t end
+  end
+  return nil
+end
+
+local function scanQuestHyperlinkTooltip(qid)
+  if isPlayerInCombat() then return nil, nil end
+  local tip = getCodexScanTooltip()
+  if not tip or not tip.SetHyperlink or not tip.NumLines then return nil, nil end
+  local title = nil
+  local bodyLines = {}
+  pcall(function()
+    tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+    tip:ClearLines()
+    tip:SetHyperlink("quest:" .. tostring(qid))
+    local num = math.min(18, tonumber(tip:NumLines()) or 0)
+    if num >= 1 then
+      local f1 = _G["LiteForgeCodexScanTipTextLeft1"]
+      local t1 = stripColorCodes(f1 and f1.GetText and f1:GetText())
+      if t1 ~= "" and t1 ~= RETRIEVING_DATA and not string.find(string.lower(t1), "^retrieving") then
+        title = t1
+      end
+    end
+    for i = 2, num do
+      local lf = _G["LiteForgeCodexScanTipTextLeft" .. tostring(i)]
+      local lt = stripColorCodes(lf and lf.GetText and lf:GetText())
+      if lt ~= "" and not string.find(string.lower(lt), "^retrieving") then
+        bodyLines[#bodyLines + 1] = lt
+      end
+    end
+  end)
+  return title, (#bodyLines > 0 and table.concat(bodyLines, "\n") or nil)
+end
+
+local function recordCompletedQuestById(qid)
+  if type(qid) ~= "number" or qid <= 0 then return false end
+  local title = getCachedQuestTitleById(qid)
+  local tipTitle, tipBody = scanQuestHyperlinkTooltip(qid)
+  if (not title or title == "") and tipTitle and tipTitle ~= "" then
+    title = tipTitle
+  end
+  if type(title) ~= "string" or title == "" then
+    return false
+  end
+
+  local cx = ensureCodexStore()
+  local key = tostring(qid)
+  local qEntry = cx.quests[key] or { id = qid }
+  qEntry.name = title
+
+  -- Structured objectives from QuestCache when available
+  if (not qEntry.obj or qEntry.obj == "") and C_QuestLog and C_QuestLog.GetQuestObjectives then
+    local okO, objs = pcall(C_QuestLog.GetQuestObjectives, qid)
+    if okO and type(objs) == "table" and #objs > 0 then
+      local parts = {}
+      for i = 1, math.min(8, #objs) do
+        local o = objs[i]
+        if type(o) == "table" and type(o.text) == "string" and o.text ~= "" then
+          parts[#parts + 1] = stripColorCodes(o.text)
+        end
+      end
+      if #parts > 0 then
+        qEntry.obj = string.sub(table.concat(parts, " • "), 1, 500)
+      end
+    end
+  end
+
+  if tipBody and tipBody ~= "" then
+    if not qEntry.obj or qEntry.obj == "" then
+      qEntry.obj = string.sub(tipBody, 1, 500)
+    elseif not qEntry.desc or qEntry.desc == "" then
+      qEntry.desc = string.sub(tipBody, 1, 650)
+    end
+  end
+
+  if (not qEntry.qlvl or qEntry.qlvl <= 0) and C_QuestLog and C_QuestLog.GetQuestDifficultyLevel then
+    local okL, lvl = pcall(C_QuestLog.GetQuestDifficultyLevel, qid)
+    if okL and type(lvl) == "number" and lvl > 0 then
+      qEntry.qlvl = math.floor(lvl)
+    end
+  end
+
+  if (not qEntry.xp or qEntry.xp <= 0) and GetQuestLogRewardXP then
+    local okX, xp = pcall(GetQuestLogRewardXP, qid)
+    if okX and type(xp) == "number" and xp > 0 then
+      qEntry.xp = math.floor(xp)
+    end
+  end
+
+  if (not qEntry.money or qEntry.money <= 0) and GetQuestLogRewardMoney then
+    local okM, money = pcall(GetQuestLogRewardMoney, qid)
+    if okM and type(money) == "number" and money > 0 then
+      qEntry.money = math.floor(money)
+    end
+  end
+
+  qEntry.ts = (time and time()) or 0
+  cx.quests[key] = qEntry
+  cx.updatedAt = qEntry.ts
+  trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+  return true
+end
+
+local function requestItemLoadFromServer(itemId)
+  if C_Item and C_Item.RequestLoadItemDataByID then
+    pcall(C_Item.RequestLoadItemDataByID, itemId)
+  end
+  -- Hidden SetHyperlink also triggers SMSG_ITEM_QUERY_SINGLE_RESPONSE in Classic/Forever
+  if not isPlayerInCombat() then
+    local tip = getCodexScanTooltip()
+    if tip and tip.SetHyperlink then
+      pcall(function()
+        tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+        tip:ClearLines()
+        tip:SetHyperlink("item:" .. tostring(itemId))
+      end)
+    end
+  end
+end
+
+local function requestQuestLoadFromServer(qid)
+  if C_QuestLog and C_QuestLog.RequestLoadQuestByID then
+    pcall(C_QuestLog.RequestLoadQuestByID, qid)
+  end
+  -- Hidden SetHyperlink("quest:<id>") triggers QuestCache fetch in Classic/Forever
+  if not isPlayerInCombat() then
+    local tip = getCodexScanTooltip()
+    if tip and tip.SetHyperlink then
+      pcall(function()
+        tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+        tip:ClearLines()
+        tip:SetHyperlink("quest:" .. tostring(qid))
+      end)
+    end
+  end
+end
+
+local function processBackscanTick()
+  if not LFC.isModuleActive("codex") then return end
+  if isPlayerInCombat() then return end
+
+  -- 1. Process up to 24 queued items per 0.5s tick (~2,880 items/min, < 0.3ms/tick)
+  local itemBudget = 24
+  while itemBudget > 0 and itemQueueHead <= #pendingItemQueue do
+    local itemId = pendingItemQueue[itemQueueHead]
+    itemQueueHead = itemQueueHead + 1
+    queuedItemSet[itemId] = nil
+    itemBudget = itemBudget - 1
+
+    local _, full = recordCodexItem(itemId)
+    if not full then
+      local tries = (itemAttemptCount[itemId] or 0) + 1
+      itemAttemptCount[itemId] = tries
+      if tries <= 2 then
+        requestItemLoadFromServer(itemId)
+        -- Re-enqueue once after server roundtrip if ITEM_DATA_LOAD_RESULT doesn't catch it first
+        if C_Timer and C_Timer.After then
+          C_Timer.After(2.0, function()
+            local cx = ensureCodexStore()
+            if not isItemFullyCataloged(cx.items[tostring(itemId)]) and (itemAttemptCount[itemId] or 0) < 3 then
+              enqueueItemForBackscan(itemId)
+            end
+          end)
+        end
+      end
+    end
+  end
+
+  -- 2. Process up to 16 queued completed quests per 0.5s tick (~1,920 quests/min)
+  local questBudget = 16
+  while questBudget > 0 and questQueueHead <= #pendingQuestQueue do
+    local qid = pendingQuestQueue[questQueueHead]
+    questQueueHead = questQueueHead + 1
+    queuedQuestSet[qid] = nil
+    questBudget = questBudget - 1
+
+    local okRecorded = recordCompletedQuestById(qid)
+    if not okRecorded then
+      local tries = (questAttemptCount[qid] or 0) + 1
+      questAttemptCount[qid] = tries
+      if tries <= 2 then
+        requestQuestLoadFromServer(qid)
+        if C_Timer and C_Timer.After then
+          C_Timer.After(2.5, function()
+            local cx = ensureCodexStore()
+            if not isQuestCataloged(cx.quests[tostring(qid)]) and (questAttemptCount[qid] or 0) < 3 then
+              enqueueQuestForBackscan(qid)
+            end
+          end)
+        end
+      end
+    end
+  end
+
+  -- Compact & stop ticker automatically when both queues finish draining
+  if itemQueueHead > #pendingItemQueue then
+    pendingItemQueue = {}
+    itemQueueHead = 1
+  end
+  if questQueueHead > #pendingQuestQueue then
+    pendingQuestQueue = {}
+    questQueueHead = 1
+  end
+  if #pendingItemQueue == 0 and #pendingQuestQueue == 0 and backscanTicker then
+    backscanTicker:Cancel()
+    backscanTicker = nil
+  end
+end
+
+ensureBackscanTicker = function()
+  if backscanTicker or not (C_Timer and C_Timer.NewTicker) then return end
+  if itemQueueHead > #pendingItemQueue and questQueueHead > #pendingQuestQueue then return end
+  backscanTicker = C_Timer.NewTicker(0.5, function()
+    pcall(processBackscanTick)
+  end)
+end
+
+-- ============================================================================
+-- Auction House Database & Live Browse/Replicate Harvester
+-- ============================================================================
+
+local function harvestAuctionHouseDatabases()
+  local cx = ensureCodexStore()
+  local enqueued = 0
+
+  -- 1. Desktop-injected queue (`LiteForgeCodexQueue.lua` from local Auctionator CBOR + server missing Market items)
+  if type(LiteForgeCodexQueue) == "table" and type(LiteForgeCodexQueue.itemIds) == "table" then
+    local qFlavor = LiteForgeCodexQueue.flavor
+    if not qFlavor or qFlavor == "" or qFlavor == cx.flavor then
+      for i = 1, #LiteForgeCodexQueue.itemIds do
+        if enqueueItemForBackscan(LiteForgeCodexQueue.itemIds[i]) then
+          enqueued = enqueued + 1
+        end
+      end
+    end
+  end
+
+  -- 2. Live decoded Auctionator in-memory database (`Auctionator.Database.db` — works even with CBOR __dbversion 8!)
+  if type(_G.Auctionator) == "table"
+    and type(_G.Auctionator.Database) == "table"
+    and type(_G.Auctionator.Database.db) == "table"
+  then
+    for itemKey, _ in pairs(_G.Auctionator.Database.db) do
+      if enqueueItemForBackscan(itemKey) then
+        enqueued = enqueued + 1
+      end
+    end
+  end
+
+  -- 3. Uncompressed legacy AUCTIONATOR_PRICE_DATABASE table keys (when non-CBOR table)
+  if type(_G.AUCTIONATOR_PRICE_DATABASE) == "table" then
+    for realmKey, realmTbl in pairs(_G.AUCTIONATOR_PRICE_DATABASE) do
+      if type(realmKey) == "string" and string.sub(realmKey, 1, 2) ~= "__" and type(realmTbl) == "table" then
+        for itemKey, _ in pairs(realmTbl) do
+          if itemKey ~= "serialized" and itemKey ~= "version" then
+            if enqueueItemForBackscan(itemKey) then
+              enqueued = enqueued + 1
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- 4. Aux addon item cache (`aux` / `aux_items`) if installed
+  if type(_G.aux_items) == "table" then
+    for itemKey, _ in pairs(_G.aux_items) do
+      if enqueueItemForBackscan(itemKey) then
+        enqueued = enqueued + 1
+      end
+    end
+  end
+
+  return enqueued
+end
+
+local function scanLiveAuctionHouseListings()
+  if not LFC.isModuleActive("codex") then return end
+
+  -- Classic / Forever / TBC / MoP AuctionFrame list & full ReplicateItems() dump
+  if GetNumAuctionItems and GetAuctionItemLink then
+    local okN, batch = pcall(GetNumAuctionItems, "list")
+    local count = (okN and tonumber(batch)) or 0
+    if count > 0 then
+      local limit = math.min(count, 40000)
+      local directBudget = (count <= 100 and not isPlayerInCombat()) and 25 or 0
+      for i = 1, limit do
+        local okL, link = pcall(GetAuctionItemLink, "list", i)
+        if okL and link then
+          if directBudget > 0 then
+            local _, full = recordCodexItem(link)
+            directBudget = directBudget - 1
+            if not full then enqueueItemForBackscan(link) end
+          else
+            enqueueItemForBackscan(link)
+          end
+        end
+      end
+    end
+  end
+
+  -- Modern C_AuctionHouse browse & replicate results
+  if C_AuctionHouse then
+    if C_AuctionHouse.GetBrowseResults then
+      local okB, results = pcall(C_AuctionHouse.GetBrowseResults)
+      if okB and type(results) == "table" then
+        for i = 1, math.min(#results, 2000) do
+          local r = results[i]
+          local iid = r and r.itemKey and r.itemKey.itemID
+          if iid then enqueueItemForBackscan(iid) end
+        end
+      end
+    end
+    if C_AuctionHouse.GetNumReplicateItems and C_AuctionHouse.GetReplicateItemInfo then
+      local okR, numRep = pcall(C_AuctionHouse.GetNumReplicateItems)
+      local nRep = (okR and tonumber(numRep)) or 0
+      for i = 0, math.min(nRep - 1, 45000) do
+        local okI, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, itemID =
+          pcall(C_AuctionHouse.GetReplicateItemInfo, i)
+        if okI and type(itemID) == "number" and itemID > 0 then
+          enqueueItemForBackscan(itemID)
+        end
+      end
+    end
+  end
+end
+
+-- ============================================================================
+-- Character Completed-Quests Back-Scanner
+-- ============================================================================
+
+local function harvestCharacterCompletedQuests()
+  local completedSet = {}
+  local foundCount = 0
+
+  -- 1. Modern / 1.15+ C_QuestLog.GetAllCompletedQuestIDs() -> array of quest IDs
+  if C_QuestLog and C_QuestLog.GetAllCompletedQuestIDs then
+    local okA, list = pcall(C_QuestLog.GetAllCompletedQuestIDs)
+    if okA and type(list) == "table" then
+      for i = 1, #list do
+        local qid = tonumber(list[i])
+        if qid and qid > 0 and not completedSet[qid] then
+          completedSet[qid] = true
+          foundCount = foundCount + 1
+        end
+      end
+    end
+  end
+
+  -- 2. Classic / Forever GetQuestsCompleted() -> { [questID] = true }
+  if GetQuestsCompleted then
+    local okQ, tbl = pcall(GetQuestsCompleted)
+    if okQ and type(tbl) == "table" then
+      for k, v in pairs(tbl) do
+        local qid = tonumber(k)
+        if qid and qid > 0 and v and not completedSet[qid] then
+          completedSet[qid] = true
+          foundCount = foundCount + 1
+        end
+      end
+    end
+  end
+
+  -- 3. Merge monotonically with character record `rec.quests.completedCsv` across all characters
+  local rec = LFC.ensureCharacterRecord and LFC.ensureCharacterRecord() or nil
+  if rec and type(rec.quests) == "table" and type(rec.quests.completedCsv) == "string" and rec.quests.completedCsv ~= "" then
+    for tok in string.gmatch(rec.quests.completedCsv, "(%d+)") do
+      local qid = tonumber(tok)
+      if qid and qid > 0 and not completedSet[qid] then
+        completedSet[qid] = true
+        foundCount = foundCount + 1
+      end
+    end
+  end
+
+  if foundCount == 0 then return 0, 0 end
+
+  local sortedIds = {}
+  local enqueued = 0
+  for qid in pairs(completedSet) do
+    sortedIds[#sortedIds + 1] = qid
+    if enqueueQuestForBackscan(qid) then
+      enqueued = enqueued + 1
+    end
+  end
+  table.sort(sortedIds)
+
+  if rec and type(rec.quests) == "table" then
+    local parts = {}
+    for i = 1, #sortedIds do
+      parts[i] = tostring(sortedIds[i])
+    end
+    rec.quests.completedCsv = table.concat(parts, ",")
+    rec.quests.completedCount = #sortedIds
+    rec.quests.updatedAt = (time and time()) or 0
+  end
+
+  return #sortedIds, enqueued
+end
+
+-- ============================================================================
+-- NPCs, Loot, Vendors, Open Quests, Spells & Passive Player State
+-- ============================================================================
 
 local function recordCodexNpcUnit(unit)
   if not UnitGUID or not UnitName or not UnitExists then return nil end
@@ -262,7 +868,7 @@ local function recordCodexNpcUnit(unit)
     local l2 = _G["GameTooltipTextLeft2"]
     local txt2 = l2 and l2.GetText and l2:GetText()
     if type(txt2) == "string" and txt2 ~= "" and not string.find(txt2, "^Level ") then
-      local cleanSub = string.gsub(txt2, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      local cleanSub = stripColorCodes(txt2)
       if #cleanSub > 1 and #cleanSub <= 48 then
         entry.sub = cleanSub
       end
@@ -390,7 +996,11 @@ local function scanCodexMerchant()
   local num = math.min(120, tonumber(GetMerchantNumItems()) or 0)
   for i = 1, num do
     local link = GetMerchantItemLink and GetMerchantItemLink(i)
-    local itemId = link and recordCodexItem(link)
+    local itemId, full = nil, false
+    if link then
+      itemId, full = recordCodexItem(link)
+      if itemId and not full then enqueueItemForBackscan(itemId) end
+    end
     if itemId and nEntry and GetMerchantItemInfo then
       local okI, _, _, price, quantity, _, _, extendedCost = pcall(GetMerchantItemInfo, i)
       if okI and type(price) == "number" and price > 0 and not extendedCost then
@@ -450,8 +1060,12 @@ local function scanCodexOpenQuest(isCompleteStage)
     if nRew > 0 then
       local rList = {}
       for i = 1, nRew do
-        local iid = recordCodexItem(GetQuestItemLink("reward", i))
-        if iid then rList[#rList + 1] = iid end
+        local link = GetQuestItemLink("reward", i)
+        local iid, full = recordCodexItem(link)
+        if iid then
+          rList[#rList + 1] = iid
+          if not full then enqueueItemForBackscan(iid) end
+        end
       end
       if #rList > 0 then qEntry.rewards = rList end
     end
@@ -461,8 +1075,12 @@ local function scanCodexOpenQuest(isCompleteStage)
     if nCh > 0 then
       local cList = {}
       for i = 1, nCh do
-        local iid = recordCodexItem(GetQuestItemLink("choice", i))
-        if iid then cList[#cList + 1] = iid end
+        local link = GetQuestItemLink("choice", i)
+        local iid, full = recordCodexItem(link)
+        if iid then
+          cList[#cList + 1] = iid
+          if not full then enqueueItemForBackscan(iid) end
+        end
       end
       if #cList > 0 then qEntry.choices = cList end
     end
@@ -479,7 +1097,9 @@ local function recordCodexSpellById(spellId, className, rankHint)
   local cx = ensureCodexStore()
   local key = tostring(spellId)
   local existing = cx.spells[key]
-  if existing and type(existing.lines) == "table" and #existing.lines > 0 then return end
+  if existing and type(existing.lines) == "table" and #existing.lines > 0 and type(existing.icon) == "string" and existing.icon ~= "" then
+    return
+  end
 
   local name, rank, icon = nil, nil, nil
   if GetSpellInfo then
@@ -492,11 +1112,15 @@ local function recordCodexSpellById(spellId, className, rankHint)
       icon = info.iconID
     end
   end
+  if (not icon or tostring(icon) == "") and GetSpellTexture then
+    local okT, tex = pcall(GetSpellTexture, spellId)
+    if okT and tex then icon = tex end
+  end
   if type(name) ~= "string" or name == "" then return end
 
   local lines, costTxt, rangeTxt, castTxt, cdTxt = {}, "", "", "", ""
   local tip = getCodexScanTooltip()
-  if tip and tip.SetSpellByID and not (InCombatLockdown and InCombatLockdown()) then
+  if tip and tip.SetSpellByID and not isPlayerInCombat() then
     pcall(function()
       tip:SetOwner(WorldFrame, "ANCHOR_NONE")
       tip:ClearLines()
@@ -505,10 +1129,8 @@ local function recordCodexSpellById(spellId, className, rankHint)
       for i = 2, num do
         local lf = _G["LiteForgeCodexScanTipTextLeft" .. tostring(i)]
         local rf = _G["LiteForgeCodexScanTipTextRight" .. tostring(i)]
-        local lt = lf and lf.GetText and lf:GetText()
-        local rt = rf and rf.IsShown and rf:IsShown() and rf.GetText and rf:GetText()
-        local cl = (type(lt) == "string") and string.gsub(lt, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or ""
-        local cr = (type(rt) == "string") and string.gsub(rt, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or ""
+        local cl = stripColorCodes(lf and lf.GetText and lf:GetText())
+        local cr = stripColorCodes(rf and rf.IsShown and rf:IsShown() and rf.GetText and rf:GetText())
         if i <= 4 then
           if string.find(cl, "Mana") or string.find(cl, "Rage") or string.find(cl, "Energy") then costTxt = cl end
           if string.find(cr, "yd") or string.find(cl, "yd range") then rangeTxt = (cr ~= "" and cr or cl) end
@@ -540,38 +1162,47 @@ local function recordCodexSpellById(spellId, className, rankHint)
 end
 
 local function scanCodexPassivePlayerState()
-  if not LFC.isModuleActive("codex") or (InCombatLockdown and InCombatLockdown()) then return end
+  if not LFC.isModuleActive("codex") or isPlayerInCombat() then return end
   local now = (GetTime and GetTime()) or 0
-  if (now - lastPassiveSweepAt) < 15.0 then return end
+  if (now - lastPassiveSweepAt) < 12.0 then return end
   lastPassiveSweepAt = now
 
-  -- 1. Equipped items & bags (budgeted up to 36 uncached items per sweep)
-  local itemBudget = 36
+  pcall(scanCurrentZoneMapArt)
+
+  -- 1. Equipped items, bags & bank (queues any uncached items seamlessly)
+  local itemBudget = 48
   local cx = ensureCodexStore()
   if GetInventoryItemLink then
     for slot = 1, 19 do
-      if itemBudget <= 0 then break end
       local okL, link = pcall(GetInventoryItemLink, "player", slot)
       local iid = okL and parseItemIdFromLink(link)
-      if iid and not cx.items[tostring(iid)] then
-        recordCodexItem(link)
-        itemBudget = itemBudget - 1
+      if iid and not isItemFullyCataloged(cx.items[tostring(iid)]) then
+        if itemBudget > 0 then
+          local _, full = recordCodexItem(link)
+          itemBudget = itemBudget - 1
+          if not full then enqueueItemForBackscan(iid) end
+        else
+          enqueueItemForBackscan(iid)
+        end
       end
     end
   end
   local getNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
   local getBagLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
-  if getNumSlots and getBagLink and itemBudget > 0 then
-    for bag = 0, 4 do
-      if itemBudget <= 0 then break end
+  if getNumSlots and getBagLink then
+    for bag = 0, 11 do
       local okN, nSlots = pcall(getNumSlots, bag)
       for slot = 1, (okN and tonumber(nSlots) or 0) do
-        if itemBudget <= 0 then break end
         local okL, link = pcall(getBagLink, bag, slot)
         local iid = okL and parseItemIdFromLink(link)
-        if iid and not cx.items[tostring(iid)] then
-          recordCodexItem(link)
-          itemBudget = itemBudget - 1
+        if iid and not isItemFullyCataloged(cx.items[tostring(iid)]) then
+          if itemBudget > 0 then
+            local _, full = recordCodexItem(link)
+            itemBudget = itemBudget - 1
+            if not full then enqueueItemForBackscan(iid) end
+          else
+            enqueueItemForBackscan(iid)
+          end
         end
       end
     end
@@ -588,29 +1219,63 @@ local function scanCodexPassivePlayerState()
           currentHeaderZone = title
         elseif type(questID) == "number" and questID > 0 then
           local qk = tostring(questID)
-          local qEntry = cx.quests[qk]
-          if not qEntry or not qEntry.qlvl then
-            qEntry = qEntry or { id = questID }
-            qEntry.name = title
-            if type(level) == "number" and level > 0 then qEntry.qlvl = level end
-            if currentHeaderZone ~= "" and (not qEntry.zone or qEntry.zone == "") then
-              qEntry.zone = currentHeaderZone
-            end
-            qEntry.ts = (time and time()) or 0
-            cx.quests[qk] = qEntry
-            trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+          local qEntry = cx.quests[qk] or { id = questID }
+          qEntry.name = title
+          if type(level) == "number" and level > 0 then qEntry.qlvl = level end
+          if currentHeaderZone ~= "" and (not qEntry.zone or qEntry.zone == "") then
+            qEntry.zone = currentHeaderZone
           end
+          if (not qEntry.obj or qEntry.obj == "") and GetQuestLogLeaderBoard then
+            local okL, nObj = pcall(GetNumQuestLeaderBoards, i)
+            if okL and type(nObj) == "number" and nObj > 0 then
+              local oParts = {}
+              for oi = 1, math.min(6, nObj) do
+                local okDesc, desc = pcall(GetQuestLogLeaderBoard, oi, i)
+                if okDesc and type(desc) == "string" and desc ~= "" then
+                  oParts[#oParts + 1] = stripColorCodes(desc)
+                end
+              end
+              if #oParts > 0 then
+                qEntry.obj = string.sub(table.concat(oParts, " • "), 1, 500)
+              end
+            end
+          end
+          qEntry.ts = (time and time()) or 0
+          cx.quests[qk] = qEntry
+          trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
+        end
+      end
+    end
+  elseif C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
+    local okQ, numEntries = pcall(C_QuestLog.GetNumQuestLogEntries)
+    local currentHeaderZone = ""
+    for i = 1, (okQ and tonumber(numEntries) or 0) do
+      local okI, info = pcall(C_QuestLog.GetInfo, i)
+      if okI and type(info) == "table" and type(info.title) == "string" and info.title ~= "" then
+        if info.isHeader then
+          currentHeaderZone = info.title
+        elseif type(info.questID) == "number" and info.questID > 0 then
+          local qk = tostring(info.questID)
+          local qEntry = cx.quests[qk] or { id = info.questID }
+          qEntry.name = info.title
+          if type(info.level) == "number" and info.level > 0 then qEntry.qlvl = info.level end
+          if currentHeaderZone ~= "" and (not qEntry.zone or qEntry.zone == "") then
+            qEntry.zone = currentHeaderZone
+          end
+          qEntry.ts = (time and time()) or 0
+          cx.quests[qk] = qEntry
+          trimCodexMap(cx.quests, MAX_CODEX_QUESTS)
         end
       end
     end
   end
 
-  -- 3. Known Player Spellbook spells (budgeted up to 24 uncached spells per sweep)
+  -- 3. Known Player Spellbook spells (budgeted up to 36 uncached spells per sweep)
   if GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemInfo then
     local playerClass = (UnitClass and UnitClass("player")) or ""
-    local spellBudget = 24
+    local spellBudget = 36
     local okTabs, numTabs = pcall(GetNumSpellTabs)
-    for t = 1, math.min(4, okTabs and tonumber(numTabs) or 0) do
+    for t = 1, math.min(6, okTabs and tonumber(numTabs) or 0) do
       if spellBudget <= 0 then break end
       local okTab, _, _, offset, numSpells = pcall(GetSpellTabInfo, t)
       if okTab and type(offset) == "number" and type(numSpells) == "number" then
@@ -619,9 +1284,7 @@ local function scanCodexPassivePlayerState()
           local okI, skillType, spellId = pcall(GetSpellBookItemInfo, s, "spell")
           if okI and skillType == "SPELL" and type(spellId) == "number" and spellId > 0 then
             if not cx.spells[tostring(spellId)] then
-              local subName = GetSpellBookItemName and select(2, pcall(GetSpellBookItemName, s, "spell"))
               local rankHint = (GetSpellSubtext and GetSpellSubtext(spellId)) or nil
-              local _ = subName
               recordCodexSpellById(spellId, playerClass, rankHint)
               spellBudget = spellBudget - 1
             end
@@ -631,34 +1294,18 @@ local function scanCodexPassivePlayerState()
     end
   end
 
-  -- 4. Auctionator Price Database passive bridge (budgeted up to 24 uncached AH items per sweep)
-  if itemBudget > 0 and type(_G.AUCTIONATOR_PRICE_DATABASE) == "table" then
-    for realmKey, realmTbl in pairs(_G.AUCTIONATOR_PRICE_DATABASE) do
-      if itemBudget <= 0 then break end
-      if realmKey ~= "__dbversion" and type(realmTbl) == "table" then
-        for rawKey, _ in pairs(realmTbl) do
-          if itemBudget <= 0 then break end
-          local iid = tonumber(rawKey) or (type(rawKey) == "string" and tonumber(string.match(rawKey, "^(%d+)")))
-          if iid and iid > 0 and not cx.items[tostring(iid)] then
-            local recorded = recordCodexItem(iid)
-            if recorded and cx.items[tostring(iid)] then
-              itemBudget = itemBudget - 1
-            end
-          end
+  -- 4. One-time per session harvest of completed quests & local Auctionator/Market databases
+  if not ahDatabaseHarvested then
+    ahDatabaseHarvested = true
+    pcall(harvestCharacterCompletedQuests)
+    pcall(harvestAuctionHouseDatabases)
+    -- Second pass 12s later in case Auctionator initializes its in-memory Database.db lazily
+    if C_Timer and C_Timer.After then
+      C_Timer.After(12.0, function()
+        if LFC.isModuleActive("codex") then
+          pcall(harvestAuctionHouseDatabases)
         end
-      end
-    end
-  end
-end
-
-local function scanCodexAuctionList()
-  if not GetNumAuctionItems or not GetAuctionItemLink or (InCombatLockdown and InCombatLockdown()) then return end
-  local okN, batchCount = pcall(GetNumAuctionItems, "list")
-  local count = (okN and tonumber(batchCount)) or 0
-  for i = 1, math.min(50, count) do
-    local okL, link = pcall(GetAuctionItemLink, "list", i)
-    if okL and link then
-      recordCodexItem(link)
+      end)
     end
   end
 end
@@ -672,12 +1319,49 @@ local function scheduleCodexPassiveSweep(delay)
   end)
 end
 
+local function triggerManualBackscanAndReport()
+  lastPassiveSweepAt = 0
+  pcall(scanCodexPassivePlayerState)
+  local totalCompleted, qQueued = harvestCharacterCompletedQuests()
+  local ahQueued = harvestAuctionHouseDatabases()
+  ensureBackscanTicker()
+
+  local cx = ensureCodexStore()
+  local nItems = countTableKeys(cx.items)
+  local nQuests = countTableKeys(cx.quests)
+  local nNpcs = countTableKeys(cx.npcs)
+  local nObjects = countTableKeys(cx.objects)
+  local nSpells = countTableKeys(cx.spells)
+  local remItems = math.max(0, #pendingItemQueue - itemQueueHead + 1)
+  local remQuests = math.max(0, #pendingQuestQueue - questQueueHead + 1)
+  local _ = qQueued
+  local _ = ahQueued
+
+  print(string.format(
+    "|cFFD4A853LiteForge Codex (%s):|r %d items, %d quests (%d completed on char), %d NPCs, %d objects, %d spells saved locally.",
+    tostring(cx.flavor or "forever"),
+    nItems,
+    nQuests,
+    totalCompleted or 0,
+    nNpcs,
+    nObjects,
+    nSpells
+  ))
+  if remItems > 0 or remQuests > 0 then
+    print(string.format(
+      "|cFFD4A853LiteForge Codex:|r Back-scanning %d AH/market items & %d completed quests in background out of combat (/reload when done to flush to disk).",
+      remItems,
+      remQuests
+    ))
+  end
+end
+
 -- Hook GameTooltip item & world-object hover passively out-of-combat when available
 if GameTooltip and GameTooltip.HookScript then
   if GameTooltip.GetItem then
     pcall(function()
       GameTooltip:HookScript("OnTooltipSetItem", function(tip)
-        if not LFC.isModuleActive("codex") or (InCombatLockdown and InCombatLockdown()) then return end
+        if not LFC.isModuleActive("codex") or isPlayerInCombat() then return end
         local _, link = tip:GetItem()
         if link then pcall(recordCodexItem, link) end
       end)
@@ -685,16 +1369,13 @@ if GameTooltip and GameTooltip.HookScript then
   end
   pcall(function()
     GameTooltip:HookScript("OnShow", function()
-      if not LFC.isModuleActive("codex") or (InCombatLockdown and InCombatLockdown()) then return end
+      if not LFC.isModuleActive("codex") or isPlayerInCombat() then return end
       if UnitExists and UnitExists("mouseover") then return end
       local l1 = _G["GameTooltipTextLeft1"]
-      local txt = l1 and l1.GetText and l1:GetText()
-      if type(txt) == "string" and txt ~= "" then
-        local clean = string.gsub(txt, "|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-        if #clean >= 3 and #clean <= 64 then
-          lastHoveredWorldObjectName = clean
-          lastHoveredWorldObjectAt = (GetTime and GetTime()) or 0
-        end
+      local txt = stripColorCodes(l1 and l1.GetText and l1:GetText())
+      if #txt >= 3 and #txt <= 64 then
+        lastHoveredWorldObjectName = txt
+        lastHoveredWorldObjectAt = (GetTime and GetTime()) or 0
       end
     end)
   end)
@@ -702,6 +1383,7 @@ end
 
 LFC.registerModule("codex", {
   sweep = scanCodexPassivePlayerState,
+  scanAndReport = triggerManualBackscanAndReport,
   onEnable = function() scheduleCodexPassiveSweep(1.0) end,
 })
 
@@ -709,37 +1391,88 @@ local codexFrame = CreateFrame("Frame")
 for _, ev in ipairs({
   "PLAYER_LOGIN",
   "PLAYER_ENTERING_WORLD",
+  "ZONE_CHANGED_NEW_AREA",
   "BAG_UPDATE_DELAYED",
+  "BANKFRAME_OPENED",
   "MERCHANT_SHOW",
-  "AUCTION_ITEM_LIST_UPDATE",
   "LOOT_READY",
   "LOOT_OPENED",
   "QUEST_DETAIL",
   "QUEST_COMPLETE",
+  "QUEST_TURNED_IN",
   "PLAYER_TARGET_CHANGED",
   "UPDATE_MOUSEOVER_UNIT",
+  "AUCTION_HOUSE_SHOW",
+  "AUCTION_HOUSE_CLOSED",
+  "AUCTION_ITEM_LIST_UPDATE",
+  "REPLICATE_ITEM_LIST_UPDATE",
+  "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED",
+  "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
+  "ITEM_DATA_LOAD_RESULT",
+  "QUEST_DATA_LOAD_RESULT",
 }) do
   pcall(function() codexFrame:RegisterEvent(ev) end)
 end
 
-codexFrame:SetScript("OnEvent", function(_, event)
+codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
   if not LFC.isModuleActive("codex") then return end
   if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
     scheduleCodexPassiveSweep(3.5)
-  elseif event == "BAG_UPDATE_DELAYED" then
-    scheduleCodexPassiveSweep(4.0)
+  elseif event == "ZONE_CHANGED_NEW_AREA" then
+    pcall(scanCurrentZoneMapArt)
+  elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" then
+    scheduleCodexPassiveSweep(3.0)
   elseif event == "MERCHANT_SHOW" then
     pcall(scanCodexMerchant)
-  elseif event == "AUCTION_ITEM_LIST_UPDATE" then
-    pcall(scanCodexAuctionList)
   elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
     pcall(scanCodexLoot)
   elseif event == "QUEST_DETAIL" then
     pcall(scanCodexOpenQuest, false)
   elseif event == "QUEST_COMPLETE" then
     pcall(scanCodexOpenQuest, true)
+  elseif event == "QUEST_TURNED_IN" then
+    if type(arg1) == "number" and arg1 > 0 then
+      enqueueQuestForBackscan(arg1)
+    end
+    if C_Timer and C_Timer.After then
+      C_Timer.After(2.0, function() pcall(harvestCharacterCompletedQuests) end)
+    end
+  elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
+    pcall(harvestAuctionHouseDatabases)
+  elseif event == "AUCTION_ITEM_LIST_UPDATE"
+    or event == "REPLICATE_ITEM_LIST_UPDATE"
+    or event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"
+    or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED"
+  then
+    pcall(scanLiveAuctionHouseListings)
+  elseif event == "ITEM_DATA_LOAD_RESULT" then
+    local itemId = tonumber(arg1)
+    if itemId and itemId > 0 and arg2 and not isPlayerInCombat() then
+      local cx = ensureCodexStore()
+      if not isItemFullyCataloged(cx.items[tostring(itemId)]) then
+        local _, full = recordCodexItem(itemId)
+        if not full and C_Timer and C_Timer.After then
+          C_Timer.After(0.1, function()
+            if not isPlayerInCombat() then pcall(recordCodexItem, itemId) end
+          end)
+        end
+      end
+    end
+  elseif event == "QUEST_DATA_LOAD_RESULT" then
+    local qid = tonumber(arg1)
+    if qid and qid > 0 and arg2 and not isPlayerInCombat() then
+      local cx = ensureCodexStore()
+      if not isQuestCataloged(cx.quests[tostring(qid)]) then
+        local okQ = recordCompletedQuestById(qid)
+        if not okQ and C_Timer and C_Timer.After then
+          C_Timer.After(0.1, function()
+            if not isPlayerInCombat() then pcall(recordCompletedQuestById, qid) end
+          end)
+        end
+      end
+    end
   elseif event == "PLAYER_TARGET_CHANGED" or event == "UPDATE_MOUSEOVER_UNIT" then
-    if not (InCombatLockdown and InCombatLockdown()) then
+    if not isPlayerInCombat() then
       local now = (GetTime and GetTime()) or 0
       if event == "PLAYER_TARGET_CHANGED" or (now - lastUnitScanAt) >= 0.75 then
         lastUnitScanAt = now

@@ -6,7 +6,7 @@
 local Core = _G.LiteForgeCompanionCore or {}
 _G.LiteForgeCompanionCore = Core
 
-Core.VERSION = "0.41.1"
+Core.VERSION = "0.42.0"
 Core.MIN_COOLDOWN_SECONDS = 3600
 Core.MAX_COOLDOWN_SECONDS = 14 * 86400
 Core.UINT32_WRAP_SECONDS = 4294967.296
@@ -696,6 +696,14 @@ SlashCmdList["LITEFORGECOMPANION"] = function(msg)
     local gMod = Core.modules.guide
     if gMod and gMod.resetPos and Core.isModuleActive("guide") then
       gMod.resetPos()
+    end
+    return
+  elseif cmd == "codex" or cmd == "scan" then
+    local cxMod = Core.modules.codex
+    if cxMod and cxMod.scanAndReport and Core.isModuleActive("codex") then
+      cxMod.scanAndReport()
+    else
+      print("|cFFD4A853LiteForge Companion:|r Codex Collector module is disabled. Type |cFFD4A853/lc enable codex|r.")
     end
     return
   end
