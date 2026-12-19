@@ -588,6 +588,16 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     }
   }
 
+  const sortedDropdownChars = useMemo(() => {
+    return [...myArmoryChars].sort(
+      (a, b) =>
+        Number(b.flavor === activeFlavor) - Number(a.flavor === activeFlavor) ||
+        Number(b.flavor === "forever") - Number(a.flavor === "forever") ||
+        b.level - a.level ||
+        b.avgItemLevel - a.avgItemLevel,
+    );
+  }, [myArmoryChars, activeFlavor]);
+
   const ctxValue = useMemo(
     () => ({
       activeFlavor,
@@ -892,10 +902,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         )}
                       </div>
 
-                      {myArmoryChars.length > 0 ? (
+                      {sortedDropdownChars.length > 0 ? (
                         <div className="lf-dropdown-char-list">
-                          {myArmoryChars.slice(0, 8).map((ch) => {
+                          {sortedDropdownChars.slice(0, 8).map((ch) => {
                             const col = wowClassColor(ch.className);
+                            const edShort = getFlavorInfo(ch.flavor).shortLabel;
                             return (
                               <Link
                                 key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
@@ -903,7 +914,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                                 params={{
                                   flavor: flavorToSlug(ch.flavor),
                                   realm: ch.realmSlug,
-                                  name: ch.name,
+                                  name:
+                                    ch.flavor === "forever"
+                                      ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
+                                      : ch.name,
                                 }}
                                 preload="intent"
                                 className="lf-dropdown-char-item"
@@ -920,7 +934,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                                       {ch.name}
                                     </strong>
                                     <span>
-                                      Lv {ch.level} {ch.className} · {ch.realm}
+                                      Lv {ch.level} {ch.className} · {ch.realm} ·{" "}
+                                      {edShort}
                                     </span>
                                   </div>
                                 </div>
@@ -1228,10 +1243,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   )}
                 </div>
 
-                {myArmoryChars.length > 0 ? (
+                {sortedDropdownChars.length > 0 ? (
                   <div className="lf-dropdown-char-list">
-                    {myArmoryChars.slice(0, 8).map((ch) => {
+                    {sortedDropdownChars.slice(0, 8).map((ch) => {
                       const col = wowClassColor(ch.className);
+                      const edShort = getFlavorInfo(ch.flavor).shortLabel;
                       return (
                         <Link
                           key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
@@ -1239,7 +1255,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                           params={{
                             flavor: flavorToSlug(ch.flavor),
                             realm: ch.realmSlug,
-                            name: ch.name,
+                            name:
+                              ch.flavor === "forever"
+                                ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
+                                : ch.name,
                           }}
                           preload="intent"
                           className="lf-dropdown-char-item"
@@ -1254,7 +1273,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                             <div className="lf-dropdown-char-text">
                               <strong style={{ color: col }}>{ch.name}</strong>
                               <span>
-                                Lv {ch.level} {ch.className} · {ch.realm}
+                                Lv {ch.level} {ch.className} · {ch.realm} ·{" "}
+                                {edShort}
                               </span>
                             </div>
                           </div>

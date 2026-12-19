@@ -499,6 +499,8 @@ pub struct IncomingSyncCharacter {
     #[serde(default)]
     pub render_url: Option<String>,
     #[serde(default)]
+    pub fallback_avg_ilvl: Option<i64>,
+    #[serde(default)]
     pub equipment: Vec<ArmoryEquippedItem>,
     #[serde(default)]
     pub talents: ArmoryTalentsPayload,
@@ -566,7 +568,12 @@ pub fn upsert_armory_character(
         hydrate_equipment_from_codex(cx, flavor, &mut clean_eq);
     }
 
-    let avg_ilvl = compute_average_ilvl(&clean_eq);
+    let computed_ilvl = compute_average_ilvl(&clean_eq);
+    let avg_ilvl = if computed_ilvl > 0 {
+        computed_ilvl
+    } else {
+        ch.fallback_avg_ilvl.unwrap_or(0).max(0)
+    };
     let (spec_name, talent_summary) = summarize_talents(&ch.talents);
 
     let eq_json = serde_json::to_string(&clean_eq).unwrap_or_else(|_| "[]".into());
@@ -689,6 +696,457 @@ fn bnet_quality_to_i64(q: &str) -> i64 {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct DiscoveredBnetChar {
+    pub api_host: &'static str,
+    pub region: &'static str,
+    pub profile_ns: &'static str,
+    pub flavor: &'static str,
+    pub name: String,
+    pub char_slug: String,
+    pub realm_name: String,
+    pub realm_slug: String,
+    pub char_href: String,
+    pub protected_href: String,
+    pub level: i64,
+    pub race: String,
+    pub class_name: String,
+    pub faction: String,
+}
+
+fn normalize_bnet_faction(raw: &str) -> String {
+    let t = raw.trim();
+    match t.to_ascii_uppercase().as_str() {
+        "ALLIANCE" => "Alliance".to_string(),
+        "HORDE" => "Horde".to_string(),
+        "NEUTRAL" => "Neutral".to_string(),
+        _ => t.to_string(),
+    }
+}
+
+fn normalize_forever_ruleset_label(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    match t.to_ascii_uppercase().as_str() {
+        "NORMAL" | "PVE" => "Normal".to_string(),
+        "PVP" => "PvP".to_string(),
+        "RP" | "ROLEPLAY" => "Roleplay".to_string(),
+        "RPPVP" | "RP_PVP" | "ROLEPLAY_PVP" => "RP-PvP".to_string(),
+        "HARDCORE" | "HC" => "Hardcore".to_string(),
+        _ => t.to_string(),
+    }
+}
+
+fn strip_url_query(raw: &str) -> String {
+    let t = raw.trim();
+    match t.split_once('?') {
+        Some((base, _)) => base.trim_end_matches('/').to_string(),
+        None => t.trim_end_matches('/').to_string(),
+    }
+}
+
+fn combine_first_and_surname(first: &str, surname: &str) -> String {
+    let f = first.trim();
+    let s = surname.trim();
+    if f.is_empty() {
+        return String::new();
+    }
+    if s.is_empty() {
+        return f.to_string();
+    }
+    let f_low = f.to_lowercase();
+    let s_low = s.to_lowercase();
+    if f_low.ends_with(&format!(" {}", s_low)) || f_low.ends_with(&format!("-{}", s_low)) {
+        f.to_string()
+    } else {
+        format!("{} {}", f, s)
+    }
+}
+
+fn build_forever_character_slug(
+    first: &str,
+    surname: &str,
+    explicit_slug: &str,
+    char_href: &str,
+) -> String {
+    if !explicit_slug.trim().is_empty() {
+        return explicit_slug.trim().to_lowercase();
+    }
+    if let Some(idx) = char_href.find("/profile/wow/character/") {
+        let tail = &char_href[idx + "/profile/wow/character/".len()..];
+        let last_seg = tail.rsplit('/').next().unwrap_or("").trim();
+        if !last_seg.is_empty() {
+            return last_seg.to_lowercase();
+        }
+    }
+    let combined = combine_first_and_surname(first, surname);
+    combined
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+pub(crate) fn parse_bnet_account_characters(
+    api_host: &'static str,
+    region: &'static str,
+    profile_ns: &'static str,
+    flavor: &'static str,
+    v: &Value,
+) -> Vec<DiscoveredBnetChar> {
+    let mut out = Vec::new();
+    let Some(accounts) = v.get("wow_accounts").and_then(|x| x.as_array()) else {
+        return out;
+    };
+
+    for acc in accounts {
+        let Some(chars) = acc.get("characters").and_then(|x| x.as_array()) else {
+            continue;
+        };
+        for c in chars {
+            let first_name = c
+                .get("name")
+                .or_else(|| c.pointer("/character/name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            if first_name.is_empty() {
+                continue;
+            }
+            let surname = c
+                .get("surname")
+                .or_else(|| c.pointer("/character/surname"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            let display_name = combine_first_and_surname(first_name, surname);
+
+            let raw_href = c
+                .pointer("/character/href")
+                .or_else(|| c.pointer("/character/key/href"))
+                .or_else(|| c.pointer("/key/href"))
+                .or_else(|| c.pointer("/_links/self/href"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let char_href = strip_url_query(raw_href);
+
+            let protected_href = c
+                .pointer("/protected_character/href")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            let explicit_char_slug = c
+                .get("character_slug")
+                .or_else(|| c.pointer("/character/slug"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+
+            let char_slug = if flavor == "forever" || !surname.is_empty() {
+                build_forever_character_slug(first_name, surname, explicit_char_slug, &char_href)
+            } else if !explicit_char_slug.trim().is_empty() {
+                explicit_char_slug.trim().to_lowercase()
+            } else {
+                first_name.to_lowercase()
+            };
+
+            let ruleset_name = c
+                .pointer("/ruleset/name")
+                .or_else(|| c.pointer("/character/ruleset/name"))
+                .or_else(|| c.pointer("/ruleset/type"))
+                .or_else(|| c.pointer("/character/ruleset/type"))
+                .and_then(|x| x.as_str())
+                .map(normalize_forever_ruleset_label)
+                .unwrap_or_default();
+
+            let raw_realm_slug = c
+                .pointer("/realm/slug")
+                .or_else(|| c.pointer("/character/realm/slug"))
+                .or_else(|| c.pointer("/ruleset/slug"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            let raw_realm_name = c
+                .pointer("/realm/name")
+                .or_else(|| c.pointer("/character/realm/name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            let (realm_name, realm_slug) = if flavor == "forever" {
+                let r_name = if !ruleset_name.is_empty() {
+                    ruleset_name
+                } else if !raw_realm_name.is_empty() {
+                    raw_realm_name
+                } else if !raw_realm_slug.is_empty() {
+                    normalize_forever_ruleset_label(&raw_realm_slug)
+                } else {
+                    "WoW Forever".to_string()
+                };
+                let r_slug = if !raw_realm_slug.is_empty() {
+                    slugify_realm(&raw_realm_slug)
+                } else {
+                    slugify_realm(&r_name)
+                };
+                (r_name, r_slug)
+            } else {
+                if raw_realm_slug.is_empty() && raw_realm_name.is_empty() && char_href.is_empty() {
+                    continue;
+                }
+                let r_name = if !raw_realm_name.is_empty() {
+                    raw_realm_name
+                } else {
+                    raw_realm_slug.clone()
+                };
+                let r_slug = if !raw_realm_slug.is_empty() {
+                    raw_realm_slug
+                } else {
+                    slugify_realm(&r_name)
+                };
+                if r_slug.is_empty() {
+                    continue;
+                }
+                (r_name, r_slug)
+            };
+
+            let level = c
+                .get("level")
+                .or_else(|| c.pointer("/character/level"))
+                .and_then(|x| x.as_i64())
+                .unwrap_or(0);
+            let race = c
+                .pointer("/playable_race/name")
+                .or_else(|| c.pointer("/race/name"))
+                .or_else(|| c.pointer("/character/playable_race/name"))
+                .or_else(|| c.pointer("/character/race/name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let class_name = c
+                .pointer("/playable_class/name")
+                .or_else(|| c.pointer("/character_class/name"))
+                .or_else(|| c.pointer("/character/playable_class/name"))
+                .or_else(|| c.pointer("/character/character_class/name"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let faction = c
+                .pointer("/faction/name")
+                .or_else(|| c.pointer("/faction/type"))
+                .or_else(|| c.pointer("/character/faction/name"))
+                .or_else(|| c.pointer("/character/faction/type"))
+                .and_then(|x| x.as_str())
+                .map(normalize_bnet_faction)
+                .unwrap_or_default();
+
+            out.push(DiscoveredBnetChar {
+                api_host,
+                region,
+                profile_ns,
+                flavor,
+                name: display_name,
+                char_slug,
+                realm_name,
+                realm_slug,
+                char_href,
+                protected_href,
+                level,
+                race,
+                class_name,
+                faction,
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn apply_bnet_character_summary_json(
+    flavor: &str,
+    incoming: &mut IncomingSyncCharacter,
+    cv: &Value,
+) {
+    let cv_first = cv
+        .get("name")
+        .or_else(|| cv.pointer("/character/name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    let cv_surname = cv
+        .get("surname")
+        .or_else(|| cv.pointer("/character/surname"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim();
+    if !cv_surname.is_empty() {
+        let base_first = if !cv_first.is_empty() {
+            cv_first.to_string()
+        } else {
+            incoming.name.clone()
+        };
+        incoming.name = combine_first_and_surname(&base_first, cv_surname);
+    } else if incoming.name.is_empty() && !cv_first.is_empty() {
+        incoming.name = cv_first.to_string();
+    }
+
+    if let Some(rs) = cv
+        .pointer("/ruleset/name")
+        .or_else(|| cv.pointer("/ruleset/type"))
+        .and_then(|x| x.as_str())
+    {
+        let norm_rs = normalize_forever_ruleset_label(rs);
+        if !norm_rs.is_empty() {
+            incoming.realm = norm_rs;
+        }
+    } else if (incoming.realm.is_empty() || incoming.realm == "WoW Forever")
+        && cv.pointer("/realm/name").and_then(|x| x.as_str()).is_some()
+    {
+        if let Some(rn) = cv.pointer("/realm/name").and_then(|x| x.as_str()) {
+            if !rn.trim().is_empty() {
+                incoming.realm = if flavor == "forever" {
+                    normalize_forever_ruleset_label(rn)
+                } else {
+                    rn.trim().to_string()
+                };
+            }
+        }
+    }
+
+    if let Some(lvl) = cv.get("level").and_then(|x| x.as_i64()) {
+        if lvl > 0 && lvl >= incoming.level.unwrap_or(0) {
+            incoming.level = Some(lvl);
+        }
+    }
+    if let Some(r_name) = cv
+        .pointer("/race/name")
+        .or_else(|| cv.pointer("/playable_race/name"))
+        .or_else(|| cv.pointer("/character/playable_race/name"))
+        .and_then(|x| x.as_str())
+    {
+        if !r_name.trim().is_empty() {
+            incoming.race = Some(r_name.trim().to_string());
+        }
+    }
+    if let Some(c_name) = cv
+        .pointer("/character_class/name")
+        .or_else(|| cv.pointer("/playable_class/name"))
+        .or_else(|| cv.pointer("/character/playable_class/name"))
+        .and_then(|x| x.as_str())
+    {
+        if !c_name.trim().is_empty() {
+            incoming.class_name = Some(c_name.trim().to_string());
+        }
+    }
+    if let Some(fac) = cv
+        .pointer("/faction/name")
+        .or_else(|| cv.pointer("/faction/type"))
+        .and_then(|x| x.as_str())
+    {
+        let nf = normalize_bnet_faction(fac);
+        if !nf.is_empty() {
+            incoming.faction = Some(nf);
+        }
+    }
+    if let Some(g) = cv.pointer("/guild/name").and_then(|x| x.as_str()) {
+        if !g.trim().is_empty() {
+            incoming.guild_name = Some(g.trim().to_string());
+        }
+    }
+    if let Some(t) = cv.pointer("/active_title/name").and_then(|x| x.as_str()) {
+        if !t.trim().is_empty() {
+            incoming.title = Some(t.trim().to_string());
+        }
+    }
+    if let Some(sp) = cv.pointer("/active_spec/name").and_then(|x| x.as_str()) {
+        if !sp.trim().is_empty() {
+            incoming.talents.spec_name = sp.trim().to_string();
+        }
+    }
+    if let Some(ilvl) = cv
+        .get("equipped_item_level")
+        .or_else(|| cv.get("average_item_level"))
+        .and_then(|x| x.as_i64())
+    {
+        if ilvl > 0 {
+            incoming.fallback_avg_ilvl = Some(ilvl);
+        }
+    }
+
+    // Protected-character payload also includes `character_stats` directly
+    if let Some(cst) = cv.get("character_stats") {
+        let stat_num = |k: &str| -> i64 {
+            cst.get(k)
+                .and_then(|o| o.get("effective").or(Some(o)))
+                .and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64)))
+                .unwrap_or(0)
+        };
+        if incoming.stats.health == 0 {
+            incoming.stats.health = stat_num("health");
+        }
+        if incoming.stats.power == 0 {
+            incoming.stats.power = stat_num("power");
+        }
+        if incoming.stats.strength == 0 {
+            incoming.stats.strength = stat_num("strength");
+        }
+        if incoming.stats.agility == 0 {
+            incoming.stats.agility = stat_num("agility");
+        }
+        if incoming.stats.stamina == 0 {
+            incoming.stats.stamina = stat_num("stamina");
+        }
+        if incoming.stats.intellect == 0 {
+            incoming.stats.intellect = stat_num("intellect");
+        }
+        if incoming.stats.spirit == 0 {
+            incoming.stats.spirit = stat_num("spirit");
+        }
+        if incoming.stats.armor == 0 {
+            incoming.stats.armor = stat_num("armor");
+        }
+    }
+}
+
+pub fn spawn_bnet_forever_backfill(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let user_ids: Vec<i64> = {
+            let db = state.db.lock().expect("db mutex poisoned");
+            let now = now_secs() as i64;
+            db.prepare(
+                "SELECT u.id
+                 FROM users u
+                 WHERE u.bnet_access_token IS NOT NULL AND u.bnet_access_token != ''
+                   AND (COALESCE(u.bnet_token_expires_at, 0) = 0 OR u.bnet_token_expires_at > ?1)
+                   AND COALESCE(u.bnet_token_scope, '') LIKE '%wow.profile%'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM armory_characters ac
+                       WHERE ac.owner_user_id = u.id AND ac.flavor = 'forever'
+                   )
+                 LIMIT 50",
+            )
+            .ok()
+            .and_then(|mut st| {
+                st.query_map(params![now], |r| r.get::<_, i64>(0))
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
+        };
+        for uid in user_ids {
+            let _ = sync_user_characters_from_bnet(&state, uid).await;
+        }
+    });
+}
+
 pub async fn sync_user_characters_from_bnet(
     state: &Arc<AppState>,
     user_id: i64,
@@ -718,120 +1176,66 @@ pub async fn sync_user_characters_from_bnet(
         return Err("REAUTH_REQUIRED".to_string());
     }
 
-    // Query Official Blizzard WoW Account Profile endpoints across Americas & Europe
-    let namespaces = [
+    // Query Official Blizzard WoW Account Profile endpoints across all 5 editions (Americas & Europe),
+    // prioritizing `profile-forever-*` first!
+    let namespaces: [(&'static str, &'static str, &'static str, &'static str); 10] = [
+        ("https://us.api.blizzard.com", "us", "profile-forever-us", "forever"),
+        ("https://eu.api.blizzard.com", "eu", "profile-forever-eu", "forever"),
         ("https://us.api.blizzard.com", "us", "profile-classic1x-us", "classic_era"),
-        ("https://us.api.blizzard.com", "us", "profile-classic-us", "classic"),
-        ("https://us.api.blizzard.com", "us", "profile-us", "retail"),
         ("https://eu.api.blizzard.com", "eu", "profile-classic1x-eu", "classic_era"),
+        ("https://us.api.blizzard.com", "us", "profile-classicann-us", "classic_anniversary"),
+        ("https://eu.api.blizzard.com", "eu", "profile-classicann-eu", "classic_anniversary"),
+        ("https://us.api.blizzard.com", "us", "profile-classic-us", "classic"),
         ("https://eu.api.blizzard.com", "eu", "profile-classic-eu", "classic"),
+        ("https://us.api.blizzard.com", "us", "profile-us", "retail"),
         ("https://eu.api.blizzard.com", "eu", "profile-eu", "retail"),
     ];
 
-    #[derive(Clone)]
-    struct DiscoveredBnetChar {
-        api_host: &'static str,
-        region: &'static str,
-        profile_ns: &'static str,
-        flavor: &'static str,
-        name: String,
-        realm_name: String,
-        realm_slug: String,
-        level: i64,
-        race: String,
-        class_name: String,
-        faction: String,
+    let mut ns_tasks = tokio::task::JoinSet::new();
+    for (idx, (api_host, region, profile_ns, flavor)) in namespaces.into_iter().enumerate() {
+        let http = state.http.clone();
+        let tok = bnet_token.clone();
+        ns_tasks.spawn(async move {
+            let url = format!(
+                "{}/profile/user/wow?namespace={}&locale=en_US",
+                api_host, profile_ns
+            );
+            let Ok(resp) = http
+                .get(&url)
+                .bearer_auth(&tok)
+                .timeout(std::time::Duration::from_secs(9))
+                .send()
+                .await
+            else {
+                return (idx, false, false, Vec::new());
+            };
+            if resp.status() == StatusCode::UNAUTHORIZED || resp.status() == StatusCode::FORBIDDEN {
+                return (idx, true, false, Vec::new());
+            }
+            if !resp.status().is_success() {
+                return (idx, false, false, Vec::new());
+            }
+            let Ok(v) = resp.json::<Value>().await else {
+                return (idx, false, true, Vec::new());
+            };
+            let parsed = parse_bnet_account_characters(api_host, region, profile_ns, flavor, &v);
+            (idx, false, true, parsed)
+        });
     }
 
-    let mut discovered: Vec<DiscoveredBnetChar> = Vec::new();
+    let mut ns_results: Vec<(usize, Vec<DiscoveredBnetChar>)> = Vec::new();
     let mut saw_auth_rejection = false;
     let mut succeeded_any_profile_call = false;
 
-    for (api_host, region, profile_ns, flavor) in namespaces {
-        let url = format!(
-            "{}/profile/user/wow?namespace={}&locale=en_US",
-            api_host, profile_ns
-        );
-        let Ok(resp) = state
-            .http
-            .get(&url)
-            .bearer_auth(&bnet_token)
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if resp.status() == StatusCode::UNAUTHORIZED || resp.status() == StatusCode::FORBIDDEN {
+    while let Some(Ok((idx, rejected, succeeded, chars))) = ns_tasks.join_next().await {
+        if rejected {
             saw_auth_rejection = true;
-            continue;
         }
-        if !resp.status().is_success() {
-            continue;
+        if succeeded {
+            succeeded_any_profile_call = true;
         }
-        succeeded_any_profile_call = true;
-        let Ok(v) = resp.json::<Value>().await else {
-            continue;
-        };
-        let Some(accounts) = v.get("wow_accounts").and_then(|x| x.as_array()) else {
-            continue;
-        };
-        for acc in accounts {
-            let Some(chars) = acc.get("characters").and_then(|x| x.as_array()) else {
-                continue;
-            };
-            for c in chars {
-                let name = c
-                    .get("name")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let realm_slug = c
-                    .pointer("/realm/slug")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let realm_name = c
-                    .pointer("/realm/name")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or(&realm_slug)
-                    .trim()
-                    .to_string();
-                let level = c.get("level").and_then(|x| x.as_i64()).unwrap_or(1);
-                if name.is_empty() || realm_slug.is_empty() {
-                    continue;
-                }
-                let race = c
-                    .pointer("/playable_race/name")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let class_name = c
-                    .pointer("/playable_class/name")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let faction = c
-                    .pointer("/faction/name")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                discovered.push(DiscoveredBnetChar {
-                    api_host,
-                    region,
-                    profile_ns,
-                    flavor,
-                    name,
-                    realm_name,
-                    realm_slug,
-                    level,
-                    race,
-                    class_name,
-                    faction,
-                });
-            }
+        if !chars.is_empty() {
+            ns_results.push((idx, chars));
         }
     }
 
@@ -844,25 +1248,74 @@ pub async fn sync_user_characters_from_bnet(
         return Err("REAUTH_REQUIRED".to_string());
     }
 
-    discovered.sort_by(|a, b| b.level.cmp(&a.level));
-    discovered.truncate(24);
+    // Preserve edition priority (`forever` first) and cap per edition (up to 16 per edition, 48 total)
+    // so high-level Retail characters never push out WoW Forever characters.
+    ns_results.sort_by_key(|(idx, _)| *idx);
+    let mut per_flavor_counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut discovered: Vec<DiscoveredBnetChar> = Vec::new();
+    for (_idx, mut chars) in ns_results {
+        chars.sort_by(|a, b| b.level.cmp(&a.level));
+        for ch in chars {
+            let count = per_flavor_counts.entry(ch.flavor).or_insert(0);
+            if *count < 16 && discovered.len() < 48 {
+                *count += 1;
+                discovered.push(ch);
+            }
+        }
+    }
 
     let mut synced_count = 0usize;
 
     for dc in discovered {
-        let char_lower = dc.name.to_lowercase();
-        let base_char_url = format!(
-            "{}/profile/wow/character/{}/{}",
-            dc.api_host,
-            dc.realm_slug,
-            packs_auth::url_encode(&char_lower)
-        );
+        let mut candidate_urls: Vec<String> = Vec::new();
+        if !dc.char_href.is_empty() {
+            candidate_urls.push(dc.char_href.clone());
+        }
+        if dc.flavor == "forever" {
+            let realmless_url = format!(
+                "{}/profile/wow/character/{}",
+                dc.api_host,
+                packs_auth::url_encode(&dc.char_slug)
+            );
+            if !candidate_urls.contains(&realmless_url) {
+                candidate_urls.push(realmless_url);
+            }
+            if !dc.realm_slug.is_empty() {
+                let ruleset_url = format!(
+                    "{}/profile/wow/character/{}/{}",
+                    dc.api_host,
+                    dc.realm_slug,
+                    packs_auth::url_encode(&dc.char_slug)
+                );
+                if !candidate_urls.contains(&ruleset_url) {
+                    candidate_urls.push(ruleset_url);
+                }
+            }
+        } else {
+            let realmed_url = format!(
+                "{}/profile/wow/character/{}/{}",
+                dc.api_host,
+                dc.realm_slug,
+                packs_auth::url_encode(&dc.char_slug)
+            );
+            if !candidate_urls.contains(&realmed_url) {
+                candidate_urls.push(realmed_url);
+            }
+        }
+
+        let mut base_char_url = candidate_urls.first().cloned().unwrap_or_else(|| {
+            format!(
+                "{}/profile/wow/character/{}",
+                dc.api_host,
+                packs_auth::url_encode(&dc.char_slug)
+            )
+        });
 
         let mut incoming = IncomingSyncCharacter {
             name: dc.name.clone(),
             realm: dc.realm_name.clone(),
             region: Some(dc.region.to_string()),
-            level: Some(dc.level),
+            level: Some(dc.level.max(1)),
             race: Some(dc.race.clone()),
             class_name: Some(dc.class_name.clone()),
             faction: Some(dc.faction.clone()),
@@ -870,39 +1323,52 @@ pub async fn sync_user_characters_from_bnet(
             title: None,
             avatar_url: None,
             render_url: None,
+            fallback_avg_ilvl: None,
             equipment: Vec::new(),
             talents: ArmoryTalentsPayload::default(),
             stats: ArmoryStatsPayload::default(),
             professions: Vec::new(),
         };
 
-        // 1. Character summary (guild & active title)
-        if let Ok(resp) = state
-            .http
-            .get(format!(
-                "{}?namespace={}&locale=en_US",
-                base_char_url, dc.profile_ns
-            ))
-            .bearer_auth(&bnet_token)
-            .timeout(std::time::Duration::from_secs(8))
-            .send()
-            .await
+        // 1. Character summary (tries realmless Forever URL / href first, falls back cleanly)
+        let mut summary_loaded = false;
+        for cand_url in &candidate_urls {
+            if let Ok(resp) = state
+                .http
+                .get(format!("{}?namespace={}&locale=en_US", cand_url, dc.profile_ns))
+                .bearer_auth(&bnet_token)
+                .timeout(std::time::Duration::from_secs(7))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    base_char_url = cand_url.clone();
+                    summary_loaded = true;
+                    if let Ok(cv) = resp.json::<Value>().await {
+                        apply_bnet_character_summary_json(dc.flavor, &mut incoming, &cv);
+                    }
+                    break;
+                }
+            }
+        }
+
+        // 1b. Protected character fallback (crucial for Forever characters < Lv 10 or not yet logged out)
+        if (!summary_loaded
+            || incoming.class_name.as_deref().unwrap_or("").is_empty()
+            || dc.level == 0)
+            && !dc.protected_href.is_empty()
         {
-            if resp.status().is_success() {
-                if let Ok(cv) = resp.json::<Value>().await {
-                    incoming.guild_name = cv
-                        .pointer("/guild/name")
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string());
-                    incoming.title = cv
-                        .pointer("/active_title/name")
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string());
-                    if let Some(sp) = cv
-                        .pointer("/active_spec/name")
-                        .and_then(|x| x.as_str())
-                    {
-                        incoming.talents.spec_name = sp.to_string();
+            if let Ok(resp) = state
+                .http
+                .get(&dc.protected_href)
+                .bearer_auth(&bnet_token)
+                .timeout(std::time::Duration::from_secs(7))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(pv) = resp.json::<Value>().await {
+                        apply_bnet_character_summary_json(dc.flavor, &mut incoming, &pv);
                     }
                 }
             }
@@ -1293,7 +1759,14 @@ pub async fn get_my_armory_characters(
                     owner_battletag, avatar_url, source, synced_at
              FROM armory_characters
              WHERE owner_user_id = ?1
-             ORDER BY level DESC, avg_item_level DESC, synced_at DESC
+             ORDER BY CASE flavor
+                          WHEN 'forever' THEN 0
+                          WHEN 'classic_era' THEN 1
+                          WHEN 'classic_anniversary' THEN 2
+                          WHEN 'classic' THEN 3
+                          ELSE 4
+                      END ASC,
+                      level DESC, avg_item_level DESC, synced_at DESC
              LIMIT 60",
         )
         .ok()
@@ -1340,7 +1813,14 @@ pub async fn trigger_bnet_character_sync(
                             owner_battletag, avatar_url, source, synced_at
                      FROM armory_characters
                      WHERE owner_user_id = ?1
-                     ORDER BY level DESC, avg_item_level DESC, synced_at DESC
+                     ORDER BY CASE flavor
+                                  WHEN 'forever' THEN 0
+                                  WHEN 'classic_era' THEN 1
+                                  WHEN 'classic_anniversary' THEN 2
+                                  WHEN 'classic' THEN 3
+                                  ELSE 4
+                              END ASC,
+                              level DESC, avg_item_level DESC, synced_at DESC
                      LIMIT 60",
                 )
                 .ok()
@@ -1555,8 +2035,8 @@ pub async fn get_public_armory_character(
                         spec_name, talent_summary, avg_item_level, avatar_url, render_url,
                         equipment_json, talents_json, stats_json, professions_json, source, synced_at
                  FROM armory_characters
-                 WHERE (realm_slug = ?1 OR LOWER(realm) = ?2)
-                   AND name_lower = ?3
+                 WHERE (realm_slug = ?1 OR LOWER(realm) = ?2 OR (?5 = 'forever' AND ?1 = 'forever'))
+                   AND (name_lower = ?3 OR REPLACE(name_lower, ' ', '-') = ?3 OR REPLACE(name_lower, '-', ' ') = ?3)
                    AND (?4 = 0 OR flavor = ?5)
                  ORDER BY CASE WHEN flavor = ?5 THEN 0 ELSE 1 END, synced_at DESC
                  LIMIT 1",
@@ -2152,6 +2632,7 @@ mod tests {
             title: Some("High Warlord".to_string()),
             avatar_url: None,
             render_url: None,
+            fallback_avg_ilvl: None,
             equipment: vec![ArmoryEquippedItem {
                 slot: 16,
                 item_id: 19019,
@@ -2277,5 +2758,104 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored_title, "Phase 3 Fury BiS");
+    }
+
+    #[test]
+    fn bnet_forever_realmless_surname_and_ruleset_character_parsing() {
+        // 1. Account list payload (`GET /profile/user/wow?namespace=profile-forever-us`)
+        //    covering both nested `character` + `ruleset` + `protected_character` and flat entries
+        let acct_json = serde_json::json!({
+            "wow_accounts": [
+                {
+                    "id": 1,
+                    "characters": [
+                        {
+                            "character": {
+                                "name": "Sylendra",
+                                "surname": "Eulenfeld",
+                                "id": 987654,
+                                "href": "https://us.api.blizzard.com/profile/wow/character/sylendra-eulenfeld?namespace=profile-forever-us"
+                            },
+                            "protected_character": {
+                                "href": "https://us.api.blizzard.com/profile/user/wow/protected-character/1-987654?namespace=profile-forever-us"
+                            },
+                            "ruleset": {
+                                "name": "PvP",
+                                "type": "PVP"
+                            }
+                        },
+                        {
+                            "name": "Arthas",
+                            "surname": "Menethil",
+                            "level": 58
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let parsed = parse_bnet_account_characters(
+            "https://us.api.blizzard.com",
+            "us",
+            "profile-forever-us",
+            "forever",
+            &acct_json,
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "Sylendra Eulenfeld");
+        assert_eq!(parsed[0].char_slug, "sylendra-eulenfeld");
+        assert_eq!(parsed[0].realm_name, "PvP");
+        assert_eq!(parsed[0].realm_slug, "pvp");
+        assert_eq!(
+            parsed[0].char_href,
+            "https://us.api.blizzard.com/profile/wow/character/sylendra-eulenfeld"
+        );
+        assert!(!parsed[0].protected_href.is_empty());
+
+        assert_eq!(parsed[1].name, "Arthas Menethil");
+        assert_eq!(parsed[1].char_slug, "arthas-menethil");
+        assert_eq!(parsed[1].realm_name, "WoW Forever");
+        assert_eq!(parsed[1].realm_slug, "wow-forever");
+
+        // 2. Character summary payload (`GET /profile/wow/character/sylendra-eulenfeld?namespace=profile-forever-us`)
+        let summary_json = serde_json::json!({
+            "name": "Sylendra",
+            "surname": "Eulenfeld",
+            "level": 60,
+            "ruleset": { "name": "PvP", "id": 1 },
+            "faction": { "type": "ALLIANCE", "name": "Alliance" },
+            "race": { "name": "Night Elf", "id": 4 },
+            "character_class": { "name": "Druid", "id": 11 },
+            "active_spec": { "name": "Restoration", "id": 1 },
+            "equipped_item_level": 78
+        });
+
+        let mut incoming = IncomingSyncCharacter {
+            name: parsed[0].name.clone(),
+            realm: "WoW Forever".to_string(),
+            region: Some("us".to_string()),
+            level: Some(1),
+            race: Some(String::new()),
+            class_name: Some(String::new()),
+            faction: Some(String::new()),
+            guild_name: None,
+            title: None,
+            avatar_url: None,
+            render_url: None,
+            fallback_avg_ilvl: None,
+            equipment: Vec::new(),
+            talents: ArmoryTalentsPayload::default(),
+            stats: ArmoryStatsPayload::default(),
+            professions: Vec::new(),
+        };
+        apply_bnet_character_summary_json("forever", &mut incoming, &summary_json);
+        assert_eq!(incoming.name, "Sylendra Eulenfeld");
+        assert_eq!(incoming.realm, "PvP");
+        assert_eq!(incoming.level, Some(60));
+        assert_eq!(incoming.race.as_deref(), Some("Night Elf"));
+        assert_eq!(incoming.class_name.as_deref(), Some("Druid"));
+        assert_eq!(incoming.faction.as_deref(), Some("Alliance"));
+        assert_eq!(incoming.talents.spec_name, "Restoration");
+        assert_eq!(incoming.fallback_avg_ilvl, Some(78));
     }
 }

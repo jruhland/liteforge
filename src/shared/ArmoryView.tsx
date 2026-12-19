@@ -104,7 +104,11 @@ export function buildPublicCharacterArmoryPath(
   name: string,
 ): string {
   const fSlug = flavorToSlug(flavor);
-  return `/${fSlug}/armory/character/${encodeURIComponent(realmSlug)}/${encodeURIComponent(name)}`;
+  const nameSlug =
+    flavor === "forever"
+      ? name.trim().toLowerCase().replace(/\s+/g, "-")
+      : name.trim();
+  return `/${fSlug}/armory/character/${encodeURIComponent(realmSlug)}/${encodeURIComponent(nameSlug)}`;
 }
 
 export function buildPublicArmoryBuildPath(flavor: string, code: string): string {
@@ -1138,6 +1142,7 @@ export function ArmoryView({
 
   // Hub state
   const [myChars, setMyChars] = useState<ArmoryCharacterSummary[]>([]);
+  const [myCharsScope, setMyCharsScope] = useState<"edition" | "all">("edition");
   const [publicChars, setPublicChars] = useState<ArmoryCharacterSummary[]>([]);
   const [communityBuilds, setCommunityBuilds] = useState<ArmoryBuildSummary[]>([]);
   const [myBuilds, setMyBuilds] = useState<ArmoryBuildSummary[]>([]);
@@ -1400,10 +1405,13 @@ export function ArmoryView({
         setMyChars(res.characters);
         onCharactersSynced?.(res.characters);
       }
+      const foreverCount = (res.characters || []).filter(
+        (c) => c.flavor === "forever",
+      ).length;
       setSyncNotice(
         res.syncedCount > 0
-          ? `Synced ${res.syncedCount} character${res.syncedCount === 1 ? "" : "s"} from Battle.net!`
-          : "Battle.net sync complete (0 new official characters returned; WoW Forever characters sync automatically via LiteForge Companion).",
+          ? `Synced ${res.syncedCount} character${res.syncedCount === 1 ? "" : "s"} from Battle.net${foreverCount > 0 ? ` (${foreverCount} WoW Forever)` : ""}!`
+          : "Battle.net sync complete (0 characters returned across WoW Forever, Classic & Retail).",
       );
     } catch (e) {
       setSyncNotice(e instanceof Error ? e.message : String(e));
@@ -2289,103 +2297,147 @@ export function ArmoryView({
       ) : null}
 
       {/* Signed-in User's Synced Characters */}
-      {authUser ? (
-        <section className="lf-armory-block">
-          <div className="lf-armory-block-head">
-            <div>
-              <h2>My Synced Characters</h2>
-              <span>
-                Accessible anytime from your Battle.net dropdown menu · Click any
-                character to view or share their public Armory link
-              </span>
-            </div>
-          </div>
+      {authUser ? (() => {
+        const sortedAllMyChars = [...myChars].sort(
+          (a, b) =>
+            Number(b.flavor === flavor) - Number(a.flavor === flavor) ||
+            Number(b.flavor === "forever") - Number(a.flavor === "forever") ||
+            b.level - a.level ||
+            b.avgItemLevel - a.avgItemLevel,
+        );
+        const editionMyChars = sortedAllMyChars.filter(
+          (c) => c.flavor === flavor,
+        );
+        const effectiveScope =
+          myCharsScope === "edition" && editionMyChars.length > 0
+            ? "edition"
+            : "all";
+        const visibleMyChars =
+          effectiveScope === "edition" ? editionMyChars : sortedAllMyChars;
 
-          {myChars.length === 0 ? (
-            <div className="lf-armory-empty-box">
-              <p>
-                No characters synced to{" "}
-                <strong>{formatPublicHandle(authUser.battletag)}</strong> yet.
-              </p>
-              <p style={{ fontSize: 13, opacity: 0.8, marginTop: 4 }}>
-                Click <strong>Sync Battle.net Characters</strong> above to import
-                Classic &amp; Retail characters from Blizzard, or log into{" "}
-                <strong>WoW Forever</strong> with{" "}
-                <code>LiteForgeCompanion</code> enabled and LiteForge Desktop
-                running to auto-sync your live gear, enchants &amp; talents!
-              </p>
-            </div>
-          ) : (
-            <div className="lf-armory-cards-grid">
-              {myChars.map((ch) => {
-                const col = wowClassColor(ch.className);
-                const relPath = buildPublicCharacterArmoryPath(
-                  ch.flavor,
-                  ch.realmSlug,
-                  ch.name,
-                );
-                return (
-                  <div
-                    key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
-                    className="lf-armory-char-card"
-                    style={{ borderColor: `${col}44` }}
-                    onClick={() =>
-                      onNavigateCharacter?.(ch.flavor, ch.realmSlug, ch.name)
-                    }
-                  >
-                    <div className="lf-armory-card-main">
-                      {ch.avatarUrl ? (
-                        <img
-                          src={ch.avatarUrl}
-                          alt={ch.name}
-                          className="lf-armory-card-avatar"
-                          style={{ borderColor: col }}
-                        />
-                      ) : (
-                        <WowIcon
-                          icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
-                          size={38}
-                          alt={ch.className}
-                        />
-                      )}
-                      <div className="lf-armory-card-meta">
-                        <div className="lf-armory-card-top">
-                          <strong style={{ color: col }}>{ch.name}</strong>
-                          {ch.avgItemLevel > 0 ? (
-                            <span className="lf-armory-ilvl-chip">
-                              iLvl {ch.avgItemLevel}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span>
-                          Lv {ch.level} {ch.race} {ch.className}
-                          {ch.specName ? ` · ${ch.specName}` : ""}
-                        </span>
-                        <span className="lf-armory-card-sub">
-                          {ch.realm} ·{" "}
-                          {GAME_FLAVORS.find((f) => f.id === ch.flavor)
-                            ?.shortLabel || ch.flavor}
-                        </span>
-                      </div>
-                    </div>
+        return (
+          <section className="lf-armory-block">
+            <div className="lf-armory-block-head">
+              <div>
+                <h2>My Synced Characters</h2>
+                <span>
+                  {editionMyChars.length === 0 && sortedAllMyChars.length > 0
+                    ? `No ${flavorInfo.shortLabel} characters synced yet — click Sync Battle.net Characters above to import your ${flavorInfo.shortLabel} characters (showing all ${sortedAllMyChars.length} synced characters).`
+                    : "Accessible anytime from your Battle.net dropdown menu · Click any character to view or share their public Armory link"}
+                </span>
+              </div>
+              {sortedAllMyChars.length > 0 &&
+                editionMyChars.length > 0 &&
+                editionMyChars.length < sortedAllMyChars.length && (
+                  <div className="lf-kind-pills">
                     <button
                       type="button"
-                      className="lf-btn-ghost lf-btn-xs"
-                      title="Copy Public Armory URL"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        copyPublicUrl(relPath);
-                      }}
+                      className={effectiveScope === "edition" ? "active" : ""}
+                      onClick={() => setMyCharsScope("edition")}
                     >
-                      🔗 Share
+                      {flavorInfo.shortLabel} ({editionMyChars.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={effectiveScope === "all" ? "active" : ""}
+                      onClick={() => setMyCharsScope("all")}
+                    >
+                      All Editions ({sortedAllMyChars.length})
                     </button>
                   </div>
-                );
-              })}
+                )}
             </div>
-          )}
-        </section>
-      ) : null}
+
+            {visibleMyChars.length === 0 ? (
+              <div className="lf-armory-empty-box">
+                <p>
+                  No characters synced to{" "}
+                  <strong>{formatPublicHandle(authUser.battletag)}</strong> yet.
+                </p>
+                <p style={{ fontSize: 13, opacity: 0.8, marginTop: 4 }}>
+                  Click <strong>Sync Battle.net Characters</strong> above to
+                  import your <strong>WoW Forever</strong>, Classic &amp; Retail
+                  characters from Blizzard, or run{" "}
+                  <code>LiteForgeCompanion</code> with LiteForge Desktop for
+                  live in-game snapshots!
+                </p>
+              </div>
+            ) : (
+              <div className="lf-armory-cards-grid">
+                {visibleMyChars.map((ch) => {
+                  const col = wowClassColor(ch.className);
+                  const relPath = buildPublicCharacterArmoryPath(
+                    ch.flavor,
+                    ch.realmSlug,
+                    ch.name,
+                  );
+                  const navName =
+                    ch.flavor === "forever"
+                      ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
+                      : ch.name;
+                  return (
+                    <div
+                      key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
+                      className="lf-armory-char-card"
+                      style={{ borderColor: `${col}44` }}
+                      onClick={() =>
+                        onNavigateCharacter?.(ch.flavor, ch.realmSlug, navName)
+                      }
+                    >
+                      <div className="lf-armory-card-main">
+                        {ch.avatarUrl ? (
+                          <img
+                            src={ch.avatarUrl}
+                            alt={ch.name}
+                            className="lf-armory-card-avatar"
+                            style={{ borderColor: col }}
+                          />
+                        ) : (
+                          <WowIcon
+                            icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
+                            size={38}
+                            alt={ch.className}
+                          />
+                        )}
+                        <div className="lf-armory-card-meta">
+                          <div className="lf-armory-card-top">
+                            <strong style={{ color: col }}>{ch.name}</strong>
+                            {ch.avgItemLevel > 0 ? (
+                              <span className="lf-armory-ilvl-chip">
+                                iLvl {ch.avgItemLevel}
+                              </span>
+                            ) : null}
+                          </div>
+                          <span>
+                            Lv {ch.level} {ch.race} {ch.className}
+                            {ch.specName ? ` · ${ch.specName}` : ""}
+                          </span>
+                          <span className="lf-armory-card-sub">
+                            {ch.realm} ·{" "}
+                            {GAME_FLAVORS.find((f) => f.id === ch.flavor)
+                              ?.shortLabel || ch.flavor}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="lf-btn-ghost lf-btn-xs"
+                        title="Copy Public Armory URL"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          copyPublicUrl(relPath);
+                        }}
+                      >
+                        🔗 Share
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })() : null}
 
       {/* Standalone Gear & Talent Planner Builds */}
       <section className="lf-armory-block">

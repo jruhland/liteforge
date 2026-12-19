@@ -1447,6 +1447,7 @@ async fn main() {
 
     news::spawn_background_news_poller(state.clone());
     codex_db::spawn_market_codex_bridge_worker(state.clone());
+    armory::spawn_bnet_forever_backfill(state.clone());
 
     let cors = security::build_cors_layer();
     let security_state = security::SecurityState::default();
