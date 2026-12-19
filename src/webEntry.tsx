@@ -10,6 +10,7 @@ import {
   TrendingUpIcon,
 } from "./icons";
 import { CodexView, type SelectedCodexEntity } from "./shared/CodexView";
+import { LogsView, type LogsRouteState } from "./shared/LogsView";
 import { WebMarketView } from "./shared/WebMarketView";
 import { WebPacksView } from "./shared/WebPacksView";
 import "./styles.css";
@@ -19,12 +20,17 @@ type WebSection = "db" | "market" | "packs" | "logs";
 interface ParsedRoute {
   section: WebSection;
   codexEntity: SelectedCodexEntity | null;
+  logsRoute: LogsRouteState;
   flavor?: string;
 }
 
 function parseLocationRoute(): ParsedRoute {
   if (typeof window === "undefined") {
-    return { section: "db", codexEntity: null };
+    return {
+      section: "db",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
+    };
   }
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   const qs = new URLSearchParams(window.location.search);
@@ -38,19 +44,75 @@ function parseLocationRoute(): ParsedRoute {
         kind: dbMatch[1].toLowerCase() as SelectedCodexEntity["kind"],
         id: Number(dbMatch[2]),
       },
+      logsRoute: { mode: "reports" },
+      flavor,
+    };
+  }
+
+  const logRepMatch = path.match(/^\/logs\/report\/([a-z0-9]+)(?:\/(\d+))?$/i);
+  if (logRepMatch) {
+    return {
+      section: "logs",
+      codexEntity: null,
+      logsRoute: {
+        mode: "reports",
+        reportCode: logRepMatch[1].toUpperCase(),
+        fightId: logRepMatch[2] ? Number(logRepMatch[2]) : null,
+      },
+      flavor,
+    };
+  }
+  if (path === "/logs/rankings") {
+    return {
+      section: "logs",
+      codexEntity: null,
+      logsRoute: { mode: "rankings" },
+      flavor,
+    };
+  }
+  const logCharMatch = path.match(/^\/logs\/character\/([^/]+)\/([^/]+)$/i);
+  if (logCharMatch) {
+    return {
+      section: "logs",
+      codexEntity: null,
+      logsRoute: {
+        mode: "character",
+        charRealm: decodeURIComponent(logCharMatch[1]),
+        charName: decodeURIComponent(logCharMatch[2]),
+      },
+      flavor,
+    };
+  }
+  if (path === "/logs" || path.startsWith("/logs/")) {
+    return {
+      section: "logs",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
       flavor,
     };
   }
   if (path === "/market" || path.startsWith("/market/")) {
-    return { section: "market", codexEntity: null, flavor };
+    return {
+      section: "market",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
+      flavor,
+    };
   }
   if (path === "/packs" || path.startsWith("/packs/")) {
-    return { section: "packs", codexEntity: null, flavor };
+    return {
+      section: "packs",
+      codexEntity: null,
+      logsRoute: { mode: "reports" },
+      flavor,
+    };
   }
-  if (path === "/logs" || path.startsWith("/logs/")) {
-    return { section: "logs", codexEntity: null, flavor };
-  }
-  return { section: "db", codexEntity: null, flavor };
+  return {
+    section: "db",
+    codexEntity: null,
+    logsRoute: { mode: "reports" },
+    flavor,
+  };
 }
 
 function WebApp() {
@@ -89,7 +151,13 @@ function WebApp() {
         <div
           class="brand-row"
           style={{ cursor: "pointer" }}
-          onClick={() => navigate("/db", { section: "db", codexEntity: null })}
+          onClick={() =>
+            navigate("/db", {
+              section: "db",
+              codexEntity: null,
+              logsRoute: { mode: "reports" },
+            })
+          }
         >
           <BrandMark />
           <span class="brand-title">LiteForge</span>
@@ -101,7 +169,11 @@ function WebApp() {
             type="button"
             class={`nav-item ${route.section === "db" ? "active" : ""}`}
             onClick={() =>
-              navigate("/db", { section: "db", codexEntity: null })
+              navigate("/db", {
+                section: "db",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+              })
             }
           >
             <GlobeIcon />
@@ -112,7 +184,11 @@ function WebApp() {
             type="button"
             class={`nav-item ${route.section === "logs" ? "active" : ""}`}
             onClick={() =>
-              navigate("/logs", { section: "logs", codexEntity: null })
+              navigate("/logs", {
+                section: "logs",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+              })
             }
           >
             <BarChartIcon />
@@ -123,7 +199,11 @@ function WebApp() {
             type="button"
             class={`nav-item ${route.section === "market" ? "active" : ""}`}
             onClick={() =>
-              navigate("/market", { section: "market", codexEntity: null })
+              navigate("/market", {
+                section: "market",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+              })
             }
           >
             <TrendingUpIcon />
@@ -134,7 +214,11 @@ function WebApp() {
             type="button"
             class={`nav-item ${route.section === "packs" ? "active" : ""}`}
             onClick={() =>
-              navigate("/packs", { section: "packs", codexEntity: null })
+              navigate("/packs", {
+                section: "packs",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+              })
             }
           >
             <PackageIcon />
@@ -173,19 +257,60 @@ function WebApp() {
                 navigate(`/db/${ent.kind}/${ent.id}`, {
                   section: "db",
                   codexEntity: ent,
+                  logsRoute: { mode: "reports" },
                   flavor: route.flavor,
                 });
               } else {
                 navigate("/db", {
                   section: "db",
                   codexEntity: null,
+                  logsRoute: { mode: "reports" },
                   flavor: route.flavor,
                 });
               }
             }}
             onJumpToMarket={(itemName) => {
               setMarketJumpQuery(itemName);
-              navigate("/market", { section: "market", codexEntity: null });
+              navigate("/market", {
+                section: "market",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+              });
+            }}
+            showToast={showToast}
+          />
+        ) : route.section === "logs" ? (
+          <LogsView
+            defaultFlavor={route.flavor || "forever"}
+            routeState={route.logsRoute}
+            onRouteChange={(nextLogs) => {
+              let path = "/logs";
+              if (nextLogs.mode === "rankings") {
+                path = "/logs/rankings";
+              } else if (
+                nextLogs.mode === "character" &&
+                nextLogs.charName
+              ) {
+                path = `/logs/character/${encodeURIComponent(nextLogs.charRealm || "Forever")}/${encodeURIComponent(nextLogs.charName)}`;
+              } else if (nextLogs.reportCode) {
+                path = nextLogs.fightId
+                  ? `/logs/report/${nextLogs.reportCode}/${nextLogs.fightId}`
+                  : `/logs/report/${nextLogs.reportCode}`;
+              }
+              navigate(path, {
+                section: "logs",
+                codexEntity: null,
+                logsRoute: nextLogs,
+                flavor: route.flavor,
+              });
+            }}
+            onJumpToMarket={(itemName) => {
+              setMarketJumpQuery(itemName);
+              navigate("/market", {
+                section: "market",
+                codexEntity: null,
+                logsRoute: { mode: "reports" },
+              });
             }}
             showToast={showToast}
           />
@@ -196,45 +321,14 @@ function WebApp() {
               navigate(`/db/item/${itemId}`, {
                 section: "db",
                 codexEntity: { kind: "item", id: itemId },
+                logsRoute: { mode: "reports" },
                 flavor: flav,
               });
             }}
             showToast={showToast}
           />
-        ) : route.section === "packs" ? (
-          <WebPacksView showToast={showToast} />
         ) : (
-          <div class="lf-codex-wrap">
-            <div class="stage-header">
-              <div class="stage-title-row">
-                <div>
-                  <h2
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "8px",
-                    }}
-                  >
-                    <BarChartIcon />
-                    <span>LiteForge Combat Logs</span>
-                  </h2>
-                  <p class="stage-sub">
-                    Native WoWCombatLog.txt analytics, boss rankings, death
-                    recaps &amp; Raid Coach.
-                  </p>
-                </div>
-              </div>
-            </div>
-            <div class="stage-body">
-              <div class="empty-state">
-                <BarChartIcon />
-                <p>
-                  Upload combat logs directly from LiteForge Desktop or Web to
-                  inspect boss kills, parses &amp; Raid Coach insights.
-                </p>
-              </div>
-            </div>
-          </div>
+          <WebPacksView showToast={showToast} />
         )}
       </main>
     </div>

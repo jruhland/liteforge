@@ -19,16 +19,19 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
 mod codex_db;
+mod combat_log_parser;
+mod logs_server;
 mod packs_auth;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
-const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;  // 12 MB body limit
+const MAX_UPLOAD_BYTES: usize = 128 * 1024 * 1024; // 128 MB body limit (supports full-night compressed raw WoWCombatLog uploads)
 // Auctionator day 0 epoch = 2020-01-01 00:00:00 UTC (Unix timestamp 1577836800)
 const AUCTIONATOR_EPOCH_SECS: i64 = 1_577_836_800;
 
 pub(crate) struct AppState {
     pub(crate) db: Mutex<Connection>,
     pub(crate) backups_dir: PathBuf,
+    pub(crate) logs_dir: PathBuf,
     pub(crate) web_dist_dir: PathBuf,
     pub(crate) http: reqwest::Client,
 }
@@ -260,6 +263,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     );
     packs_auth::init_auth_and_packs_tables(&conn)?;
     codex_db::init_codex_tables(&mut conn)?;
+    logs_server::init_logs_tables(&conn)?;
     Ok(conn)
 }
 
@@ -1042,7 +1046,9 @@ async fn main() {
     );
     let db_path = data_dir.join("market.db");
     let backups_dir = data_dir.join("backups");
+    let logs_dir = data_dir.join("logs");
     fs::create_dir_all(&backups_dir).expect("failed to create backups directory");
+    fs::create_dir_all(&logs_dir).expect("failed to create logs directory");
 
     let web_dist_dir = PathBuf::from(
         std::env::var("LITEFORGE_WEB_DIST").unwrap_or_else(|_| "../dist-web".to_string()),
@@ -1050,12 +1056,13 @@ async fn main() {
     let conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("LiteForgeServer/0.31")
+        .user_agent("LiteForgeServer/0.32")
         .build()
         .expect("failed to build HTTP client");
     let state = Arc::new(AppState {
         db: Mutex::new(conn),
         backups_dir,
+        logs_dir,
         web_dist_dir,
         http,
     });
@@ -1092,6 +1099,27 @@ async fn main() {
         .route("/api/v1/db/npc/{npc_id}", get(codex_db::get_codex_npc))
         .route("/api/v1/db/object/{object_id}", get(codex_db::get_codex_object))
         .route("/api/v1/db/ingest", post(codex_db::ingest_codex_batch))
+        .route("/api/v1/logs/upload", post(logs_server::upload_parsed_log))
+        .route("/api/v1/logs/upload-raw", post(logs_server::upload_raw_combat_log))
+        .route("/api/v1/logs/reports", get(logs_server::list_log_reports))
+        .route(
+            "/api/v1/logs/reports/{code}",
+            get(logs_server::get_log_report_overview).delete(logs_server::delete_log_report),
+        )
+        .route(
+            "/api/v1/logs/reports/{code}/fights/{fight_id}",
+            get(logs_server::get_log_fight_detail),
+        )
+        .route(
+            "/api/v1/logs/reports/{code}/events",
+            get(logs_server::get_log_raw_events),
+        )
+        .route(
+            "/api/v1/logs/reports/{code}/raw",
+            get(logs_server::download_raw_combat_log),
+        )
+        .route("/api/v1/logs/rankings", get(logs_server::get_log_rankings))
+        .route("/api/v1/logs/character", get(logs_server::get_character_logs_profile))
         .route("/api/v1/auth/config", get(packs_auth::get_auth_config))
         .route("/api/v1/auth/bnet/start", post(packs_auth::start_bnet_oauth))
         .route("/api/v1/auth/bnet/callback", get(packs_auth::bnet_oauth_callback))

@@ -8,6 +8,15 @@ import type {
   CodexStats,
   CodexSyncSummary,
   CodexZoneSummary,
+  DesktopArchivedCombatLogFile,
+  DesktopClientLoggingStatus,
+  LogCharacterProfile,
+  LogFightDetailPayload,
+  LogRankingsResponse,
+  LogRawEventsPage,
+  LogReportListItem,
+  LogReportOverview,
+  LogUploadResponse,
   WebCommunityPackListResponse,
   WebRealmMarketResponse,
   WebRealmSummary,
@@ -50,6 +59,12 @@ async function getJson<T>(relPathAndQuery: string): Promise<T> {
     } catch {
       // Fall back to direct HTTPS fetch if Tauri bridge throws or older binary
     }
+  }
+  if (isTauriDesktop() && relPathAndQuery.startsWith("/api/v1/logs/")) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<T>("logs_fetch_json", {
+      relPathAndQuery,
+    });
   }
 
   const url = `${resolveApiBase()}${relPathAndQuery}`;
@@ -171,5 +186,247 @@ export const sharedClient = {
     payload: unknown;
   }> {
     return getJson(`/api/v1/packs/${encodeURIComponent(packId)}`);
+  },
+
+  // ==========================================================================
+  // LiteForge Combat Logs API (Shared Desktop & Web)
+  // ==========================================================================
+
+  listLogReports(params: {
+    flavor?: string;
+    zone?: string;
+    q?: string;
+    mine?: boolean;
+    limit?: number;
+  }): Promise<LogReportListItem[]> {
+    const qs = new URLSearchParams();
+    if (params.flavor) qs.set("flavor", params.flavor);
+    if (params.zone?.trim()) qs.set("zone", params.zone.trim());
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.mine) qs.set("mine", "true");
+    if (params.limit) qs.set("limit", String(params.limit));
+    return getJson<LogReportListItem[]>(`/api/v1/logs/reports?${qs.toString()}`);
+  },
+
+  getLogReportOverview(code: string): Promise<LogReportOverview> {
+    return getJson<LogReportOverview>(
+      `/api/v1/logs/reports/${encodeURIComponent(code.trim())}`,
+    );
+  },
+
+  getLogFightDetail(
+    code: string,
+    fightId: number,
+  ): Promise<LogFightDetailPayload> {
+    return getJson<LogFightDetailPayload>(
+      `/api/v1/logs/reports/${encodeURIComponent(code.trim())}/fights/${fightId}`,
+    );
+  },
+
+  getLogRawEvents(params: {
+    code: string;
+    fightId?: number | null;
+    eventType?: string;
+    actor?: string;
+    q?: string;
+    offset?: number;
+    limit?: number;
+  }): Promise<LogRawEventsPage> {
+    const qs = new URLSearchParams();
+    if (params.fightId && params.fightId > 0) {
+      qs.set("fightId", String(params.fightId));
+    }
+    if (params.eventType && params.eventType !== "all") {
+      qs.set("eventType", params.eventType);
+    }
+    if (params.actor?.trim()) qs.set("actor", params.actor.trim());
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.offset != null) qs.set("offset", String(params.offset));
+    if (params.limit != null) qs.set("limit", String(params.limit));
+    return getJson<LogRawEventsPage>(
+      `/api/v1/logs/reports/${encodeURIComponent(params.code.trim())}/events?${qs.toString()}`,
+    );
+  },
+
+  getRawLogDownloadUrl(code: string): string {
+    return `${resolveApiBase()}/api/v1/logs/reports/${encodeURIComponent(code.trim())}/raw`;
+  },
+
+  getWebReportUrl(code: string, fightId?: number | null): string {
+    const base =
+      customServerBase ||
+      (!isTauriDesktop() && typeof window !== "undefined"
+        ? window.location.origin
+        : DEFAULT_SERVER_BASE);
+    return fightId
+      ? `${base}/logs/report/${encodeURIComponent(code.trim())}/${fightId}`
+      : `${base}/logs/report/${encodeURIComponent(code.trim())}`;
+  },
+
+  getLogRankings(params: {
+    flavor?: string;
+    encounterId?: number | null;
+    className?: string;
+    specName?: string;
+    metric?: "dps" | "hps";
+  }): Promise<LogRankingsResponse> {
+    const qs = new URLSearchParams();
+    qs.set("flavor", params.flavor || "forever");
+    if (params.encounterId) qs.set("encounterId", String(params.encounterId));
+    if (params.className) qs.set("className", params.className);
+    if (params.specName) qs.set("specName", params.specName);
+    if (params.metric) qs.set("metric", params.metric);
+    return getJson<LogRankingsResponse>(
+      `/api/v1/logs/rankings?${qs.toString()}`,
+    );
+  },
+
+  getCharacterLogsProfile(params: {
+    flavor?: string;
+    realm?: string;
+    name: string;
+  }): Promise<LogCharacterProfile> {
+    const qs = new URLSearchParams();
+    qs.set("flavor", params.flavor || "forever");
+    if (params.realm?.trim()) qs.set("realm", params.realm.trim());
+    qs.set("name", params.name.trim());
+    return getJson<LogCharacterProfile>(
+      `/api/v1/logs/character?${qs.toString()}`,
+    );
+  },
+
+  async uploadRawBrowserCombatLog(params: {
+    file: File;
+    flavor: string;
+    realm?: string;
+    title?: string;
+    uploader?: string;
+  }): Promise<LogUploadResponse> {
+    const qs = new URLSearchParams();
+    qs.set("flavor", params.flavor || "forever");
+    if (params.realm?.trim()) qs.set("realm", params.realm.trim());
+    if (params.title?.trim()) qs.set("title", params.title.trim());
+    if (params.uploader?.trim()) qs.set("uploader", params.uploader.trim());
+
+    const isAlreadyGz = params.file.name.toLowerCase().endsWith(".gz");
+    let bodyBlob: Blob = params.file;
+    const headers: Record<string, string> = { Accept: "application/json" };
+
+    if (isAlreadyGz) {
+      headers["Content-Encoding"] = "gzip";
+    } else if (typeof CompressionStream !== "undefined") {
+      try {
+        const compressedStream = params.file
+          .stream()
+          .pipeThrough(new CompressionStream("gzip"));
+        bodyBlob = await new Response(compressedStream).blob();
+        headers["Content-Encoding"] = "gzip";
+      } catch {
+        bodyBlob = params.file;
+      }
+    }
+
+    const url = `${resolveApiBase()}/api/v1/logs/upload-raw?${qs.toString()}`;
+    const resp = await fetch(url, {
+      method: "POST",
+      headers,
+      body: bodyBlob,
+    });
+    if (!resp.ok) {
+      let msg = `Upload failed (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return (await resp.json()) as LogUploadResponse;
+  },
+
+  async inspectDesktopCombatLogs(
+    client: unknown,
+  ): Promise<DesktopClientLoggingStatus> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<DesktopClientLoggingStatus>("inspect_local_combat_logs", {
+      client,
+    });
+  },
+
+  async enableDesktopAdvancedLogging(client: unknown): Promise<boolean> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<boolean>("enable_client_advanced_logging", { client });
+  },
+
+  async uploadDesktopCombatLog(
+    client: unknown,
+    logPath: string,
+    title?: string,
+    archiveAfterUpload = true,
+  ): Promise<LogUploadResponse> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<LogUploadResponse>("upload_local_combat_log", {
+      client,
+      logPath,
+      title: title?.trim() || null,
+      archiveAfterUpload,
+    });
+  },
+
+  async archiveDesktopCombatLog(
+    client: unknown,
+    logPath: string,
+    rotateOriginal = true,
+  ): Promise<DesktopArchivedCombatLogFile> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<DesktopArchivedCombatLogFile>("archive_local_combat_log", {
+      client,
+      logPath,
+      rotateOriginal,
+    });
+  },
+
+  async deleteDesktopCombatLogFile(
+    client: unknown,
+    filePath: string,
+  ): Promise<boolean> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<boolean>("delete_local_combat_log_file", {
+      client,
+      filePath,
+    });
+  },
+
+  async revealDesktopPath(path: string): Promise<void> {
+    if (!isTauriDesktop()) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke<void>("reveal_in_file_manager", { path });
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (isTauriDesktop()) {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+      return;
+    }
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  },
+
+  async deleteLogReport(code: string): Promise<void> {
+    if (isTauriDesktop()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("logs_delete_report", { code });
+      return;
+    }
+    const resp = await fetch(
+      `${resolveApiBase()}/api/v1/logs/reports/${encodeURIComponent(code)}`,
+      { method: "DELETE" },
+    );
+    if (!resp.ok) {
+      throw new Error(`Delete failed (HTTP ${resp.status})`);
+    }
   },
 };

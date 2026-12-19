@@ -3739,6 +3739,7 @@ export function App() {
           <ParsesView
             activeClient={activeClient}
             config={config}
+            liteforgeUserId={authStatus?.user?.id ?? null}
             onConfigUpdated={async () => {
               const fresh = await api.getConfig();
               setConfig(fresh);

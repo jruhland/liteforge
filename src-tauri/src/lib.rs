@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod codex;
+pub mod combat_log;
 pub mod community;
 pub mod companion;
 pub mod deeplink;
@@ -3314,6 +3315,65 @@ async fn codex_fetch_json(
     codex::fetch_codex_json(&state.http, &state.store, &rel_path_and_query).await
 }
 
+#[tauri::command]
+fn inspect_local_combat_logs(client: WowClient) -> combat_log::ClientLoggingStatus {
+    combat_log::inspect_client_combat_logs(&client)
+}
+
+#[tauri::command]
+fn enable_client_advanced_logging(client: WowClient) -> Result<bool, String> {
+    combat_log::enable_advanced_combat_logging(&client)
+}
+
+#[tauri::command]
+async fn upload_local_combat_log(
+    state: State<'_, AppState>,
+    client: WowClient,
+    log_path: String,
+    title: Option<String>,
+    archive_after_upload: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    combat_log::parse_and_upload_combat_log(
+        &state.http,
+        &state.store,
+        &client,
+        &log_path,
+        title.as_deref(),
+        archive_after_upload.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+fn archive_local_combat_log(
+    client: WowClient,
+    log_path: String,
+    rotate_original: Option<bool>,
+) -> Result<combat_log::LocalArchivedLogFile, String> {
+    combat_log::archive_local_combat_log(&client, &log_path, rotate_original.unwrap_or(true))
+}
+
+#[tauri::command]
+fn delete_local_combat_log_file(client: WowClient, file_path: String) -> Result<bool, String> {
+    combat_log::delete_local_combat_log_file(&client, &file_path)
+}
+
+#[tauri::command]
+async fn logs_fetch_json(
+    state: State<'_, AppState>,
+    rel_path_and_query: String,
+) -> Result<serde_json::Value, String> {
+    combat_log::fetch_logs_json(&state.http, &state.store, &rel_path_and_query).await
+}
+
+#[tauri::command]
+async fn logs_delete_report(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<serde_json::Value, String> {
+    combat_log::delete_logs_report(&state.http, &state.store, &code).await
+}
+
 fn versions_look_same(installed: &str, remote: &str) -> bool {
     let a = installed
         .trim()
@@ -3549,6 +3609,13 @@ pub fn run() {
             delete_local_leveling_pack,
             sync_codex_from_client,
             codex_fetch_json,
+            inspect_local_combat_logs,
+            enable_client_advanced_logging,
+            upload_local_combat_log,
+            archive_local_combat_log,
+            delete_local_combat_log_file,
+            logs_fetch_json,
+            logs_delete_report,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LiteForge")

@@ -10,6 +10,7 @@ import {
   SearchIcon,
   TrendingUpIcon,
 } from "./icons";
+import { LogsView } from "./shared/LogsView";
 import type {
   AppConfig,
   WclAuthStatus,
@@ -103,6 +104,7 @@ export type HelpTab = "api" | "logging" | "claim" | "coaching";
 interface ParsesViewProps {
   activeClient: WowClient;
   config: AppConfig | null;
+  liteforgeUserId?: number | null;
   onConfigUpdated: () => Promise<void>;
   onJumpToMarket: (searchQuery: string) => void;
   showToast: (msg: string, isError?: boolean) => void;
@@ -113,12 +115,14 @@ interface ParsesViewProps {
 export function ParsesView({
   activeClient,
   config,
+  liteforgeUserId,
   onConfigUpdated,
   onJumpToMarket,
   showToast,
   externalHelpOpen,
   onExternalHelpHandled,
 }: ParsesViewProps) {
+  const [providerTab, setProviderTab] = useState<"native" | "wcl">("native");
   const [mode, setMode] = useState<"report" | "character">("report");
   const [authStatus, setAuthStatus] = useState<WclAuthStatus | null>(null);
   const [verifyingAuth, setVerifyingAuth] = useState(false);
@@ -163,6 +167,7 @@ export function ParsesView({
 
   useEffect(() => {
     if (externalHelpOpen) {
+      setProviderTab("wcl");
       setHelpTab("api");
       setShowHelpModal(true);
       onExternalHelpHandled?.();
@@ -395,12 +400,48 @@ export function ParsesView({
   const webBase = wclBaseUrlForFlavor(activeClient.flavor);
   const needsSetup = !authStatus?.configured || Boolean(authStatus?.error);
 
+  const providerSwitcher = (
+    <div class="lf-kind-pills">
+      <button
+        type="button"
+        class={providerTab === "native" ? "active" : ""}
+        onClick={() => setProviderTab("native")}
+      >
+        LiteForge Logs
+      </button>
+      <button
+        type="button"
+        class={providerTab === "wcl" ? "active" : ""}
+        onClick={() => setProviderTab("wcl")}
+      >
+        External WCL Import
+      </button>
+    </div>
+  );
+
+  if (providerTab === "native") {
+    return (
+      <LogsView
+        defaultFlavor={activeClient.flavor}
+        activeDesktopClient={activeClient}
+        knownCharacters={wtfChars.map((c) => ({
+          name: c.name,
+          realm: c.realm,
+        }))}
+        loggedInUserId={liteforgeUserId ?? null}
+        onJumpToMarket={onJumpToMarket}
+        headerRightExtra={providerSwitcher}
+        showToast={showToast}
+      />
+    );
+  }
+
   return (
     <>
       <div class="stage-header">
         <div class="stage-title-group">
           <div class="title-line">
-            <h1 class="stage-title">Parses &amp; Raid Coach</h1>
+            <h1 class="stage-title">External Warcraft Logs Import</h1>
             {authStatus?.configured && !authStatus.error ? (
               <span
                 class="pill ok"
@@ -420,12 +461,13 @@ export function ParsesView({
             )}
           </div>
           <div class="stage-subtitle">
-            Boss-by-boss parse benchmarks &amp; 90%+ coaching for{" "}
+            Import external Warcraft Logs v2 reports &amp; character profiles for{" "}
             <strong>{activeClient.name}</strong>
           </div>
         </div>
 
         <div class="header-actions">
+          {providerSwitcher}
           {!needsSetup && (
             <div class="wcl-mode-tabs">
               <button

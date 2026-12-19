@@ -277,3 +277,292 @@ export interface WebCommunityPackListResponse {
   packs: WebCommunityPackSummary[];
   total: number;
 }
+
+// ============================================================================
+// LiteForge Combat Logs Types (Shared Desktop & Web)
+// ============================================================================
+
+export interface LogAbilityBreakdownRow {
+  spellId: number;
+  name: string;
+  total: number;
+  overheal: number;
+  hits: number;
+  crits: number;
+  glancing: number;
+  crushing: number;
+  misses: number;
+  dodges: number;
+  parries: number;
+  maxHit: number;
+  isPet?: boolean;
+}
+
+export interface LogAuraUptimeRow {
+  spellId: number;
+  name: string;
+  uptimePct: number;
+  applications: number;
+  isConsumable: boolean;
+  isWorldBuff: boolean;
+}
+
+export interface LogDeathRecapEvent {
+  offsetMs: number;
+  kind: "dmg" | "heal" | string;
+  sourceName: string;
+  abilityName: string;
+  spellId: number;
+  amount: number;
+  overkill: number;
+  crit: boolean;
+  crushing: boolean;
+}
+
+export interface LogPlayerDeathRecord {
+  playerName: string;
+  playerClass: string;
+  offsetMs: number;
+  killingSource: string;
+  killingAbility: string;
+  killingAmount: number;
+  events: LogDeathRecapEvent[];
+}
+
+export interface LogInterruptDispelRecord {
+  offsetMs: number;
+  kind: "interrupt" | "dispel" | string;
+  actorName: string;
+  actorClass: string;
+  targetName: string;
+  extraSpellName: string;
+}
+
+export interface LogRaidCoachTip {
+  severity: "high" | "medium" | "good" | string;
+  category: string;
+  targetPlayer: string | null;
+  title: string;
+  detail: string;
+  marketQuery?: string | null;
+}
+
+export interface LogFightPlayerStats {
+  guid: string;
+  name: string;
+  realm: string;
+  className: string;
+  specName: string;
+  role: "tank" | "healer" | "dps" | string;
+  damageDone: number;
+  dps: number;
+  damagePct: number;
+  healingDone: number;
+  rawHealing: number;
+  overhealPct: number;
+  hps: number;
+  damageTaken: number;
+  deaths: number;
+  casts: number;
+  cpm: number;
+  activeTimeMs: number;
+  activePct: number;
+  interrupts: number;
+  dispels: number;
+  parsePct: number | null;
+  consumables: string[];
+  worldBuffs: string[];
+  damageAbilities: LogAbilityBreakdownRow[];
+  healingAbilities: LogAbilityBreakdownRow[];
+  damageTakenAbilities: LogAbilityBreakdownRow[];
+  buffs: LogAuraUptimeRow[];
+}
+
+export interface LogFightSummaryCard {
+  fightId: number;
+  encounterId: number;
+  name: string;
+  isBoss: boolean;
+  kill: boolean;
+  startOffsetMs: number;
+  durationMs: number;
+  raidSize: number;
+  raidDps: number;
+  raidHps: number;
+  totalDamage: number;
+  totalHealing: number;
+  deathsCount: number;
+  rawStartLine?: number;
+  rawEndLine?: number;
+}
+
+export interface LogFightDetailPayload {
+  summary: LogFightSummaryCard;
+  bucketSec: number;
+  timelineDps: number[];
+  timelineHps: number[];
+  players: LogFightPlayerStats[];
+  deaths: LogPlayerDeathRecord[];
+  mechanics: LogInterruptDispelRecord[];
+  coachTips: LogRaidCoachTip[];
+}
+
+export interface LogReportParticipantSummary {
+  name: string;
+  className: string;
+  specName: string;
+  role: string;
+  totalDamage: number;
+  totalHealing: number;
+  deaths: number;
+}
+
+export interface LogReportListItem {
+  code: string;
+  title: string;
+  zoneName: string;
+  flavor: string;
+  realm: string;
+  authorName: string;
+  authorUserId: number | null;
+  startedAt: number;
+  durationMs: number;
+  bossKills: number;
+  wipes: number;
+  playerCount: number;
+  hasRawLog?: boolean;
+  rawGzBytes?: number;
+  createdAt: number;
+}
+
+export interface LogReportOverview {
+  code: string;
+  title: string;
+  zoneName: string;
+  flavor: string;
+  realm: string;
+  authorName: string;
+  authorUserId: number | null;
+  startedAt: number;
+  durationMs: number;
+  bossKills: number;
+  wipes: number;
+  hasRawLog?: boolean;
+  rawGzBytes?: number;
+  createdAt: number;
+  participants: LogReportParticipantSummary[];
+  fights: LogFightSummaryCard[];
+}
+
+export interface LogUploadResponse {
+  ok: boolean;
+  code: string;
+  overview: LogReportOverview;
+  archivedLocalPath?: string;
+  rotatedActiveLog?: boolean;
+}
+
+export interface LogCloudRawEvent {
+  lineNo: number;
+  timestamp: string;
+  subevent: string;
+  sourceName: string;
+  destName: string;
+  spellId: number;
+  spellName: string;
+  amount: number | null;
+  detail: string;
+  rawLine: string;
+}
+
+export interface LogRawEventsPage {
+  hasRawLog: boolean;
+  totalMatched: number;
+  offset: number;
+  limit: number;
+  events: LogCloudRawEvent[];
+}
+
+export interface LogEncounterCatalogRow {
+  encounterId: number;
+  bossName: string;
+  zoneName: string;
+  sampleKills: number;
+}
+
+export interface LogRankingLeaderboardRow {
+  rank: number;
+  charName: string;
+  realm: string;
+  className: string;
+  specName: string;
+  role: string;
+  encounterId: number;
+  bossName: string;
+  zoneName: string;
+  dps: number;
+  hps: number;
+  parsePct: number;
+  durationMs: number;
+  reportCode: string;
+  fightId: number;
+  recordedAt: number;
+}
+
+export interface LogRankingsResponse {
+  flavor: string;
+  metric: "dps" | "hps" | string;
+  encounters: LogEncounterCatalogRow[];
+  activeEncounterId: number | null;
+  rankings: LogRankingLeaderboardRow[];
+}
+
+export interface LogCharacterBossBest {
+  encounterId: number;
+  bossName: string;
+  zoneName: string;
+  kills: number;
+  bestDps: number;
+  bestHps: number;
+  bestParsePct: number;
+  fastestMs: number;
+  className: string;
+  specName: string;
+  bestReportCode: string;
+  bestFightId: number;
+}
+
+export interface LogCharacterProfile {
+  flavor: string;
+  name: string;
+  realm: string;
+  className: string;
+  specName: string;
+  bestAvgParse: number;
+  medianParse: number;
+  totalKills: number;
+  bosses: LogCharacterBossBest[];
+}
+
+export interface DesktopLocalCombatLogFile {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  modifiedUnix: number;
+}
+
+export interface DesktopArchivedCombatLogFile {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  modifiedUnix: number;
+  reportCode?: string | null;
+}
+
+export interface DesktopClientLoggingStatus {
+  logsDir: string;
+  archiveDir: string;
+  advancedLoggingEnabled: boolean;
+  files: DesktopLocalCombatLogFile[];
+  archives: DesktopArchivedCombatLogFile[];
+}

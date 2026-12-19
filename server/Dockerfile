@@ -14,7 +14,7 @@ COPY server/src ./src
 RUN cargo build --release
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates && mkdir -p /data/backups /app/web-dist
+RUN apk add --no-cache ca-certificates && mkdir -p /data/backups /data/logs /app/web-dist
 COPY --from=builder /app/target/release/liteforge-market-server /usr/local/bin/liteforge-market-server
 COPY --from=web-builder /web/dist-web /app/web-dist
 ENV LITEFORGE_BIND=0.0.0.0:8080

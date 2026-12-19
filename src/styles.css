@@ -5045,3 +5045,401 @@ textarea:focus {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+
+/* ============================================================================
+   LiteForge Native Combat Logs (Shared Desktop & Web)
+   ============================================================================ */
+
+.lf-upload-banner {
+  background: linear-gradient(135deg, rgba(212, 168, 83, 0.08), rgba(14, 16, 23, 0.98));
+  border-color: rgba(212, 168, 83, 0.35);
+}
+
+.lf-upload-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.lf-text-input {
+  background: #0d0f16;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 12.5px;
+}
+
+.lf-file-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lf-fight-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  padding-top: 12px;
+}
+
+.lf-fight-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: #12151f;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lf-fight-pill.kill .status-dot {
+  color: #4ade80;
+}
+
+.lf-fight-pill.wipe .status-dot {
+  color: #f87171;
+}
+
+.lf-fight-pill .dur {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.lf-fight-pill.active {
+  border-color: rgba(212, 168, 83, 0.7);
+  background: rgba(212, 168, 83, 0.14);
+  color: #fff;
+}
+
+.lf-timeline-card {
+  padding: 11px 15px;
+  border-radius: 11px;
+  background: #0d0f16;
+  border: 1px solid var(--border);
+}
+
+.lf-timeline-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.lf-timeline-legend .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-right: 4px;
+}
+
+.lf-timeline-legend .dot.dps {
+  background: #f59e0b;
+}
+
+.lf-timeline-legend .dot.hps {
+  background: #34d399;
+}
+
+.lf-timeline-legend .death-tag {
+  color: #f87171;
+  font-weight: 600;
+}
+
+.lf-timeline-svg {
+  width: 100%;
+  height: 110px;
+  display: block;
+}
+
+.lf-fight-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 4px;
+  border-radius: 10px;
+  background: #0d0f16;
+  border: 1px solid var(--border);
+}
+
+.lf-fight-subtabs button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.lf-fight-subtabs button.active {
+  background: rgba(129, 140, 248, 0.18);
+  color: #eef2ff;
+  font-weight: 600;
+}
+
+.lf-summary-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.lf-kpi-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lf-kpi-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #131622;
+  border: 1px solid var(--border);
+  min-width: 105px;
+}
+
+.lf-kpi-box strong {
+  font-size: 16px;
+}
+
+.lf-mini-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.lf-mini-bar-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #131622;
+  font-size: 12.5px;
+}
+
+.lf-meter-bar-cell {
+  position: relative;
+  height: 24px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.035);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+.lf-meter-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.lf-meter-bar-label {
+  position: relative;
+  z-index: 1;
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f4f6fb;
+}
+
+.death-inline {
+  color: #f87171;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.lf-inline-profile-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 2px 4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lf-inline-profile-btn:hover {
+  color: var(--text);
+}
+
+.lf-ability-drawer-td {
+  background: #0a0c12;
+  padding: 10px 14px !important;
+}
+
+.lf-sub-ability-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.lf-sub-ability-table th {
+  text-align: left;
+  padding: 5px 8px;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.lf-sub-ability-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+}
+
+.lf-deaths-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.lf-death-card {
+  border-radius: 9px;
+  background: #131621;
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  overflow: hidden;
+}
+
+.lf-death-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  cursor: pointer;
+}
+
+.lf-death-time {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.lf-badge-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.lf-coach-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lf-coach-card {
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: #131622;
+  border: 1px solid var(--border);
+}
+
+.lf-coach-card.high {
+  border-left: 3px solid #ef4444;
+}
+
+.lf-coach-card.medium {
+  border-left: 3px solid #f59e0b;
+}
+
+.lf-coach-card.good {
+  border-left: 3px solid #34d399;
+}
+
+.lf-coach-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.lf-coach-card p {
+  margin: 6px 0 8px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+.lf-archive-drawer {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: #10131d;
+  border: 1px solid rgba(129, 140, 248, 0.22);
+}
+
+.lf-archive-drawer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+
+.lf-raw-events-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #121520;
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+
+.lf-mono-cell {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+}
+
+.lf-event-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(129, 140, 248, 0.14);
+  color: #c7d2fe;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+}
+
+.lf-raw-cleu-td {
+  background: #0a0c12;
+  padding: 4px 10px 7px !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}

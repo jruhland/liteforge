@@ -1,0 +1,2807 @@
+import { useEffect, useMemo, useState } from "preact/hooks";
+import {
+  BarChartIcon,
+  CheckIcon,
+  DownloadIcon,
+  ExternalLinkIcon,
+  FlameIcon,
+  FolderIcon,
+  RefreshIcon,
+  SearchIcon,
+  ShareIcon,
+  ShieldIcon,
+  TrashIcon,
+  TrendingUpIcon,
+  UploadIcon,
+  UserIcon,
+} from "../icons";
+import { isTauriDesktop, sharedClient } from "./client";
+import type {
+  DesktopClientLoggingStatus,
+  LogAbilityBreakdownRow,
+  LogCharacterProfile,
+  LogFightDetailPayload,
+  LogFightPlayerStats,
+  LogRankingsResponse,
+  LogRawEventsPage,
+  LogReportListItem,
+  LogReportOverview,
+} from "./types";
+import {
+  parseBracketColor,
+  ParsePercentileBadge,
+  wowClassColor,
+} from "./ui";
+
+export type LogsMainMode = "reports" | "rankings" | "character";
+export type FightAnalysisTab =
+  | "summary"
+  | "damage"
+  | "healing"
+  | "taken"
+  | "deaths"
+  | "buffs"
+  | "casts"
+  | "events"
+  | "coach";
+
+export interface LogsRouteState {
+  mode: LogsMainMode;
+  reportCode?: string | null;
+  fightId?: number | null;
+  charName?: string | null;
+  charRealm?: string | null;
+}
+
+export interface LogsViewProps {
+  defaultFlavor?: string;
+  activeDesktopClient?: unknown | null;
+  knownCharacters?: { name: string; realm: string; className?: string }[];
+  loggedInUserId?: number | null;
+  routeState?: LogsRouteState;
+  onRouteChange?: (next: LogsRouteState) => void;
+  onJumpToMarket?: (searchQuery: string) => void;
+  /** Optional header slot so Desktop `ParsesView` can render its `[LiteForge Logs | External WCL Import]` switcher seamlessly. */
+  headerRightExtra?: preact.ComponentChildren;
+  showToast?: (msg: string, isErr?: boolean) => void;
+}
+
+const FLAVORS = [
+  { id: "forever", label: "WoW Forever" },
+  { id: "classic_era", label: "Classic Era" },
+  { id: "classic_anniversary", label: "TBC / Anniversary" },
+  { id: "classic", label: "MoP Classic" },
+  { id: "retail", label: "Retail" },
+];
+
+const CLASS_FILTERS = [
+  "",
+  "Warrior",
+  "Paladin",
+  "Hunter",
+  "Rogue",
+  "Priest",
+  "Shaman",
+  "Mage",
+  "Warlock",
+  "Druid",
+];
+
+function fmtDur(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
+}
+
+function fmtOffsetSec(ms: number): string {
+  const s = Math.max(0, ms / 1000);
+  const m = Math.floor(s / 60);
+  const rem = (s - m * 60).toFixed(1);
+  return m > 0 ? `${m}:${Number(rem) < 10 ? "0" : ""}${rem}` : `${rem}s`;
+}
+
+function fmtCompact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+  return Math.round(n).toLocaleString();
+}
+
+function fmtFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function fmtDateShort(unixSec: number): string {
+  if (!unixSec) return "";
+  return new Date(unixSec * 1000).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function RaidTimelineChart(props: {
+  dps: number[];
+  hps: number[];
+  bucketSec: number;
+  deathsMs: number[];
+}) {
+  if (!props.dps.length) return null;
+  const w = 680;
+  const h = 116;
+  const padX = 8;
+  const padY = 12;
+  const maxVal = Math.max(1, ...props.dps, ...props.hps);
+  const len = props.dps.length;
+  const totalMs = Math.max(1000, len * props.bucketSec * 1000);
+
+  const buildPath = (arr: number[]) =>
+    arr
+      .map((v, i) => {
+        const x =
+          padX + (len <= 1 ? 0 : (i / (len - 1)) * (w - padX * 2));
+        const y = h - padY - (v / maxVal) * (h - padY * 2);
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+
+  const dpsLine = buildPath(props.dps);
+  const hpsLine = buildPath(props.hps);
+  const dpsArea = `${dpsLine} L${(w - padX).toFixed(1)},${h - padY} L${padX},${h - padY} Z`;
+
+  return (
+    <div class="lf-timeline-card">
+      <div class="lf-timeline-legend">
+        <span>
+          <i class="dot dps" /> Raid DPS (Peak {fmtCompact( Math.max(...props.dps) )}/s)
+        </span>
+        <span>
+          <i class="dot hps" /> Raid HPS (Peak {fmtCompact( Math.max(...props.hps) )}/s)
+        </span>
+        {props.deathsMs.length > 0 && (
+          <span class="death-tag">☠ {props.deathsMs.length} Deaths</span>
+        )}
+      </div>
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        class="lf-timeline-svg"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id="lfDpsFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.32" />
+            <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
+        <path d={dpsArea} fill="url(#lfDpsFill)" />
+        <path
+          d={hpsLine}
+          fill="none"
+          stroke="#34d399"
+          stroke-width="1.6"
+          stroke-opacity="0.85"
+        />
+        <path d={dpsLine} fill="none" stroke="#f59e0b" stroke-width="2" />
+        {props.deathsMs.map((dm, idx) => {
+          const x =
+            padX +
+            Math.max(0, Math.min(1, dm / totalMs)) * (w - padX * 2);
+          return (
+            <line
+              key={idx}
+              x1={x}
+              y1={padY - 4}
+              x2={x}
+              y2={h - padY}
+              stroke="#ef4444"
+              stroke-width="1.4"
+              stroke-dasharray="3 2"
+            />
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+function AbilityBreakdownTable(props: {
+  rows: LogAbilityBreakdownRow[];
+  totalAmount: number;
+  isHealing?: boolean;
+  isDamageTaken?: boolean;
+}) {
+  if (props.rows.length === 0) {
+    return <div class="meta" style={{ padding: "8px 0" }}>No abilities recorded.</div>;
+  }
+  return (
+    <table class="lf-sub-ability-table">
+      <thead>
+        <tr>
+          <th>Ability</th>
+          <th style={{ textAlign: "right" }}>Share</th>
+          <th style={{ textAlign: "right" }}>Total</th>
+          <th style={{ textAlign: "right" }}>Hits</th>
+          <th style={{ textAlign: "right" }}>Crit %</th>
+          {!props.isHealing && (
+            <th style={{ textAlign: "right" }}>
+              {props.isDamageTaken ? "Crush" : "Glance / Miss"}
+            </th>
+          )}
+          <th style={{ textAlign: "right" }}>Max</th>
+        </tr>
+      </thead>
+      <tbody>
+        {props.rows.map((a) => {
+          const share =
+            props.totalAmount > 0 ? (a.total / props.totalAmount) * 100 : 0;
+          const critPct = a.hits > 0 ? (a.crits / a.hits) * 100 : 0;
+          const misses = a.misses + a.dodges + a.parries;
+          return (
+            <tr key={`${a.spellId}:${a.name}`}>
+              <td>
+                <strong>{a.name}</strong>
+              </td>
+              <td style={{ textAlign: "right" }}>{share.toFixed(1)}%</td>
+              <td style={{ textAlign: "right" }}>
+                <strong>{fmtCompact(a.total)}</strong>
+              </td>
+              <td style={{ textAlign: "right" }}>{a.hits}</td>
+              <td style={{ textAlign: "right" }}>{critPct.toFixed(1)}%</td>
+              {!props.isHealing && (
+                <td style={{ textAlign: "right" }} class="meta">
+                  {props.isDamageTaken
+                    ? a.crushing > 0
+                      ? `${a.crushing} crush`
+                      : "—"
+                    : a.glancing > 0 || misses > 0
+                      ? `${a.glancing}g / ${misses}m`
+                      : "—"}
+                </td>
+              )}
+              <td style={{ textAlign: "right" }}>{fmtCompact(a.maxHit)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+export function LogsView(props: LogsViewProps) {
+  const [flavor, setFlavor] = useState<string>(props.defaultFlavor || "forever");
+  const [internalRoute, setInternalRoute] = useState<LogsRouteState>(
+    props.routeState ?? { mode: "reports" },
+  );
+  const route = props.routeState ?? internalRoute;
+
+  function setRoute(next: LogsRouteState) {
+    setInternalRoute(next);
+    props.onRouteChange?.(next);
+  }
+
+  function notify(msg: string, isErr = false) {
+    props.showToast?.(msg, isErr);
+  }
+
+  useEffect(() => {
+    if (props.defaultFlavor && FLAVORS.some((f) => f.id === props.defaultFlavor)) {
+      setFlavor(props.defaultFlavor);
+    }
+  }, [props.defaultFlavor]);
+
+  // Desktop Local Combat Log Scanner & Local Archiving
+  const [desktopLogs, setDesktopLogs] =
+    useState<DesktopClientLoggingStatus | null>(null);
+  const [selectedLocalPath, setSelectedLocalPath] = useState<string>("");
+  const [uploadTitleDraft, setUploadTitleDraft] = useState<string>("");
+  const [webRealmDraft, setWebRealmDraft] = useState<string>("Forever");
+  const [archiveAfterUpload, setArchiveAfterUpload] = useState<boolean>(true);
+  const [showLocalArchives, setShowLocalArchives] = useState<boolean>(false);
+  const [archivingLocal, setArchivingLocal] = useState<boolean>(false);
+  const [uploading, setUploading] = useState(false);
+
+  async function refreshDesktopLogs() {
+    if (!isTauriDesktop() || !props.activeDesktopClient) return;
+    try {
+      const st = await sharedClient.inspectDesktopCombatLogs(
+        props.activeDesktopClient,
+      );
+      setDesktopLogs(st);
+      if (st.files.length > 0) {
+        const stillExists = st.files.some((f) => f.path === selectedLocalPath);
+        if (!selectedLocalPath || !stillExists) {
+          setSelectedLocalPath(st.files[0].path);
+        }
+      } else {
+        setSelectedLocalPath("");
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    void refreshDesktopLogs();
+  }, [props.activeDesktopClient]);
+
+  // Recent Reports Feed
+  const [reports, setReports] = useState<LogReportListItem[]>([]);
+  const [reportQuery, setReportQuery] = useState("");
+  const [mineOnly, setMineOnly] = useState(false);
+  const [loadingReports, setLoadingReports] = useState(false);
+
+  async function refreshReportsList() {
+    setLoadingReports(true);
+    try {
+      const list = await sharedClient.listLogReports({
+        flavor,
+        q: reportQuery,
+        mine: mineOnly,
+        limit: 40,
+      });
+      setReports(list);
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setLoadingReports(false);
+    }
+  }
+
+  useEffect(() => {
+    if (route.mode === "reports" && !route.reportCode) {
+      const t = setTimeout(() => void refreshReportsList(), 100);
+      return () => clearTimeout(t);
+    }
+  }, [flavor, reportQuery, mineOnly, route.mode, route.reportCode]);
+
+  // Active Report Overview & Selected Fight Detail
+  const [overview, setOverview] = useState<LogReportOverview | null>(null);
+  const [fightDetail, setFightDetail] = useState<LogFightDetailPayload | null>(
+    null,
+  );
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [loadingFight, setLoadingFight] = useState(false);
+  const [fightTab, setFightTab] = useState<FightAnalysisTab>("damage");
+  const [showTrashFights, setShowTrashFights] = useState(false);
+  const [expandedPlayer, setExpandedPlayer] = useState<string | null>(null);
+  const [expandedDeathIdx, setExpandedDeathIdx] = useState<number | null>(0);
+
+  useEffect(() => {
+    const code = route.reportCode?.trim();
+    if (!code) {
+      setOverview(null);
+      setFightDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingReport(true);
+    void sharedClient
+      .getLogReportOverview(code)
+      .then((ov) => {
+        if (cancelled) return;
+        setOverview(ov);
+        const preferredFight =
+          (route.fightId &&
+            ov.fights.find((f) => f.fightId === route.fightId)?.fightId) ||
+          ov.fights.find((f) => f.isBoss && f.kill)?.fightId ||
+          ov.fights.find((f) => f.isBoss)?.fightId ||
+          ov.fights[0]?.fightId ||
+          null;
+        if (preferredFight && preferredFight !== route.fightId) {
+          setRoute({ ...route, fightId: preferredFight });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) notify(String(err), true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReport(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [route.reportCode]);
+
+  const activeFightId = useMemo(() => {
+    if (!overview) return null;
+    if (
+      route.fightId &&
+      overview.fights.some((f) => f.fightId === route.fightId)
+    ) {
+      return route.fightId;
+    }
+    return (
+      overview.fights.find((f) => f.isBoss && f.kill)?.fightId ??
+      overview.fights.find((f) => f.isBoss)?.fightId ??
+      overview.fights[0]?.fightId ??
+      null
+    );
+  }, [overview, route.fightId]);
+
+  useEffect(() => {
+    if (!overview || !activeFightId) {
+      setFightDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingFight(true);
+    setExpandedPlayer(null);
+    void sharedClient
+      .getLogFightDetail(overview.code, activeFightId)
+      .then((d) => {
+        if (!cancelled) setFightDetail(d);
+      })
+      .catch((err) => {
+        if (!cancelled) notify(String(err), true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFight(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [overview?.code, activeFightId]);
+
+  // Cloud Raw Events Explorer State
+  const [rawEventsPage, setRawEventsPage] = useState<LogRawEventsPage | null>(
+    null,
+  );
+  const [loadingRawEvents, setLoadingRawEvents] = useState(false);
+  const [rawEventType, setRawEventType] = useState<string>("all");
+  const [rawActorFilter, setRawActorFilter] = useState<string>("");
+  const [rawTextQuery, setRawTextQuery] = useState<string>("");
+  const [rawEntireReport, setRawEntireReport] = useState<boolean>(false);
+  const [showRawCleuLines, setShowRawCleuLines] = useState<boolean>(false);
+  const [rawOffset, setRawOffset] = useState<number>(0);
+  const RAW_PAGE_LIMIT = 150;
+
+  useEffect(() => {
+    setRawOffset(0);
+  }, [
+    overview?.code,
+    activeFightId,
+    rawEventType,
+    rawActorFilter,
+    rawTextQuery,
+    rawEntireReport,
+  ]);
+
+  useEffect(() => {
+    if (fightTab !== "events" || !overview?.code) return;
+    let cancelled = false;
+    setLoadingRawEvents(true);
+    const t = setTimeout(() => {
+      void sharedClient
+        .getLogRawEvents({
+          code: overview.code,
+          fightId: rawEntireReport ? null : activeFightId,
+          eventType: rawEventType,
+          actor: rawActorFilter,
+          q: rawTextQuery,
+          offset: rawOffset,
+          limit: RAW_PAGE_LIMIT,
+        })
+        .then((page) => {
+          if (!cancelled) setRawEventsPage(page);
+        })
+        .catch((err) => {
+          if (!cancelled) notify(String(err), true);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingRawEvents(false);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [
+    fightTab,
+    overview?.code,
+    activeFightId,
+    rawEventType,
+    rawActorFilter,
+    rawTextQuery,
+    rawEntireReport,
+    rawOffset,
+  ]);
+
+  // Boss Rankings Mode
+  const [rankingsData, setRankingsData] = useState<LogRankingsResponse | null>(
+    null,
+  );
+  const [rankEncounterId, setRankEncounterId] = useState<number | null>(null);
+  const [rankClass, setRankClass] = useState<string>("");
+  const [rankMetric, setRankMetric] = useState<"dps" | "hps">("dps");
+  const [loadingRankings, setLoadingRankings] = useState(false);
+
+  useEffect(() => {
+    if (route.mode !== "rankings") return;
+    let cancelled = false;
+    setLoadingRankings(true);
+    void sharedClient
+      .getLogRankings({
+        flavor,
+        encounterId: rankEncounterId,
+        className: rankClass,
+        metric: rankMetric,
+      })
+      .then((res) => {
+        if (!cancelled) setRankingsData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) notify(String(err), true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRankings(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [route.mode, flavor, rankEncounterId, rankClass, rankMetric]);
+
+  // Character Profile Mode
+  const [charSearchName, setCharSearchName] = useState<string>(
+    route.charName ?? "",
+  );
+  const [charSearchRealm, setCharSearchRealm] = useState<string>(
+    route.charRealm ?? "",
+  );
+  const [charProfile, setCharProfile] = useState<LogCharacterProfile | null>(
+    null,
+  );
+  const [loadingChar, setLoadingChar] = useState(false);
+
+  async function loadCharacter(name: string, realm: string) {
+    if (!name.trim()) return;
+    setLoadingChar(true);
+    setCharProfile(null);
+    try {
+      const prof = await sharedClient.getCharacterLogsProfile({
+        flavor,
+        realm,
+        name,
+      });
+      setCharProfile(prof);
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setLoadingChar(false);
+    }
+  }
+
+  useEffect(() => {
+    if (route.mode === "character" && route.charName) {
+      setCharSearchName(route.charName);
+      setCharSearchRealm(route.charRealm ?? "");
+      void loadCharacter(route.charName, route.charRealm ?? "");
+    }
+  }, [route.mode, route.charName, route.charRealm, flavor]);
+
+  async function handleDesktopUpload(overridePath?: string) {
+    const targetPath = overridePath || selectedLocalPath;
+    if (!props.activeDesktopClient || !targetPath) return;
+    setUploading(true);
+    try {
+      const res = await sharedClient.uploadDesktopCombatLog(
+        props.activeDesktopClient,
+        targetPath,
+        uploadTitleDraft,
+        archiveAfterUpload,
+      );
+      setUploadTitleDraft("");
+      const archiveMsg = res.archivedLocalPath
+        ? res.rotatedActiveLog
+          ? " & rotated local log into LiteForgeArchive (.txt.gz)"
+          : " & saved local .txt.gz archive"
+        : "";
+      notify(
+        `Uploaded Cloud Report ${res.code} (${res.overview.title})${archiveMsg}!`,
+      );
+      await refreshDesktopLogs();
+      setOverview(res.overview);
+      setRoute({
+        mode: "reports",
+        reportCode: res.code,
+        fightId:
+          res.overview.fights.find((f) => f.isBoss)?.fightId ??
+          res.overview.fights[0]?.fightId ??
+          1,
+      });
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleArchiveLocalOnly() {
+    if (!props.activeDesktopClient || !selectedLocalPath) return;
+    setArchivingLocal(true);
+    try {
+      const archived = await sharedClient.archiveDesktopCombatLog(
+        props.activeDesktopClient,
+        selectedLocalPath,
+        true,
+      );
+      notify(
+        `Archived & rotated to LiteForgeArchive/${archived.fileName} (${fmtFileSize(archived.sizeBytes)})!`,
+      );
+      setShowLocalArchives(true);
+      await refreshDesktopLogs();
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setArchivingLocal(false);
+    }
+  }
+
+  async function handleDeleteArchivedLog(filePath: string, fileName: string) {
+    if (!props.activeDesktopClient) return;
+    try {
+      await sharedClient.deleteDesktopCombatLogFile(
+        props.activeDesktopClient,
+        filePath,
+      );
+      notify(`Deleted local archive ${fileName}.`);
+      await refreshDesktopLogs();
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }
+
+  async function handleBrowserFileUpload(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    setUploading(true);
+    try {
+      const res = await sharedClient.uploadRawBrowserCombatLog({
+        file,
+        flavor,
+        realm: webRealmDraft,
+        title: uploadTitleDraft,
+      });
+      setUploadTitleDraft("");
+      notify(`Uploaded & indexed report ${res.code}!`);
+      setOverview(res.overview);
+      setRoute({
+        mode: "reports",
+        reportCode: res.code,
+        fightId:
+          res.overview.fights.find((f) => f.isBoss)?.fightId ??
+          res.overview.fights[0]?.fightId ??
+          1,
+      });
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleEnableAdvLogging() {
+    if (!props.activeDesktopClient) return;
+    try {
+      await sharedClient.enableDesktopAdvancedLogging(
+        props.activeDesktopClient,
+      );
+      notify(
+        'Enabled SET advancedCombatLogging "1" in WTF/Config.wtf! Type /combatlog in-game during raids.',
+      );
+      await refreshDesktopLogs();
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }
+
+  function copyReportPermalink(code: string, fightId?: number | null) {
+    const url = sharedClient.getWebReportUrl(code, fightId);
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(url);
+    }
+    notify(`Copied Cloud Web link: ${url}`);
+  }
+
+  const visibleFights = useMemo(() => {
+    if (!overview) return [];
+    const bosses = overview.fights.filter((f) => f.isBoss);
+    if (showTrashFights || bosses.length === 0) return overview.fights;
+    return bosses;
+  }, [overview, showTrashFights]);
+
+  const sortedPlayersForTab: LogFightPlayerStats[] = useMemo(() => {
+    if (!fightDetail) return [];
+    const arr = [...fightDetail.players];
+    if (fightTab === "healing") {
+      arr.sort((a, b) => b.healingDone - a.healingDone);
+    } else if (fightTab === "taken") {
+      arr.sort((a, b) => b.damageTaken - a.damageTaken);
+    } else if (fightTab === "casts") {
+      arr.sort((a, b) => b.casts - a.casts);
+    } else {
+      arr.sort((a, b) => b.damageDone - a.damageDone);
+    }
+    return arr;
+  }, [fightDetail, fightTab]);
+
+  return (
+    <div class="lf-codex-wrap">
+      {/* Header */}
+      <div class="stage-header has-tabs">
+        <div class="stage-title-row">
+          <div>
+            <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <BarChartIcon />
+              <span>LiteForge Logs</span>
+              <span class="lf-codex-chip forever">Native Raid Analytics</span>
+            </h2>
+            <p class="stage-sub">
+              Fast WoWCombatLog.txt boss parses, ability breakdowns, 12s death
+              recaps, buff uptimes, rankings &amp; automated Raid Coach.
+            </p>
+          </div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              flexWrap: "wrap",
+            }}
+          >
+            <select
+              class="lf-select"
+              value={flavor}
+              onChange={(e) => {
+                setFlavor(e.currentTarget.value);
+                setRankEncounterId(null);
+              }}
+            >
+              {FLAVORS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+            {props.headerRightExtra}
+          </div>
+        </div>
+
+        <div class="lf-codex-toolbar">
+          <div class="lf-kind-pills">
+            <button
+              type="button"
+              class={route.mode === "reports" ? "active" : ""}
+              onClick={() => setRoute({ mode: "reports", reportCode: null })}
+            >
+              Reports &amp; Upload
+            </button>
+            <button
+              type="button"
+              class={route.mode === "rankings" ? "active" : ""}
+              onClick={() => setRoute({ mode: "rankings" })}
+            >
+              Boss Rankings
+            </button>
+            <button
+              type="button"
+              class={route.mode === "character" ? "active" : ""}
+              onClick={() =>
+                setRoute({
+                  mode: "character",
+                  charName: charSearchName || props.knownCharacters?.[0]?.name || null,
+                  charRealm: charSearchRealm || props.knownCharacters?.[0]?.realm || null,
+                })
+              }
+            >
+              Character Parses
+            </button>
+          </div>
+
+          {route.mode === "reports" && !route.reportCode && (
+            <div class="search-box" style={{ flex: 1, minWidth: "220px" }}>
+              <SearchIcon />
+              <input
+                type="text"
+                placeholder="Search reports or paste a report code (e.g. Hyjal Summit, Barrow Deeps, LF8A9C...)..."
+                value={reportQuery}
+                onInput={(e) => {
+                  const val = e.currentTarget.value;
+                  setReportQuery(val);
+                  const trimmed = val.trim();
+                  if (/^LF[0-9A-F]{10,16}$/i.test(trimmed)) {
+                    setRoute({
+                      mode: "reports",
+                      reportCode: trimmed.toUpperCase(),
+                    });
+                  }
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div class="stage-body lf-codex-body">
+        {/* ===================================================================
+            MODE 1A: REPORT EXPLORER & UPLOADER (when no reportCode is open)
+           =================================================================== */}
+        {route.mode === "reports" && !route.reportCode ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+            {/* Upload Box: Desktop Local Logs Scanner + Universal File Upload */}
+            <div class="lf-section-card lf-upload-banner">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: "12px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div>
+                  <h3 style={{ margin: "0 0 4px" }}>
+                    Cloud Combat Log Upload &amp; Local Archiving
+                  </h3>
+                  <div class="meta">
+                    Type <code>/combatlog</code> in-game before pulling bosses.
+                    Uploading sends the compressed raw{" "}
+                    <code>WoWCombatLog.txt</code> to LiteForge Cloud for full
+                    Web viewing, Raw Events exploration, boss rankings &amp;
+                    local <code>.txt.gz</code> rotation.
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  {isTauriDesktop() && desktopLogs && (
+                    <button
+                      type="button"
+                      class="lf-mini-btn"
+                      onClick={() => setShowLocalArchives((v) => !v)}
+                    >
+                      <FolderIcon />
+                      <span>
+                        Local Archives ({desktopLogs.archives.length})
+                      </span>
+                    </button>
+                  )}
+                  {isTauriDesktop() &&
+                    desktopLogs &&
+                    !desktopLogs.advancedLoggingEnabled && (
+                      <button
+                        type="button"
+                        class="lf-mini-btn"
+                        onClick={() => void handleEnableAdvLogging()}
+                      >
+                        <CheckIcon />
+                        <span>Enable Advanced Combat Logging (Config.wtf)</span>
+                      </button>
+                    )}
+                </div>
+              </div>
+
+              <div class="lf-upload-controls">
+                {isTauriDesktop() &&
+                desktopLogs &&
+                desktopLogs.files.length > 0 ? (
+                  <>
+                    <select
+                      class="lf-select"
+                      style={{ flex: 2, minWidth: "240px" }}
+                      value={selectedLocalPath}
+                      onChange={(e) =>
+                        setSelectedLocalPath(e.currentTarget.value)
+                      }
+                    >
+                      {desktopLogs.files.map((f) => (
+                        <option key={f.path} value={f.path}>
+                          {f.fileName} — {fmtFileSize(f.sizeBytes)} (
+                          {fmtDateShort(f.modifiedUnix)})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      class="lf-text-input"
+                      style={{ flex: 1, minWidth: "180px" }}
+                      placeholder="Optional report title (e.g. Guild Hyjal Clear)"
+                      value={uploadTitleDraft}
+                      onInput={(e) =>
+                        setUploadTitleDraft(e.currentTarget.value)
+                      }
+                    />
+                    <button
+                      type="button"
+                      class="primary"
+                      disabled={uploading || archivingLocal}
+                      onClick={() => void handleDesktopUpload()}
+                    >
+                      <UploadIcon />
+                      <span>
+                        {uploading
+                          ? "Uploading Raw to Cloud..."
+                          : "Upload Raw to Cloud"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="lf-mini-btn"
+                      disabled={uploading || archivingLocal}
+                      title="Compress WoWCombatLog.txt into Logs/LiteForgeArchive/*.txt.gz and rotate the active file locally without uploading"
+                      onClick={() => void handleArchiveLocalOnly()}
+                    >
+                      <DownloadIcon />
+                      <span>
+                        {archivingLocal
+                          ? "Archiving..."
+                          : "Archive Locally (.txt.gz)"}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      class="lf-text-input"
+                      style={{ width: "150px" }}
+                      placeholder="Realm (e.g. Forever)"
+                      value={webRealmDraft}
+                      onInput={(e) => setWebRealmDraft(e.currentTarget.value)}
+                    />
+                    <input
+                      type="text"
+                      class="lf-text-input"
+                      style={{ flex: 1, minWidth: "190px" }}
+                      placeholder="Optional report title (e.g. Barrow Deeps 10m)"
+                      value={uploadTitleDraft}
+                      onInput={(e) =>
+                        setUploadTitleDraft(e.currentTarget.value)
+                      }
+                    />
+                    <label class="lf-file-upload-btn primary">
+                      <UploadIcon />
+                      <span>
+                        {uploading
+                          ? "Uploading Raw Log to Cloud..."
+                          : "Upload Raw WoWCombatLog.txt / .gz"}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".txt,.gz,.log"
+                        disabled={uploading}
+                        style={{ display: "none" }}
+                        onChange={(e) => void handleBrowserFileUpload(e)}
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+
+              {isTauriDesktop() && desktopLogs && (
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "10px",
+                    marginTop: "10px",
+                  }}
+                >
+                  <label
+                    class="meta"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={archiveAfterUpload}
+                      onChange={(e) =>
+                        setArchiveAfterUpload(e.currentTarget.checked)
+                      }
+                    />
+                    <span>
+                      Auto-archive &amp; rotate local{" "}
+                      <code>WoWCombatLog.txt</code> into{" "}
+                      <code>Logs/LiteForgeArchive/*.txt.gz</code> after Cloud
+                      upload (~92% disk saved)
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    class="lf-mini-btn"
+                    onClick={() =>
+                      void sharedClient.revealDesktopPath(desktopLogs.logsDir)
+                    }
+                  >
+                    <FolderIcon />
+                    <span>Open Logs Folder</span>
+                  </button>
+                </div>
+              )}
+
+              {isTauriDesktop() &&
+                desktopLogs &&
+                (showLocalArchives ||
+                  (desktopLogs.files.length === 0 &&
+                    desktopLogs.archives.length > 0)) && (
+                  <div class="lf-archive-drawer">
+                    <div class="lf-archive-drawer-head">
+                      <div>
+                        <strong>
+                          Local Compressed Archives (
+                          {desktopLogs.archives.length})
+                        </strong>{" "}
+                        <span class="meta">{desktopLogs.archiveDir}</span>
+                      </div>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button
+                          type="button"
+                          class="lf-mini-btn"
+                          onClick={() =>
+                            void sharedClient.revealDesktopPath(
+                              desktopLogs.archiveDir,
+                            )
+                          }
+                        >
+                          <FolderIcon />
+                          <span>Reveal Archive Folder</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="lf-mini-btn"
+                          onClick={() => void refreshDesktopLogs()}
+                        >
+                          <RefreshIcon />
+                          <span>Rescan</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {desktopLogs.archives.length === 0 ? (
+                      <div class="meta" style={{ padding: "8px 0" }}>
+                        No archived <code>.txt.gz</code> logs yet. Upload or
+                        archive an active <code>WoWCombatLog.txt</code> above to
+                        rotate and compress it automatically.
+                      </div>
+                    ) : (
+                      <table class="lf-sub-ability-table">
+                        <thead>
+                          <tr>
+                            <th>Archived File</th>
+                            <th>Compressed Size</th>
+                            <th>Cloud Report</th>
+                            <th>Archived Date</th>
+                            <th style={{ textAlign: "right" }}>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {desktopLogs.archives.map((arc) => (
+                            <tr key={arc.path}>
+                              <td>
+                                <code>{arc.fileName}</code>
+                              </td>
+                              <td>{fmtFileSize(arc.sizeBytes)}</td>
+                              <td>
+                                {arc.reportCode ? (
+                                  <button
+                                    type="button"
+                                    class="lf-mini-btn"
+                                    onClick={() =>
+                                      setRoute({
+                                        mode: "reports",
+                                        reportCode: arc.reportCode!,
+                                      })
+                                    }
+                                  >
+                                    <ExternalLinkIcon />
+                                    <span>#{arc.reportCode}</span>
+                                  </button>
+                                ) : (
+                                  <span class="meta">Local only</span>
+                                )}
+                              </td>
+                              <td class="meta">
+                                {fmtDateShort(arc.modifiedUnix)}
+                              </td>
+                              <td style={{ textAlign: "right" }}>
+                                <div
+                                  style={{
+                                    display: "inline-flex",
+                                    gap: "6px",
+                                    justifyContent: "flex-end",
+                                  }}
+                                >
+                                  <button
+                                    type="button"
+                                    class="lf-mini-btn"
+                                    disabled={uploading}
+                                    onClick={() =>
+                                      void handleDesktopUpload(arc.path)
+                                    }
+                                  >
+                                    <UploadIcon />
+                                    <span>
+                                      {arc.reportCode
+                                        ? "Re-Upload"
+                                        : "Upload to Cloud"}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="lf-mini-btn"
+                                    title="Delete local .txt.gz archive"
+                                    onClick={() =>
+                                      void handleDeleteArchivedLog(
+                                        arc.path,
+                                        arc.fileName,
+                                      )
+                                    }
+                                  >
+                                    <TrashIcon />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+            </div>
+
+            {/* Recent Reports List */}
+            <div class="lf-section-card">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: "10px",
+                  flexWrap: "wrap",
+                  gap: "8px",
+                }}
+              >
+                <h3 style={{ margin: 0 }}>Recent Raid &amp; Dungeon Reports</h3>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                  {props.loggedInUserId && (
+                    <label
+                      class="meta"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={mineOnly}
+                        onChange={(e) => setMineOnly(e.currentTarget.checked)}
+                      />
+                      <span>My Uploads</span>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    class="lf-mini-btn"
+                    onClick={() => void refreshReportsList()}
+                  >
+                    <RefreshIcon />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {loadingReports ? (
+                <div class="empty-state">
+                  <RefreshIcon />
+                  <p>Loading combat reports...</p>
+                </div>
+              ) : reports.length === 0 ? (
+                <div class="empty-state">
+                  <BarChartIcon />
+                  <p>No combat reports uploaded for this filter yet.</p>
+                  <p class="meta">
+                    Upload a <code>WoWCombatLog.txt</code> above to publish the
+                    first raid report &amp; boss rankings!
+                  </p>
+                </div>
+              ) : (
+                <table class="lf-data-table">
+                  <thead>
+                    <tr>
+                      <th>Report</th>
+                      <th>Zone / Raid</th>
+                      <th>Bosses</th>
+                      <th>Players</th>
+                      <th>Uploaded By</th>
+                      <th style={{ textAlign: "right" }}>Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reports.map((r) => (
+                      <tr
+                        key={r.code}
+                        class="clickable"
+                        onClick={() =>
+                          setRoute({
+                            mode: "reports",
+                            reportCode: r.code,
+                          })
+                        }
+                      >
+                        <td>
+                          <strong>{r.title}</strong>{" "}
+                          <span class="meta">#{r.code}</span>{" "}
+                          {r.hasRawLog && (
+                            <span
+                              class="lf-codex-chip live"
+                              title={
+                                r.rawGzBytes
+                                  ? `Archived raw log stored in Cloud (${fmtFileSize(r.rawGzBytes)} .gz)`
+                                  : "Archived raw log stored in Cloud"
+                              }
+                            >
+                              Cloud Raw
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <span class="lf-codex-chip forever">{r.zoneName}</span>{" "}
+                          <span class="meta">{r.realm}</span>
+                        </td>
+                        <td>
+                          <span style={{ color: "#4ade80", fontWeight: 600 }}>
+                            {r.bossKills} Kills
+                          </span>
+                          {r.wipes > 0 && (
+                            <span class="meta"> · {r.wipes} Wipes</span>
+                          )}
+                        </td>
+                        <td>{r.playerCount}</td>
+                        <td class="meta">{r.authorName}</td>
+                        <td style={{ textAlign: "right" }} class="meta">
+                          {fmtDateShort(r.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        ) : route.mode === "reports" && route.reportCode ? (
+          /* =================================================================
+             MODE 1B: FULL REPORT & FIGHT ANALYZER (Cloned WCL IA!)
+             ================================================================= */
+          <div>
+            <div class="lf-codex-breadcrumb">
+              <button
+                type="button"
+                class="lf-mini-btn"
+                onClick={() => setRoute({ mode: "reports", reportCode: null })}
+              >
+                ← All Reports
+              </button>
+              {overview && (
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "8px",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span class="meta">Code: {overview.code}</span>
+                  {overview.hasRawLog && (
+                    <span class="lf-codex-chip live">
+                      Cloud Raw Log
+                      {overview.rawGzBytes
+                        ? ` (${fmtFileSize(overview.rawGzBytes)})`
+                        : ""}
+                    </span>
+                  )}
+                  {isTauriDesktop() && (
+                    <button
+                      type="button"
+                      class="lf-mini-btn"
+                      onClick={() =>
+                        void sharedClient.openExternalUrl(
+                          sharedClient.getWebReportUrl(
+                            overview.code,
+                            activeFightId,
+                          ),
+                        )
+                      }
+                    >
+                      <ExternalLinkIcon />
+                      <span>Open Web View</span>
+                    </button>
+                  )}
+                  {overview.hasRawLog && (
+                    <button
+                      type="button"
+                      class="lf-mini-btn"
+                      onClick={() =>
+                        void sharedClient.openExternalUrl(
+                          sharedClient.getRawLogDownloadUrl(overview.code),
+                        )
+                      }
+                    >
+                      <DownloadIcon />
+                      <span>Download Raw (.txt.gz)</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class="lf-mini-btn"
+                    onClick={() =>
+                      copyReportPermalink(overview.code, activeFightId)
+                    }
+                  >
+                    <ShareIcon />
+                    <span>Share Link</span>
+                  </button>
+                  {props.loggedInUserId &&
+                    overview.authorUserId === props.loggedInUserId && (
+                      <button
+                        type="button"
+                        class="lf-mini-btn"
+                        onClick={async () => {
+                          try {
+                            await sharedClient.deleteLogReport(overview.code);
+                            notify(`Deleted report ${overview.code}.`);
+                            setRoute({ mode: "reports", reportCode: null });
+                          } catch (err) {
+                            notify(String(err), true);
+                          }
+                        }}
+                      >
+                        <TrashIcon />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                </div>
+              )}
+            </div>
+
+            {loadingReport || !overview ? (
+              <div class="empty-state">
+                <RefreshIcon />
+                <p>Loading report {route.reportCode}...</p>
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "14px",
+                }}
+              >
+                {/* Report Banner & Fight Selector Pills */}
+                <div class="lf-section-card">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                    }}
+                  >
+                    <div>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <h2 style={{ margin: 0 }}>{overview.title}</h2>
+                        <span class="lf-codex-chip forever">
+                          {overview.zoneName}
+                        </span>
+                        <span class="meta">
+                          {overview.realm} • Uploaded by{" "}
+                          <strong>{overview.authorName}</strong>
+                        </span>
+                      </div>
+                      <div class="meta" style={{ marginTop: "4px" }}>
+                        {overview.bossKills} Boss Kills • {overview.wipes} Wipes
+                        • {overview.participants.length} Raiders • Duration{" "}
+                        {fmtDur(overview.durationMs)}
+                      </div>
+                    </div>
+
+                    {overview.fights.some((f) => !f.isBoss) &&
+                      overview.fights.some((f) => f.isBoss) && (
+                        <label
+                          class="meta"
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "5px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={showTrashFights}
+                            onChange={(e) =>
+                              setShowTrashFights(e.currentTarget.checked)
+                            }
+                          />
+                          <span>Show Trash Pulls</span>
+                        </label>
+                      )}
+                  </div>
+
+                  {/* Fight Selector Strip */}
+                  <div class="lf-fight-pills-row">
+                    {visibleFights.map((f) => {
+                      const active = f.fightId === activeFightId;
+                      return (
+                        <button
+                          type="button"
+                          key={f.fightId}
+                          class={`lf-fight-pill ${active ? "active" : ""} ${f.isBoss ? (f.kill ? "kill" : "wipe") : "trash"}`}
+                          onClick={() =>
+                            setRoute({
+                              ...route,
+                              fightId: f.fightId,
+                            })
+                          }
+                        >
+                          <span class="status-dot">
+                            {f.isBoss ? (f.kill ? "✓" : "✕") : "•"}
+                          </span>
+                          <strong>{f.name}</strong>
+                          <span class="dur">{fmtDur(f.durationMs)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Active Fight View */}
+                {loadingFight || !fightDetail ? (
+                  <div class="empty-state">
+                    <RefreshIcon />
+                    <p>Loading fight breakdown...</p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Timeline Chart */}
+                    <RaidTimelineChart
+                      dps={fightDetail.timelineDps}
+                      hps={fightDetail.timelineHps}
+                      bucketSec={fightDetail.bucketSec}
+                      deathsMs={fightDetail.deaths.map((d) => d.offsetMs)}
+                    />
+
+                    {/* WCL Fight Analysis Sub-Tabs */}
+                    <div class="lf-fight-subtabs">
+                      {(
+                        [
+                          ["summary", "Summary"],
+                          ["damage", "Damage Done"],
+                          ["healing", "Healing"],
+                          ["taken", "Damage Taken"],
+                          [
+                            "deaths",
+                            `Deaths (${fightDetail.deaths.length})`,
+                          ],
+                          ["buffs", "Buffs & Consumables"],
+                          ["casts", "Casts & Interrupts"],
+                          ["events", "Raw Events"],
+                          [
+                            "coach",
+                            `Raid Coach (${fightDetail.coachTips.length})`,
+                          ],
+                        ] as const
+                      ).map(([tid, label]) => (
+                        <button
+                          type="button"
+                          key={tid}
+                          class={fightTab === tid ? "active" : ""}
+                          onClick={() => setFightTab(tid)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* TAB: SUMMARY */}
+                    {fightTab === "summary" && (
+                      <div class="lf-summary-columns">
+                        <div class="lf-section-card">
+                          <h4>
+                            Encounter Overview — {fightDetail.summary.name} (
+                            {fmtDur(fightDetail.summary.durationMs)})
+                          </h4>
+                          <div class="lf-kpi-row">
+                            <div class="lf-kpi-box">
+                              <span class="meta">Raid DPS</span>
+                              <strong>
+                                {fmtCompact(fightDetail.summary.raidDps)}/s
+                              </strong>
+                            </div>
+                            <div class="lf-kpi-box">
+                              <span class="meta">Raid HPS</span>
+                              <strong>
+                                {fmtCompact(fightDetail.summary.raidHps)}/s
+                              </strong>
+                            </div>
+                            <div class="lf-kpi-box">
+                              <span class="meta">Total Damage</span>
+                              <strong>
+                                {fmtCompact(fightDetail.summary.totalDamage)}
+                              </strong>
+                            </div>
+                            <div class="lf-kpi-box">
+                              <span class="meta">Deaths</span>
+                              <strong
+                                style={{
+                                  color:
+                                    fightDetail.summary.deathsCount > 0
+                                      ? "#f87171"
+                                      : "#4ade80",
+                                }}
+                              >
+                                {fightDetail.summary.deathsCount}
+                              </strong>
+                            </div>
+                          </div>
+
+                          <h4 style={{ marginTop: "14px" }}>Top Damage Done</h4>
+                          <div class="lf-mini-bars">
+                            {fightDetail.players.slice(0, 6).map((p) => (
+                              <div key={p.guid} class="lf-mini-bar-row">
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                  {p.parsePct != null && (
+                                    <ParsePercentileBadge pct={p.parsePct} />
+                                  )}
+                                  <strong
+                                    style={{ color: wowClassColor(p.className) }}
+                                  >
+                                    {p.name}
+                                  </strong>
+                                  <span class="meta">{p.specName}</span>
+                                </div>
+                                <span>
+                                  <strong>{p.dps.toFixed(1)}</strong> DPS (
+                                  {fmtCompact(p.damageDone)})
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div class="lf-section-card">
+                          <h4>Raid Coach Highlights</h4>
+                          <div class="lf-coach-stack">
+                            {fightDetail.coachTips.slice(0, 4).map((tip, i) => (
+                              <div
+                                key={i}
+                                class={`lf-coach-card ${tip.severity}`}
+                              >
+                                <div class="lf-coach-title">
+                                  <span class="lf-codex-chip">
+                                    {tip.category}
+                                  </span>
+                                  <strong>{tip.title}</strong>
+                                </div>
+                                <p>{tip.detail}</p>
+                                {tip.marketQuery && props.onJumpToMarket && (
+                                  <button
+                                    type="button"
+                                    class="lf-mini-btn"
+                                    onClick={() =>
+                                      props.onJumpToMarket?.(tip.marketQuery!)
+                                    }
+                                  >
+                                    <TrendingUpIcon />
+                                    <span>
+                                      Check {tip.marketQuery} in AH Market
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TABS: DAMAGE DONE / HEALING / DAMAGE TAKEN */}
+                    {(fightTab === "damage" ||
+                      fightTab === "healing" ||
+                      fightTab === "taken") && (
+                      <div class="lf-section-card">
+                        <div class="meta" style={{ marginBottom: "8px" }}>
+                          Click any player row to expand ability hits, crit %,
+                          glancing/crushing blows &amp; pet attribution.
+                        </div>
+                        <table class="lf-data-table lf-meter-table">
+                          <thead>
+                            <tr>
+                              {fightTab !== "taken" && (
+                                <th style={{ width: "62px" }}>Parse</th>
+                              )}
+                              <th>Player</th>
+                              <th style={{ width: "34%" }}>Amount</th>
+                              <th style={{ textAlign: "right" }}>
+                                {fightTab === "healing"
+                                  ? "Overheal"
+                                  : "Active %"}
+                              </th>
+                              <th style={{ textAlign: "right" }}>
+                                {fightTab === "healing"
+                                  ? "HPS"
+                                  : fightTab === "taken"
+                                    ? "DTPS"
+                                    : "DPS"}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(() => {
+                              const topVal = Math.max(
+                                1,
+                                ...sortedPlayersForTab.map((p) =>
+                                  fightTab === "healing"
+                                    ? p.healingDone
+                                    : fightTab === "taken"
+                                      ? p.damageTaken
+                                      : p.damageDone,
+                                ),
+                              );
+                              const durSec = Math.max(
+                                1,
+                                fightDetail.summary.durationMs / 1000,
+                              );
+                              return sortedPlayersForTab.map((p) => {
+                                const val =
+                                  fightTab === "healing"
+                                    ? p.healingDone
+                                    : fightTab === "taken"
+                                      ? p.damageTaken
+                                      : p.damageDone;
+                                const perSec =
+                                  fightTab === "healing"
+                                    ? p.hps
+                                    : fightTab === "taken"
+                                      ? p.damageTaken / durSec
+                                      : p.dps;
+                                const barW = Math.max(
+                                  2,
+                                  Math.round((val / topVal) * 100),
+                                );
+                                const cCol = wowClassColor(p.className);
+                                const isOpen = expandedPlayer === p.guid;
+                                return (
+                                  <>
+                                    <tr
+                                      key={p.guid}
+                                      class={`clickable ${isOpen ? "selected-row" : ""}`}
+                                      onClick={() =>
+                                        setExpandedPlayer(
+                                          isOpen ? null : p.guid,
+                                        )
+                                      }
+                                    >
+                                      {fightTab !== "taken" && (
+                                        <td>
+                                          {p.parsePct != null ? (
+                                            <ParsePercentileBadge
+                                              pct={p.parsePct}
+                                            />
+                                          ) : (
+                                            <span class="meta">—</span>
+                                          )}
+                                        </td>
+                                      )}
+                                      <td>
+                                        <div
+                                          style={{
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: "7px",
+                                            flexWrap: "wrap",
+                                          }}
+                                        >
+                                          <strong style={{ color: cCol }}>
+                                            {p.name}
+                                          </strong>
+                                          <span class="meta">{p.specName}</span>
+                                          {p.deaths > 0 && (
+                                            <span class="death-inline">
+                                              ☠ {p.deaths}
+                                            </span>
+                                          )}
+                                          <button
+                                            type="button"
+                                            class="lf-inline-profile-btn"
+                                            title="Open Character Parse Profile"
+                                            onClick={(ev) => {
+                                              ev.stopPropagation();
+                                              setRoute({
+                                                mode: "character",
+                                                charName: p.name,
+                                                charRealm: p.realm,
+                                              });
+                                            }}
+                                          >
+                                            <UserIcon />
+                                          </button>
+                                        </div>
+                                      </td>
+                                      <td>
+                                        <div class="lf-meter-bar-cell">
+                                          <div
+                                            class="lf-meter-bar-fill"
+                                            style={{
+                                              width: `${barW}%`,
+                                              background: `${cCol}44`,
+                                              borderLeft: `3px solid ${cCol}`,
+                                            }}
+                                          />
+                                          <span class="lf-meter-bar-label">
+                                            {fmtCompact(val)}
+                                            {fightTab === "damage"
+                                              ? ` (${p.damagePct.toFixed(1)}%)`
+                                              : ""}
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td
+                                        style={{ textAlign: "right" }}
+                                        class="meta"
+                                      >
+                                        {fightTab === "healing"
+                                          ? `${p.overhealPct.toFixed(1)}%`
+                                          : `${p.activePct.toFixed(0)}%`}
+                                      </td>
+                                      <td style={{ textAlign: "right" }}>
+                                        <strong>{perSec.toFixed(1)}</strong>
+                                      </td>
+                                    </tr>
+                                    {isOpen && (
+                                      <tr key={`${p.guid}:abilities`}>
+                                        <td
+                                          colSpan={fightTab !== "taken" ? 5 : 4}
+                                          class="lf-ability-drawer-td"
+                                        >
+                                          <AbilityBreakdownTable
+                                            rows={
+                                              fightTab === "healing"
+                                                ? p.healingAbilities
+                                                : fightTab === "taken"
+                                                  ? p.damageTakenAbilities
+                                                  : p.damageAbilities
+                                            }
+                                            totalAmount={val}
+                                            isHealing={fightTab === "healing"}
+                                            isDamageTaken={fightTab === "taken"}
+                                          />
+                                        </td>
+                                      </tr>
+                                    )}
+                                  </>
+                                );
+                              });
+                            })()}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {/* TAB: DEATHS & 12-SECOND EVENT RECAPS */}
+                    {fightTab === "deaths" && (
+                      <div class="lf-section-card">
+                        <h3>
+                          Player Deaths &amp; Event-by-Event Recaps (
+                          {fightDetail.deaths.length})
+                        </h3>
+                        {fightDetail.deaths.length === 0 ? (
+                          <p class="meta">
+                            Zero player deaths occurred during this pull!
+                          </p>
+                        ) : (
+                          <div class="lf-deaths-list">
+                            {fightDetail.deaths.map((d, idx) => {
+                              const open = expandedDeathIdx === idx;
+                              return (
+                                <div key={idx} class="lf-death-card">
+                                  <div
+                                    class="lf-death-header"
+                                    onClick={() =>
+                                      setExpandedDeathIdx(open ? null : idx)
+                                    }
+                                  >
+                                    <div>
+                                      <span class="lf-death-time">
+                                        {fmtOffsetSec(d.offsetMs)}
+                                      </span>
+                                      <strong
+                                        style={{
+                                          color: wowClassColor(d.playerClass),
+                                        }}
+                                      >
+                                        {d.playerName}
+                                      </strong>{" "}
+                                      <span class="meta">
+                                        killed by{" "}
+                                        <strong>{d.killingAbility}</strong> (
+                                        {d.killingSource}
+                                        {d.killingAmount > 0
+                                          ? ` · ${d.killingAmount.toLocaleString()} dmg`
+                                          : ""}
+                                        )
+                                      </span>
+                                    </div>
+                                    <span class="meta">
+                                      {open ? "Hide Recap ▲" : "View 12s Recap ▼"}
+                                    </span>
+                                  </div>
+                                  {open && d.events.length > 0 && (
+                                    <table class="lf-sub-ability-table">
+                                      <thead>
+                                        <tr>
+                                          <th>Time</th>
+                                          <th>Type</th>
+                                          <th>Ability</th>
+                                          <th>Source</th>
+                                          <th style={{ textAlign: "right" }}>
+                                            Amount
+                                          </th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {d.events.map((ev, ei) => (
+                                          <tr key={ei}>
+                                            <td class="meta">
+                                              {fmtOffsetSec(ev.offsetMs)}
+                                            </td>
+                                            <td>
+                                              <span
+                                                style={{
+                                                  color:
+                                                    ev.kind === "heal"
+                                                      ? "#4ade80"
+                                                      : "#f87171",
+                                                  fontWeight: 600,
+                                                }}
+                                              >
+                                                {ev.kind === "heal"
+                                                  ? "+HEAL"
+                                                  : "-DMG"}
+                                              </span>
+                                            </td>
+                                            <td>
+                                              <strong>{ev.abilityName}</strong>
+                                              {ev.crit && (
+                                                <span class="lf-codex-chip elite">
+                                                  Crit
+                                                </span>
+                                              )}
+                                              {ev.crushing && (
+                                                <span class="lf-codex-chip boss">
+                                                  Crushing
+                                                </span>
+                                              )}
+                                            </td>
+                                            <td class="meta">
+                                              {ev.sourceName}
+                                            </td>
+                                            <td
+                                              style={{
+                                                textAlign: "right",
+                                                color:
+                                                  ev.kind === "heal"
+                                                    ? "#4ade80"
+                                                    : "#fca5a5",
+                                              }}
+                                            >
+                                              {ev.kind === "heal" ? "+" : "-"}
+                                              {ev.amount.toLocaleString()}
+                                              {ev.overkill > 0
+                                                ? ` (${ev.overkill} overkill)`
+                                                : ""}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* TAB: BUFFS, WORLD BUFFS & CONSUMABLES */}
+                    {fightTab === "buffs" && (
+                      <div class="lf-section-card">
+                        <h3>Buffs, World Buffs &amp; Consumables</h3>
+                        <table class="lf-data-table">
+                          <thead>
+                            <tr>
+                              <th>Player</th>
+                              <th>World Buffs</th>
+                              <th>Consumables Used / Active</th>
+                              <th>Top Aura Uptimes</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {fightDetail.players.map((p) => (
+                              <tr key={p.guid}>
+                                <td>
+                                  <strong
+                                    style={{ color: wowClassColor(p.className) }}
+                                  >
+                                    {p.name}
+                                  </strong>
+                                  <div class="meta">{p.specName}</div>
+                                </td>
+                                <td>
+                                  {p.worldBuffs.length > 0 ? (
+                                    <div class="lf-badge-wrap">
+                                      {p.worldBuffs.map((wb) => (
+                                        <span
+                                          key={wb}
+                                          class="lf-codex-chip forever"
+                                        >
+                                          {wb}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span class="meta">—</span>
+                                  )}
+                                </td>
+                                <td>
+                                  {p.consumables.length > 0 ? (
+                                    <div class="lf-badge-wrap">
+                                      {p.consumables.map((c) => (
+                                        <span
+                                          key={c}
+                                          class="lf-codex-chip live"
+                                        >
+                                          {c}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span class="meta">None recorded</span>
+                                  )}
+                                </td>
+                                <td class="meta">
+                                  {p.buffs
+                                    .slice(0, 4)
+                                    .map(
+                                      (b) =>
+                                        `${b.name} (${b.uptimePct.toFixed(0)}%)`,
+                                    )
+                                    .join(" · ") || "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {/* TAB: CASTS, INTERRUPTS & DISPELS */}
+                    {fightTab === "casts" && (
+                      <div class="lf-summary-columns">
+                        <div class="lf-section-card">
+                          <h3>Casts &amp; Activity (CPM)</h3>
+                          <table class="lf-data-table">
+                            <thead>
+                              <tr>
+                                <th>Player</th>
+                                <th style={{ textAlign: "right" }}>Casts</th>
+                                <th style={{ textAlign: "right" }}>CPM</th>
+                                <th style={{ textAlign: "right" }}>
+                                  Interrupts
+                                </th>
+                                <th style={{ textAlign: "right" }}>Dispels</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {sortedPlayersForTab.map((p) => (
+                                <tr key={p.guid}>
+                                  <td>
+                                    <strong
+                                      style={{
+                                        color: wowClassColor(p.className),
+                                      }}
+                                    >
+                                      {p.name}
+                                    </strong>{" "}
+                                    <span class="meta">{p.specName}</span>
+                                  </td>
+                                  <td style={{ textAlign: "right" }}>
+                                    {p.casts}
+                                  </td>
+                                  <td style={{ textAlign: "right" }}>
+                                    <strong>{p.cpm.toFixed(1)}</strong>
+                                  </td>
+                                  <td style={{ textAlign: "right" }}>
+                                    {p.interrupts || "—"}
+                                  </td>
+                                  <td style={{ textAlign: "right" }}>
+                                    {p.dispels || "—"}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div class="lf-section-card">
+                          <h3>
+                            Interrupts &amp; Dispels Log (
+                            {fightDetail.mechanics.length})
+                          </h3>
+                          {fightDetail.mechanics.length === 0 ? (
+                            <p class="meta">
+                              No interrupts or dispels recorded on this pull.
+                            </p>
+                          ) : (
+                            <table class="lf-data-table">
+                              <thead>
+                                <tr>
+                                  <th>Time</th>
+                                  <th>Player</th>
+                                  <th>Action</th>
+                                  <th>Spell / Target</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {fightDetail.mechanics.map((m, idx) => (
+                                  <tr key={idx}>
+                                    <td class="meta">
+                                      {fmtOffsetSec(m.offsetMs)}
+                                    </td>
+                                    <td>
+                                      <strong
+                                        style={{
+                                          color: wowClassColor(m.actorClass),
+                                        }}
+                                      >
+                                        {m.actorName}
+                                      </strong>
+                                    </td>
+                                    <td>
+                                      <span class="lf-codex-chip">
+                                        {m.kind.toUpperCase()}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <strong>{m.extraSpellName}</strong>{" "}
+                                      <span class="meta">
+                                        on {m.targetName}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TAB: CLOUD RAW EVENTS EXPLORER */}
+                    {fightTab === "events" && (
+                      <div class="lf-section-card">
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "10px",
+                            marginBottom: "10px",
+                          }}
+                        >
+                          <div>
+                            <h3 style={{ margin: 0 }}>
+                              Cloud Raw Combat Log Events Explorer
+                            </h3>
+                            <div class="meta">
+                              Streamed directly from Cloud{" "}
+                              <code>raw.log.gz</code>{" "}
+                              {!rawEntireReport &&
+                              fightDetail.summary.rawStartLine
+                                ? `(Lines ${fightDetail.summary.rawStartLine.toLocaleString()}–${(fightDetail.summary.rawEndLine ?? fightDetail.summary.rawStartLine).toLocaleString()} for ${fightDetail.summary.name})`
+                                : "(Entire Raid Report)"}
+                            </div>
+                          </div>
+                          {overview.hasRawLog && (
+                            <button
+                              type="button"
+                              class="lf-mini-btn"
+                              onClick={() =>
+                                void sharedClient.openExternalUrl(
+                                  sharedClient.getRawLogDownloadUrl(
+                                    overview.code,
+                                  ),
+                                )
+                              }
+                            >
+                              <DownloadIcon />
+                              <span>Download Raw .txt.gz</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div class="lf-raw-events-toolbar">
+                          <div class="lf-kind-pills">
+                            {(
+                              [
+                                ["all", "All"],
+                                ["damage", "Damage"],
+                                ["heal", "Healing"],
+                                ["cast", "Casts"],
+                                ["aura", "Buffs / Auras"],
+                                ["interrupt", "Interrupts"],
+                                ["death", "Deaths"],
+                              ] as const
+                            ).map(([id, lbl]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                class={rawEventType === id ? "active" : ""}
+                                onClick={() => setRawEventType(id)}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+
+                          <select
+                            class="lf-select"
+                            value={rawActorFilter}
+                            onChange={(e) =>
+                              setRawActorFilter(e.currentTarget.value)
+                            }
+                          >
+                            <option value="">All Raiders &amp; NPCs</option>
+                            {fightDetail.players.map((p) => (
+                              <option key={p.guid} value={p.name}>
+                                {p.name} ({p.className})
+                              </option>
+                            ))}
+                          </select>
+
+                          <input
+                            type="text"
+                            class="lf-text-input"
+                            style={{ flex: 1, minWidth: "180px" }}
+                            placeholder="Filter spell, actor, or CLEU text (e.g. Stormstrike, Crushing)..."
+                            value={rawTextQuery}
+                            onInput={(e) =>
+                              setRawTextQuery(e.currentTarget.value)
+                            }
+                          />
+
+                          <label
+                            class="meta"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={rawEntireReport}
+                              onChange={(e) =>
+                                setRawEntireReport(e.currentTarget.checked)
+                              }
+                            />
+                            <span>Entire Report</span>
+                          </label>
+
+                          <label
+                            class="meta"
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={showRawCleuLines}
+                              onChange={(e) =>
+                                setShowRawCleuLines(e.currentTarget.checked)
+                              }
+                            />
+                            <span>Raw CLEU</span>
+                          </label>
+                        </div>
+
+                        {loadingRawEvents ? (
+                          <div class="empty-state">
+                            <RefreshIcon />
+                            <p>Streaming raw CLEU lines from Cloud archive...</p>
+                          </div>
+                        ) : !rawEventsPage || !rawEventsPage.hasRawLog ? (
+                          <div class="empty-state">
+                            <BarChartIcon />
+                            <p>
+                              This report was uploaded as a summary-only log
+                              without a Cloud <code>raw.log.gz</code> archive.
+                            </p>
+                            <p class="meta">
+                              All new Desktop &amp; Web uploads automatically
+                              include the compressed raw combat log for full
+                              Cloud Raw Events viewing!
+                            </p>
+                          </div>
+                        ) : rawEventsPage.events.length === 0 ? (
+                          <div class="empty-state">
+                            <SearchIcon />
+                            <p>
+                              No raw combat log events matched your current
+                              filters.
+                            </p>
+                          </div>
+                        ) : (
+                          <>
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                margin: "8px 0",
+                                flexWrap: "wrap",
+                                gap: "8px",
+                              }}
+                            >
+                              <span class="meta">
+                                Showing{" "}
+                                <strong>
+                                  {(rawEventsPage.offset + 1).toLocaleString()}–
+                                  {(
+                                    rawEventsPage.offset +
+                                    rawEventsPage.events.length
+                                  ).toLocaleString()}
+                                </strong>{" "}
+                                of{" "}
+                                <strong>
+                                  {rawEventsPage.totalMatched.toLocaleString()}
+                                  {rawEventsPage.totalMatched >=
+                                  rawEventsPage.offset +
+                                    RAW_PAGE_LIMIT +
+                                    5000
+                                    ? "+"
+                                    : ""}
+                                </strong>{" "}
+                                matching events
+                              </span>
+                              <div style={{ display: "flex", gap: "6px" }}>
+                                <button
+                                  type="button"
+                                  class="lf-mini-btn"
+                                  disabled={rawOffset === 0}
+                                  onClick={() =>
+                                    setRawOffset((o) =>
+                                      Math.max(0, o - RAW_PAGE_LIMIT),
+                                    )
+                                  }
+                                >
+                                  ← Prev {RAW_PAGE_LIMIT}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="lf-mini-btn"
+                                  disabled={
+                                    rawEventsPage.offset +
+                                      rawEventsPage.events.length >=
+                                    rawEventsPage.totalMatched
+                                  }
+                                  onClick={() =>
+                                    setRawOffset((o) => o + RAW_PAGE_LIMIT)
+                                  }
+                                >
+                                  Next {RAW_PAGE_LIMIT} →
+                                </button>
+                              </div>
+                            </div>
+
+                            <table class="lf-sub-ability-table lf-raw-events-table">
+                              <thead>
+                                <tr>
+                                  <th style={{ width: "68px" }}>Line</th>
+                                  <th style={{ width: "96px" }}>Time</th>
+                                  <th style={{ width: "165px" }}>Subevent</th>
+                                  <th>Source → Target</th>
+                                  <th>Ability / Spell</th>
+                                  <th style={{ textAlign: "right" }}>
+                                    Amount / Detail
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {rawEventsPage.events.map((ev) => (
+                                  <>
+                                    <tr key={ev.lineNo}>
+                                      <td class="meta">
+                                        #{ev.lineNo.toLocaleString()}
+                                      </td>
+                                      <td class="lf-mono-cell">
+                                        {ev.timestamp}
+                                      </td>
+                                      <td>
+                                        <span class="lf-event-badge">
+                                          {ev.subevent}
+                                        </span>
+                                      </td>
+                                      <td>
+                                        <strong>
+                                          {ev.sourceName || "Environment"}
+                                        </strong>
+                                        {ev.destName ? (
+                                          <>
+                                            {" "}
+                                            <span class="meta">→</span>{" "}
+                                            <span>{ev.destName}</span>
+                                          </>
+                                        ) : null}
+                                      </td>
+                                      <td>
+                                        {ev.spellName ? (
+                                          <>
+                                            <strong>{ev.spellName}</strong>{" "}
+                                            {ev.spellId > 1 && (
+                                              <span class="meta">
+                                                #{ev.spellId}
+                                              </span>
+                                            )}
+                                          </>
+                                        ) : (
+                                          <span class="meta">—</span>
+                                        )}
+                                      </td>
+                                      <td
+                                        style={{ textAlign: "right" }}
+                                        class="lf-mono-cell"
+                                      >
+                                        {ev.detail || "—"}
+                                      </td>
+                                    </tr>
+                                    {showRawCleuLines && (
+                                      <tr key={`${ev.lineNo}:raw`}>
+                                        <td colSpan={6} class="lf-raw-cleu-td">
+                                          <code>{ev.rawLine}</code>
+                                        </td>
+                                      </tr>
+                                    )}
+                                  </>
+                                ))}
+                              </tbody>
+                            </table>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* TAB: RAID COACH */}
+                    {fightTab === "coach" && (
+                      <div class="lf-section-card">
+                        <h3
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "8px",
+                          }}
+                        >
+                          <ShieldIcon />
+                          <span>Automated Raid Coach Analysis</span>
+                        </h3>
+                        <div class="lf-coach-stack">
+                          {fightDetail.coachTips.map((tip, idx) => (
+                            <div
+                              key={idx}
+                              class={`lf-coach-card ${tip.severity}`}
+                            >
+                              <div class="lf-coach-title">
+                                <span class="lf-codex-chip">{tip.category}</span>
+                                <strong>{tip.title}</strong>
+                              </div>
+                              <p>{tip.detail}</p>
+                              {tip.marketQuery && props.onJumpToMarket && (
+                                <button
+                                  type="button"
+                                  class="lf-mini-btn"
+                                  onClick={() =>
+                                    props.onJumpToMarket?.(tip.marketQuery!)
+                                  }
+                                >
+                                  <TrendingUpIcon />
+                                  <span>
+                                    View {tip.marketQuery} Price in AH Market
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        ) : route.mode === "rankings" ? (
+          /* =================================================================
+             MODE 2: BOSS RANKINGS LEADERBOARD
+             ================================================================= */
+          <div class="lf-section-card">
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
+                marginBottom: "14px",
+              }}
+            >
+              <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: "7px" }}>
+                <FlameIcon />
+                <span>Boss Parse Leaderboards</span>
+              </h3>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                {rankingsData && rankingsData.encounters.length > 0 && (
+                  <select
+                    class="lf-select"
+                    value={String(
+                      rankEncounterId ?? rankingsData.activeEncounterId ?? "",
+                    )}
+                    onChange={(e) =>
+                      setRankEncounterId(Number(e.currentTarget.value))
+                    }
+                  >
+                    {rankingsData.encounters.map((enc) => (
+                      <option key={enc.encounterId} value={String(enc.encounterId)}>
+                        {enc.bossName} ({enc.zoneName} · {enc.sampleKills} kills)
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <select
+                  class="lf-select"
+                  value={rankClass}
+                  onChange={(e) => setRankClass(e.currentTarget.value)}
+                >
+                  <option value="">All Classes</option>
+                  {CLASS_FILTERS.filter(Boolean).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <div class="lf-kind-pills">
+                  <button
+                    type="button"
+                    class={rankMetric === "dps" ? "active" : ""}
+                    onClick={() => setRankMetric("dps")}
+                  >
+                    DPS
+                  </button>
+                  <button
+                    type="button"
+                    class={rankMetric === "hps" ? "active" : ""}
+                    onClick={() => setRankMetric("hps")}
+                  >
+                    HPS
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {loadingRankings ? (
+              <div class="empty-state">
+                <RefreshIcon />
+                <p>Loading boss rankings...</p>
+              </div>
+            ) : !rankingsData || rankingsData.rankings.length === 0 ? (
+              <div class="empty-state">
+                <FlameIcon />
+                <p>No boss kills indexed for this filter yet.</p>
+                <p class="meta">
+                  Upload a raid or dungeon combat log to populate boss
+                  leaderboards!
+                </p>
+              </div>
+            ) : (
+              <table class="lf-data-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: "54px" }}>Rank</th>
+                    <th style={{ width: "64px" }}>Parse</th>
+                    <th>Character</th>
+                    <th>Spec</th>
+                    <th>Duration</th>
+                    <th style={{ textAlign: "right" }}>
+                      {rankMetric.toUpperCase()}
+                    </th>
+                    <th style={{ textAlign: "right" }}>Report</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rankingsData.rankings.map((row) => (
+                    <tr
+                      key={`${row.reportCode}:${row.fightId}:${row.charName}`}
+                      class="clickable"
+                      onClick={() =>
+                        setRoute({
+                          mode: "reports",
+                          reportCode: row.reportCode,
+                          fightId: row.fightId,
+                        })
+                      }
+                    >
+                      <td>
+                        <strong>#{row.rank}</strong>
+                      </td>
+                      <td>
+                        <ParsePercentileBadge pct={row.parsePct} />
+                      </td>
+                      <td>
+                        <strong
+                          style={{ color: wowClassColor(row.className) }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRoute({
+                              mode: "character",
+                              charName: row.charName,
+                              charRealm: row.realm,
+                            });
+                          }}
+                        >
+                          {row.charName}
+                        </strong>{" "}
+                        <span class="meta">{row.realm}</span>
+                      </td>
+                      <td class="meta">
+                        {row.specName} {row.className}
+                      </td>
+                      <td class="meta">{fmtDur(row.durationMs)}</td>
+                      <td style={{ textAlign: "right" }}>
+                        <strong>
+                          {(rankMetric === "hps" ? row.hps : row.dps).toFixed(1)}
+                        </strong>
+                      </td>
+                      <td style={{ textAlign: "right" }} class="meta">
+                        {row.reportCode}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ) : (
+          /* =================================================================
+             MODE 3: CHARACTER PARSE PROFILE
+             ================================================================= */
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <div class="lf-section-card">
+              <form
+                style={{
+                  display: "flex",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setRoute({
+                    mode: "character",
+                    charName: charSearchName.trim(),
+                    charRealm: charSearchRealm.trim(),
+                  });
+                  void loadCharacter(charSearchName, charSearchRealm);
+                }}
+              >
+                <input
+                  type="text"
+                  class="lf-text-input"
+                  style={{ flex: 2, minWidth: "180px" }}
+                  placeholder="Character Name (e.g. Thrall)"
+                  value={charSearchName}
+                  onInput={(e) => setCharSearchName(e.currentTarget.value)}
+                />
+                <input
+                  type="text"
+                  class="lf-text-input"
+                  style={{ flex: 1, minWidth: "140px" }}
+                  placeholder="Realm (optional)"
+                  value={charSearchRealm}
+                  onInput={(e) => setCharSearchRealm(e.currentTarget.value)}
+                />
+                <button type="submit" class="primary" disabled={loadingChar}>
+                  <SearchIcon />
+                  <span>Lookup Character</span>
+                </button>
+              </form>
+
+              {props.knownCharacters && props.knownCharacters.length > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "6px",
+                    flexWrap: "wrap",
+                    marginTop: "10px",
+                    alignItems: "center",
+                  }}
+                >
+                  <span class="meta">Your Characters:</span>
+                  {props.knownCharacters.slice(0, 8).map((c) => (
+                    <button
+                      type="button"
+                      key={`${c.realm}:${c.name}`}
+                      class="lf-zone-pill"
+                      onClick={() => {
+                        setCharSearchName(c.name);
+                        setCharSearchRealm(c.realm);
+                        setRoute({
+                          mode: "character",
+                          charName: c.name,
+                          charRealm: c.realm,
+                        });
+                      }}
+                    >
+                      <span style={{ color: wowClassColor(c.className) }}>
+                        {c.name}
+                      </span>
+                      <span class="lf-zone-pill-lvl">{c.realm}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {loadingChar ? (
+              <div class="empty-state">
+                <RefreshIcon />
+                <p>Loading character parses...</p>
+              </div>
+            ) : charProfile ? (
+              <div class="lf-section-card">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "12px",
+                    marginBottom: "14px",
+                  }}
+                >
+                  <div>
+                    <h2
+                      style={{
+                        margin: 0,
+                        color: wowClassColor(charProfile.className),
+                      }}
+                    >
+                      {charProfile.name}{" "}
+                      <span class="meta" style={{ fontSize: "14px" }}>
+                        {charProfile.realm} • {charProfile.specName}{" "}
+                        {charProfile.className}
+                      </span>
+                    </h2>
+                  </div>
+
+                  <div class="lf-kpi-row">
+                    <div class="lf-kpi-box">
+                      <span class="meta">Best Perf. Avg</span>
+                      <strong
+                        style={{
+                          color: parseBracketColor(charProfile.bestAvgParse),
+                        }}
+                      >
+                        {charProfile.bestAvgParse.toFixed(1)}
+                      </strong>
+                    </div>
+                    <div class="lf-kpi-box">
+                      <span class="meta">Median %</span>
+                      <strong
+                        style={{
+                          color: parseBracketColor(charProfile.medianParse),
+                        }}
+                      >
+                        {charProfile.medianParse.toFixed(0)}
+                      </strong>
+                    </div>
+                    <div class="lf-kpi-box">
+                      <span class="meta">Total Kills</span>
+                      <strong>{charProfile.totalKills}</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <table class="lf-data-table">
+                  <thead>
+                    <tr>
+                      <th>Boss</th>
+                      <th>Zone</th>
+                      <th>Best %</th>
+                      <th style={{ textAlign: "right" }}>Best DPS</th>
+                      <th style={{ textAlign: "right" }}>Kills</th>
+                      <th style={{ textAlign: "right" }}>Fastest</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {charProfile.bosses.map((b) => (
+                      <tr
+                        key={b.encounterId}
+                        class="clickable"
+                        onClick={() =>
+                          setRoute({
+                            mode: "reports",
+                            reportCode: b.bestReportCode,
+                            fightId: b.bestFightId,
+                          })
+                        }
+                      >
+                        <td>
+                          <strong>{b.bossName}</strong>
+                        </td>
+                        <td class="meta">{b.zoneName}</td>
+                        <td>
+                          <ParsePercentileBadge pct={b.bestParsePct} />
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          <strong>
+                            {Math.max(b.bestDps, b.bestHps).toFixed(1)}
+                          </strong>
+                        </td>
+                        <td style={{ textAlign: "right" }}>{b.kills}</td>
+                        <td style={{ textAlign: "right" }} class="meta">
+                          {fmtDur(b.fastestMs)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div class="empty-state">
+                <UserIcon />
+                <p>
+                  Enter a character name above to inspect their best boss parses
+                  and kill history.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
