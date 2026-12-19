@@ -2013,6 +2013,8 @@ mod tests {
                 title: Some("Raid".to_string()),
                 visibility: None,
                 guild_id: None,
+                report_code: None,
+                auto_merge: None,
             }),
             Bytes::from_static(b"12/19 20:00:00.000  ENCOUNTER_START,1084,\"Onyxia\",9,40\n"),
         )

@@ -523,6 +523,8 @@ pub async fn parse_and_upload_combat_log(
     visibility: Option<&str>,
     guild_id: Option<i64>,
     archive_after_upload: bool,
+    report_code: Option<&str>,
+    auto_merge: Option<bool>,
 ) -> Result<Value, String> {
     let auth_session = store
         .load_config()
@@ -586,6 +588,12 @@ pub async fn parse_and_upload_combat_log(
     }
     if let Some(gid) = guild_id {
         query_parts.push(format!("guildId={}", gid));
+    }
+    if let Some(rc) = report_code.map(str::trim).filter(|s| !s.is_empty()) {
+        query_parts.push(format!("reportCode={}", url_encode_component(rc)));
+    }
+    if let Some(am) = auto_merge {
+        query_parts.push(format!("autoMerge={}", if am { "true" } else { "false" }));
     }
     let url = format!(
         "{}/api/v1/logs/upload-raw?{}",

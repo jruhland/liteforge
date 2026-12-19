@@ -1,5 +1,5 @@
 import type { ChangeEvent, ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChartIcon,
   CheckIcon,
@@ -310,6 +310,17 @@ export function LogsView(props: LogsViewProps) {
   const [showLocalArchives, setShowLocalArchives] = useState<boolean>(false);
   const [archivingLocal, setArchivingLocal] = useState<boolean>(false);
   const [uploading, setUploading] = useState(false);
+
+  // Desktop Live Logging state (polls active WoWCombatLog.txt every 30s and merges into one report)
+  const [liveLoggingActive, setLiveLoggingActive] = useState<boolean>(false);
+  const [liveReportCode, setLiveReportCode] = useState<string | null>(null);
+  const [liveLastSyncAt, setLiveLastSyncAt] = useState<number | null>(null);
+  const [liveLastSizeBytes, setLiveLastSizeBytes] = useState<number>(0);
+  const [liveSyncBusy, setLiveSyncBusy] = useState<boolean>(false);
+  const liveSyncBusyRef = useRef(false);
+  const liveLastSizeRef = useRef(0);
+  const liveReportCodeRef = useRef<string | null>(null);
+  liveReportCodeRef.current = liveReportCode;
 
   useEffect(() => {
     if (!props.loggedInUserId) {
@@ -737,8 +748,13 @@ export function LogsView(props: LogsViewProps) {
           ? " & rotated local log into LiteForgeArchive (.txt.gz)"
           : " & saved local .txt.gz archive"
         : "";
+      const dedupMsg = res.merged
+        ? ` — merged (+${res.newFightsAdded ?? 0} new, ${res.duplicateFightsSkipped ?? 0} dupes skipped)`
+        : res.deduplicated
+          ? " — already uploaded (deduplicated)"
+          : "";
       notify(
-        `Uploaded Cloud Report ${res.code} (${res.overview.title})${archiveMsg}!`,
+        `Cloud Report ${res.code} (${res.overview.title})${dedupMsg}${archiveMsg}`,
       );
       await refreshDesktopLogs();
       setOverview(res.overview);
@@ -755,6 +771,93 @@ export function LogsView(props: LogsViewProps) {
     } finally {
       setUploading(false);
     }
+  }
+
+  async function runLiveLogSyncTick(force = false) {
+    if (!props.activeDesktopClient || !selectedLocalPath) return;
+    if (!props.loggedInUserId || liveSyncBusyRef.current) return;
+    liveSyncBusyRef.current = true;
+    setLiveSyncBusy(true);
+    try {
+      const status = await sharedClient.inspectDesktopCombatLogs(
+        props.activeDesktopClient,
+      );
+      const matched =
+        status.files.find((f) => f.path === selectedLocalPath) ??
+        status.files[0];
+      if (!matched || matched.sizeBytes === 0) return;
+      if (!force && matched.sizeBytes <= liveLastSizeRef.current) {
+        return;
+      }
+      const res = await sharedClient.uploadDesktopCombatLog(
+        props.activeDesktopClient,
+        matched.path,
+        uploadTitleDraft || undefined,
+        false, // never rotate/delete active file while live logging!
+        uploadVisibility,
+        uploadVisibility === "guild"
+          ? (uploadGuildId ?? myGuilds[0]?.id ?? null)
+          : null,
+        liveReportCodeRef.current,
+        true,
+      );
+      liveLastSizeRef.current = matched.sizeBytes;
+      setLiveLastSizeBytes(matched.sizeBytes);
+      setLiveReportCode(res.code);
+      liveReportCodeRef.current = res.code;
+      setLiveLastSyncAt(Math.floor(Date.now() / 1000));
+      setOverview(res.overview);
+      if (force || (res.newFightsAdded ?? 0) > 0) {
+        notify(
+          `Live Log ${res.code}: +${res.newFightsAdded ?? 0} new fight${(res.newFightsAdded ?? 0) === 1 ? "" : "s"} (${res.overview.fights.length} total)`,
+        );
+      }
+    } catch (err) {
+      if (force) notify(String(err), true);
+    } finally {
+      liveSyncBusyRef.current = false;
+      setLiveSyncBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!liveLoggingActive || !isTauriDesktop()) return;
+    void runLiveLogSyncTick(true);
+    const timer = setInterval(() => {
+      void runLiveLogSyncTick(false);
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [
+    liveLoggingActive,
+    selectedLocalPath,
+    props.activeDesktopClient,
+    props.loggedInUserId,
+  ]);
+
+  function handleToggleLiveLogging() {
+    if (liveLoggingActive) {
+      setLiveLoggingActive(false);
+      notify(
+        liveReportCode
+          ? `Stopped Live Logging for ${liveReportCode}. You can archive or rotate the local file now.`
+          : "Stopped Live Logging.",
+      );
+      return;
+    }
+    if (!props.loggedInUserId) {
+      notify("Sign in with Battle.net first to start Live Logging.");
+      props.onRequestLogin?.(() => setLiveLoggingActive(true));
+      return;
+    }
+    if (!selectedLocalPath) {
+      notify("Select an active WoWCombatLog.txt file to live log.", true);
+      return;
+    }
+    liveLastSizeRef.current = 0;
+    setLiveLastSizeBytes(0);
+    setLiveReportCode(null);
+    liveReportCodeRef.current = null;
+    setLiveLoggingActive(true);
   }
 
   async function handleArchiveLocalOnly() {
@@ -816,7 +919,12 @@ export function LogsView(props: LogsViewProps) {
             : null,
       });
       setUploadTitleDraft("");
-      notify(`Uploaded & indexed report ${res.code}!`);
+      const dedupMsg = res.merged
+        ? ` — merged (+${res.newFightsAdded ?? 0} new, ${res.duplicateFightsSkipped ?? 0} dupes skipped)`
+        : res.deduplicated
+          ? " — already uploaded (deduplicated)"
+          : "";
+      notify(`Cloud Report ${res.code}${dedupMsg}!`);
       setOverview(res.overview);
       setRoute({
         mode: "reports",
@@ -1251,16 +1359,46 @@ export function LogsView(props: LogsViewProps) {
                       upload (~92% disk saved)
                     </span>
                   </label>
-                  <button
-                    type="button"
-                    className="lf-mini-btn"
-                    onClick={() =>
-                      void sharedClient.revealDesktopPath(desktopLogs.logsDir)
-                    }
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      flexWrap: "wrap",
+                    }}
                   >
-                    <FolderIcon />
-                    <span>Open Logs Folder</span>
-                  </button>
+                    <button
+                      type="button"
+                      className={`lf-mini-btn ${liveLoggingActive ? "active" : ""}`}
+                      onClick={handleToggleLiveLogging}
+                      title="Continuously upload new fights from your active WoWCombatLog.txt every 30s into one deduplicated Cloud report"
+                    >
+                      <span>
+                        {liveLoggingActive
+                          ? `● Stop Live Log${liveReportCode ? ` (${liveReportCode})` : ""}`
+                          : "● Start Live Logging"}
+                      </span>
+                    </button>
+                    {liveLoggingActive && (
+                      <span className="meta">
+                        {liveSyncBusy
+                          ? "Syncing…"
+                          : liveLastSyncAt
+                            ? `Synced ${new Date(liveLastSyncAt * 1000).toLocaleTimeString()} · ${fmtFileSize(liveLastSizeBytes)}`
+                            : "Waiting for combat data…"}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="lf-mini-btn"
+                      onClick={() =>
+                        void sharedClient.revealDesktopPath(desktopLogs.logsDir)
+                      }
+                    >
+                      <FolderIcon />
+                      <span>Open Logs Folder</span>
+                    </button>
+                  </div>
                 </div>
               )}
 

@@ -744,6 +744,10 @@ export interface LogReportOverview {
 export interface LogUploadResponse {
   ok: boolean;
   code: string;
+  deduplicated?: boolean;
+  merged?: boolean;
+  newFightsAdded?: number;
+  duplicateFightsSkipped?: number;
   overview: LogReportOverview;
   archivedLocalPath?: string;
   rotatedActiveLog?: boolean;

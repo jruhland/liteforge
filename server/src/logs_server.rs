@@ -8,6 +8,8 @@ use axum::{
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
@@ -91,6 +93,10 @@ pub struct ParsedLogUploadQuery {
     pub visibility: Option<String>,
     #[serde(default)]
     pub guild_id: Option<i64>,
+    #[serde(default)]
+    pub report_code: Option<String>,
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +112,14 @@ pub struct UpdateReportVisibilityRequest {
 pub struct LogUploadResponse {
     pub ok: bool,
     pub code: String,
+    #[serde(default)]
+    pub deduplicated: bool,
+    #[serde(default)]
+    pub merged: bool,
+    #[serde(default)]
+    pub new_fights_added: u32,
+    #[serde(default)]
+    pub duplicate_fights_skipped: u32,
     pub overview: LogReportOverview,
 }
 
@@ -122,6 +136,12 @@ pub struct RawLogUploadQuery {
     pub visibility: Option<String>,
     #[serde(default)]
     pub guild_id: Option<i64>,
+    /// When set (e.g. during Live Logging), merge fights into this existing report owned by the caller.
+    #[serde(default)]
+    pub report_code: Option<String>,
+    /// When true (default), auto-merge overlapping partial uploads from the same user within ±12h.
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
 }
 
 fn default_forever() -> String {
@@ -351,7 +371,334 @@ pub fn init_logs_tables(conn: &Connection) -> rusqlite::Result<()> {
         [],
     );
     let _ = conn.execute("ALTER TABLE log_reports ADD COLUMN guild_id INTEGER", []);
+    let _ = conn.execute(
+        "ALTER TABLE log_reports ADD COLUMN raw_sha256 TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE log_fights ADD COLUMN pull_fingerprint TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE log_fights ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE log_rankings ADD COLUMN pull_fingerprint TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_log_reports_sha256
+         ON log_reports (raw_sha256) WHERE raw_sha256 != ''",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_log_fights_fp
+         ON log_fights (pull_fingerprint) WHERE pull_fingerprint != ''",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_log_fights_match
+         ON log_fights (encounter_id, kill, started_at, duration_ms)",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_log_rankings_fp_char
+         ON log_rankings (pull_fingerprint, char_lower) WHERE pull_fingerprint != ''",
+        [],
+    );
     Ok(())
+}
+
+// ============================================================================
+// Streaming SHA-256 Reader & Cross-Player Pull Fingerprinting
+// ============================================================================
+
+struct HashingReader<R> {
+    inner: R,
+    hasher: Sha256,
+}
+
+impl<R: Read> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    fn finalize_hex(self) -> String {
+        let digest = self.hasher.finalize();
+        let mut out = String::with_capacity(64);
+        for b in digest {
+            out.push_str(&format!("{:02x}", b));
+        }
+        out
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+pub fn fight_started_at_unix(report_started_at: i64, start_offset_ms: i64) -> i64 {
+    if report_started_at <= 0 {
+        return 0;
+    }
+    report_started_at + (start_offset_ms / 1000)
+}
+
+/// Computes a deterministic pull fingerprint for cross-player deduplication and
+/// partial-log merging. Uses rounded start/duration buckets plus the sorted roster
+/// so two raiders with slightly different local clocks / log ranges match cleanly.
+pub fn compute_pull_fingerprint(
+    flavor: &str,
+    realm: &str,
+    fight_started_at: i64,
+    fight: &FightDetailPayload,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(flavor.trim().to_ascii_lowercase().as_bytes());
+    hasher.update(b"|");
+    hasher.update(realm.trim().to_ascii_lowercase().as_bytes());
+    hasher.update(b"|");
+    if fight.summary.encounter_id > 0 {
+        hasher.update(fight.summary.encounter_id.to_string().as_bytes());
+    } else {
+        hasher.update(fight.summary.name.trim().to_ascii_lowercase().as_bytes());
+    }
+    hasher.update(b"|");
+    hasher.update(if fight.summary.kill { b"1" } else { b"0" });
+    hasher.update(b"|");
+    // 30-second start bucket tolerates typical clock drift between raiders
+    let start_bucket = fight_started_at / 30;
+    hasher.update(start_bucket.to_string().as_bytes());
+    hasher.update(b"|");
+    // 3-second duration bucket tolerates combat-log range start/stop jitter
+    let dur_bucket = fight.summary.duration_ms / 3000;
+    hasher.update(dur_bucket.to_string().as_bytes());
+    hasher.update(b"|");
+
+    let mut roster: Vec<String> = fight
+        .players
+        .iter()
+        .map(|p| p.name.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    roster.sort();
+    roster.dedup();
+    hasher.update(roster.join(",").as_bytes());
+
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(24);
+    for b in &digest[..12] {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+/// Checks if an equivalent boss pull already exists in `log_fights` within ±30s start
+/// and ±3s duration (preventing bucket-boundary misses when two players upload the same kill).
+fn resolve_canonical_pull_fingerprint(
+    conn: &Connection,
+    flavor: &str,
+    realm: &str,
+    fight_started_at: i64,
+    fight: &FightDetailPayload,
+) -> String {
+    let raw_fp = compute_pull_fingerprint(flavor, realm, fight_started_at, fight);
+    if !fight.summary.is_boss || fight.summary.encounter_id == 0 || fight_started_at <= 0 {
+        return raw_fp;
+    }
+
+    // Fast exact match
+    if let Ok(Some(existing)) = conn
+        .query_row(
+            "SELECT f.pull_fingerprint FROM log_fights f
+             JOIN log_reports r ON r.code = f.report_code
+             WHERE f.pull_fingerprint = ?1 AND r.flavor = ?2
+             LIMIT 1",
+            params![raw_fp, flavor],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    {
+        if !existing.is_empty() {
+            return existing;
+        }
+    }
+
+    // Fuzzy window match (±30s start, ±3s duration, same encounter_id, kill, flavor, realm)
+    let dur = fight.summary.duration_ms as i64;
+    if let Ok(Some(existing)) = conn
+        .query_row(
+            "SELECT f.pull_fingerprint FROM log_fights f
+             JOIN log_reports r ON r.code = f.report_code
+             WHERE r.flavor = ?1
+               AND LOWER(r.realm) = LOWER(?2)
+               AND f.encounter_id = ?3
+               AND f.kill = ?4
+               AND f.pull_fingerprint != ''
+               AND f.started_at > 0
+               AND ABS(f.started_at - ?5) <= 30
+               AND ABS(f.duration_ms - ?6) <= 3000
+             ORDER BY ABS(f.started_at - ?5) ASC, ABS(f.duration_ms - ?6) ASC
+             LIMIT 1",
+            params![
+                flavor,
+                realm,
+                fight.summary.encounter_id as i64,
+                if fight.summary.kill { 1 } else { 0 },
+                fight_started_at,
+                dur,
+            ],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    {
+        if !existing.is_empty() {
+            return existing;
+        }
+    }
+
+    raw_fp
+}
+
+fn find_exact_sha256_report(
+    conn: &Connection,
+    raw_sha256: &str,
+    flavor: &str,
+    visibility: &str,
+    guild_id: Option<i64>,
+    author_user_id: Option<i64>,
+) -> Option<String> {
+    if raw_sha256.trim().is_empty() {
+        return None;
+    }
+    match visibility {
+        "private" => {
+            let uid = author_user_id?;
+            conn.query_row(
+                "SELECT code FROM log_reports
+                 WHERE raw_sha256 = ?1 AND flavor = ?2 AND visibility = 'private' AND author_user_id = ?3
+                 ORDER BY created_at ASC LIMIT 1",
+                params![raw_sha256, flavor, uid],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None)
+        }
+        "guild" => {
+            let gid = guild_id?;
+            conn.query_row(
+                "SELECT code FROM log_reports
+                 WHERE raw_sha256 = ?1 AND flavor = ?2 AND visibility = 'guild' AND guild_id = ?3
+                 ORDER BY created_at ASC LIMIT 1",
+                params![raw_sha256, flavor, gid],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None)
+        }
+        _ => conn
+            .query_row(
+                "SELECT code FROM log_reports
+                 WHERE raw_sha256 = ?1 AND flavor = ?2 AND visibility = 'public'
+                 ORDER BY created_at ASC LIMIT 1",
+                params![raw_sha256, flavor],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None),
+    }
+}
+
+fn find_auto_merge_target_report(
+    conn: &Connection,
+    flavor: &str,
+    realm: &str,
+    visibility: &str,
+    guild_id: Option<i64>,
+    author_user_id: Option<i64>,
+    pull_fps: &[String],
+    report_started_at: i64,
+) -> Option<String> {
+    let uid = author_user_id?;
+    if pull_fps.is_empty() || report_started_at <= 0 {
+        return None;
+    }
+    let window_start = report_started_at - 12 * 3600;
+    let window_end = report_started_at + 12 * 3600;
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT r.code FROM log_reports r
+             JOIN log_fights f ON f.report_code = r.code
+             WHERE r.author_user_id = ?1
+               AND r.flavor = ?2
+               AND LOWER(r.realm) = LOWER(?3)
+               AND r.visibility = ?4
+               AND ((?5 IS NULL AND r.guild_id IS NULL) OR r.guild_id = ?5)
+               AND r.started_at BETWEEN ?6 AND ?7
+               AND f.pull_fingerprint = ?8
+             LIMIT 1",
+        )
+        .ok()?;
+    for fp in pull_fps {
+        if fp.is_empty() {
+            continue;
+        }
+        if let Ok(Some(code)) = stmt
+            .query_row(
+                params![
+                    uid,
+                    flavor,
+                    realm,
+                    visibility,
+                    guild_id,
+                    window_start,
+                    window_end,
+                    fp
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        {
+            return Some(code);
+        }
+    }
+    None
+}
+
+fn load_report_overview_from_db(
+    conn: &Connection,
+    report_code: &str,
+) -> Option<LogReportOverview> {
+    let gz: Vec<u8> = conn
+        .query_row(
+            "SELECT overview_gz FROM log_reports WHERE UPPER(code) = UPPER(?1)",
+            params![report_code],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap_or(None)?;
+    let mut ov: LogReportOverview = gunzip_json(&gz).ok()?;
+    ov.author_name.clear();
+    Some(ov)
+}
+
+#[derive(Debug)]
+pub struct StoreReportOutcome {
+    pub overview: LogReportOverview,
+    pub deduplicated: bool,
+    pub merged: bool,
+    pub new_fights_added: u32,
+    pub duplicate_fights_skipped: u32,
 }
 
 // ============================================================================
@@ -389,13 +736,47 @@ pub fn store_parsed_report(
     logs_dir: &Path,
     preallocated_code: Option<String>,
     raw_gz_bytes: u64,
-    mut report: ParsedCombatReport,
+    report: ParsedCombatReport,
     author_user_id: Option<i64>,
     author_name: &str,
     visibility_opt: Option<&str>,
     guild_id_opt: Option<i64>,
     now: i64,
 ) -> Result<LogReportOverview, String> {
+    store_or_merge_report(
+        conn,
+        logs_dir,
+        preallocated_code,
+        raw_gz_bytes,
+        "",
+        report,
+        author_user_id,
+        author_name,
+        visibility_opt,
+        guild_id_opt,
+        None,
+        false,
+        now,
+    )
+    .map(|o| o.overview)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn store_or_merge_report(
+    conn: &mut Connection,
+    logs_dir: &Path,
+    preallocated_code: Option<String>,
+    raw_gz_bytes: u64,
+    raw_sha256: &str,
+    mut report: ParsedCombatReport,
+    author_user_id: Option<i64>,
+    author_name: &str,
+    visibility_opt: Option<&str>,
+    guild_id_opt: Option<i64>,
+    target_report_code: Option<&str>,
+    auto_merge: bool,
+    now: i64,
+) -> Result<StoreReportOutcome, String> {
     let visibility = packs_auth::normalize_visibility(visibility_opt);
     let (effective_guild_id, effective_guild_name) = match visibility {
         "private" => {
@@ -417,7 +798,6 @@ pub fn store_parsed_report(
         }
         _ => (None, None),
     };
-    let code = preallocated_code.unwrap_or_else(generate_report_code);
     let has_raw_log = raw_gz_bytes > 0;
     let flavor = sanitize_part(&report.flavor, 24);
     let clean_realm = if report.realm.trim().is_empty() {
@@ -440,28 +820,379 @@ pub fn store_parsed_report(
     } else {
         author_name.trim().chars().take(40).collect()
     };
-
-    let report_folder = logs_dir.join(&code);
-    fs::create_dir_all(&report_folder)
-        .map_err(|e| format!("Failed creating report storage dir: {}", e))?;
-
     let started_at = if report.started_at_unix > 0 {
         report.started_at_unix
     } else {
         now
     };
 
+    // Layer 2: compute canonical pull fingerprints for every fight (tolerates clock drift ±30s & duration ±3s)
+    let fight_meta: Vec<(i64, String)> = report
+        .fights
+        .iter()
+        .map(|f| {
+            let f_start = fight_started_at_unix(started_at, f.summary.start_offset_ms);
+            let fp = resolve_canonical_pull_fingerprint(conn, &flavor, &clean_realm, f_start, f);
+            (f_start, fp)
+        })
+        .collect();
+    let all_fps: Vec<String> = fight_meta.iter().map(|(_, fp)| fp.clone()).collect();
+
+    // Determine merge target:
+    //  a) Explicit `target_report_code` (Live Logging session) — caller must own it.
+    //  b) Exact `raw_sha256` match (Layer 1) — immediately return existing report.
+    //  c) Auto-merge partial upload (Layer 3) — same user, flavor, realm, scope within ±12h sharing ≥1 pull fingerprint.
+    let explicit_target = target_report_code
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let merge_code: Option<String> = if let Some(req_code) = explicit_target {
+        let uid = author_user_id
+            .ok_or_else(|| "Sign in with Battle.net to append to a live log report.".to_string())?;
+        let row: Option<(String, Option<i64>)> = conn
+            .query_row(
+                "SELECT code, author_user_id FROM log_reports WHERE UPPER(code) = UPPER(?1)",
+                params![req_code],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap_or(None);
+        let Some((real_code, owner_opt)) = row else {
+            return Err(format!("Target live-log report '{}' not found.", req_code));
+        };
+        if owner_opt != Some(uid) {
+            return Err("You can only append live-log uploads to reports you own.".to_string());
+        }
+        Some(real_code)
+    } else {
+        if let Some(existing_code) = find_exact_sha256_report(
+            conn,
+            raw_sha256,
+            &flavor,
+            visibility,
+            effective_guild_id,
+            author_user_id,
+        ) {
+            if let Some(ov) = load_report_overview_from_db(conn, &existing_code) {
+                return Ok(StoreReportOutcome {
+                    overview: ov,
+                    deduplicated: true,
+                    merged: false,
+                    new_fights_added: 0,
+                    duplicate_fights_skipped: report.fights.len() as u32,
+                });
+            }
+        }
+        if auto_merge {
+            find_auto_merge_target_report(
+                conn,
+                &flavor,
+                &clean_realm,
+                visibility,
+                effective_guild_id,
+                author_user_id,
+                &all_fps,
+                started_at,
+            )
+        } else {
+            None
+        }
+    };
+
+    // ========================================================================
+    // Merge / Live-Logging Append Path (Layer 3)
+    // ========================================================================
+    if let Some(target_code) = merge_code {
+        let (existing_vis, existing_raw_bytes, existing_gz): (String, i64, Vec<u8>) = conn
+            .query_row(
+                "SELECT visibility, raw_gz_bytes, overview_gz FROM log_reports WHERE code = ?1",
+                params![target_code],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| format!("Failed reading existing report for merge: {}", e))?;
+
+        let mut overview: LogReportOverview = gunzip_json(&existing_gz)?;
+        let report_folder = logs_dir.join(&target_code);
+        fs::create_dir_all(&report_folder)
+            .map_err(|e| format!("Failed ensuring report storage dir: {}", e))?;
+
+        // Replace raw.log.gz when the live/extended upload carries a larger raw log
+        if has_raw_log && (raw_gz_bytes as i64) >= existing_raw_bytes {
+            if let Some(ref pre) = preallocated_code {
+                let src_raw = logs_dir.join(pre).join("raw.log.gz");
+                let dst_raw = report_folder.join("raw.log.gz");
+                if src_raw.is_file() && src_raw != dst_raw {
+                    let _ = fs::rename(&src_raw, &dst_raw).or_else(|_| fs::copy(&src_raw, &dst_raw).map(|_| ()));
+                }
+            }
+        }
+
+        // Load existing fights keyed by pull_fingerprint for O(1) overlap detection
+        let mut existing_by_fp: std::collections::HashMap<String, (u32, u32, f64)> =
+            std::collections::HashMap::new();
+        let mut max_fight_id: u32 = 0;
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT fight_id, pull_fingerprint, raid_size, raid_dps
+                     FROM log_fights WHERE report_code = ?1",
+                )
+                .map_err(|e| format!("Failed querying existing fights: {}", e))?;
+            if let Ok(rows) = stmt.query_map(params![target_code], |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u32,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? as u32,
+                    r.get::<_, f64>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    if row.0 > max_fight_id {
+                        max_fight_id = row.0;
+                    }
+                    if !row.1.is_empty() {
+                        existing_by_fp.insert(row.1, (row.0, row.2, row.3));
+                    }
+                }
+            };
+        }
+
+        let mut new_fights_added: u32 = 0;
+        let mut duplicate_fights_skipped: u32 = 0;
+        let mut fights_to_persist: Vec<(u32, String, i64, FightDetailPayload, bool)> = Vec::new();
+
+        for (fight, (f_start, fp)) in report.fights.into_iter().zip(fight_meta.into_iter()) {
+            if let Some(&(existing_fid, existing_raid_size, existing_raid_dps)) =
+                existing_by_fp.get(&fp)
+            {
+                // Replace only if the new upload captured strictly better coverage
+                let better_coverage = fight.summary.raid_size > existing_raid_size
+                    || (fight.summary.raid_size == existing_raid_size
+                        && fight.summary.raid_dps > existing_raid_dps + 5.0);
+                if better_coverage {
+                    let mut updated = fight;
+                    updated.summary.fight_id = existing_fid;
+                    fights_to_persist.push((existing_fid, fp, f_start, updated, true));
+                } else {
+                    duplicate_fights_skipped += 1;
+                }
+            } else {
+                max_fight_id += 1;
+                let assigned_id = max_fight_id;
+                let mut added = fight;
+                added.summary.fight_id = assigned_id;
+                existing_by_fp.insert(
+                    fp.clone(),
+                    (assigned_id, added.summary.raid_size, added.summary.raid_dps),
+                );
+                fights_to_persist.push((assigned_id, fp, f_start, added, false));
+                new_fights_added += 1;
+            }
+        }
+
+        if !fights_to_persist.is_empty() {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("SQLite merge transaction error: {}", e))?;
+            for (fid, fp, f_start, fight, is_replace) in &fights_to_persist {
+                tx.execute(
+                    "INSERT INTO log_fights (
+                        report_code, fight_id, encounter_id, boss_name, is_boss, kill,
+                        duration_ms, raid_size, raid_dps, raid_hps, deaths, pull_fingerprint, started_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     ON CONFLICT(report_code, fight_id) DO UPDATE SET
+                        raid_size = excluded.raid_size,
+                        raid_dps = excluded.raid_dps,
+                        raid_hps = excluded.raid_hps,
+                        deaths = excluded.deaths,
+                        duration_ms = excluded.duration_ms,
+                        pull_fingerprint = excluded.pull_fingerprint,
+                        started_at = excluded.started_at",
+                    params![
+                        target_code,
+                        *fid as i64,
+                        fight.summary.encounter_id as i64,
+                        fight.summary.name,
+                        if fight.summary.is_boss { 1 } else { 0 },
+                        if fight.summary.kill { 1 } else { 0 },
+                        fight.summary.duration_ms as i64,
+                        fight.summary.raid_size as i64,
+                        fight.summary.raid_dps,
+                        fight.summary.raid_hps,
+                        fight.summary.deaths_count as i64,
+                        fp,
+                        f_start,
+                    ],
+                )
+                .map_err(|e| format!("Failed merging fight summary: {}", e))?;
+
+                if existing_vis == "public"
+                    && fight.summary.is_boss
+                    && fight.summary.kill
+                    && fight.summary.encounter_id > 0
+                {
+                    for p in &fight.players {
+                        if p.name.trim().is_empty() || (p.dps <= 0.0 && p.hps <= 0.0) {
+                            continue;
+                        }
+                        let _ = tx.execute(
+                            "INSERT INTO log_rankings (
+                                flavor, realm, zone_name, encounter_id, boss_name,
+                                char_name, char_lower, class_name, spec_name, role,
+                                dps, hps, duration_ms, deaths, report_code, fight_id, recorded_at, pull_fingerprint
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                             ON CONFLICT(pull_fingerprint, char_lower) WHERE pull_fingerprint != '' DO UPDATE SET
+                                dps = MAX(log_rankings.dps, excluded.dps),
+                                hps = MAX(log_rankings.hps, excluded.hps)",
+                            params![
+                                flavor,
+                                clean_realm,
+                                clean_zone,
+                                fight.summary.encounter_id as i64,
+                                fight.summary.name,
+                                p.name,
+                                p.name.to_lowercase(),
+                                p.class_name,
+                                p.spec_name,
+                                p.role,
+                                p.dps,
+                                p.hps,
+                                fight.summary.duration_ms as i64,
+                                p.deaths as i64,
+                                target_code,
+                                *fid as i64,
+                                f_start,
+                                fp,
+                            ],
+                        );
+                    }
+                }
+                let _ = is_replace;
+            }
+            tx.commit()
+                .map_err(|e| format!("SQLite merge commit error: {}", e))?;
+
+            // Write updated/new fight blobs & rebuild overview summary
+            for (fid, _, _, mut fight, is_replace) in fights_to_persist {
+                if fight.summary.is_boss && fight.summary.encounter_id > 0 {
+                    enrich_fight_parse_percentiles(conn, &flavor, &mut fight);
+                }
+                let gz = gzip_json(&fight)?;
+                fs::write(
+                    report_folder.join(format!("fight_{}.json.gz", fid)),
+                    gz,
+                )
+                .map_err(|e| format!("Failed writing merged fight blob: {}", e))?;
+
+                if is_replace {
+                    if let Some(pos) = overview.fights.iter().position(|c| c.fight_id == fid) {
+                        overview.fights[pos] = fight.summary;
+                    } else {
+                        overview.fights.push(fight.summary);
+                    }
+                } else {
+                    overview.fights.push(fight.summary);
+                }
+            }
+
+            // Merge participants by lowercase name
+            let mut seen_parts: HashSet<String> = overview
+                .participants
+                .iter()
+                .map(|p| p.name.to_lowercase())
+                .collect();
+            for p in report.participants {
+                if seen_parts.insert(p.name.to_lowercase()) {
+                    overview.participants.push(p);
+                }
+            }
+
+            overview.boss_kills = overview
+                .fights
+                .iter()
+                .filter(|f| f.is_boss && f.kill)
+                .count() as u32;
+            overview.wipes = overview
+                .fights
+                .iter()
+                .filter(|f| f.is_boss && !f.kill)
+                .count() as u32;
+            overview.duration_ms = overview.duration_ms.max(report.duration_ms);
+            if started_at > 0 && (overview.started_at == 0 || started_at < overview.started_at) {
+                overview.started_at = started_at;
+            }
+            if has_raw_log {
+                overview.has_raw_log = true;
+                if (raw_gz_bytes as i64) >= existing_raw_bytes {
+                    overview.raw_gz_bytes = raw_gz_bytes;
+                }
+            }
+
+            let new_overview_gz = gzip_json(&overview)?;
+            let stored_raw_bytes = existing_raw_bytes.max(raw_gz_bytes as i64);
+            let _ = conn.execute(
+                "UPDATE log_reports SET
+                    duration_ms = ?1,
+                    boss_kills = ?2,
+                    wipes = ?3,
+                    player_count = ?4,
+                    has_raw_log = CASE WHEN ?5 = 1 THEN 1 ELSE has_raw_log END,
+                    raw_gz_bytes = ?6,
+                    raw_sha256 = CASE WHEN ?7 != '' THEN ?7 ELSE raw_sha256 END,
+                    overview_gz = ?8
+                 WHERE code = ?9",
+                params![
+                    overview.duration_ms as i64,
+                    overview.boss_kills as i64,
+                    overview.wipes as i64,
+                    overview.participants.len() as i64,
+                    if has_raw_log { 1 } else { 0 },
+                    stored_raw_bytes,
+                    raw_sha256,
+                    new_overview_gz,
+                    target_code,
+                ],
+            );
+        }
+
+        // Remove temp preallocated folder if we merged into a different report code
+        if let Some(pre) = preallocated_code {
+            if pre != target_code {
+                let _ = fs::remove_dir_all(logs_dir.join(pre));
+            }
+        }
+
+        overview.author_name.clear();
+        return Ok(StoreReportOutcome {
+            overview,
+            deduplicated: new_fights_added == 0,
+            merged: true,
+            new_fights_added,
+            duplicate_fights_skipped,
+        });
+    }
+
+    // ========================================================================
+    // Fresh Report Creation Path (with cross-player pull-fingerprint ranking dedupe)
+    // ========================================================================
+    let code = preallocated_code.unwrap_or_else(generate_report_code);
+    let report_folder = logs_dir.join(&code);
+    fs::create_dir_all(&report_folder)
+        .map_err(|e| format!("Failed creating report storage dir: {}", e))?;
+
+    let mut duplicate_fights_skipped: u32 = 0;
+
     // Index boss kills into log_rankings first so initial fight blobs also get immediate parse percentiles!
     {
         let tx = conn
             .transaction()
             .map_err(|e| format!("SQLite transaction error: {}", e))?;
-        for fight in &report.fights {
+        for (fight, (f_start, fp)) in report.fights.iter().zip(fight_meta.iter()) {
             tx.execute(
                 "INSERT INTO log_fights (
                     report_code, fight_id, encounter_id, boss_name, is_boss, kill,
-                    duration_ms, raid_size, raid_dps, raid_hps, deaths
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    duration_ms, raid_size, raid_dps, raid_hps, deaths, pull_fingerprint, started_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     code,
                     fight.summary.fight_id as i64,
@@ -474,6 +1205,8 @@ pub fn store_parsed_report(
                     fight.summary.raid_dps,
                     fight.summary.raid_hps,
                     fight.summary.deaths_count as i64,
+                    fp,
+                    f_start,
                 ],
             )
             .map_err(|e| format!("Failed inserting fight summary: {}", e))?;
@@ -483,17 +1216,37 @@ pub fn store_parsed_report(
                 && fight.summary.kill
                 && fight.summary.encounter_id > 0
             {
+                let mut pull_already_ranked = false;
+                if !fp.is_empty() {
+                    pull_already_ranked = tx
+                        .query_row(
+                            "SELECT 1 FROM log_rankings WHERE pull_fingerprint = ?1 LIMIT 1",
+                            params![fp],
+                            |_| Ok(true),
+                        )
+                        .optional()
+                        .unwrap_or(None)
+                        .unwrap_or(false);
+                    if pull_already_ranked {
+                        duplicate_fights_skipped += 1;
+                    }
+                }
+                let _ = pull_already_ranked;
+
                 for p in &fight.players {
                     if p.name.trim().is_empty() || (p.dps <= 0.0 && p.hps <= 0.0) {
                         continue;
                     }
+                    // Layer 2: UNIQUE partial index on (pull_fingerprint, char_lower) deduplicates
+                    // identical kills uploaded by 2+ players in the same raid, keeping MAX(dps)/MAX(hps)
+                    // so combat log range dropoff doesn't undercount anyone!
                     tx.execute(
                         "INSERT INTO log_rankings (
                             flavor, realm, zone_name, encounter_id, boss_name,
                             char_name, char_lower, class_name, spec_name, role,
-                            dps, hps, duration_ms, deaths, report_code, fight_id, recorded_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                         ON CONFLICT(report_code, fight_id, char_lower) DO UPDATE SET
+                            dps, hps, duration_ms, deaths, report_code, fight_id, recorded_at, pull_fingerprint
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                         ON CONFLICT(pull_fingerprint, char_lower) WHERE pull_fingerprint != '' DO UPDATE SET
                             dps = MAX(log_rankings.dps, excluded.dps),
                             hps = MAX(log_rankings.hps, excluded.hps)",
                         params![
@@ -513,7 +1266,8 @@ pub fn store_parsed_report(
                             p.deaths as i64,
                             code,
                             fight.summary.fight_id as i64,
-                            started_at
+                            f_start,
+                            fp,
                         ],
                     )
                     .map_err(|e| format!("Failed inserting player ranking: {}", e))?;
@@ -537,6 +1291,7 @@ pub fn store_parsed_report(
             .map_err(|e| format!("Failed writing compressed fight blob: {}", e))?;
     }
 
+    let new_fights_added = summary_cards.len() as u32;
     let overview = LogReportOverview {
         code: code.clone(),
         title: clean_title.clone(),
@@ -564,8 +1319,8 @@ pub fn store_parsed_report(
         "INSERT INTO log_reports (
             code, title, zone_name, flavor, realm, author_user_id, author_name,
             started_at, duration_ms, boss_kills, wipes, player_count,
-            has_raw_log, raw_gz_bytes, visibility, guild_id, overview_gz, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            has_raw_log, raw_gz_bytes, visibility, guild_id, raw_sha256, overview_gz, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             code,
             clean_title,
@@ -583,13 +1338,20 @@ pub fn store_parsed_report(
             raw_gz_bytes as i64,
             visibility,
             effective_guild_id,
+            raw_sha256,
             overview_gz,
             now,
         ],
     )
     .map_err(|e| format!("Failed storing report header: {}", e))?;
 
-    Ok(overview)
+    Ok(StoreReportOutcome {
+        overview,
+        deduplicated: false,
+        merged: false,
+        new_fights_added,
+        duplicate_fights_skipped,
+    })
 }
 
 pub fn compute_player_parse_percentile(
@@ -717,24 +1479,31 @@ pub async fn upload_parsed_log(
     };
 
     let mut db = state.db.lock().expect("db mutex poisoned");
-    match store_parsed_report(
+    match store_or_merge_report(
         &mut db,
         &state.logs_dir,
         None,
         0,
+        "",
         parsed,
         Some(auth_user.id),
         &auth_user.battletag,
         q.visibility.as_deref(),
         q.guild_id,
+        q.report_code.as_deref(),
+        q.auto_merge.unwrap_or(true),
         now_secs() as i64,
     ) {
-        Ok(overview) => (
+        Ok(outcome) => (
             StatusCode::OK,
             Json(serde_json::to_value(LogUploadResponse {
                 ok: true,
-                code: overview.code.clone(),
-                overview,
+                code: outcome.overview.code.clone(),
+                deduplicated: outcome.deduplicated,
+                merged: outcome.merged,
+                new_fights_added: outcome.new_fights_added,
+                duplicate_fights_skipped: outcome.duplicate_fights_skipped,
+                overview: outcome.overview,
             })
             .unwrap()),
         )
@@ -841,16 +1610,20 @@ pub async fn upload_raw_combat_log(
     let q_flavor = q.flavor.clone();
     let q_realm = q.realm.clone();
     let q_title = q.title.clone();
-    let parse_res = tokio::task::spawn_blocking(move || {
+    let parse_res = tokio::task::spawn_blocking(move || -> Result<(ParsedCombatReport, String), String> {
         let file = fs::File::open(&raw_gz_for_parse)
             .map_err(|e| format!("Failed opening stored raw.log.gz: {}", e))?;
         let dec = GzDecoder::new(file).take(crate::security::MAX_DECOMPRESSED_RAW_LOG_BYTES);
-        let reader = BufReader::with_capacity(64 * 1024, dec);
-        parse_combat_log_reader(reader, &q_flavor, &q_realm, q_title.as_deref())
+        let mut hashing = HashingReader::new(dec);
+        let parsed = {
+            let reader = BufReader::with_capacity(64 * 1024, &mut hashing);
+            parse_combat_log_reader(reader, &q_flavor, &q_realm, q_title.as_deref())?
+        };
+        Ok((parsed, hashing.finalize_hex()))
     })
     .await;
 
-    let parsed = match parse_res {
+    let (parsed, raw_sha256) = match parse_res {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {
             let _ = fs::remove_dir_all(&report_folder);
@@ -871,28 +1644,40 @@ pub async fn upload_raw_combat_log(
     };
 
     let mut db = state.db.lock().expect("db mutex poisoned");
-    match store_parsed_report(
+    match store_or_merge_report(
         &mut db,
         &state.logs_dir,
         Some(code),
         raw_gz_bytes,
+        &raw_sha256,
         parsed,
         Some(auth_user.id),
         &auth_user.battletag,
         q.visibility.as_deref(),
         q.guild_id,
+        q.report_code.as_deref(),
+        q.auto_merge.unwrap_or(true),
         now_secs() as i64,
     ) {
-        Ok(overview) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(LogUploadResponse {
-                ok: true,
-                code: overview.code.clone(),
-                overview,
-            })
-            .unwrap()),
-        )
-            .into_response(),
+        Ok(outcome) => {
+            if outcome.deduplicated && !outcome.merged {
+                let _ = fs::remove_dir_all(&report_folder);
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::to_value(LogUploadResponse {
+                    ok: true,
+                    code: outcome.overview.code.clone(),
+                    deduplicated: outcome.deduplicated,
+                    merged: outcome.merged,
+                    new_fights_added: outcome.new_fights_added,
+                    duplicate_fights_skipped: outcome.duplicate_fights_skipped,
+                    overview: outcome.overview,
+                })
+                .unwrap()),
+            )
+                .into_response()
+        }
         Err(e) => {
             let _ = fs::remove_dir_all(&report_folder);
             (
@@ -1859,6 +2644,93 @@ mod tests {
             check_report_access(&conn, &ov_priv.code, None).unwrap_err().0,
             StatusCode::FORBIDDEN
         );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn deduplicates_sha256_cross_player_pulls_and_merges_live_logging_partials() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_logs_tables(&conn).unwrap();
+        packs_auth::init_auth_and_packs_tables(&conn).unwrap();
+
+        let tmp_dir = std::env::temp_dir().join(format!("lf_logs_dedup_{}", packs_auth::random_hex(4)));
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let boss1_a = r#"12/18 20:00:00.000  ZONE_CHANGE,616,"Hyjal Summit",0
+12/18 20:00:01.000  ENCOUNTER_START,91001,"Rage Winterchill",9,20
+12/18 20:00:02.000  SPELL_DAMAGE,Player-1-0001,"Thrall-Forever",0x511,Creature-0-1-616-1-17767-0001,"Rage Winterchill",0x10a48,17364,"Stormstrike",0x1,18000,0,1,0,0,0,1,0,0
+12/18 20:00:31.000  ENCOUNTER_END,91001,"Rage Winterchill",9,20,1
+"#;
+        // Player B recorded the same kill 4 seconds off on local clock with slightly higher DPS (better log range)
+        let boss1_b = r#"12/18 20:00:04.000  ZONE_CHANGE,616,"Hyjal Summit",0
+12/18 20:00:05.000  ENCOUNTER_START,91001,"Rage Winterchill",9,20
+12/18 20:00:06.000  SPELL_DAMAGE,Player-1-0001,"Thrall-Forever",0x511,Creature-0-1-616-1-17767-0001,"Rage Winterchill",0x10a48,17364,"Stormstrike",0x1,21000,0,1,0,0,0,1,0,0
+12/18 20:00:35.000  ENCOUNTER_END,91001,"Rage Winterchill",9,20,1
+"#;
+        // Player A continues live logging: file now contains boss 1 + boss 2
+        let boss1_and_2 = r#"12/18 20:00:00.000  ZONE_CHANGE,616,"Hyjal Summit",0
+12/18 20:00:01.000  ENCOUNTER_START,91001,"Rage Winterchill",9,20
+12/18 20:00:02.000  SPELL_DAMAGE,Player-1-0001,"Thrall-Forever",0x511,Creature-0-1-616-1-17767-0001,"Rage Winterchill",0x10a48,17364,"Stormstrike",0x1,18000,0,1,0,0,0,1,0,0
+12/18 20:00:31.000  ENCOUNTER_END,91001,"Rage Winterchill",9,20,1
+12/18 20:10:01.000  ENCOUNTER_START,91002,"Anetheron",9,20
+12/18 20:10:02.000  SPELL_DAMAGE,Player-1-0001,"Thrall-Forever",0x511,Creature-0-1-616-1-17808-0001,"Anetheron",0x10a48,17364,"Stormstrike",0x1,24000,0,1,0,0,0,1,0,0
+12/18 20:10:31.000  ENCOUNTER_END,91002,"Anetheron",9,20,1
+"#;
+
+        let p1 = parse_combat_log_reader(Cursor::new(boss1_a.as_bytes()), "forever", "Forever", None).unwrap();
+        let o1 = store_or_merge_report(
+            &mut conn, &tmp_dir, None, 0, "sha_boss1_a", p1,
+            Some(10), "PlayerA#1111", Some("public"), None, None, true, 1_797_600_000,
+        ).unwrap();
+        assert!(!o1.deduplicated && !o1.merged);
+        assert_eq!(o1.new_fights_added, 1);
+
+        // Layer 1: Exact SHA-256 re-upload returns existing report code immediately
+        let p1_dup = parse_combat_log_reader(Cursor::new(boss1_a.as_bytes()), "forever", "Forever", None).unwrap();
+        let o1_dup = store_or_merge_report(
+            &mut conn, &tmp_dir, None, 0, "sha_boss1_a", p1_dup,
+            Some(10), "PlayerA#1111", Some("public"), None, None, true, 1_797_600_050,
+        ).unwrap();
+        assert!(o1_dup.deduplicated && !o1_dup.merged);
+        assert_eq!(o1_dup.overview.code, o1.overview.code);
+
+        // Layer 2: Different player uploads same kill (different clock offset & slightly higher DPS)
+        let p_b = parse_combat_log_reader(Cursor::new(boss1_b.as_bytes()), "forever", "Forever", None).unwrap();
+        let o_b = store_or_merge_report(
+            &mut conn, &tmp_dir, None, 0, "sha_boss1_b", p_b,
+            Some(20), "PlayerB#2222", Some("public"), None, None, true, 1_797_600_100,
+        ).unwrap();
+        assert_ne!(o_b.overview.code, o1.overview.code, "different uploader keeps own report link");
+        let (rank_count, max_dps): (i64, f64) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(dps) FROM log_rankings WHERE encounter_id = 91001 AND char_lower = 'thrall'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rank_count, 1, "same pull by 2 raiders must only create 1 ranking row");
+        assert!(max_dps >= 690.0, "ranking keeps MAX(dps) from better-coverage upload");
+
+        // Layer 3: Live logging / partial upload merges into Player A's existing report
+        let p12 = parse_combat_log_reader(Cursor::new(boss1_and_2.as_bytes()), "forever", "Forever", None).unwrap();
+        // Another user cannot append to Player A's report explicitly
+        assert!(store_or_merge_report(
+            &mut conn, &tmp_dir, None, 0, "sha_boss1_2", p12.clone(),
+            Some(20), "PlayerB#2222", Some("public"), None, Some(&o1.overview.code), false, 1_797_600_700,
+        ).is_err());
+
+        // Player A appends / auto-merges into existing report -> boss 1 skipped, boss 2 added
+        let o_live = store_or_merge_report(
+            &mut conn, &tmp_dir, None, 0, "sha_boss1_2", p12,
+            Some(10), "PlayerA#1111", Some("public"), None, Some(&o1.overview.code), true, 1_797_600_700,
+        ).unwrap();
+        assert!(o_live.merged);
+        assert_eq!(o_live.overview.code, o1.overview.code);
+        assert_eq!(o_live.new_fights_added, 1);
+        assert_eq!(o_live.duplicate_fights_skipped, 1);
+        assert_eq!(o_live.overview.boss_kills, 2);
+        assert_eq!(o_live.overview.fights.len(), 2);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

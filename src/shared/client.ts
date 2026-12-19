@@ -814,6 +814,8 @@ export const sharedClient = {
     uploader?: string;
     visibility?: ShareVisibility;
     guildId?: number | null;
+    reportCode?: string | null;
+    autoMerge?: boolean;
   }): Promise<LogUploadResponse> {
     const webSess =
       loadWebAuthSession() ?? (await this.verifyWebAuthSession());
@@ -827,6 +829,10 @@ export const sharedClient = {
     if (params.uploader?.trim()) qs.set("uploader", params.uploader.trim());
     if (params.visibility) qs.set("visibility", params.visibility);
     if (params.guildId) qs.set("guildId", String(params.guildId));
+    if (params.reportCode?.trim()) qs.set("reportCode", params.reportCode.trim());
+    if (typeof params.autoMerge === "boolean") {
+      qs.set("autoMerge", params.autoMerge ? "true" : "false");
+    }
 
     const isAlreadyGz = params.file.name.toLowerCase().endsWith(".gz");
     let bodyBlob: Blob = params.file;
@@ -890,6 +896,8 @@ export const sharedClient = {
     archiveAfterUpload = true,
     visibility: ShareVisibility = "public",
     guildId?: number | null,
+    reportCode?: string | null,
+    autoMerge?: boolean,
   ): Promise<LogUploadResponse> {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<LogUploadResponse>("upload_local_combat_log", {
@@ -899,6 +907,8 @@ export const sharedClient = {
       visibility,
       guildId: guildId ?? null,
       archiveAfterUpload,
+      reportCode: reportCode?.trim() || null,
+      autoMerge: typeof autoMerge === "boolean" ? autoMerge : null,
     });
   },
 

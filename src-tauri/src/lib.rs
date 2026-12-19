@@ -3532,6 +3532,8 @@ async fn upload_local_combat_log(
     visibility: Option<String>,
     guild_id: Option<i64>,
     archive_after_upload: Option<bool>,
+    report_code: Option<String>,
+    auto_merge: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     combat_log::parse_and_upload_combat_log(
         &state.http,
@@ -3542,6 +3544,8 @@ async fn upload_local_combat_log(
         visibility.as_deref(),
         guild_id,
         archive_after_upload.unwrap_or(true),
+        report_code.as_deref(),
+        auto_merge,
     )
     .await
 }
