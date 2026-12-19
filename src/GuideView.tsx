@@ -47,9 +47,19 @@ interface GuideViewProps {
   showToast: (msg: string, isError?: boolean) => void;
 }
 
-const HORDE_RACES = ["tauren", "orc", "troll", "undead"] as const;
-const ALLIANCE_RACES = ["human", "dwarf", "nightelf", "gnome"] as const;
-const ALL_RACES = [...HORDE_RACES, ...ALLIANCE_RACES] as const;
+const HORDE_RACES = ["tauren", "orc", "troll", "undead", "skyborne"] as const;
+const ALLIANCE_RACES = ["human", "dwarf", "nightelf", "gnome", "skyborne"] as const;
+const ALL_RACES = [
+  "tauren",
+  "orc",
+  "troll",
+  "undead",
+  "skyborne",
+  "human",
+  "dwarf",
+  "nightelf",
+  "gnome",
+] as const;
 const CLASSES = [
   "druid",
   "hunter",
@@ -69,6 +79,7 @@ const RACE_CLASSES: Record<string, readonly string[]> = {
   orc: ["hunter", "mage", "rogue", "shaman", "warlock", "warrior"],
   troll: ["hunter", "mage", "priest", "rogue", "shaman", "warlock", "warrior"],
   undead: ["mage", "paladin", "priest", "rogue", "warlock", "warrior"],
+  skyborne: ["druid", "hunter", "mage", "rogue", "shaman", "warrior"],
   human: ["hunter", "mage", "paladin", "priest", "rogue", "warlock", "warrior"],
   dwarf: [
     "hunter",
@@ -84,12 +95,19 @@ const RACE_CLASSES: Record<string, readonly string[]> = {
   gnome: ["hunter", "mage", "priest", "rogue", "warlock", "warrior"],
 };
 
-function isAllianceRace(race?: string): boolean {
-  return !!race && (ALLIANCE_RACES as readonly string[]).includes(race);
+function isAllianceRace(race?: string, packFaction?: string): boolean {
+  if (!race) return false;
+  if (race === "skyborne") {
+    return (packFaction ?? "").toLowerCase() === "alliance";
+  }
+  return ["human", "dwarf", "nightelf", "gnome"].includes(race);
 }
 
-function defaultStartForRace(race: string): string {
+function defaultStartForRace(race: string, packFaction?: string): string {
   if (race === "tauren") return "tauren";
+  if (race === "skyborne") {
+    return (packFaction ?? "").toLowerCase() === "alliance" ? "elwynn" : "tauren";
+  }
   if (race === "human") return "elwynn";
   if (race === "dwarf" || race === "gnome") return "dunmorogh";
   if (race === "nightelf") return "teldrassil";
@@ -226,17 +244,30 @@ function guideClassColor(cls?: string | null): string {
   }
 }
 
-function classAvailableForRace(race?: string, cls?: string): boolean {
+function classAvailableForRace(
+  race?: string,
+  cls?: string,
+  packFaction?: string,
+): boolean {
   if (!race || !cls) return false;
+  if (race === "skyborne") {
+    const fac = (packFaction ?? "").toLowerCase();
+    if (fac === "horde" && cls === "mage") return false;
+    if (fac === "alliance" && cls === "shaman") return false;
+  }
   return RACE_CLASSES[race]?.includes(cls) ?? false;
 }
 
 function isRouteReady(s?: GuideRouteSettings | null): s is GuideRouteSettings {
   if (!s || !classAvailableForRace(s.race, s.class)) return false;
-  if (isAllianceRace(s.race)) {
+  if (isAllianceRace(s.race) || (s.race === "skyborne" && s.class === "mage")) {
     return !!s.start && s.start.trim().length > 0;
   }
-  return s.start === "tauren" || s.start === "durotar";
+  return (
+    s.start === "tauren" ||
+    s.start === "durotar" ||
+    (s.race === "skyborne" && !!s.start && s.start.trim().length > 0)
+  );
 }
 
 function routeLeg(settings: GuideRouteSettings): string {
@@ -923,22 +954,23 @@ export function GuideView({
     if (!activeChar) return;
     const prev = activeChar.settings ?? { race: "", class: "", start: "", spec: "" };
     const next: GuideRouteSettings = { ...prev, [field]: val };
+    const packFac = activePackSummary?.faction ?? "horde";
     if (field === "race") {
-      const nextIsAlli = isAllianceRace(val);
-      const prevWasAlli = isAllianceRace(prev.race);
-      if (!classAvailableForRace(val, next.class)) {
+      const nextIsAlli = isAllianceRace(val, packFac);
+      const prevWasAlli = isAllianceRace(prev.race, packFac);
+      if (!classAvailableForRace(val, next.class, packFac)) {
         next.class = "";
         next.start = "";
         next.spec = "";
       } else {
         if (!next.start || nextIsAlli !== prevWasAlli) {
-          next.start = defaultStartForRace(val);
+          next.start = defaultStartForRace(val, packFac);
         }
         next.spec = normalizeSpecForClass(next.class, next.spec);
       }
     } else if (field === "class") {
       if (!next.start) {
-        next.start = defaultStartForRace(next.race);
+        next.start = defaultStartForRace(next.race, packFac);
       }
       next.spec = normalizeSpecForClass(val, "");
     } else if (field === "start") {
@@ -2327,7 +2359,13 @@ export function GuideView({
                     </strong>{" "}
                     •{" "}
                     <strong>
-                      {activeChar.live.activeQuests.length} in log
+                      {activeChar.live.activeQuests.length} /{" "}
+                      {activeClient.flavor === "forever"
+                        ? 40
+                        : activeClient.flavor === "classic"
+                          ? 20
+                          : 25}{" "}
+                      in log
                     </strong>
                   </span>
                 </div>
@@ -2355,15 +2393,17 @@ export function GuideView({
                     const filteredRaces =
                       !activeChar.settings?.race &&
                       knownCls &&
-                      baseRaces.some((r) => classAvailableForRace(r, knownCls))
+                      baseRaces.some((r) =>
+                        classAvailableForRace(r, knownCls, packFaction),
+                      )
                         ? baseRaces.filter((r) =>
-                            classAvailableForRace(r, knownCls),
+                            classAvailableForRace(r, knownCls, packFaction),
                           )
                         : baseRaces;
                     return (
                       <div class="lfg-choice-group">
                         <span class="lfg-choice-label">
-                          1. Race (Levels 1–6)
+                          1. Race (Levels 1–12)
                           {!activeChar.settings?.race && knownCls
                             ? ` — Compatible with ${choiceLabel(knownCls)}`
                             : ""}
@@ -2391,7 +2431,11 @@ export function GuideView({
                       <span class="lfg-choice-label">2. Class</span>
                       <div class="lfg-choice-row">
                         {CLASSES.filter((c) =>
-                          classAvailableForRace(activeChar.settings?.race, c),
+                          classAvailableForRace(
+                            activeChar.settings?.race,
+                            c,
+                            activePackSummary?.faction ?? "horde",
+                          ),
                         ).map((c) => (
                           <button
                             type="button"
@@ -2411,13 +2455,17 @@ export function GuideView({
                   {classAvailableForRace(
                     activeChar.settings?.race,
                     activeChar.settings?.class,
+                    activePackSummary?.faction ?? "horde",
                   ) && (
                     <div class="lfg-choice-group">
                       <span class="lfg-choice-label">
                         3. Continuation Route (Levels 6–30 Leg, then 30–60 Unified)
                       </span>
                       <div class="lfg-choice-row">
-                        {(isAllianceRace(activeChar.settings?.race)
+                        {(isAllianceRace(
+                          activeChar.settings?.race,
+                          activePackSummary?.faction ?? "horde",
+                        )
                           ? ALLIANCE_STARTS
                           : HORDE_STARTS
                         ).map((s) => (

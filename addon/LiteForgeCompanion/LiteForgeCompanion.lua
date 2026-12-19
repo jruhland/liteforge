@@ -187,6 +187,7 @@ local function normalizeRaceKey(raceFile, raceName)
   if raw == "orc" then return "orc" end
   if raw == "troll" then return "troll" end
   if raw == "scourge" or raw == "undead" or raw == "forsaken" then return "undead" end
+  if raw == "skyborne" then return "skyborne" end
   if raw == "human" then return "human" end
   if raw == "dwarf" then return "dwarf" end
   if raw == "nightelf" then return "nightelf" end
@@ -668,6 +669,7 @@ local RACE_CLASSES = {
   orc      = { hunter = true, mage = true, rogue = true, shaman = true, warlock = true, warrior = true },
   troll    = { hunter = true, mage = true, priest = true, rogue = true, shaman = true, warlock = true, warrior = true },
   undead   = { mage = true, paladin = true, priest = true, rogue = true, warlock = true, warrior = true },
+  skyborne = { druid = true, hunter = true, mage = true, rogue = true, shaman = true, warrior = true },
   human    = { hunter = true, mage = true, paladin = true, priest = true, rogue = true, warlock = true, warrior = true },
   dwarf    = { hunter = true, mage = true, paladin = true, priest = true, rogue = true, shaman = true, warlock = true, warrior = true },
   nightelf = { druid = true, hunter = true, mage = true, priest = true, rogue = true, warrior = true },
@@ -1261,7 +1263,6 @@ local function isPartialObjectiveSatisfied(obj, activeInfo)
 end
 
 local function uniqueRaceForClass(cls)
-  if cls == "druid" then return "tauren" end
   if cls == "paladin" then return "undead" end
   return nil
 end
@@ -1310,7 +1311,7 @@ local function inferRouteSettingsIfNeeded(rec)
       start = "tauren"
     elseif durotarScore > mulgoreScore then
       start = "durotar"
-    elseif race == "tauren" then
+    elseif race == "tauren" or race == "skyborne" then
       start = "tauren"
     else
       start = "durotar"
@@ -2621,11 +2622,11 @@ local function createGuideHUD()
   rLbl:SetText("|cFFD4A853Route Setup|r (1–6 Race; 6–60 Route & Leveling Spec)")
 
   f.raceButtons = {}
-  local raceOrder = { { "tauren", "Tauren" }, { "orc", "Orc" }, { "troll", "Troll" }, { "undead", "Undead" } }
+  local raceOrder = { { "tauren", "Tauren" }, { "orc", "Orc" }, { "troll", "Troll" }, { "undead", "Undead" }, { "skyborne", "Skyborne" } }
   for i = 1, #raceOrder do
     local rk, rl = raceOrder[i][1], raceOrder[i][2]
-    local rb = makeFlatButton(rDrawer, rl, 72, 20)
-    rb:SetPoint("TOPLEFT", 8 + (i - 1) * 76, -24)
+    local rb = makeFlatButton(rDrawer, rl, 58, 20)
+    rb:SetPoint("TOPLEFT", 8 + (i - 1) * 61, -24)
     rb:SetScript("OnClick", function()
       local rec, isPlayer = getViewedCharacterRecord()
       if not rec then return end
@@ -2634,7 +2635,7 @@ local function createGuideHUD()
         for validCls in pairs(RACE_CLASSES[rk]) do cls = validCls; break end
       end
       local st = (rec.guide.settings and (rec.guide.settings.start == "tauren" or rec.guide.settings.start == "durotar") and rec.guide.settings.start)
-        or (rk == "tauren" and "tauren" or "durotar")
+        or ((rk == "tauren" or rk == "skyborne") and "tauren" or "durotar")
       local sp = normalizeSpecForClass(cls, rec.guide.settings and rec.guide.settings.spec)
       rec.guide.settings = { race = rk, class = cls, start = st, spec = sp }
       rec.guide.updatedAt = time()
@@ -2998,7 +2999,10 @@ refreshGuideHUD = function()
     and (titleCaseWord(settings.race) .. " " .. (specShort ~= "" and (specShort .. " ") or "") .. titleCaseWord(settings.class))
     or titleCaseWord(rec.class ~= "UNKNOWN" and rec.class or "")
   local altTag = (not isViewingPlayer) and " |cFFD4A853(Alt)|r" or ""
-  f.charBarFs:SetText(string.format("|c%s● %s|r%s |cFF94A3BC· %s%s|r", cHex, tostring(rec.name or "?"), altTag, lvlStr, routeTag))
+  local activeLogCount = (type(rec.quests) == "table" and type(rec.quests.active) == "table") and #rec.quests.active or 0
+  local logCap = isForeverClient() and 40 or ((getClientTocVersion() >= 20000) and 25 or 20)
+  local logTag = (activeLogCount > 0) and string.format(" · %d/%d log", activeLogCount, logCap) or ""
+  f.charBarFs:SetText(string.format("|c%s● %s|r%s |cFF94A3BC· %s%s%s|r", cHex, tostring(rec.name or "?"), altTag, lvlStr, routeTag, logTag))
   f.charSwitchBtn.label:SetText(string.format("Chars (%d) ▾", math.max(1, #trackedChars)))
 
   local function bindSpecButtons(b1, b2)

@@ -31,11 +31,18 @@ pub const BUILTIN_LEVELING_PACK_NAME: &str = "Official WoW Forever Horde 1–60"
 const HISTORY_LIMIT: usize = 100;
 const MAX_CHARACTERS: usize = 100;
 
-pub const RACES: &[&str] = &["tauren", "orc", "troll", "undead"];
+pub const RACES: &[&str] = &["tauren", "orc", "troll", "undead", "skyborne"];
 pub const CLASSES: &[&str] = &[
     "druid", "hunter", "mage", "paladin", "priest", "rogue", "shaman", "warlock", "warrior",
 ];
 pub const STARTS: &[&str] = &["tauren", "durotar"];
+
+pub fn class_available_for_horde_race(race: &str, cls: &str) -> bool {
+    match race {
+        "skyborne" => matches!(cls, "druid" | "hunter" | "rogue" | "shaman" | "warrior"),
+        _ => class_available_for_race(race, cls),
+    }
+}
 
 pub fn class_available_for_race(race: &str, cls: &str) -> bool {
     match race {
@@ -51,6 +58,10 @@ pub fn class_available_for_race(race: &str, cls: &str) -> bool {
         "undead" => matches!(
             cls,
             "mage" | "paladin" | "priest" | "rogue" | "warlock" | "warrior"
+        ),
+        "skyborne" => matches!(
+            cls,
+            "druid" | "hunter" | "mage" | "rogue" | "shaman" | "warrior"
         ),
         "human" => matches!(
             cls,
@@ -81,6 +92,13 @@ pub fn route_ready(settings: Option<&GuideRouteSettings>) -> bool {
     }
     if matches!(s.race.as_str(), "human" | "dwarf" | "nightelf" | "gnome") {
         !s.start.trim().is_empty()
+    } else if s.race == "skyborne" {
+        if s.class_name == "mage" {
+            !s.start.trim().is_empty()
+        } else {
+            STARTS.contains(&s.start.as_str())
+                || matches!(s.start.as_str(), "elwynn" | "dunmorogh" | "teldrassil")
+        }
     } else {
         STARTS.contains(&s.start.as_str())
     }
@@ -890,6 +908,11 @@ fn normalize_wow_race(raw: &str) -> Option<&'static str> {
         "orc" => Some("orc"),
         "troll" => Some("troll"),
         "undead" | "scourge" | "forsaken" => Some("undead"),
+        "skyborne" => Some("skyborne"),
+        "human" => Some("human"),
+        "dwarf" => Some("dwarf"),
+        "nightelf" | "night elf" => Some("nightelf"),
+        "gnome" => Some("gnome"),
         _ => None,
     }
 }
@@ -1017,7 +1040,7 @@ fn infer_best_route_settings(
         "tauren"
     } else if durotar_score > mulgore_score {
         "durotar"
-    } else if race == "tauren" {
+    } else if race == "tauren" || race == "skyborne" {
         "tauren"
     } else {
         "durotar"
@@ -2230,7 +2253,7 @@ fn load_builtin_enriched(store: &Store) -> (GuideDataset, String) {
         .filter(|ds| {
             ds.id == "forever-session-1"
                 && !ds.steps.is_empty()
-                && ds.steps.iter().any(|s| s.id == "s1-0415a")
+                && ds.steps.iter().any(|s| s.id == "s1-sky-001")
         })
         .map(|ds| (enrich_dataset(ds), "live-cache".to_string()))
         .unwrap_or_else(|| {
@@ -4340,9 +4363,18 @@ LiteForgeCompanionDB = {
     ["Forever - Cairne"] = {
       ["name"] = "Cairne",
       ["realm"] = "Forever",
-      ["class"] = "DRUID",
+      ["class"] = "PALADIN",
       ["level"] = 12,
       ["lastSeen"] = 1797500100,
+      ["cooldowns"] = {},
+    },
+    ["Forever - Zephyr"] = {
+      ["name"] = "Zephyr",
+      ["realm"] = "Forever",
+      ["class"] = "DRUID",
+      ["raceKey"] = "skyborne",
+      ["level"] = 12,
+      ["lastSeen"] = 1797500500,
       ["cooldowns"] = {},
     },
     ["Forever - Thrall"] = {
@@ -4376,19 +4408,25 @@ LiteForgeCompanionDB = {
             .unwrap();
         assert_eq!(
             st.characters.len(),
-            2,
-            "only the 2 addon-tracked characters appear (BankAltNeverTracked ignored)"
+            3,
+            "only the 3 addon-tracked characters appear (BankAltNeverTracked ignored)"
         );
         assert_eq!(st.characters[0].name, "Thrall", "most recently seen first");
-        assert_eq!(st.characters[1].name, "Cairne");
+        assert_eq!(st.characters[1].name, "Zephyr");
+        assert_eq!(st.characters[2].name, "Cairne");
         assert_eq!(
             st.last_character_id.as_deref(),
             Some(st.characters[0].id.as_str())
         );
-        // Druid uniquely infers Tauren + Mulgore even without raceKey
+        // Skyborne Druid infers skyborne + Mulgore ("tauren") continuation leg
         assert_eq!(
-            st.characters[1].settings.as_ref().map(|s| s.race.as_str()),
-            Some("tauren")
+            st.characters[1].settings.as_ref().map(|s| (s.race.as_str(), s.start.as_str())),
+            Some(("skyborne", "tauren"))
+        );
+        // Horde Paladin uniquely infers Undead even without raceKey
+        assert_eq!(
+            st.characters[2].settings.as_ref().map(|s| s.race.as_str()),
+            Some("undead")
         );
 
         // Switching to a separate Retail client with no tracked characters must not show Forever characters
@@ -4761,14 +4799,23 @@ LiteForgeCompanionDB = {
         assert_eq!(min_hyjal_lvl, Some(57), "Mount Hyjal must start at Level 57");
         assert_eq!(max_hyjal_lvl, Some(60), "Mount Hyjal must carry through Level 60");
 
-        // Verified Forever custom zones & dungeons are included
+        // Verified Forever custom zones, races, class mounts/weapons & dungeons are included
         let quest_ids: HashSet<u32> = ds.steps.iter().filter_map(|s| s.quest_id).collect();
         for expected_qid in [
+            95350, // Welcome to Azeroth (Skyborne Zephras Isle -> Mulgore arrival)
+            98024, // Journey to the Crossroads (Skyborne Horde handoff)
+            79442, // The Tempest's Weapons (Forever Shaman class weapon chain)
             93680, // Key to the City (Forever Dalaran)
+            93404, // Rot and Regret (Shen'dralas -> Maraudon)
             95141, // Report to Rog'mar (Forever Riverglades)
             93786, // A Message in Blood (Riverglades)
+            94968, // Eye of Mugg (Krol'dok Stronghold)
+            94971, // A Paladin's Steed (Undead Paladin free Lv 40 mount)
+            4490,  // Summon Felsteed (Warlock free Lv 40 mount)
             86746, // The Legashi Threat (Revamped Forever Azshara)
             92066, // The Twin Bears (Blackmaw Hold)
+            97198, // Blackmaw Magic (Mulgore 40-quest pre-stack -> Blackmaw Hold)
+            97327, // Blackmaw Pouches (Blackmaw Hold)
             95309, // No Orc Left Behind (Alcaz Prison)
             92859, // Shroud of the Winter Wilds (Hyjal unlock)
             96830, // Farsight Guided (Hyjal)
@@ -4782,6 +4829,32 @@ LiteForgeCompanionDB = {
                 "Expected verified Forever QuestieDB quest #{expected_qid} in guide"
             );
         }
+
+        // Shen'dralas outdoor zone is present and Blackmaw Hold sits in its true Lv 55+ bracket
+        let shendralas_count = ds
+            .steps
+            .iter()
+            .filter(|s| {
+                s.locations
+                    .as_ref()
+                    .is_some_and(|locs| locs.iter().any(|l| l.zone == "Shen'dralas"))
+            })
+            .count();
+        assert!(
+            shendralas_count >= 25,
+            "expected Shen'dralas outdoor zone quest circuit, got {shendralas_count}"
+        );
+        let min_blackmaw_lvl = ds
+            .steps
+            .iter()
+            .filter(|s| s.path.as_deref() == Some("dungeon-blackmaw"))
+            .filter_map(|s| s.target_level)
+            .min();
+        assert!(
+            min_blackmaw_lvl.unwrap_or(0) >= 55,
+            "Blackmaw Hold must be placed in its true Lv 55+ bracket, got {:?}",
+            min_blackmaw_lvl
+        );
 
         let path_ids: HashSet<&str> = ds.paths.iter().map(|p| p.id.as_str()).collect();
         for expected_path in [
@@ -4802,9 +4875,10 @@ LiteForgeCompanionDB = {
         let svc = GuideService::new(&store);
         let (ds, _) = svc.get_dataset();
 
+        let mut tested_routes = 0usize;
         for &race in RACES {
             for &cls in CLASSES {
-                if !class_available_for_race(race, cls) {
+                if !class_available_for_horde_race(race, cls) {
                     continue;
                 }
                 let def_spec = [default_spec_for_class(cls)];
@@ -4815,6 +4889,7 @@ LiteForgeCompanionDB = {
                 };
                 for &start in STARTS {
                     for &spec in specs {
+                        tested_routes += 1;
                         let settings = GuideRouteSettings {
                             race: race.to_string(),
                             class_name: cls.to_string(),
@@ -4896,8 +4971,8 @@ LiteForgeCompanionDB = {
                                     open_log.insert(q);
                                 }
                                 assert!(
-                                    open_log.len() <= 35,
-                                    "Forever 35-quest log overflow ({}) at {} for {race}:{cls}",
+                                    open_log.len() <= 40,
+                                    "Forever 40-quest log overflow ({}) at {} for {race}:{cls}",
                                     open_log.len(),
                                     st.id
                                 );
@@ -4916,5 +4991,6 @@ LiteForgeCompanionDB = {
                 }
             }
         }
+        assert_eq!(tested_routes, 68, "All 68 Horde Forever routes (including Skyborne) must pass");
     }
 }
