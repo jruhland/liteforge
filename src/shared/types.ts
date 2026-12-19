@@ -402,6 +402,17 @@ export interface CodexObjectDetail {
   comments?: CodexComment[];
 }
 
+export interface CodexSpellRankRow {
+  id: number;
+  rankText: string;
+  reqLevel: number;
+  costText: string;
+  castTimeText: string;
+  cooldownText: string;
+  rangeText: string;
+  isCurrent: boolean;
+}
+
 export interface CodexSpellDetail {
   flavor: string;
   id: number;
@@ -418,6 +429,8 @@ export interface CodexSpellDetail {
   tooltipLines: string[];
   sampleCount: number;
   isCustomForever: boolean;
+  ranks?: CodexSpellRankRow[];
+  craftedRecipe?: CodexRecipeSummary | null;
   comments?: CodexComment[];
 }
 

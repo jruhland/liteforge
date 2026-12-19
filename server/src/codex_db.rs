@@ -576,6 +576,19 @@ pub struct CodexObjectDetail {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CodexSpellRankRow {
+    pub id: i64,
+    pub rank_text: String,
+    pub req_level: i64,
+    pub cost_text: String,
+    pub cast_time_text: String,
+    pub cooldown_text: String,
+    pub range_text: String,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CodexSpellDetail {
     pub flavor: String,
     pub id: i64,
@@ -592,6 +605,10 @@ pub struct CodexSpellDetail {
     pub tooltip_lines: Vec<String>,
     pub sample_count: i64,
     pub is_custom_forever: bool,
+    #[serde(default)]
+    pub ranks: Vec<CodexSpellRankRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crafted_recipe: Option<CodexRecipeSummary>,
     pub comments: Vec<CodexComment>,
 }
 
@@ -793,6 +810,25 @@ pub struct CodexIngestZoneMap {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct CodexIngestRecipe {
+    pub spell_id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub profession: Option<String>,
+    #[serde(default)]
+    pub output_item_id: i64,
+    #[serde(default = "default_one_i64")]
+    pub output_count: i64,
+    #[serde(default)]
+    pub reagents: std::collections::BTreeMap<String, i64>,
+}
+
+fn default_one_i64() -> i64 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct CodexIngestPayload {
     #[serde(default = "default_forever_flavor")]
     pub flavor: String,
@@ -813,6 +849,8 @@ pub struct CodexIngestPayload {
     #[serde(default)]
     pub spells: Vec<CodexIngestSpell>,
     #[serde(default)]
+    pub recipes: Vec<CodexIngestRecipe>,
+    #[serde(default)]
     pub zone_maps: Vec<CodexIngestZoneMap>,
 }
 
@@ -825,6 +863,8 @@ pub struct CodexIngestResponse {
     pub npcs_upserted: usize,
     pub objects_upserted: usize,
     pub spells_upserted: usize,
+    #[serde(default)]
+    pub recipes_upserted: usize,
     pub drop_samples_added: i64,
     #[serde(default)]
     pub duplicate: bool,
@@ -1911,6 +1951,7 @@ pub fn ingest_codex_payload_with_hash(
             npcs_upserted: 0,
             objects_upserted: 0,
             spells_upserted: 0,
+            recipes_upserted: 0,
             drop_samples_added: 0,
             duplicate: true,
             batch_sha256: (!batch_sha256.is_empty()).then(|| batch_sha256.to_string()),
@@ -2426,6 +2467,41 @@ pub fn ingest_codex_payload_with_hash(
         spells_upserted += 1;
     }
 
+    // 5b. Profession Recipes & Reagents
+    let mut recipes_upserted = 0usize;
+    for rec in payload.recipes.iter().take(600) {
+        let name = rec.name.trim();
+        if rec.spell_id <= 0 || name.is_empty() {
+            continue;
+        }
+        let prof = rec.profession.as_deref().unwrap_or("").trim();
+        let out_cnt = rec.output_count.max(1);
+        tx.execute(
+            "INSERT INTO codex_recipes (flavor, spell_id, name, profession, output_item_id, output_count, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(flavor, spell_id) DO UPDATE SET
+                name = excluded.name,
+                profession = CASE WHEN excluded.profession != '' THEN excluded.profession ELSE codex_recipes.profession END,
+                output_item_id = CASE WHEN excluded.output_item_id > 0 THEN excluded.output_item_id ELSE codex_recipes.output_item_id END,
+                output_count = CASE WHEN excluded.output_count > 0 THEN excluded.output_count ELSE codex_recipes.output_count END,
+                updated_at = excluded.updated_at",
+            params![flavor, rec.spell_id, name, prof, rec.output_item_id.max(0), out_cnt, now],
+        )?;
+        for (item_key, count) in &rec.reagents {
+            if let Ok(item_id) = item_key.parse::<i64>() {
+                if item_id > 0 && *count > 0 {
+                    tx.execute(
+                        "INSERT INTO codex_recipe_reagents (flavor, spell_id, item_id, count)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(flavor, spell_id, item_id) DO UPDATE SET count = excluded.count",
+                        params![flavor, rec.spell_id, item_id, (*count).max(1)],
+                    )?;
+                }
+            }
+        }
+        recipes_upserted += 1;
+    }
+
     // 6. Zone Map Tile Definitions (supports custom WoW Forever & live client map art)
     for zm in payload.zone_maps.iter().take(128) {
         let zname = zm.zone.trim();
@@ -2479,6 +2555,7 @@ pub fn ingest_codex_payload_with_hash(
         || npcs_upserted > 0
         || objects_upserted > 0
         || spells_upserted > 0
+        || recipes_upserted > 0
         || drop_samples_added > 0
     {
         tx.execute(
@@ -2510,6 +2587,7 @@ pub fn ingest_codex_payload_with_hash(
         npcs_upserted,
         objects_upserted,
         spells_upserted,
+        recipes_upserted,
         drop_samples_added,
         duplicate: false,
         batch_sha256: (!batch_sha256.is_empty()).then(|| batch_sha256.to_string()),
@@ -4534,6 +4612,55 @@ pub fn query_spell_detail(
     let tooltip_lines: Vec<String> = serde_json::from_str(&row.10).unwrap_or_default();
     let comments = query_entity_comments(conn, flavor, "spell", spell_id);
 
+    // Sibling ranks sharing the same spell name (case-insensitive)
+    let mut ranks: Vec<CodexSpellRankRow> = Vec::new();
+    let name_lower = row.0.to_ascii_lowercase();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT spell_id, rank_text, req_level, cost_text, cast_time_text, cooldown_text, range_text
+         FROM codex_spells
+         WHERE flavor = ?1 AND name_lower = ?2
+         ORDER BY req_level ASC, spell_id ASC
+         LIMIT 25",
+    ) {
+        if let Ok(iter) = stmt.query_map(params![flavor, name_lower], |r| {
+            let sid: i64 = r.get(0)?;
+            Ok(CodexSpellRankRow {
+                id: sid,
+                rank_text: r.get(1)?,
+                req_level: r.get(2)?,
+                cost_text: r.get(3)?,
+                cast_time_text: r.get(4)?,
+                cooldown_text: r.get(5)?,
+                range_text: r.get(6)?,
+                is_current: sid == spell_id,
+            })
+        }) {
+            ranks = iter.flatten().collect();
+        }
+    }
+
+    // Cross-link to profession recipe if this spell crafts an item
+    let crafted_recipe = conn
+        .query_row(
+            "SELECT name, profession, output_item_id, output_count
+             FROM codex_recipes WHERE flavor = ?1 AND spell_id = ?2",
+            params![flavor, spell_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .map(|(rname, prof, out_id, out_cnt)| {
+            load_recipe_summary(conn, None, flavor, spell_id, rname, prof, out_id, out_cnt)
+        });
+
     Some(CodexSpellDetail {
         flavor: flavor.to_string(),
         id: spell_id,
@@ -4550,6 +4677,8 @@ pub fn query_spell_detail(
         tooltip_lines,
         sample_count: row.11,
         is_custom_forever: flavor == "forever" && spell_id >= 50_000,
+        ranks,
+        crafted_recipe,
         comments,
     })
 }
@@ -5379,6 +5508,7 @@ pub async fn ingest_codex_batch(
                 npcs_upserted: 0,
                 objects_upserted: 0,
                 spells_upserted: 0,
+                recipes_upserted: 0,
                 drop_samples_added: 0,
                 duplicate: true,
                 batch_sha256: Some(batch_sha),
@@ -7120,6 +7250,7 @@ mod tests {
             realm: Some("Forever".into()),
             contributor: Some("Jarrod#1234".into()),
             batch_sha256: None,
+            recipes: vec![],
             items: vec![CodexIngestItem {
                 id: 999_001,
                 name: "Blade of Eternal Ember".into(),
@@ -7326,6 +7457,7 @@ mod tests {
             }],
             objects: vec![],
             spells: vec![],
+            recipes: vec![],
             zone_maps: vec![],
         };
 

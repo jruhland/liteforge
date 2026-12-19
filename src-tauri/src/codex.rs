@@ -58,7 +58,11 @@ struct FileSyncCursor {
     #[serde(default)]
     npc_kills: HashMap<String, i64>,
     #[serde(default)]
+    npc_q_kills: HashMap<String, i64>,
+    #[serde(default)]
     npc_drops: HashMap<String, HashMap<String, i64>>,
+    #[serde(default)]
+    npc_q_drops: HashMap<String, HashMap<String, i64>>,
     #[serde(default)]
     object_ts: HashMap<String, u64>,
     #[serde(default)]
@@ -68,11 +72,17 @@ struct FileSyncCursor {
     #[serde(default)]
     object_opens: HashMap<String, i64>,
     #[serde(default)]
+    object_q_opens: HashMap<String, i64>,
+    #[serde(default)]
     object_drops: HashMap<String, HashMap<String, i64>>,
+    #[serde(default)]
+    object_q_drops: HashMap<String, HashMap<String, i64>>,
     #[serde(default)]
     spell_ts: HashMap<String, u64>,
     #[serde(default)]
     spell_hashes: HashMap<String, String>,
+    #[serde(default)]
+    recipe_hashes: HashMap<String, String>,
     #[serde(default)]
     zone_map_hashes: HashMap<String, String>,
     #[serde(default)]
@@ -234,8 +244,12 @@ struct OutgoingIngestNpc {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spawns: Vec<OutgoingSpawnPin>,
     kill_delta: i64,
+    #[serde(default)]
+    quest_kill_delta: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     drop_deltas: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    quest_drop_deltas: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     vendor_prices: BTreeMap<String, i64>,
 }
@@ -254,8 +268,27 @@ struct OutgoingIngestObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spawns: Vec<OutgoingSpawnPin>,
     open_delta: i64,
+    #[serde(default)]
+    quest_open_delta: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     drop_deltas: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    quest_drop_deltas: BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingIngestRecipe {
+    spell_id: i64,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profession: Option<String>,
+    #[serde(default)]
+    output_item_id: i64,
+    #[serde(default)]
+    output_count: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reagents: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -441,6 +474,8 @@ struct SpooledFlavorBatch {
     #[serde(default)]
     spells: HashMap<String, OutgoingIngestSpell>,
     #[serde(default)]
+    recipes: HashMap<String, OutgoingIngestRecipe>,
+    #[serde(default)]
     zone_maps: HashMap<String, OutgoingIngestZoneMap>,
 }
 
@@ -451,6 +486,7 @@ impl SpooledFlavorBatch {
             && self.npcs.is_empty()
             && self.objects.is_empty()
             && self.spells.is_empty()
+            && self.recipes.is_empty()
             && self.zone_maps.is_empty()
     }
 
@@ -496,6 +532,8 @@ struct OutgoingIngestPayload {
     objects: Vec<OutgoingIngestObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spells: Vec<OutgoingIngestSpell>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recipes: Vec<OutgoingIngestRecipe>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     zone_maps: Vec<OutgoingIngestZoneMap>,
 }
@@ -597,6 +635,7 @@ fn merge_into_spooled_batch(
     npcs: Vec<OutgoingIngestNpc>,
     objects: Vec<OutgoingIngestObject>,
     spells: Vec<OutgoingIngestSpell>,
+    recipes: Vec<OutgoingIngestRecipe>,
     zone_maps: Vec<OutgoingIngestZoneMap>,
 ) {
     if batch.realm.is_none() {
@@ -740,9 +779,15 @@ fn merge_into_spooled_batch(
                 }
                 merge_spawns(&mut prev.spawns, n.spawns);
                 prev.kill_delta += n.kill_delta.max(0);
+                prev.quest_kill_delta += n.quest_kill_delta.max(0);
                 for (dk, dv) in n.drop_deltas {
                     if dv > 0 {
                         *prev.drop_deltas.entry(dk).or_insert(0) += dv;
+                    }
+                }
+                for (dk, dv) in n.quest_drop_deltas {
+                    if dv > 0 {
+                        *prev.quest_drop_deltas.entry(dk).or_insert(0) += dv;
                     }
                 }
                 for (vk, vv) in n.vendor_prices {
@@ -775,9 +820,15 @@ fn merge_into_spooled_batch(
                 }
                 merge_spawns(&mut prev.spawns, o.spawns);
                 prev.open_delta += o.open_delta.max(0);
+                prev.quest_open_delta += o.quest_open_delta.max(0);
                 for (dk, dv) in o.drop_deltas {
                     if dv > 0 {
                         *prev.drop_deltas.entry(dk).or_insert(0) += dv;
+                    }
+                }
+                for (dk, dv) in o.quest_drop_deltas {
+                    if dv > 0 {
+                        *prev.quest_drop_deltas.entry(dk).or_insert(0) += dv;
                     }
                 }
             }
@@ -823,6 +874,11 @@ fn merge_into_spooled_batch(
                 batch.spells.insert(key, sp);
             }
         }
+    }
+
+    for rec in recipes {
+        let key = rec.spell_id.to_string();
+        batch.recipes.insert(key, rec);
     }
 
     for zm in zone_maps {
@@ -1179,6 +1235,7 @@ pub async fn sync_client_codex(
     let mut out_npcs: Vec<OutgoingIngestNpc> = Vec::new();
     let mut out_objects: Vec<OutgoingIngestObject> = Vec::new();
     let mut out_spells: Vec<OutgoingIngestSpell> = Vec::new();
+    let mut out_recipes: Vec<OutgoingIngestRecipe> = Vec::new();
     let mut out_zone_maps: Vec<OutgoingIngestZoneMap> = Vec::new();
     let mut out_armory_chars: Vec<OutgoingArmoryCharacter> = Vec::new();
 
@@ -1385,6 +1442,15 @@ pub async fn sync_client_codex(
                 };
                 cursor.npc_kills.insert(nk.clone(), cur_kills);
 
+                let cur_q_kills = val_i64(obj.get("qKills")).unwrap_or(0).max(0);
+                let prev_q_kills = cursor.npc_q_kills.get(nk).copied().unwrap_or(0);
+                let quest_kill_delta = if cur_q_kills >= prev_q_kills {
+                    cur_q_kills - prev_q_kills
+                } else {
+                    cur_q_kills
+                };
+                cursor.npc_q_kills.insert(nk.clone(), cur_q_kills);
+
                 let mut drop_deltas: BTreeMap<String, i64> = BTreeMap::new();
                 if let Some(drops_obj) = obj.get("drops").and_then(|v| v.as_table()) {
                     let prev_map = cursor.npc_drops.entry(nk.clone()).or_default();
@@ -1399,6 +1465,24 @@ pub async fn sync_client_codex(
                         prev_map.insert(dk.clone(), cur_d);
                         if delta > 0 {
                             drop_deltas.insert(dk.clone(), delta);
+                        }
+                    }
+                }
+
+                let mut quest_drop_deltas: BTreeMap<String, i64> = BTreeMap::new();
+                if let Some(qdrops_obj) = obj.get("qDrops").and_then(|v| v.as_table()) {
+                    let prev_map = cursor.npc_q_drops.entry(nk.clone()).or_default();
+                    for (dk, dv) in qdrops_obj {
+                        let cur_d = val_i64(Some(dv)).unwrap_or(0).max(0);
+                        let prev_d = prev_map.get(dk).copied().unwrap_or(0);
+                        let delta = if cur_d >= prev_d {
+                            cur_d - prev_d
+                        } else {
+                            cur_d
+                        };
+                        prev_map.insert(dk.clone(), cur_d);
+                        if delta > 0 {
+                            quest_drop_deltas.insert(dk.clone(), delta);
                         }
                     }
                 }
@@ -1479,7 +1563,9 @@ pub async fn sync_client_codex(
                 if !meta_changed
                     && new_spawns.is_empty()
                     && kill_delta == 0
+                    && quest_kill_delta == 0
                     && drop_deltas.is_empty()
+                    && quest_drop_deltas.is_empty()
                 {
                     continue;
                 }
@@ -1504,7 +1590,9 @@ pub async fn sync_client_codex(
                     y: if new_spawns.is_empty() { None } else { raw_y },
                     spawns: new_spawns,
                     kill_delta,
+                    quest_kill_delta,
                     drop_deltas,
+                    quest_drop_deltas,
                     vendor_prices,
                 });
             }
@@ -1534,6 +1622,15 @@ pub async fn sync_client_codex(
                 };
                 cursor.object_opens.insert(ok.clone(), cur_opens);
 
+                let cur_q_opens = val_i64(obj.get("qOpens")).unwrap_or(0).max(0);
+                let prev_q_opens = cursor.object_q_opens.get(ok).copied().unwrap_or(0);
+                let quest_open_delta = if cur_q_opens >= prev_q_opens {
+                    cur_q_opens - prev_q_opens
+                } else {
+                    cur_q_opens
+                };
+                cursor.object_q_opens.insert(ok.clone(), cur_q_opens);
+
                 let mut drop_deltas: BTreeMap<String, i64> = BTreeMap::new();
                 if let Some(drops_obj) = obj.get("drops").and_then(|v| v.as_table()) {
                     let prev_map = cursor.object_drops.entry(ok.clone()).or_default();
@@ -1548,6 +1645,24 @@ pub async fn sync_client_codex(
                         prev_map.insert(dk.clone(), cur_d);
                         if delta > 0 {
                             drop_deltas.insert(dk.clone(), delta);
+                        }
+                    }
+                }
+
+                let mut quest_drop_deltas: BTreeMap<String, i64> = BTreeMap::new();
+                if let Some(qdrops_obj) = obj.get("qDrops").and_then(|v| v.as_table()) {
+                    let prev_map = cursor.object_q_drops.entry(ok.clone()).or_default();
+                    for (dk, dv) in qdrops_obj {
+                        let cur_d = val_i64(Some(dv)).unwrap_or(0).max(0);
+                        let prev_d = prev_map.get(dk).copied().unwrap_or(0);
+                        let delta = if cur_d >= prev_d {
+                            cur_d - prev_d
+                        } else {
+                            cur_d
+                        };
+                        prev_map.insert(dk.clone(), cur_d);
+                        if delta > 0 {
+                            quest_drop_deltas.insert(dk.clone(), delta);
                         }
                     }
                 }
@@ -1592,7 +1707,13 @@ pub async fn sync_client_codex(
                 cursor.object_ts.insert(ok.clone(), ts);
                 cursor.object_hashes.insert(ok.clone(), meta_hash);
 
-                if !meta_changed && new_spawns.is_empty() && open_delta == 0 && drop_deltas.is_empty() {
+                if !meta_changed
+                    && new_spawns.is_empty()
+                    && open_delta == 0
+                    && quest_open_delta == 0
+                    && drop_deltas.is_empty()
+                    && quest_drop_deltas.is_empty()
+                {
                     continue;
                 }
                 out_objects.push(OutgoingIngestObject {
@@ -1603,7 +1724,9 @@ pub async fn sync_client_codex(
                     y: if new_spawns.is_empty() { None } else { raw_y },
                     spawns: new_spawns,
                     open_delta,
+                    quest_open_delta,
                     drop_deltas,
+                    quest_drop_deltas,
                 });
             }
         }
@@ -1647,6 +1770,45 @@ pub async fn sync_client_codex(
                     continue;
                 }
                 out_spells.push(candidate);
+            }
+        }
+
+        if let Some(recipes_obj) = codex.get("recipes").and_then(|v| v.as_table()) {
+            for (rk, rv) in recipes_obj {
+                let Some(obj) = rv.as_table() else { continue };
+                let spell_id = val_i64(obj.get("id"))
+                    .or_else(|| rk.parse::<i64>().ok())
+                    .unwrap_or(0);
+                let Some(name) = val_str(obj.get("name")) else {
+                    continue;
+                };
+                if spell_id <= 0 {
+                    continue;
+                }
+                let mut reagents: BTreeMap<String, i64> = BTreeMap::new();
+                if let Some(re_tbl) = obj.get("reagents").and_then(|v| v.as_table()) {
+                    for (ik, iv) in re_tbl {
+                        if let Some(cnt) = val_i64(Some(iv)) {
+                            if cnt > 0 {
+                                reagents.insert(ik.clone(), cnt);
+                            }
+                        }
+                    }
+                }
+                let candidate = OutgoingIngestRecipe {
+                    spell_id,
+                    name,
+                    profession: val_str(obj.get("prof")),
+                    output_item_id: val_i64(obj.get("outId")).unwrap_or(0).max(0),
+                    output_count: val_i64(obj.get("outCnt")).unwrap_or(1).max(1),
+                    reagents,
+                };
+                let content_hash = json_sha256(&candidate);
+                if cursor.recipe_hashes.get(rk).map(|h| h == &content_hash).unwrap_or(false) {
+                    continue;
+                }
+                cursor.recipe_hashes.insert(rk.clone(), content_hash);
+                out_recipes.push(candidate);
             }
         }
 
@@ -1701,6 +1863,7 @@ pub async fn sync_client_codex(
         || !out_npcs.is_empty()
         || !out_objects.is_empty()
         || !out_spells.is_empty()
+        || !out_recipes.is_empty()
         || !out_zone_maps.is_empty();
     let harvested_armory = !out_armory_chars.is_empty();
 
@@ -1722,6 +1885,7 @@ pub async fn sync_client_codex(
             out_npcs,
             out_objects,
             out_spells,
+            out_recipes,
             out_zone_maps,
         );
     }
@@ -1923,12 +2087,14 @@ pub async fn sync_client_codex(
         let mut npcs: Vec<OutgoingIngestNpc> = spooled.npcs.into_values().collect();
         let mut objects: Vec<OutgoingIngestObject> = spooled.objects.into_values().collect();
         let mut spells: Vec<OutgoingIngestSpell> = spooled.spells.into_values().collect();
+        let mut recipes: Vec<OutgoingIngestRecipe> = spooled.recipes.into_values().collect();
         let mut zone_maps: Vec<OutgoingIngestZoneMap> = spooled.zone_maps.into_values().collect();
         items.sort_by_key(|x| x.id);
         quests.sort_by_key(|x| x.id);
         npcs.sort_by_key(|x| x.id);
         objects.sort_by_key(|x| x.id);
         spells.sort_by_key(|x| x.id);
+        recipes.sort_by_key(|x| x.spell_id);
         zone_maps.sort_by(|a, b| a.zone.cmp(&b.zone));
 
         // Layer 3 batch SHA-256 dedupe: deterministic digest over sorted entities + source watermarks
@@ -1940,6 +2106,7 @@ pub async fn sync_client_codex(
             &npcs,
             &objects,
             &spells,
+            &recipes,
             &zone_maps,
             &spooled.source_watermarks,
         ));
@@ -1964,6 +2131,7 @@ pub async fn sync_client_codex(
             npcs,
             objects,
             spells,
+            recipes,
             zone_maps,
         };
 

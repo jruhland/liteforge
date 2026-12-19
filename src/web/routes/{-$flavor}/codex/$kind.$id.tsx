@@ -1,26 +1,13 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { CodexView } from "../../../../shared/CodexView";
 import { flavorToSlug } from "../../../../shared/flavors";
-import { loadCodexEntityData } from "../../../codexLoader";
+import { buildCodexOgMeta, loadCodexEntityData } from "../../../codexLoader";
 import { useWebShell } from "../../../shellContext";
 
 export const Route = createFileRoute("/{-$flavor}/codex/$kind/$id")({
   loader: ({ params }) =>
     loadCodexEntityData(params.flavor, params.kind, params.id),
-  head: ({ loaderData }) => {
-    const title = loaderData?.seoTitle || "LiteForge Codex";
-    const desc =
-      loaderData?.seoDesc ||
-      "Open crowdsourced World of Warcraft Codex database.";
-    return {
-      meta: [
-        { title },
-        { name: "description", content: desc },
-        { property: "og:title", content: title },
-        { property: "og:description", content: desc },
-      ],
-    };
-  },
+  head: ({ loaderData }) => buildCodexOgMeta(loaderData),
   component: CodexEntityRouteComponent,
 });
 

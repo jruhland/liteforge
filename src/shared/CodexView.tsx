@@ -150,6 +150,19 @@ export function CodexView(props: CodexViewProps) {
     }
   }, [props.initialKind]);
   const [lootSort, setLootSort] = useState<"drop" | "value" | "quality" | "name">("drop");
+  const [compareItems, setCompareItems] = useState<CodexItemDetail[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+
+  const toggleCompareItem = (it: CodexItemDetail) => {
+    setCompareItems((prev) => {
+      if (prev.some((x) => x.id === it.id)) {
+        return prev.filter((x) => x.id !== it.id);
+      }
+      const next = [...prev, it].slice(-3);
+      return next;
+    });
+    setCompareOpen(true);
+  };
   const [zoneFilter, setZoneFilter] = useState("");
   const [zoneOverview, setZoneOverview] = useState<CodexZoneOverview | null>(
     null,
@@ -1205,6 +1218,18 @@ export function CodexView(props: CodexViewProps) {
                         (likely Bind on Pickup or unauctioned).
                       </p>
                     )}
+                    <button
+                      type="button"
+                      className={`lf-mini-btn ${compareItems.some((c) => c.id === itemDetail.id) ? "active" : ""}`}
+                      style={{ marginTop: "10px", width: "100%", justifyContent: "center" }}
+                      onClick={() => toggleCompareItem(itemDetail)}
+                    >
+                      <span>
+                        {compareItems.some((c) => c.id === itemDetail.id)
+                          ? "Remove from Compare"
+                          : "+ Pin to Compare (max 3)"}
+                      </span>
+                    </button>
                   </div>
 
                   {itemDetail.startsQuest && (
@@ -1294,6 +1319,137 @@ export function CodexView(props: CodexViewProps) {
                     tooltipLines={spellDetail.tooltipLines}
                     isCustomForever={spellDetail.isCustomForever}
                   />
+                  {spellDetail.ranks && spellDetail.ranks.length > 1 && (
+                    <div className="lf-section-card">
+                      <h4>Rank Progression ({spellDetail.ranks.length} ranks)</h4>
+                      <table className="lf-data-table">
+                        <thead>
+                          <tr>
+                            <th>Rank</th>
+                            <th>Req Lvl</th>
+                            <th>Cost</th>
+                            <th>Cast</th>
+                            <th>Cooldown</th>
+                            <th>Range</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {spellDetail.ranks.map((rk) => (
+                            <tr
+                              key={rk.id}
+                              style={
+                                rk.isCurrent
+                                  ? { background: "rgba(197, 155, 69, 0.14)" }
+                                  : undefined
+                              }
+                            >
+                              <td>
+                                <button
+                                  type="button"
+                                  className="lf-text-link"
+                                  onClick={() =>
+                                    selectEntity({ kind: "spell", id: rk.id })
+                                  }
+                                >
+                                  {rk.rankText || `Rank (${rk.id})`}
+                                  {rk.isCurrent ? " • current" : ""}
+                                </button>
+                              </td>
+                              <td>{rk.reqLevel > 0 ? rk.reqLevel : "—"}</td>
+                              <td className="meta">{rk.costText || "—"}</td>
+                              <td className="meta">{rk.castTimeText || "—"}</td>
+                              <td className="meta">{rk.cooldownText || "—"}</td>
+                              <td className="meta">{rk.rangeText || "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {spellDetail.craftedRecipe && (
+                    <div className="lf-section-card">
+                      <h4>
+                        Crafts Item ({spellDetail.craftedRecipe.profession || "Profession"})
+                      </h4>
+                      <div className="lf-recipe-card">
+                        <div className="lf-recipe-head">
+                          {spellDetail.craftedRecipe.outputItemId > 0 ? (
+                            <button
+                              type="button"
+                              className="lf-link-row"
+                              style={{ padding: 0, border: "none", background: "transparent" }}
+                              onClick={() =>
+                                selectEntity({
+                                  kind: "item",
+                                  id: spellDetail.craftedRecipe!.outputItemId,
+                                })
+                              }
+                            >
+                              <WowItemTrigger
+                                flavor={flavor}
+                                itemId={spellDetail.craftedRecipe.outputItemId}
+                                showIcon
+                                iconSize={22}
+                                seed={{
+                                  name:
+                                    spellDetail.craftedRecipe.outputName ||
+                                    spellDetail.craftedRecipe.name,
+                                  quality: spellDetail.craftedRecipe.outputQuality,
+                                  icon: spellDetail.craftedRecipe.outputIcon,
+                                }}
+                              >
+                                <strong
+                                  style={{
+                                    color: qualityHex(
+                                      spellDetail.craftedRecipe.outputQuality,
+                                    ),
+                                  }}
+                                >
+                                  {spellDetail.craftedRecipe.outputName ||
+                                    spellDetail.craftedRecipe.name}
+                                  {spellDetail.craftedRecipe.outputCount > 1
+                                    ? ` ×${spellDetail.craftedRecipe.outputCount}`
+                                    : ""}
+                                </strong>
+                              </WowItemTrigger>
+                            </button>
+                          ) : (
+                            <strong>{spellDetail.craftedRecipe.name}</strong>
+                          )}
+                        </div>
+                        {spellDetail.craftedRecipe.reagents.length > 0 && (
+                          <div className="lf-recipe-reagents">
+                            {spellDetail.craftedRecipe.reagents.map((rg) => (
+                              <button
+                                key={rg.itemId}
+                                type="button"
+                                className="lf-recipe-reagent-chip"
+                                onClick={() =>
+                                  selectEntity({ kind: "item", id: rg.itemId })
+                                }
+                              >
+                                <WowItemTrigger
+                                  flavor={flavor}
+                                  itemId={rg.itemId}
+                                  showIcon
+                                  iconSize={16}
+                                  seed={{
+                                    name: rg.name,
+                                    quality: rg.quality,
+                                    icon: rg.icon,
+                                  }}
+                                >
+                                  <span>
+                                    {rg.count}× {rg.name}
+                                  </span>
+                                </WowItemTrigger>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <CodexCommentsSection
                     flavor={spellDetail.flavor}
                     kind="spell"
@@ -2512,6 +2668,145 @@ export function CodexView(props: CodexViewProps) {
           </div>
         )}
       </div>
+
+      {compareItems.length > 0 && (
+        <div className={`lf-compare-drawer ${compareOpen ? "open" : ""}`}>
+          <div className="lf-compare-bar">
+            <button
+              type="button"
+              className="lf-compare-toggle"
+              onClick={() => setCompareOpen((v) => !v)}
+            >
+              <strong>Compare ({compareItems.length}/3)</strong>
+              <span className="meta">
+                {compareOpen ? "Hide ▾" : "Show Side-by-Side ▴"}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="lf-mini-btn"
+              onClick={() => {
+                setCompareItems([]);
+                setCompareOpen(false);
+              }}
+            >
+              Clear
+            </button>
+          </div>
+          {compareOpen && (
+            <div className="lf-compare-grid">
+              {compareItems.map((ci) => {
+                const topDrop = ci.droppedBy?.[0];
+                const marketCopper = ci.market?.latestCopper ?? null;
+                return (
+                  <div key={ci.id} className="lf-compare-col">
+                    <div className="lf-compare-col-head">
+                      <button
+                        type="button"
+                        style={{
+                          padding: 0,
+                          border: "none",
+                          background: "transparent",
+                          cursor: "pointer",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          flex: 1,
+                          minWidth: 0,
+                          textAlign: "left",
+                        }}
+                        onClick={() => selectEntity({ kind: "item", id: ci.id })}
+                      >
+                        <WowItemTrigger
+                          flavor={flavor}
+                          itemId={ci.id}
+                          showIcon
+                          iconSize={24}
+                          seed={{
+                            name: ci.name,
+                            quality: ci.quality,
+                            icon: ci.icon,
+                          }}
+                        >
+                          <strong
+                            style={{
+                              color: qualityHex(ci.quality),
+                              fontWeight: 700,
+                              textAlign: "left",
+                            }}
+                          >
+                            {ci.name}
+                          </strong>
+                        </WowItemTrigger>
+                      </button>
+                      <button
+                        type="button"
+                        className="lf-compare-remove"
+                        aria-label={`Remove ${ci.name}`}
+                        onClick={() =>
+                          setCompareItems((prev) => prev.filter((x) => x.id !== ci.id))
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div className="lf-compare-rows meta">
+                      <div>
+                        <span>Slot / Type</span>
+                        <strong>{ci.subtypeLabel || ci.typeLabel || "—"}</strong>
+                      </div>
+                      <div>
+                        <span>iLvl / Req</span>
+                        <strong>
+                          {ci.itemLevel || "—"} / {ci.reqLevel || "—"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>AH Min</span>
+                        <strong>
+                          {marketCopper != null ? (
+                            <CopperPrice copper={marketCopper} />
+                          ) : (
+                            "—"
+                          )}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Vendor</span>
+                        <strong>
+                          {ci.sellCopper > 0 ? (
+                            <CopperPrice copper={ci.sellCopper} />
+                          ) : (
+                            "—"
+                          )}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Top Drop</span>
+                        <strong>
+                          {topDrop
+                            ? `${topDrop.npcName}${topDrop.dropPct != null ? ` (${topDrop.dropPct.toFixed(1)}%)` : ""}`
+                            : "—"}
+                        </strong>
+                      </div>
+                    </div>
+                    {ci.tooltipLines && ci.tooltipLines.length > 0 && (
+                      <div className="lf-compare-stats">
+                        {ci.tooltipLines
+                          .filter((ln) => /^(\+|Equip:|Use:|Armor|\d+ - \d+ Damage|Speed)/i.test(ln.trim()))
+                          .slice(0, 6)
+                          .map((ln, idx) => (
+                            <div key={idx}>{ln}</div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

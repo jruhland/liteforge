@@ -19,6 +19,7 @@ local MAX_CODEX_NPCS = 12000
 local MAX_CODEX_QUESTS = 12000
 local MAX_CODEX_OBJECTS = 6000
 local MAX_CODEX_SPELLS = 8000
+local MAX_CODEX_RECIPES = 1500
 local MAX_BACKSCAN_QUEUE = 25000
 local TRIM_EVICT_BATCH = 250
 local NPC_GUID_COOLDOWN_SEC = 30
@@ -107,6 +108,7 @@ local function ensureCodexStore()
   if type(cx.npcs) ~= "table" then cx.npcs = {} end
   if type(cx.objects) ~= "table" then cx.objects = {} end
   if type(cx.spells) ~= "table" then cx.spells = {} end
+  if type(cx.recipes) ~= "table" then cx.recipes = {} end
   if type(cx.zoneMaps) ~= "table" then cx.zoneMaps = {} end
   return cx
 end
@@ -974,13 +976,60 @@ local function recordCodexNpcUnit(unit)
   return npcId, guid, entry
 end
 
+local lastTradeSkillScanAt = 0
+
+local function collectActiveQuestObjectiveText()
+  local parts = {}
+  if GetNumQuestLogEntries and GetQuestLogTitle then
+    local okQ, numEntries = pcall(GetNumQuestLogEntries)
+    local n = okQ and tonumber(numEntries) or 0
+    for i = 1, math.min(n, 80) do
+      local okT, _, _, _, isHeader, _, _, _, qid = pcall(GetQuestLogTitle, i)
+      if okT and not isHeader and type(qid) == "number" and qid > 0 and GetQuestLogLeaderBoard and GetNumQuestLeaderBoards then
+        local okL, nObj = pcall(GetNumQuestLeaderBoards, i)
+        if okL and type(nObj) == "number" and nObj > 0 then
+          for oi = 1, math.min(6, nObj) do
+            local okD, desc = pcall(GetQuestLogLeaderBoard, oi, i)
+            if okD and type(desc) == "string" and desc ~= "" then
+              parts[#parts + 1] = string.lower(stripColorCodes(desc))
+            end
+          end
+        end
+      end
+    end
+  end
+  return (#parts > 0) and table.concat(parts, "\n") or ""
+end
+
+local function isLootItemQuestRelated(itemId, link, objBlob)
+  if not itemId then return false end
+  if GetItemInfoInstant then
+    local okI, _, _, _, _, _, classID = pcall(GetItemInfoInstant, itemId)
+    if okI and tonumber(classID) == 12 then
+      return true
+    end
+  end
+  if objBlob and objBlob ~= "" and link then
+    local itemName = string.match(link, "%[(.-)%]")
+    if itemName and #itemName >= 3 then
+      if string.find(objBlob, string.lower(itemName), 1, true) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function scanCodexLoot()
   if not GetNumLootItems then return end
   local num = tonumber(GetNumLootItems()) or 0
   if num <= 0 then return end
 
   local cx = ensureCodexStore()
+  local objBlob = collectActiveQuestObjectiveText()
   local countedCorpseGuids = {}
+  local countedQuestNpcGuids = {}
+  local countedQuestObjGuids = {}
   local fallbackNpcId, fallbackGuid = nil, nil
   if UnitGUID and UnitExists and UnitExists("target") and UnitIsDead and UnitIsDead("target") then
     fallbackGuid = UnitGUID("target")
@@ -997,6 +1046,7 @@ local function scanCodexLoot()
   for slot = 1, num do
     local link = GetLootSlotLink and GetLootSlotLink(slot)
     local itemId = link and recordCodexItem(link)
+    local isQuestItem = isLootItemQuestRelated(itemId, link, objBlob)
     local slotHandled = false
     if GetLootSourceInfo then
       local okS, s1, s2, s3, s4 = pcall(GetLootSourceInfo, slot)
@@ -1011,14 +1061,23 @@ local function scanCodexLoot()
             local nKey = tostring(nid)
             local nEntry = cx.npcs[nKey] or { id = nid, name = "", kills = 0, drops = {}, vendor = {}, ts = (time and time()) or 0 }
             cx.npcs[nKey] = nEntry
+            local npcMatchedQuest = (objBlob ~= "" and type(nEntry.name) == "string" and #nEntry.name >= 3 and string.find(objBlob, string.lower(nEntry.name), 1, true) ~= nil)
             if not seenLootGuids[sGuid] and not countedCorpseGuids[sGuid] then
               countedCorpseGuids[sGuid] = true
               nEntry.kills = (tonumber(nEntry.kills) or 0) + 1
+            end
+            if not seenLootGuids[sGuid] and (isQuestItem or npcMatchedQuest) and not countedQuestNpcGuids[sGuid] then
+              countedQuestNpcGuids[sGuid] = true
+              nEntry.qKills = (tonumber(nEntry.qKills) or 0) + 1
             end
             if itemId and not seenLootGuids[sGuid] then
               if type(nEntry.drops) ~= "table" then nEntry.drops = {} end
               local ik = tostring(itemId)
               nEntry.drops[ik] = (tonumber(nEntry.drops[ik]) or 0) + 1
+              if isQuestItem then
+                if type(nEntry.qDrops) ~= "table" then nEntry.qDrops = {} end
+                nEntry.qDrops[ik] = (tonumber(nEntry.qDrops[ik]) or 0) + 1
+              end
             end
             nEntry.ts = (time and time()) or 0
           elseif oid then
@@ -1032,14 +1091,23 @@ local function scanCodexLoot()
               oEntry.zone = curZone
               recordSpawnPin(oEntry, curZone, px, py)
             end
+            local objMatchedQuest = (objBlob ~= "" and type(oEntry.name) == "string" and #oEntry.name >= 3 and string.find(objBlob, string.lower(oEntry.name), 1, true) ~= nil)
             if not seenLootGuids[sGuid] and not countedCorpseGuids[sGuid] then
               countedCorpseGuids[sGuid] = true
               oEntry.opens = (tonumber(oEntry.opens) or 0) + 1
+            end
+            if not seenLootGuids[sGuid] and (isQuestItem or objMatchedQuest) and not countedQuestObjGuids[sGuid] then
+              countedQuestObjGuids[sGuid] = true
+              oEntry.qOpens = (tonumber(oEntry.qOpens) or 0) + 1
             end
             if itemId and not seenLootGuids[sGuid] then
               if type(oEntry.drops) ~= "table" then oEntry.drops = {} end
               local ik = tostring(itemId)
               oEntry.drops[ik] = (tonumber(oEntry.drops[ik]) or 0) + 1
+              if isQuestItem then
+                if type(oEntry.qDrops) ~= "table" then oEntry.qDrops = {} end
+                oEntry.qDrops[ik] = (tonumber(oEntry.qDrops[ik]) or 0) + 1
+              end
             end
             oEntry.ts = (time and time()) or 0
             local oWasNew = (cx.objects[oKey] == nil)
@@ -1053,14 +1121,23 @@ local function scanCodexLoot()
     if not slotHandled and fallbackNpcId and fallbackGuid and not seenLootGuids[fallbackGuid] then
       local nEntry = cx.npcs[tostring(fallbackNpcId)]
       if nEntry then
+        local npcMatchedQuest = (objBlob ~= "" and type(nEntry.name) == "string" and #nEntry.name >= 3 and string.find(objBlob, string.lower(nEntry.name), 1, true) ~= nil)
         if not countedCorpseGuids[fallbackGuid] then
           countedCorpseGuids[fallbackGuid] = true
           nEntry.kills = (tonumber(nEntry.kills) or 0) + 1
+        end
+        if (isQuestItem or npcMatchedQuest) and not countedQuestNpcGuids[fallbackGuid] then
+          countedQuestNpcGuids[fallbackGuid] = true
+          nEntry.qKills = (tonumber(nEntry.qKills) or 0) + 1
         end
         if itemId then
           if type(nEntry.drops) ~= "table" then nEntry.drops = {} end
           local ik = tostring(itemId)
           nEntry.drops[ik] = (tonumber(nEntry.drops[ik]) or 0) + 1
+          if isQuestItem then
+            if type(nEntry.qDrops) ~= "table" then nEntry.qDrops = {} end
+            nEntry.qDrops[ik] = (tonumber(nEntry.qDrops[ik]) or 0) + 1
+          end
         end
       end
     end
@@ -1073,6 +1150,70 @@ local function scanCodexLoot()
     seenLootGuids[fallbackGuid] = true
   end
   cx.updatedAt = (time and time()) or 0
+end
+
+local function scanCodexTradeSkill()
+  if not LFC.isModuleActive("codex") or isPlayerInCombat() then return end
+  if not GetNumTradeSkills or not GetTradeSkillInfo or not GetTradeSkillLine then return end
+  local now = (GetTime and GetTime()) or 0
+  if (now - lastTradeSkillScanAt) < 1.5 then return end
+  lastTradeSkillScanAt = now
+
+  local okL, profName = pcall(GetTradeSkillLine)
+  if not okL or type(profName) ~= "string" or profName == "" or profName == "UNKNOWN" then return end
+  local okN, numSkills = pcall(GetNumTradeSkills)
+  local n = okN and tonumber(numSkills) or 0
+  if n <= 0 then return end
+
+  local cx = ensureCodexStore()
+  local ts = (time and time()) or 0
+  local updatedAny = false
+
+  for i = 1, math.min(n, 400) do
+    local okI, skillName, skillType = pcall(GetTradeSkillInfo, i)
+    if okI and type(skillName) == "string" and skillName ~= "" and skillType ~= "header" then
+      local rLink = GetTradeSkillRecipeLink and GetTradeSkillRecipeLink(i) or nil
+      local spellId = rLink and tonumber(string.match(rLink, "enchant:(%d+)") or string.match(rLink, "spell:(%d+)")) or nil
+      if spellId and spellId > 0 then
+        local outLink = GetTradeSkillItemLink and GetTradeSkillItemLink(i) or nil
+        local outId = outLink and recordCodexItem(outLink) or 0
+        local outCnt = 1
+        if GetTradeSkillNumMade then
+          local okM, minMade, maxMade = pcall(GetTradeSkillNumMade, i)
+          if okM and tonumber(minMade) and tonumber(minMade) > 0 then
+            outCnt = math.floor(tonumber(maxMade) and ((tonumber(minMade) + tonumber(maxMade)) / 2) or tonumber(minMade))
+            if outCnt < 1 then outCnt = 1 end
+          end
+        end
+        local reagents = {}
+        local nReag = GetTradeSkillNumReagents and (tonumber(GetTradeSkillNumReagents(i)) or 0) or 0
+        for ri = 1, math.min(nReag, 12) do
+          local reLink = GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(i, ri) or nil
+          local reId = reLink and recordCodexItem(reLink) or nil
+          if reId and reId > 0 then
+            local _, _, reCount = GetTradeSkillReagentInfo(i, ri)
+            reagents[tostring(reId)] = math.max(1, tonumber(reCount) or 1)
+          end
+        end
+        local rk = tostring(spellId)
+        local rWasNew = (cx.recipes[rk] == nil)
+        cx.recipes[rk] = {
+          id = spellId,
+          name = skillName,
+          prof = profName,
+          outId = outId or 0,
+          outCnt = outCnt,
+          reagents = reagents,
+          ts = ts,
+        }
+        trimCodexMap(cx.recipes, MAX_CODEX_RECIPES, rWasNew)
+        updatedAny = true
+      end
+    end
+  end
+  if updatedAny then
+    cx.updatedAt = ts
+  end
 end
 
 local function scanCodexMerchant()
@@ -1424,20 +1565,22 @@ local function triggerManualBackscanAndReport()
   local nNpcs = countTableKeys(cx.npcs)
   local nObjects = countTableKeys(cx.objects)
   local nSpells = countTableKeys(cx.spells)
+  local nRecipes = countTableKeys(cx.recipes)
   local remItems = math.max(0, #pendingItemQueue - itemQueueHead + 1)
   local remQuests = math.max(0, #pendingQuestQueue - questQueueHead + 1)
   local _ = qQueued
   local _ = ahQueued
 
   print(string.format(
-    "|cFFD4A853LiteForge Codex (%s):|r %d items, %d quests (%d completed on char), %d NPCs, %d objects, %d spells saved locally.",
+    "|cFFD4A853LiteForge Codex (%s):|r %d items, %d quests (%d completed on char), %d NPCs, %d objects, %d spells, %d recipes saved locally.",
     tostring(cx.flavor or "forever"),
     nItems,
     nQuests,
     totalCompleted or 0,
     nNpcs,
     nObjects,
-    nSpells
+    nSpells,
+    nRecipes
   ))
   if remItems > 0 or remQuests > 0 then
     print(string.format(
@@ -1505,6 +1648,8 @@ for _, ev in ipairs({
   "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
   "ITEM_DATA_LOAD_RESULT",
   "QUEST_DATA_LOAD_RESULT",
+  "TRADE_SKILL_SHOW",
+  "TRADE_SKILL_UPDATE",
 }) do
   pcall(function() codexFrame:RegisterEvent(ev) end)
 end
@@ -1522,6 +1667,8 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     pcall(scanCodexMerchant)
   elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
     pcall(scanCodexLoot)
+  elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" then
+    pcall(scanCodexTradeSkill)
   elseif event == "QUEST_DETAIL" then
     pcall(scanCodexOpenQuest, false)
   elseif event == "QUEST_COMPLETE" then
