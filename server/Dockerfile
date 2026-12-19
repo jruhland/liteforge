@@ -1,7 +1,7 @@
 FROM node:22-alpine AS web-builder
 RUN corepack enable
 WORKDIR /web
-COPY package.json pnpm-lock.yaml tsconfig.json vite.web.config.ts index.web.html ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json vite.web.config.ts index.web.html ./
 COPY src ./src
 RUN pnpm install --frozen-lockfile && pnpm build:web
 
