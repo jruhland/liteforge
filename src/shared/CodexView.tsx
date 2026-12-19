@@ -58,24 +58,13 @@ export interface SelectedCodexEntity {
   id: number;
 }
 
-function DropConfidenceBadge(props: {
+function DropConfidenceBadge(_props: {
   label?: string;
   ciLow?: number | null;
   ciHigh?: number | null;
   samples: number;
 }) {
-  const lbl = props.label || (props.samples >= 200 ? "Verified" : props.samples >= 50 ? "High" : props.samples >= 15 ? "Moderate" : props.samples > 0 ? "Low" : "");
-  if (!lbl || lbl === "Unverified") return null;
-  const cls = lbl.toLowerCase();
-  const title =
-    props.ciLow != null && props.ciHigh != null
-      ? `95% Wilson CI: ${props.ciLow.toFixed(1)}%–${props.ciHigh.toFixed(1)}% (${props.samples.toLocaleString()} samples)`
-      : `${props.samples.toLocaleString()} samples`;
-  return (
-    <span className={`lf-conf-pill ${cls}`} title={title}>
-      {lbl}
-    </span>
-  );
+  return null;
 }
 
 function QuestOnlyDropBadge() {
@@ -523,9 +512,6 @@ export function CodexView(props: CodexViewProps) {
           <div>
             <h2 style={{ display: "flex", alignItems: "center", gap: "8px", margin: 0 }}>
               <span>{getFlavorInfo(flavor).label} Codex</span>
-              <span className="lf-codex-chip forever">
-                Patch {getFlavorInfo(flavor).patchTag}
-              </span>
             </h2>
             <p className="stage-sub" style={{ marginTop: "4px" }}>
               Items, spells, quests, NPC loot tables, object nodes, and community notes.
@@ -555,20 +541,6 @@ export function CodexView(props: CodexViewProps) {
                   <span>● Companion Active</span>
                 </button>
               ) : null)}
-            {isTauriDesktop() &&
-              Boolean(props.activeDesktopClient) &&
-              effectiveUser && (
-                <span
-                  className="lf-codex-chip live"
-                  title={
-                    syncState?.fileSha256
-                      ? `SavedVariables SHA-256 ${syncState.fileSha256.slice(0, 10)}…${syncState.batchSha256 ? ` • Batch SHA-256 ${syncState.batchSha256.slice(0, 10)}…` : ""}${syncState.lastUploadedAt ? ` • Last uploaded ${new Date(syncState.lastUploadedAt * 1000).toLocaleString()}` : ""} • Checked automatically every 10 minutes`
-                      : "Companion discoveries are SHA-256 hashed to prevent duplicates and auto-uploaded every 10 minutes"
-                  }
-                >
-                  Auto-Sync (10m)
-                </span>
-              )}
             {isTauriDesktop() && Boolean(props.activeDesktopClient) && (
               <button
                 type="button"

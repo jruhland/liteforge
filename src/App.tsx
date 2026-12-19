@@ -8916,7 +8916,6 @@ export function App() {
                       Connected to <code>{authStatus.serverUrl}</code>
                     </div>
                   </div>
-                  <span className="pill ok">Verified BattleTag</span>
                 </div>
                 <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
                   Your synced Character Armory profiles, private Cloud WTF

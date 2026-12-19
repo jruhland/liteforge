@@ -391,6 +391,44 @@ pub fn compute_average_ilvl(equipment: &[ArmoryEquippedItem]) -> i64 {
     }
 }
 
+fn ingest_armory_equipment_to_codex(
+    codex: &mut Connection,
+    flavor: &str,
+    equipment_lists: &[&[ArmoryEquippedItem]],
+    contributor: &str,
+    now: i64,
+) {
+    let mut codex_items = Vec::new();
+    for list in equipment_lists {
+        for eq in *list {
+            if eq.item_id > 0 && !eq.name.trim().is_empty() {
+                codex_items.push(codex_db::CodexIngestItem {
+                    id: eq.item_id,
+                    name: eq.name.clone(),
+                    quality: Some(eq.quality),
+                    ilvl: (eq.item_level > 0).then_some(eq.item_level),
+                    rlvl: (eq.req_level > 0).then_some(eq.req_level),
+                    equip_loc: (!eq.equip_loc.is_empty()).then(|| eq.equip_loc.clone()),
+                    type_label: (!eq.type_label.is_empty()).then(|| eq.type_label.clone()),
+                    subtype_label: (!eq.subtype_label.is_empty())
+                        .then(|| eq.subtype_label.clone()),
+                    icon: (!eq.icon.is_empty()).then(|| eq.icon.clone()),
+                    tooltip_lines: eq.tooltip_lines.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    if !codex_items.is_empty() {
+        let batch = codex_db::CodexIngestPayload {
+            flavor: flavor.to_string(),
+            items: codex_items,
+            ..Default::default()
+        };
+        let _ = codex_db::ingest_codex_payload(codex, &batch, contributor, "", now);
+    }
+}
+
 pub fn hydrate_equipment_from_codex(
     codex_conn: &Connection,
     flavor: &str,
@@ -1734,9 +1772,17 @@ pub async fn sync_user_characters_from_bnet(
             }
         }
 
-        // Hydrate icons from Codex first, then upsert character safely without holding two locks at once
+        // Ingest Battle.net-equipped items into Codex and hydrate missing icons/metadata safely
+        let now = now_secs() as i64;
         {
-            let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
+            let mut codex = state.codex_db.lock().expect("codex_db mutex poisoned");
+            ingest_armory_equipment_to_codex(
+                &mut codex,
+                dc.flavor,
+                &[&incoming.equipment],
+                &battletag,
+                now,
+            );
             hydrate_equipment_from_codex(&codex, dc.flavor, &mut incoming.equipment);
         }
         {
@@ -1947,41 +1993,15 @@ pub async fn sync_companion_characters(
     // 1. Hydrate against Codex & feed any newly equipped items into Codex so icons/tooltips exist everywhere
     {
         let mut codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-        let mut codex_items = Vec::new();
+        let refs: Vec<&[ArmoryEquippedItem]> = req
+            .characters
+            .iter()
+            .take(40)
+            .map(|ch| ch.equipment.as_slice())
+            .collect();
+        ingest_armory_equipment_to_codex(&mut codex, &flavor, &refs, &authed.battletag, now);
         for ch in req.characters.iter_mut().take(40) {
-            for eq in &ch.equipment {
-                if eq.item_id > 0 && !eq.name.trim().is_empty() {
-                    codex_items.push(codex_db::CodexIngestItem {
-                        id: eq.item_id,
-                        name: eq.name.clone(),
-                        quality: Some(eq.quality),
-                        ilvl: (eq.item_level > 0).then_some(eq.item_level),
-                        rlvl: (eq.req_level > 0).then_some(eq.req_level),
-                        equip_loc: (!eq.equip_loc.is_empty()).then(|| eq.equip_loc.clone()),
-                        type_label: (!eq.type_label.is_empty()).then(|| eq.type_label.clone()),
-                        subtype_label: (!eq.subtype_label.is_empty())
-                            .then(|| eq.subtype_label.clone()),
-                        icon: (!eq.icon.is_empty()).then(|| eq.icon.clone()),
-                        tooltip_lines: eq.tooltip_lines.clone(),
-                        ..Default::default()
-                    });
-                }
-            }
             hydrate_equipment_from_codex(&codex, &flavor, &mut ch.equipment);
-        }
-        if !codex_items.is_empty() {
-            let batch = codex_db::CodexIngestPayload {
-                flavor: flavor.clone(),
-                items: codex_items,
-                ..Default::default()
-            };
-            let _ = codex_db::ingest_codex_payload(
-                &mut codex,
-                &batch,
-                &authed.battletag,
-                "",
-                now,
-            );
         }
     }
 

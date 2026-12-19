@@ -153,11 +153,11 @@ export function ParsePercentileBadge({ pct }: { pct: number }) {
 }
 
 export function ForeverCustomBadge() {
-  return <span className="lf-codex-chip forever">WoW Forever</span>;
+  return null;
 }
 
-export function CrowdsourcedBadge({ label = "Live Verified" }: { label?: string }) {
-  return <span className="lf-codex-chip live">{label}</span>;
+export function CrowdsourcedBadge(_props: { label?: string }) {
+  return null;
 }
 
 export function FactionBadge({ faction }: { faction?: string }) {
