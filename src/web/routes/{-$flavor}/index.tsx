@@ -1,25 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { sharedClient } from "../../shared/client";
-import { getFlavorInfo, normalizeGameFlavor } from "../../shared/flavors";
+import { sharedClient } from "../../../shared/client";
+import { getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
 import {
   WebNewsHomeView,
   type WebNewsHomeInitialData,
-} from "../../shared/WebNewsHomeView";
-import { useWebShell } from "../shellContext";
+} from "../../../shared/WebNewsHomeView";
+import { useWebShell } from "../../shellContext";
 
-export const Route = createFileRoute("/")({
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { flavor?: string } => ({
-    ...(typeof search.flavor === "string" && search.flavor.trim()
-      ? { flavor: normalizeGameFlavor(search.flavor) }
-      : {}),
-  }),
-  loaderDeps: ({ search }) => ({
-    flavor: search.flavor ?? "forever",
-  }),
-  loader: async ({ deps }): Promise<WebNewsHomeInitialData> => {
-    const fl = deps.flavor;
+export const Route = createFileRoute("/{-$flavor}/")({
+  loader: async ({ params }): Promise<WebNewsHomeInitialData> => {
+    const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     const [newsRes, codexRes, recentReports, packsRes] = await Promise.all([
       sharedClient
         .listNews({ flavor: fl, limit: 28 })
@@ -63,11 +53,15 @@ export const Route = createFileRoute("/")({
 
 function NewsLandingRouteComponent() {
   const loaderData = Route.useLoaderData();
+  const params = Route.useParams();
   const { activeFlavor } = useWebShell();
+  const effectiveFlavor = params.flavor
+    ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
+    : activeFlavor;
 
   return (
     <WebNewsHomeView
-      activeFlavor={activeFlavor}
+      activeFlavor={effectiveFlavor}
       initialData={loaderData}
     />
   );

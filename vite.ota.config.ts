@@ -1,9 +1,10 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { redact } from "@tanstack/redact/vite";
 
 // Builds a self-contained single-file JS + CSS bundle for Hot-UI Over-The-Air updates.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), redact({ features: { hydration: false } })],
   build: {
     outDir: "dist-ota",
     emptyOutDir: true,

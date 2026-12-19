@@ -1,32 +1,35 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { flavorToSlug, normalizeGameFlavor } from "../../shared/flavors";
-import { WebMarketView } from "../../shared/WebMarketView";
-import { loadMarketSsrData } from "../marketLoader";
-import { useWebShell } from "../shellContext";
+import {
+  flavorToSlug,
+  getFlavorInfo,
+  resolveRouteFlavor,
+} from "../../../shared/flavors";
+import { WebMarketView } from "../../../shared/WebMarketView";
+import { loadMarketSsrData } from "../../marketLoader";
+import { useWebShell } from "../../shellContext";
 
-export const Route = createFileRoute("/market")({
+export const Route = createFileRoute("/{-$flavor}/market")({
   validateSearch: (
     search: Record<string, unknown>,
-  ): { q?: string; realm?: string; flavor?: string } => ({
+  ): { q?: string; realm?: string } => ({
     ...(typeof search.q === "string" && search.q.trim()
       ? { q: search.q.trim() }
       : {}),
     ...(typeof search.realm === "string" && search.realm.trim()
       ? { realm: search.realm.trim() }
       : {}),
-    ...(typeof search.flavor === "string" && search.flavor.trim()
-      ? { flavor: normalizeGameFlavor(search.flavor) }
-      : {}),
   }),
   loaderDeps: ({ search }) => ({
     realm: search.realm,
-    flavor: search.flavor ?? "forever",
   }),
-  loader: ({ deps }) => loadMarketSsrData(deps.flavor, deps.realm),
-  head: () => {
-    const title = "Auction House Market & Price History — LiteForge";
-    const desc =
-      "Daily OHLC candlestick charts, supply depth, and 30-day Auction House buyout trends across WoW Forever, Classic & Retail.";
+  loader: ({ params, deps }) => {
+    const fl = resolveRouteFlavor(params.flavor) ?? "forever";
+    return loadMarketSsrData(fl, deps.realm);
+  },
+  head: ({ params }) => {
+    const flLabel = getFlavorInfo(resolveRouteFlavor(params.flavor)).label;
+    const title = `${flLabel} Auction House Market & Price History — LiteForge`;
+    const desc = `Daily OHLC candlestick charts, supply depth, and 30-day ${flLabel} Auction House buyout trends on LiteForge.`;
     return {
       meta: [
         { title },
@@ -42,20 +45,24 @@ export const Route = createFileRoute("/market")({
 function MarketRouteComponent() {
   const loaderData = Route.useLoaderData();
   const search = Route.useSearch();
+  const params = Route.useParams();
   const navigate = useNavigate();
   const { activeFlavor, showToast } = useWebShell();
+  const effectiveFlavor = params.flavor
+    ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
+    : activeFlavor;
 
   return (
     <WebMarketView
-      activeFlavor={activeFlavor}
+      activeFlavor={effectiveFlavor}
       initialQuery={search.q}
       initialRealm={search.realm}
       initialData={loaderData}
       onOpenCodexItem={(itemId, fl) => {
         void navigate({
-          to: "/$flavor/$kind/$id",
+          to: "/{-$flavor}/codex/$kind/$id",
           params: {
-            flavor: flavorToSlug(fl || activeFlavor),
+            flavor: flavorToSlug(fl || effectiveFlavor),
             kind: "item",
             id: String(itemId),
           },

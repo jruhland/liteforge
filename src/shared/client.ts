@@ -31,6 +31,7 @@ import type {
   WebRealmMarketResponse,
   WebRealmSummary,
 } from "./types";
+import { flavorToSlug } from "./flavors";
 
 export const DEFAULT_SERVER_BASE = "https://liteforge-market.fly.dev";
 
@@ -601,15 +602,20 @@ export const sharedClient = {
     return `${resolveApiBase()}/api/v1/logs/reports/${encodeURIComponent(code.trim())}/raw`;
   },
 
-  getWebReportUrl(code: string, fightId?: number | null): string {
+  getWebReportUrl(
+    code: string,
+    fightId?: number | null,
+    flavor?: string | null,
+  ): string {
     const base =
       customServerBase ||
       (!isTauriDesktop() && typeof window !== "undefined"
         ? window.location.origin
         : DEFAULT_SERVER_BASE);
+    const prefix = flavor ? `/${flavorToSlug(flavor)}` : "";
     return fightId
-      ? `${base}/logs/report/${encodeURIComponent(code.trim())}/${fightId}`
-      : `${base}/logs/report/${encodeURIComponent(code.trim())}`;
+      ? `${base}${prefix}/logs/report/${encodeURIComponent(code.trim())}/${fightId}`
+      : `${base}${prefix}/logs/report/${encodeURIComponent(code.trim())}`;
   },
 
   getLogRankings(params: {

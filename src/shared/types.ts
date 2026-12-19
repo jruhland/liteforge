@@ -323,6 +323,10 @@ export interface CodexSyncSummary {
   pendingObjects?: number;
   pendingSpells?: number;
   pendingDropSamples?: number;
+  clientId?: string;
+  fileSha256?: string;
+  batchSha256?: string;
+  lastUploadedAt?: number;
 }
 
 export interface WebRealmSummary {

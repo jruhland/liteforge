@@ -1,10 +1,17 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
-import { ExternalLinkIcon, GlobeIcon } from "../../icons";
-import { sharedClient } from "../../shared/client";
-import { flavorToSlug, getFlavorInfo } from "../../shared/flavors";
+import { ExternalLinkIcon, GlobeIcon } from "../../../icons";
+import { sharedClient } from "../../../shared/client";
+import {
+  flavorToSlug,
+  getFlavorInfo,
+  resolveRouteFlavor,
+} from "../../../shared/flavors";
 
-export const Route = createFileRoute("/news/$slug")({
+export const Route = createFileRoute("/{-$flavor}/news/$slug")({
   loader: async ({ params }) => {
+    if (!resolveRouteFlavor(params.flavor)) {
+      throw notFound();
+    }
     try {
       return await sharedClient.getNewsPost(params.slug);
     } catch {
@@ -35,6 +42,7 @@ export const Route = createFileRoute("/news/$slug")({
 function NewsArticleRouteComponent() {
   const { post, bodyHtml, related } = Route.useLoaderData();
   const fl = getFlavorInfo(post.flavor);
+  const flSlug = flavorToSlug(post.flavor);
   const pubDate = new Date(post.publishedAt * 1000).toLocaleString("en-US", {
     month: "long",
     day: "numeric",
@@ -49,7 +57,8 @@ function NewsArticleRouteComponent() {
         <article className="lf-news-main">
           <div style={{ marginBottom: "14px" }}>
             <Link
-              to="/"
+              to="/{-$flavor}"
+              params={{ flavor: flSlug }}
               preload="intent"
               className="lf-rail-link"
               style={{ fontSize: "13px" }}
@@ -118,8 +127,8 @@ function NewsArticleRouteComponent() {
               in this {fl.shortLabel} update.
             </p>
             <Link
-              to="/$flavor"
-              params={{ flavor: flavorToSlug(post.flavor) }}
+              to="/{-$flavor}/codex"
+              params={{ flavor: flSlug }}
               preload="intent"
               className="lf-blue-read-btn"
               style={{ width: "100%", justifyContent: "center" }}
@@ -139,8 +148,11 @@ function NewsArticleRouteComponent() {
                 {related.map((r) => (
                   <Link
                     key={r.postId}
-                    to="/news/$slug"
-                    params={{ slug: r.slug }}
+                    to="/{-$flavor}/news/$slug"
+                    params={{
+                      flavor: flavorToSlug(r.flavor),
+                      slug: r.slug,
+                    }}
                     preload="intent"
                     className="lf-rail-row"
                   >

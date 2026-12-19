@@ -1,10 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { redact } from "@tanstack/redact/vite";
 
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), redact({ features: { hydration: false } })],
   clearScreen: false,
   server: {
     port: 1420,

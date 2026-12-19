@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
+import { redact } from "@tanstack/redact/vite";
 
 export default defineConfig({
   build: {
@@ -31,5 +32,6 @@ export default defineConfig({
       srcDirectory: "src/web",
     }),
     viteReact(),
+    redact(),
   ],
 });

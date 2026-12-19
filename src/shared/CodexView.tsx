@@ -617,6 +617,20 @@ export function CodexView(props: CodexViewProps) {
                   <span>● Companion Active</span>
                 </button>
               ) : null)}
+            {isTauriDesktop() &&
+              Boolean(props.activeDesktopClient) &&
+              effectiveUser && (
+                <span
+                  className="lf-codex-chip live"
+                  title={
+                    syncState?.fileSha256
+                      ? `SavedVariables SHA-256 ${syncState.fileSha256.slice(0, 10)}…${syncState.batchSha256 ? ` • Batch SHA-256 ${syncState.batchSha256.slice(0, 10)}…` : ""}${syncState.lastUploadedAt ? ` • Last uploaded ${new Date(syncState.lastUploadedAt * 1000).toLocaleString()}` : ""} • Checked automatically every 10 minutes`
+                      : "Companion discoveries are SHA-256 hashed to prevent duplicates and auto-uploaded every 10 minutes"
+                  }
+                >
+                  Auto-Sync (10m)
+                </span>
+              )}
             {isTauriDesktop() && Boolean(props.activeDesktopClient) && (
               <button
                 type="button"

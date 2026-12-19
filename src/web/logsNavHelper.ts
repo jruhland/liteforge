@@ -1,18 +1,23 @@
+import { flavorToSlug } from "../shared/flavors";
 import type { LogsRouteState } from "../shared/LogsView";
 
-export function buildLogsPathFromState(next: LogsRouteState): string {
+export function buildLogsPathFromState(
+  next: LogsRouteState,
+  flavor?: string | null,
+): string {
+  const prefix = `/${flavorToSlug(flavor || "forever")}`;
   if (next.mode === "rankings") {
-    return "/logs/rankings";
+    return `${prefix}/logs/rankings`;
   }
   if (next.mode === "character" && next.charName) {
     const realm = encodeURIComponent(next.charRealm || "Forever");
     const name = encodeURIComponent(next.charName);
-    return `/logs/character/${realm}/${name}`;
+    return `${prefix}/logs/character/${realm}/${name}`;
   }
   if (next.reportCode && next.reportCode !== "LOCAL") {
     return next.fightId
-      ? `/logs/report/${next.reportCode}/${next.fightId}`
-      : `/logs/report/${next.reportCode}`;
+      ? `${prefix}/logs/report/${next.reportCode}/${next.fightId}`
+      : `${prefix}/logs/report/${next.reportCode}`;
   }
-  return "/logs";
+  return `${prefix}/logs`;
 }

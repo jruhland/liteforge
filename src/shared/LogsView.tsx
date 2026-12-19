@@ -849,7 +849,11 @@ export function LogsView(props: LogsViewProps) {
   }
 
   function copyReportPermalink(code: string, fightId?: number | null) {
-    const url = sharedClient.getWebReportUrl(code, fightId);
+    const url = sharedClient.getWebReportUrl(
+      code,
+      fightId,
+      overview?.flavor || flavor,
+    );
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       void navigator.clipboard.writeText(url);
     }
@@ -1720,6 +1724,7 @@ export function LogsView(props: LogsViewProps) {
                               sharedClient.getWebReportUrl(
                                 overview.code,
                                 activeFightId,
+                                overview.flavor || flavor,
                               ),
                             )
                           }

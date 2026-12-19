@@ -109,6 +109,19 @@ export function slugToFlavor(segment?: string | null): string | null {
   }
 }
 
+/**
+ * Resolves an optional `{-$flavor}` route param:
+ * - `undefined` or `""` -> `"forever"` (default release when omitted)
+ * - Valid release slug (`forever`, `classic`, `tbc`, `mop`, `retail`) -> canonical wire ID
+ * - Anything else -> `null` (caller should throw `notFound()`)
+ */
+export function resolveRouteFlavor(flavorParam?: string | null): string | null {
+  if (flavorParam === undefined || flavorParam === null || flavorParam === "") {
+    return "forever";
+  }
+  return slugToFlavor(flavorParam);
+}
+
 /** Converts an internal wire flavor ID (`forever`, `classic_era`, `classic_anniversary`, `classic`, `retail`) to its clean URL slug. */
 export function flavorToSlug(flavor?: string | null): string {
   const norm = normalizeGameFlavor(flavor);
@@ -126,7 +139,7 @@ export function buildCodexPath(
 ): string {
   const slug = flavorToSlug(flavor);
   if (entity && entity.id > 0) {
-    return `/${slug}/${entity.kind}/${entity.id}`;
+    return `/${slug}/codex/${entity.kind}/${entity.id}`;
   }
-  return `/${slug}`;
+  return `/${slug}/codex`;
 }

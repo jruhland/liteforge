@@ -795,6 +795,7 @@ export function App() {
     let cleanupProgress = () => {};
     let cleanupBg = () => {};
     let cleanupMarketAuto = () => {};
+    let cleanupCodexAuto = () => {};
 
     void api
       .subscribeDeeplinks((dl) => void processDeeplink(dl))
@@ -897,12 +898,33 @@ export function App() {
       })
       .then((fn) => (cleanupMarketAuto = fn));
 
+    void api
+      .onCodexAutoUploaded((ev) => {
+        const c = activeClientRef.current;
+        if (!ev.clientId || (c && c.id === ev.clientId)) {
+          setCompanionCodexSync(ev);
+        }
+        const totalEntities =
+          ev.uploadedItems +
+          ev.uploadedQuests +
+          ev.uploadedNpcs +
+          (ev.uploadedObjects ?? 0) +
+          (ev.uploadedSpells ?? 0);
+        if (totalEntities > 0 || ev.uploadedDropSamples > 0) {
+          setStatusMsg(
+            `Auto-uploaded Codex discoveries (${totalEntities.toLocaleString()} entities${ev.uploadedDropSamples > 0 ? `, ${ev.uploadedDropSamples.toLocaleString()} drop samples` : ""})`,
+          );
+        }
+      })
+      .then((fn) => (cleanupCodexAuto = fn));
+
     return () => {
       cleanupDl();
       cleanupTray();
       cleanupProgress();
       cleanupBg();
       cleanupMarketAuto();
+      cleanupCodexAuto();
     };
   }, []);
 
@@ -1001,14 +1023,6 @@ export function App() {
         setInstalled(list);
         void refreshTradeskills(c);
         void refreshMarket(c);
-        void sharedClient
-          .syncPassiveCodexFromClient(c)
-          .then((res) => {
-            if (activeClientRef.current?.id === c.id) {
-              setCompanionCodexSync(res);
-            }
-          })
-          .catch(() => {});
         const pending = list.filter(
           (a) => a.status === "update_available" && !a.pinned && a.externalId,
         );
@@ -1062,8 +1076,6 @@ export function App() {
             }
           }
         }
-        // Passive background Codex sync from LiteForgeCompanionDB
-        void sharedClient.syncPassiveCodexFromClient(c).catch(() => {});
       } catch {
         // Silent background poll; ignore transient network errors
       } finally {
@@ -1098,15 +1110,6 @@ export function App() {
       clearInterval(appTimer);
     };
   }, []);
-
-  // Passively sync LiteForgeCompanionDB Codex observations in background when active client loads
-  useEffect(() => {
-    if (!activeClient) return;
-    const t = setTimeout(() => {
-      void sharedClient.syncPassiveCodexFromClient(activeClient).catch(() => {});
-    }, 2500);
-    return () => clearTimeout(t);
-  }, [activeClient?.id]);
 
   // Live cached search across ALL Auctionator AH items when "All AH" list is selected
   useEffect(() => {
@@ -1193,6 +1196,14 @@ export function App() {
       void refreshTradeskills(c);
       void refreshMarket(c);
       void api.checkMarketAutoSync(c, null).catch(() => {});
+      void sharedClient
+        .syncPassiveCodexFromClient(c)
+        .then((res) => {
+          if (activeClientRef.current?.id === c.id) {
+            setCompanionCodexSync(res);
+          }
+        })
+        .catch(() => {});
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -3887,8 +3898,15 @@ export function App() {
                           Local-First Disk Spool &amp; Battle.net Catch-Up Sync
                         </h4>
                         {authStatus?.loggedIn && authStatus.user ? (
-                          <span className="pill ok">
-                            Cloud Sync Active • {authStatus.user.battletag}
+                          <span
+                            className="pill ok"
+                            title={
+                              companionCodexSync?.fileSha256
+                                ? `SavedVariables SHA-256 ${companionCodexSync.fileSha256.slice(0, 10)}…${companionCodexSync.batchSha256 ? ` • Batch SHA-256 ${companionCodexSync.batchSha256.slice(0, 10)}…` : ""}${companionCodexSync.lastUploadedAt ? ` • Last uploaded ${new Date(companionCodexSync.lastUploadedAt * 1000).toLocaleString()}` : ""} • Checked automatically every 10 minutes`
+                                : "Companion SavedVariables & entity contents are SHA-256 hashed and auto-uploaded every 10 minutes"
+                            }
+                          >
+                            Auto-Sync (10m) • {authStatus.user.battletag}
                           </span>
                         ) : (
                           <span className="pill">
@@ -3901,9 +3919,10 @@ export function App() {
                       <div className="meta">
                         In-game modules write strictly to local disk (
                         <code>SavedVariables/LiteForgeCompanion.lua</code>) out
-                        of combat. LiteForge Desktop harvests your discoveries
-                        into a durable local spool and syncs them automatically
-                        once you sign in with Battle.net.
+                        of combat. LiteForge hashes file &amp; entity contents
+                        (SHA-256) every 10 minutes to prevent duplicates—spooling
+                        discoveries locally while logged out and syncing
+                        automatically under your Battle.net BattleTag.
                       </div>
                     </div>
                     <div className="settings-actions" style={{ marginTop: 0 }}>

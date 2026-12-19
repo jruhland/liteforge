@@ -1,30 +1,21 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { sharedClient } from "../../shared/client";
-import { getFlavorInfo, normalizeGameFlavor } from "../../shared/flavors";
-import { WebPacksView } from "../../shared/WebPacksView";
-import { useWebShell } from "../shellContext";
+import { sharedClient } from "../../../shared/client";
+import { getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
+import { WebPacksView } from "../../../shared/WebPacksView";
+import { useWebShell } from "../../shellContext";
 
-export const Route = createFileRoute("/packs")({
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { flavor?: string } => ({
-    ...(typeof search.flavor === "string" && search.flavor.trim()
-      ? { flavor: normalizeGameFlavor(search.flavor) }
-      : {}),
-  }),
-  loaderDeps: ({ search }) => ({
-    flavor: search.flavor ?? "forever",
-  }),
-  loader: async ({ deps }) => {
+export const Route = createFileRoute("/{-$flavor}/packs")({
+  loader: async ({ params }) => {
+    const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     const res = await sharedClient
       .listCommunityPacks({
-        flavor: deps.flavor,
+        flavor: fl,
         sort: "popular",
       })
       .catch(() => ({ packs: [], total: 0 }));
     return {
       packs: res.packs,
-      flavor: deps.flavor,
+      flavor: fl,
     };
   },
   head: ({ loaderData }) => {
@@ -45,12 +36,16 @@ export const Route = createFileRoute("/packs")({
 });
 
 function PacksRouteComponent() {
-  const { packs } = Route.useLoaderData();
+  const { packs, flavor } = Route.useLoaderData();
+  const params = Route.useParams();
   const { activeFlavor, webSession, openGuildsModal, showToast } = useWebShell();
+  const effectiveFlavor = params.flavor
+    ? (resolveRouteFlavor(params.flavor) ?? flavor)
+    : activeFlavor;
 
   return (
     <WebPacksView
-      activeFlavor={activeFlavor}
+      activeFlavor={effectiveFlavor}
       authUser={webSession?.user ?? null}
       initialPacks={packs}
       onOpenGuildsModal={openGuildsModal}

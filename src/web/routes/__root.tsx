@@ -73,19 +73,56 @@ function saveFlavorPreference(flavor: string) {
   }
 }
 
-function inferFlavorFromPath(
-  pathname: string,
-  searchFlavor?: string,
-): string | null {
+function inferFlavorFromPath(pathname: string): string | null {
   const parts = pathname.split("/").filter(Boolean);
   if (parts.length >= 1) {
     const matched = slugToFlavor(parts[0]);
     if (matched) return matched;
   }
-  if (searchFlavor) {
-    return slugToFlavor(searchFlavor) || normalizeGameFlavor(searchFlavor);
-  }
   return null;
+}
+
+function stripFlavorSubParts(pathname: string): string[] {
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts.length >= 1 && slugToFlavor(parts[0]) !== null) {
+    return parts.slice(1);
+  }
+  return parts;
+}
+
+function rewritePathForFlavor(pathname: string, nextSlug: string): string {
+  const subParts = stripFlavorSubParts(pathname);
+  const section = (subParts[0] || "").toLowerCase();
+  if (!section || section === "news") {
+    return `/${nextSlug}`;
+  }
+  if (
+    section === "codex" ||
+    section === "db" ||
+    section === "item" ||
+    section === "spell" ||
+    section === "quest" ||
+    section === "npc" ||
+    section === "object"
+  ) {
+    return `/${nextSlug}/codex`;
+  }
+  if (section === "market") {
+    return `/${nextSlug}/market`;
+  }
+  if (section === "packs") {
+    return `/${nextSlug}/packs`;
+  }
+  if (section === "addons") {
+    return `/${nextSlug}/addons`;
+  }
+  if (section === "logs") {
+    if ((subParts[1] || "").toLowerCase() === "rankings") {
+      return `/${nextSlug}/logs/rankings`;
+    }
+    return `/${nextSlug}/logs`;
+  }
+  return `/${nextSlug}`;
 }
 
 export const Route = createRootRouteWithContext<{
@@ -132,7 +169,8 @@ function NotFoundPage() {
           The requested LiteForge page could not be found.
         </p>
         <Link
-          to="/"
+          to="/{-$flavor}"
+          params={{ flavor: "forever" }}
           className="lf-blue-read-btn"
           style={{ display: "inline-flex", textDecoration: "none" }}
         >
@@ -172,12 +210,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const searchFlavor = useMemo(() => {
-    const raw = (location.search as Record<string, unknown>)?.flavor;
-    return typeof raw === "string" ? raw : undefined;
-  }, [location.search]);
-
-  const urlFlavor = inferFlavorFromPath(location.pathname, searchFlavor);
+  const urlFlavor = inferFlavorFromPath(location.pathname);
 
   const [activeFlavor, setActiveFlavorState] = useState<string>(
     () => urlFlavor || "forever",
@@ -331,26 +364,13 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
   function handleSelectFlavor(nextFlavor: string) {
     const norm = normalizeGameFlavor(nextFlavor);
+    const nextSlug = flavorToSlug(norm);
     setActiveFlavorState(norm);
     saveFlavorPreference(norm);
     setOpenFlavorMenu(false);
 
-    const parts = location.pathname.split("/").filter(Boolean);
-    const isCodexRoute =
-      (parts.length >= 1 && Boolean(slugToFlavor(parts[0]))) ||
-      parts[0] === "db";
-
-    if (isCodexRoute) {
-      void navigate({
-        to: "/$flavor",
-        params: { flavor: flavorToSlug(norm) },
-      });
-    } else if (location.pathname === "/") {
-      void navigate({
-        to: "/",
-        search: norm === "forever" ? {} : { flavor: norm },
-      });
-    }
+    const nextPath = rewritePathForFlavor(location.pathname, nextSlug);
+    void navigate({ to: nextPath });
   }
 
   function handleOmniSubmit(e: FormEvent<HTMLFormElement>) {
@@ -358,19 +378,20 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     const q = omniQuery.trim();
     setOmniOpen(false);
     void navigate({
-      to: "/$flavor",
+      to: "/{-$flavor}/codex",
       params: { flavor: flavorToSlug(activeFlavor) },
       search: q ? { q } : {},
     });
   }
 
   const currentFlavorInfo = getFlavorInfo(activeFlavor);
-  const p = location.pathname;
-  const isNews = p === "/" || p.startsWith("/news/");
-  const isAddons = p === "/addons" || p.startsWith("/addons/");
-  const isLogs = p === "/logs" || p.startsWith("/logs/");
-  const isMarket = p === "/market" || p.startsWith("/market/");
-  const isPacks = p === "/packs" || p.startsWith("/packs/");
+  const subParts = stripFlavorSubParts(location.pathname);
+  const topSection = (subParts[0] || "").toLowerCase();
+  const isNews = !topSection || topSection === "news";
+  const isAddons = topSection === "addons";
+  const isLogs = topSection === "logs";
+  const isMarket = topSection === "market";
+  const isPacks = topSection === "packs";
   const isCodex = !isNews && !isAddons && !isLogs && !isMarket && !isPacks;
 
   const loginUrl = sharedClient.getWebServerLoginUrl(location.pathname || "/");
@@ -399,7 +420,12 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
           <div className="lf-site-topbar-inner">
             {/* TOP LEFT: Brand + Unified Game Release Selector */}
             <div className="lf-topbar-left">
-              <Link to="/" preload="intent" className="lf-site-brand">
+              <Link
+                to="/{-$flavor}"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-site-brand"
+              >
                 <BrandMark />
                 <span className="lf-site-brand-text">LiteForge</span>
               </Link>
@@ -438,14 +464,15 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               {/* PRIMARY WEBSITE SECTIONS */}
               <nav className="lf-topbar-nav" aria-label="Main navigation">
                 <Link
-                  to="/"
+                  to="/{-$flavor}"
+                  params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className={`lf-topnav-link ${isNews ? "active" : ""}`}
                 >
                   News
                 </Link>
                 <Link
-                  to="/$flavor"
+                  to="/{-$flavor}/codex"
                   params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className={`lf-topnav-link ${isCodex ? "active" : ""}`}
@@ -453,28 +480,32 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   Codex
                 </Link>
                 <Link
-                  to="/market"
+                  to="/{-$flavor}/market"
+                  params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className={`lf-topnav-link ${isMarket ? "active" : ""}`}
                 >
                   Market
                 </Link>
                 <Link
-                  to="/logs"
+                  to="/{-$flavor}/logs"
+                  params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className={`lf-topnav-link ${isLogs ? "active" : ""}`}
                 >
                   Logs
                 </Link>
                 <Link
-                  to="/packs"
+                  to="/{-$flavor}/packs"
+                  params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className={`lf-topnav-link ${isPacks ? "active" : ""}`}
                 >
                   Packs
                 </Link>
                 <Link
-                  to="/addons"
+                  to="/{-$flavor}/addons"
+                  params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className={`lf-topnav-link ${isAddons ? "active" : ""}`}
                 >
@@ -506,7 +537,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                     {omniHits.map((hit) => (
                       <Link
                         key={`${hit.kind}-${hit.id}`}
-                        to="/$flavor/$kind/$id"
+                        to="/{-$flavor}/codex/$kind/$id"
                         params={{
                           flavor: currentFlavorInfo.slug,
                           kind: hit.kind,
@@ -584,7 +615,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         <span>My Guilds &amp; Invites</span>
                       </button>
                       <Link
-                        to="/logs"
+                        to="/{-$flavor}/logs"
+                        params={{ flavor: currentFlavorInfo.slug }}
                         preload="intent"
                         className="lf-top-dropdown-item"
                         onClick={() => setOpenUserMenu(false)}
@@ -592,7 +624,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         <span>My Raid Logs</span>
                       </Link>
                       <Link
-                        to="/packs"
+                        to="/{-$flavor}/packs"
+                        params={{ flavor: currentFlavorInfo.slug }}
                         preload="intent"
                         className="lf-top-dropdown-item"
                         onClick={() => setOpenUserMenu(false)}
@@ -663,11 +696,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               {GAME_FLAVORS.map((f) => (
                 <Link
                   key={f.id}
-                  to="/$flavor"
+                  to="/{-$flavor}"
                   params={{ flavor: f.slug }}
                   preload="intent"
                 >
-                  {f.shortLabel} Codex
+                  {f.shortLabel}
                 </Link>
               ))}
               <a

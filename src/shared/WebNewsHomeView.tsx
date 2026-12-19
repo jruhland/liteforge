@@ -149,7 +149,7 @@ export function WebNewsHomeView(props: {
   function handleCodexHeroSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     void navigate({
-      to: "/$flavor",
+      to: "/{-$flavor}/codex",
       params: { flavor: flavorToSlug(flavor) },
       search: heroCodexQuery.trim() ? { q: heroCodexQuery.trim() } : {},
     });
@@ -188,19 +188,31 @@ export function WebNewsHomeView(props: {
             <div className="lf-hero-quick-links">
               <span>Browse {flInfo.shortLabel}:</span>
               <Link
-                to="/$flavor"
+                to="/{-$flavor}/codex"
                 params={{ flavor: flInfo.slug }}
                 preload="intent"
               >
                 All Codex Entries
               </Link>
-              <Link to="/market" preload="intent">
+              <Link
+                to="/{-$flavor}/market"
+                params={{ flavor: flInfo.slug }}
+                preload="intent"
+              >
                 Auction House Prices
               </Link>
-              <Link to="/logs" preload="intent">
+              <Link
+                to="/{-$flavor}/logs"
+                params={{ flavor: flInfo.slug }}
+                preload="intent"
+              >
                 Raid Logs &amp; Rankings
               </Link>
-              <Link to="/packs" preload="intent">
+              <Link
+                to="/{-$flavor}/packs"
+                params={{ flavor: flInfo.slug }}
+                preload="intent"
+              >
                 Leveling &amp; Addon Packs
               </Link>
             </div>
@@ -263,8 +275,8 @@ export function WebNewsHomeView(props: {
 
                 <h2 className="lf-blue-lead-title">
                   <Link
-                    to="/news/$slug"
-                    params={{ slug: leadPost.slug }}
+                    to="/{-$flavor}/news/$slug"
+                    params={{ flavor: flInfo.slug, slug: leadPost.slug }}
                     preload="intent"
                   >
                     {leadPost.title}
@@ -297,8 +309,8 @@ export function WebNewsHomeView(props: {
 
                   <div className="lf-blue-actions">
                     <Link
-                      to="/news/$slug"
-                      params={{ slug: leadPost.slug }}
+                      to="/{-$flavor}/news/$slug"
+                      params={{ flavor: flInfo.slug, slug: leadPost.slug }}
                       preload="intent"
                       className="lf-blue-read-btn"
                     >
@@ -336,8 +348,8 @@ export function WebNewsHomeView(props: {
 
                     <h3 className="lf-blue-card-title">
                       <Link
-                        to="/news/$slug"
-                        params={{ slug: post.slug }}
+                        to="/{-$flavor}/news/$slug"
+                        params={{ flavor: flInfo.slug, slug: post.slug }}
                         preload="intent"
                       >
                         {post.title}
@@ -348,8 +360,8 @@ export function WebNewsHomeView(props: {
 
                     <div className="lf-blue-card-bottom">
                       <Link
-                        to="/news/$slug"
-                        params={{ slug: post.slug }}
+                        to="/{-$flavor}/news/$slug"
+                        params={{ flavor: flInfo.slug, slug: post.slug }}
                         preload="intent"
                         className="lf-blue-more-link"
                       >
@@ -378,7 +390,7 @@ export function WebNewsHomeView(props: {
                 <span>{flInfo.shortLabel} Codex Spotlight</span>
               </div>
               <Link
-                to="/$flavor"
+                to="/{-$flavor}/codex"
                 params={{ flavor: flInfo.slug }}
                 preload="intent"
                 className="lf-rail-link"
@@ -396,7 +408,7 @@ export function WebNewsHomeView(props: {
                 {codexHighlights.slice(0, 7).map((hit) => (
                   <Link
                     key={`${hit.kind}-${hit.id}`}
-                    to="/$flavor/$kind/$id"
+                    to="/{-$flavor}/codex/$kind/$id"
                     params={{
                       flavor: flInfo.slug,
                       kind: hit.kind,
@@ -436,7 +448,12 @@ export function WebNewsHomeView(props: {
                 <BarChartIcon />
                 <span>Recent Raid Logs</span>
               </div>
-              <Link to="/logs" preload="intent" className="lf-rail-link">
+              <Link
+                to="/{-$flavor}/logs"
+                params={{ flavor: flInfo.slug }}
+                preload="intent"
+                className="lf-rail-link"
+              >
                 All Logs →
               </Link>
             </div>
@@ -450,8 +467,8 @@ export function WebNewsHomeView(props: {
                 {recentReports.map((rep) => (
                   <Link
                     key={rep.code}
-                    to="/logs/report/$code"
-                    params={{ code: rep.code }}
+                    to="/{-$flavor}/logs/report/$code"
+                    params={{ flavor: flInfo.slug, code: rep.code }}
                     preload="intent"
                     className="lf-rail-row"
                   >
@@ -478,7 +495,12 @@ export function WebNewsHomeView(props: {
                   <PackageIcon />
                   <span>Popular Packs</span>
                 </div>
-                <Link to="/packs" preload="intent" className="lf-rail-link">
+                <Link
+                  to="/{-$flavor}/packs"
+                  params={{ flavor: flInfo.slug }}
+                  preload="intent"
+                  className="lf-rail-link"
+                >
                   Browse →
                 </Link>
               </div>
@@ -486,7 +508,8 @@ export function WebNewsHomeView(props: {
                 {topPacks.slice(0, 4).map((p) => (
                   <Link
                     key={p.id}
-                    to="/packs"
+                    to="/{-$flavor}/packs"
+                    params={{ flavor: flInfo.slug }}
                     preload="intent"
                     className="lf-rail-row"
                   >

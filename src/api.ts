@@ -15,6 +15,7 @@ export interface DeepLinkInstall {
   addonId: string;
   fileId: string | null;
 }
+import type { CodexSyncSummary } from "./shared/types";
 import type {
   AddonDetails,
   AddonHealthIssue,
@@ -524,6 +525,10 @@ export const api = {
     ),
   onMarketAutoUploaded: (cb: (ev: MarketAutoSyncResult) => void) =>
     listen<MarketAutoSyncResult>("market-auto-uploaded", (e) =>
+      cb(e.payload),
+    ).catch(() => () => {}),
+  onCodexAutoUploaded: (cb: (ev: CodexSyncSummary) => void) =>
+    listen<CodexSyncSummary>("codex-auto-uploaded", (e) =>
       cb(e.payload),
     ).catch(() => () => {}),
 

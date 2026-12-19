@@ -1,10 +1,11 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { sharedClient } from "../../../shared/client";
-import { LogsView } from "../../../shared/LogsView";
-import { buildLogsPathFromState } from "../../logsNavHelper";
-import { useWebShell } from "../../shellContext";
+import { sharedClient } from "../../../../shared/client";
+import { flavorToSlug, resolveRouteFlavor } from "../../../../shared/flavors";
+import { LogsView } from "../../../../shared/LogsView";
+import { buildLogsPathFromState } from "../../../logsNavHelper";
+import { useWebShell } from "../../../shellContext";
 
-export const Route = createFileRoute("/logs/report/$code/")({
+export const Route = createFileRoute("/{-$flavor}/logs/report/$code/")({
   loader: async ({ params }) => {
     const code = params.code.trim().toUpperCase();
     const overview = await sharedClient
@@ -34,8 +35,15 @@ export const Route = createFileRoute("/logs/report/$code/")({
 
 function LogsReportRoute() {
   const { code, overview } = Route.useLoaderData();
+  const params = Route.useParams();
   const navigate = useNavigate();
   const { activeFlavor, webSession, openGuildsModal, showToast } = useWebShell();
+  const effectiveFlavor =
+    overview?.flavor ||
+    (params.flavor
+      ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
+      : activeFlavor);
+  const flSlug = flavorToSlug(effectiveFlavor);
 
   const defaultFightId =
     overview?.fights.find((f) => f.isBoss && f.kill)?.fightId ??
@@ -45,7 +53,7 @@ function LogsReportRoute() {
 
   return (
     <LogsView
-      defaultFlavor={overview?.flavor || activeFlavor}
+      defaultFlavor={effectiveFlavor}
       initialOverview={overview}
       loggedInUserId={webSession?.user.id ?? null}
       onOpenGuildsModal={openGuildsModal}
@@ -55,10 +63,14 @@ function LogsReportRoute() {
         fightId: defaultFightId,
       }}
       onRouteChange={(next) => {
-        void navigate({ to: buildLogsPathFromState(next) });
+        void navigate({ to: buildLogsPathFromState(next, effectiveFlavor) });
       }}
       onJumpToMarket={(q) => {
-        void navigate({ to: "/market", search: { q } });
+        void navigate({
+          to: "/{-$flavor}/market",
+          params: { flavor: flSlug },
+          search: { q },
+        });
       }}
       showToast={showToast}
     />

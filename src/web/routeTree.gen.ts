@@ -9,238 +9,249 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
-import { Route as AddonsRouteImport } from './routes/addons'
 import { Route as AppRouteImport } from './routes/app'
-import { Route as MarketRouteImport } from './routes/market'
-import { Route as PacksRouteImport } from './routes/packs'
-import { Route as FlavorIndexRouteImport } from './routes/$flavor/index'
-import { Route as DbIndexRouteImport } from './routes/db/index'
-import { Route as LogsIndexRouteImport } from './routes/logs/index'
-import { Route as LogsRankingsRouteImport } from './routes/logs/rankings'
-import { Route as NewsSlugRouteImport } from './routes/news.$slug'
-import { Route as FlavorKindIdRouteImport } from './routes/$flavor/$kind.$id'
-import { Route as DbKindIdRouteImport } from './routes/db/$kind.$id'
-import { Route as LogsCharacterRealmNameRouteImport } from './routes/logs/character.$realm.$name'
-import { Route as LogsReportCodeIndexRouteImport } from './routes/logs/report.$code.index'
-import { Route as LogsReportCodeFightIdRouteImport } from './routes/logs/report.$code.$fightId'
+import { Route as Char123FlavorChar125RouteRouteImport } from './routes/{-$flavor}/route'
+import { Route as Char123FlavorChar125IndexRouteImport } from './routes/{-$flavor}/index'
+import { Route as Char123FlavorChar125AddonsRouteImport } from './routes/{-$flavor}/addons'
+import { Route as Char123FlavorChar125MarketRouteImport } from './routes/{-$flavor}/market'
+import { Route as Char123FlavorChar125PacksRouteImport } from './routes/{-$flavor}/packs'
+import { Route as Char123FlavorChar125KindIdRouteImport } from './routes/{-$flavor}/$kind.$id'
+import { Route as Char123FlavorChar125CodexIndexRouteImport } from './routes/{-$flavor}/codex/index'
+import { Route as Char123FlavorChar125DbIndexRouteImport } from './routes/{-$flavor}/db/index'
+import { Route as Char123FlavorChar125LogsIndexRouteImport } from './routes/{-$flavor}/logs/index'
+import { Route as Char123FlavorChar125LogsRankingsRouteImport } from './routes/{-$flavor}/logs/rankings'
+import { Route as Char123FlavorChar125NewsSlugRouteImport } from './routes/{-$flavor}/news.$slug'
+import { Route as Char123FlavorChar125CodexKindIdRouteImport } from './routes/{-$flavor}/codex/$kind.$id'
+import { Route as Char123FlavorChar125DbKindIdRouteImport } from './routes/{-$flavor}/db/$kind.$id'
+import { Route as Char123FlavorChar125LogsCharacterRealmNameRouteImport } from './routes/{-$flavor}/logs/character.$realm.$name'
+import { Route as Char123FlavorChar125LogsReportCodeIndexRouteImport } from './routes/{-$flavor}/logs/report.$code.index'
+import { Route as Char123FlavorChar125LogsReportCodeFightIdRouteImport } from './routes/{-$flavor}/logs/report.$code.$fightId'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AddonsRoute = AddonsRouteImport.update({
-  id: '/addons',
-  path: '/addons',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const AppRoute = AppRouteImport.update({
   id: '/app',
   path: '/app',
   getParentRoute: () => rootRouteImport,
 } as any)
-const MarketRoute = MarketRouteImport.update({
-  id: '/market',
-  path: '/market',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PacksRoute = PacksRouteImport.update({
-  id: '/packs',
-  path: '/packs',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FlavorIndexRoute = FlavorIndexRouteImport.update({
-  id: '/$flavor/',
-  path: '/$flavor/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DbIndexRoute = DbIndexRouteImport.update({
-  id: '/db/',
-  path: '/db/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LogsIndexRoute = LogsIndexRouteImport.update({
-  id: '/logs/',
-  path: '/logs/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LogsRankingsRoute = LogsRankingsRouteImport.update({
-  id: '/logs/rankings',
-  path: '/logs/rankings',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const NewsSlugRoute = NewsSlugRouteImport.update({
-  id: '/news/$slug',
-  path: '/news/$slug',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FlavorKindIdRoute = FlavorKindIdRouteImport.update({
-  id: '/$flavor/$kind/$id',
-  path: '/$flavor/$kind/$id',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DbKindIdRoute = DbKindIdRouteImport.update({
-  id: '/db/$kind/$id',
-  path: '/db/$kind/$id',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LogsCharacterRealmNameRoute = LogsCharacterRealmNameRouteImport.update({
-  id: '/logs/character/$realm/$name',
-  path: '/logs/character/$realm/$name',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LogsReportCodeIndexRoute = LogsReportCodeIndexRouteImport.update({
-  id: '/logs/report/$code/',
-  path: '/logs/report/$code/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LogsReportCodeFightIdRoute = LogsReportCodeFightIdRouteImport.update({
-  id: '/logs/report/$code/$fightId',
-  path: '/logs/report/$code/$fightId',
-  getParentRoute: () => rootRouteImport,
-} as any)
+const Char123FlavorChar125RouteRoute =
+  Char123FlavorChar125RouteRouteImport.update({
+    id: '/{-$flavor}',
+    path: '/{-$flavor}',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const Char123FlavorChar125IndexRoute =
+  Char123FlavorChar125IndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125AddonsRoute =
+  Char123FlavorChar125AddonsRouteImport.update({
+    id: '/addons',
+    path: '/addons',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125MarketRoute =
+  Char123FlavorChar125MarketRouteImport.update({
+    id: '/market',
+    path: '/market',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125PacksRoute =
+  Char123FlavorChar125PacksRouteImport.update({
+    id: '/packs',
+    path: '/packs',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125KindIdRoute =
+  Char123FlavorChar125KindIdRouteImport.update({
+    id: '/$kind/$id',
+    path: '/$kind/$id',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125CodexIndexRoute =
+  Char123FlavorChar125CodexIndexRouteImport.update({
+    id: '/codex/',
+    path: '/codex/',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125DbIndexRoute =
+  Char123FlavorChar125DbIndexRouteImport.update({
+    id: '/db/',
+    path: '/db/',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125LogsIndexRoute =
+  Char123FlavorChar125LogsIndexRouteImport.update({
+    id: '/logs/',
+    path: '/logs/',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125LogsRankingsRoute =
+  Char123FlavorChar125LogsRankingsRouteImport.update({
+    id: '/logs/rankings',
+    path: '/logs/rankings',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125NewsSlugRoute =
+  Char123FlavorChar125NewsSlugRouteImport.update({
+    id: '/news/$slug',
+    path: '/news/$slug',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125CodexKindIdRoute =
+  Char123FlavorChar125CodexKindIdRouteImport.update({
+    id: '/codex/$kind/$id',
+    path: '/codex/$kind/$id',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125DbKindIdRoute =
+  Char123FlavorChar125DbKindIdRouteImport.update({
+    id: '/db/$kind/$id',
+    path: '/db/$kind/$id',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125LogsCharacterRealmNameRoute =
+  Char123FlavorChar125LogsCharacterRealmNameRouteImport.update({
+    id: '/logs/character/$realm/$name',
+    path: '/logs/character/$realm/$name',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125LogsReportCodeIndexRoute =
+  Char123FlavorChar125LogsReportCodeIndexRouteImport.update({
+    id: '/logs/report/$code/',
+    path: '/logs/report/$code/',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125LogsReportCodeFightIdRoute =
+  Char123FlavorChar125LogsReportCodeFightIdRouteImport.update({
+    id: '/logs/report/$code/$fightId',
+    path: '/logs/report/$code/$fightId',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
-  '/addons': typeof AddonsRoute
+  '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
-  '/market': typeof MarketRoute
-  '/packs': typeof PacksRoute
-  '/logs/rankings': typeof LogsRankingsRoute
-  '/news/$slug': typeof NewsSlugRoute
-  '/$flavor/': typeof FlavorIndexRoute
-  '/db/': typeof DbIndexRoute
-  '/logs/': typeof LogsIndexRoute
-  '/$flavor/$kind/$id': typeof FlavorKindIdRoute
-  '/db/$kind/$id': typeof DbKindIdRoute
-  '/logs/character/$realm/$name': typeof LogsCharacterRealmNameRoute
-  '/logs/report/$code/$fightId': typeof LogsReportCodeFightIdRoute
-  '/logs/report/$code/': typeof LogsReportCodeIndexRoute
+  '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
+  '/{-$flavor}/market': typeof Char123FlavorChar125MarketRoute
+  '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
+  '/{-$flavor}/': typeof Char123FlavorChar125IndexRoute
+  '/{-$flavor}/$kind/$id': typeof Char123FlavorChar125KindIdRoute
+  '/{-$flavor}/logs/rankings': typeof Char123FlavorChar125LogsRankingsRoute
+  '/{-$flavor}/news/$slug': typeof Char123FlavorChar125NewsSlugRoute
+  '/{-$flavor}/codex/': typeof Char123FlavorChar125CodexIndexRoute
+  '/{-$flavor}/db/': typeof Char123FlavorChar125DbIndexRoute
+  '/{-$flavor}/logs/': typeof Char123FlavorChar125LogsIndexRoute
+  '/{-$flavor}/codex/$kind/$id': typeof Char123FlavorChar125CodexKindIdRoute
+  '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
+  '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
+  '/{-$flavor}/logs/report/$code/$fightId': typeof Char123FlavorChar125LogsReportCodeFightIdRoute
+  '/{-$flavor}/logs/report/$code/': typeof Char123FlavorChar125LogsReportCodeIndexRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
-  '/addons': typeof AddonsRoute
   '/app': typeof AppRoute
-  '/market': typeof MarketRoute
-  '/packs': typeof PacksRoute
-  '/logs/rankings': typeof LogsRankingsRoute
-  '/news/$slug': typeof NewsSlugRoute
-  '/$flavor': typeof FlavorIndexRoute
-  '/db': typeof DbIndexRoute
-  '/logs': typeof LogsIndexRoute
-  '/$flavor/$kind/$id': typeof FlavorKindIdRoute
-  '/db/$kind/$id': typeof DbKindIdRoute
-  '/logs/character/$realm/$name': typeof LogsCharacterRealmNameRoute
-  '/logs/report/$code/$fightId': typeof LogsReportCodeFightIdRoute
-  '/logs/report/$code': typeof LogsReportCodeIndexRoute
+  '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
+  '/{-$flavor}/market': typeof Char123FlavorChar125MarketRoute
+  '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
+  '/{-$flavor}': typeof Char123FlavorChar125IndexRoute
+  '/{-$flavor}/$kind/$id': typeof Char123FlavorChar125KindIdRoute
+  '/{-$flavor}/logs/rankings': typeof Char123FlavorChar125LogsRankingsRoute
+  '/{-$flavor}/news/$slug': typeof Char123FlavorChar125NewsSlugRoute
+  '/{-$flavor}/codex': typeof Char123FlavorChar125CodexIndexRoute
+  '/{-$flavor}/db': typeof Char123FlavorChar125DbIndexRoute
+  '/{-$flavor}/logs': typeof Char123FlavorChar125LogsIndexRoute
+  '/{-$flavor}/codex/$kind/$id': typeof Char123FlavorChar125CodexKindIdRoute
+  '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
+  '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
+  '/{-$flavor}/logs/report/$code/$fightId': typeof Char123FlavorChar125LogsReportCodeFightIdRoute
+  '/{-$flavor}/logs/report/$code': typeof Char123FlavorChar125LogsReportCodeIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
-  '/addons': typeof AddonsRoute
+  '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
-  '/market': typeof MarketRoute
-  '/packs': typeof PacksRoute
-  '/logs/rankings': typeof LogsRankingsRoute
-  '/news/$slug': typeof NewsSlugRoute
-  '/$flavor/': typeof FlavorIndexRoute
-  '/db/': typeof DbIndexRoute
-  '/logs/': typeof LogsIndexRoute
-  '/$flavor/$kind/$id': typeof FlavorKindIdRoute
-  '/db/$kind/$id': typeof DbKindIdRoute
-  '/logs/character/$realm/$name': typeof LogsCharacterRealmNameRoute
-  '/logs/report/$code/$fightId': typeof LogsReportCodeFightIdRoute
-  '/logs/report/$code/': typeof LogsReportCodeIndexRoute
+  '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
+  '/{-$flavor}/market': typeof Char123FlavorChar125MarketRoute
+  '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
+  '/{-$flavor}/': typeof Char123FlavorChar125IndexRoute
+  '/{-$flavor}/$kind/$id': typeof Char123FlavorChar125KindIdRoute
+  '/{-$flavor}/logs/rankings': typeof Char123FlavorChar125LogsRankingsRoute
+  '/{-$flavor}/news/$slug': typeof Char123FlavorChar125NewsSlugRoute
+  '/{-$flavor}/codex/': typeof Char123FlavorChar125CodexIndexRoute
+  '/{-$flavor}/db/': typeof Char123FlavorChar125DbIndexRoute
+  '/{-$flavor}/logs/': typeof Char123FlavorChar125LogsIndexRoute
+  '/{-$flavor}/codex/$kind/$id': typeof Char123FlavorChar125CodexKindIdRoute
+  '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
+  '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
+  '/{-$flavor}/logs/report/$code/$fightId': typeof Char123FlavorChar125LogsReportCodeFightIdRoute
+  '/{-$flavor}/logs/report/$code/': typeof Char123FlavorChar125LogsReportCodeIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    | '/'
-    | '/addons'
+    | '/{-$flavor}'
     | '/app'
-    | '/market'
-    | '/packs'
-    | '/logs/rankings'
-    | '/news/$slug'
-    | '/$flavor/'
-    | '/db/'
-    | '/logs/'
-    | '/$flavor/$kind/$id'
-    | '/db/$kind/$id'
-    | '/logs/character/$realm/$name'
-    | '/logs/report/$code/$fightId'
-    | '/logs/report/$code/'
+    | '/{-$flavor}/addons'
+    | '/{-$flavor}/market'
+    | '/{-$flavor}/packs'
+    | '/{-$flavor}/'
+    | '/{-$flavor}/$kind/$id'
+    | '/{-$flavor}/logs/rankings'
+    | '/{-$flavor}/news/$slug'
+    | '/{-$flavor}/codex/'
+    | '/{-$flavor}/db/'
+    | '/{-$flavor}/logs/'
+    | '/{-$flavor}/codex/$kind/$id'
+    | '/{-$flavor}/db/$kind/$id'
+    | '/{-$flavor}/logs/character/$realm/$name'
+    | '/{-$flavor}/logs/report/$code/$fightId'
+    | '/{-$flavor}/logs/report/$code/'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/'
-    | '/addons'
     | '/app'
-    | '/market'
-    | '/packs'
-    | '/logs/rankings'
-    | '/news/$slug'
-    | '/$flavor'
-    | '/db'
-    | '/logs'
-    | '/$flavor/$kind/$id'
-    | '/db/$kind/$id'
-    | '/logs/character/$realm/$name'
-    | '/logs/report/$code/$fightId'
-    | '/logs/report/$code'
+    | '/{-$flavor}/addons'
+    | '/{-$flavor}/market'
+    | '/{-$flavor}/packs'
+    | '/{-$flavor}'
+    | '/{-$flavor}/$kind/$id'
+    | '/{-$flavor}/logs/rankings'
+    | '/{-$flavor}/news/$slug'
+    | '/{-$flavor}/codex'
+    | '/{-$flavor}/db'
+    | '/{-$flavor}/logs'
+    | '/{-$flavor}/codex/$kind/$id'
+    | '/{-$flavor}/db/$kind/$id'
+    | '/{-$flavor}/logs/character/$realm/$name'
+    | '/{-$flavor}/logs/report/$code/$fightId'
+    | '/{-$flavor}/logs/report/$code'
   id:
     | '__root__'
-    | '/'
-    | '/addons'
+    | '/{-$flavor}'
     | '/app'
-    | '/market'
-    | '/packs'
-    | '/logs/rankings'
-    | '/news/$slug'
-    | '/$flavor/'
-    | '/db/'
-    | '/logs/'
-    | '/$flavor/$kind/$id'
-    | '/db/$kind/$id'
-    | '/logs/character/$realm/$name'
-    | '/logs/report/$code/$fightId'
-    | '/logs/report/$code/'
+    | '/{-$flavor}/addons'
+    | '/{-$flavor}/market'
+    | '/{-$flavor}/packs'
+    | '/{-$flavor}/'
+    | '/{-$flavor}/$kind/$id'
+    | '/{-$flavor}/logs/rankings'
+    | '/{-$flavor}/news/$slug'
+    | '/{-$flavor}/codex/'
+    | '/{-$flavor}/db/'
+    | '/{-$flavor}/logs/'
+    | '/{-$flavor}/codex/$kind/$id'
+    | '/{-$flavor}/db/$kind/$id'
+    | '/{-$flavor}/logs/character/$realm/$name'
+    | '/{-$flavor}/logs/report/$code/$fightId'
+    | '/{-$flavor}/logs/report/$code/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
-  AddonsRoute: typeof AddonsRoute
+  Char123FlavorChar125RouteRoute: typeof Char123FlavorChar125RouteRouteWithChildren
   AppRoute: typeof AppRoute
-  MarketRoute: typeof MarketRoute
-  PacksRoute: typeof PacksRoute
-  LogsRankingsRoute: typeof LogsRankingsRoute
-  NewsSlugRoute: typeof NewsSlugRoute
-  FlavorIndexRoute: typeof FlavorIndexRoute
-  DbIndexRoute: typeof DbIndexRoute
-  LogsIndexRoute: typeof LogsIndexRoute
-  FlavorKindIdRoute: typeof FlavorKindIdRoute
-  DbKindIdRoute: typeof DbKindIdRoute
-  LogsCharacterRealmNameRoute: typeof LogsCharacterRealmNameRoute
-  LogsReportCodeFightIdRoute: typeof LogsReportCodeFightIdRoute
-  LogsReportCodeIndexRoute: typeof LogsReportCodeIndexRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/addons': {
-      id: '/addons'
-      path: '/addons'
-      fullPath: '/addons'
-      preLoaderRoute: typeof AddonsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/app': {
       id: '/app'
       path: '/app'
@@ -248,109 +259,170 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/market': {
-      id: '/market'
+    '/{-$flavor}': {
+      id: '/{-$flavor}'
+      path: '/{-$flavor}'
+      fullPath: '/{-$flavor}'
+      preLoaderRoute: typeof Char123FlavorChar125RouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/{-$flavor}/': {
+      id: '/{-$flavor}/'
+      path: '/'
+      fullPath: '/{-$flavor}/'
+      preLoaderRoute: typeof Char123FlavorChar125IndexRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
+    '/{-$flavor}/addons': {
+      id: '/{-$flavor}/addons'
+      path: '/addons'
+      fullPath: '/{-$flavor}/addons'
+      preLoaderRoute: typeof Char123FlavorChar125AddonsRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
+    '/{-$flavor}/market': {
+      id: '/{-$flavor}/market'
       path: '/market'
-      fullPath: '/market'
-      preLoaderRoute: typeof MarketRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/market'
+      preLoaderRoute: typeof Char123FlavorChar125MarketRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/packs': {
-      id: '/packs'
+    '/{-$flavor}/packs': {
+      id: '/{-$flavor}/packs'
       path: '/packs'
-      fullPath: '/packs'
-      preLoaderRoute: typeof PacksRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/packs'
+      preLoaderRoute: typeof Char123FlavorChar125PacksRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/$flavor/': {
-      id: '/$flavor/'
-      path: '/$flavor'
-      fullPath: '/$flavor/'
-      preLoaderRoute: typeof FlavorIndexRouteImport
-      parentRoute: typeof rootRouteImport
+    '/{-$flavor}/$kind/$id': {
+      id: '/{-$flavor}/$kind/$id'
+      path: '/$kind/$id'
+      fullPath: '/{-$flavor}/$kind/$id'
+      preLoaderRoute: typeof Char123FlavorChar125KindIdRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/db/': {
-      id: '/db/'
+    '/{-$flavor}/codex/': {
+      id: '/{-$flavor}/codex/'
+      path: '/codex'
+      fullPath: '/{-$flavor}/codex/'
+      preLoaderRoute: typeof Char123FlavorChar125CodexIndexRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
+    '/{-$flavor}/db/': {
+      id: '/{-$flavor}/db/'
       path: '/db'
-      fullPath: '/db/'
-      preLoaderRoute: typeof DbIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/db/'
+      preLoaderRoute: typeof Char123FlavorChar125DbIndexRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/logs/': {
-      id: '/logs/'
+    '/{-$flavor}/logs/': {
+      id: '/{-$flavor}/logs/'
       path: '/logs'
-      fullPath: '/logs/'
-      preLoaderRoute: typeof LogsIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/logs/'
+      preLoaderRoute: typeof Char123FlavorChar125LogsIndexRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/logs/rankings': {
-      id: '/logs/rankings'
+    '/{-$flavor}/logs/rankings': {
+      id: '/{-$flavor}/logs/rankings'
       path: '/logs/rankings'
-      fullPath: '/logs/rankings'
-      preLoaderRoute: typeof LogsRankingsRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/logs/rankings'
+      preLoaderRoute: typeof Char123FlavorChar125LogsRankingsRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/news/$slug': {
-      id: '/news/$slug'
+    '/{-$flavor}/news/$slug': {
+      id: '/{-$flavor}/news/$slug'
       path: '/news/$slug'
-      fullPath: '/news/$slug'
-      preLoaderRoute: typeof NewsSlugRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/news/$slug'
+      preLoaderRoute: typeof Char123FlavorChar125NewsSlugRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/$flavor/$kind/$id': {
-      id: '/$flavor/$kind/$id'
-      path: '/$flavor/$kind/$id'
-      fullPath: '/$flavor/$kind/$id'
-      preLoaderRoute: typeof FlavorKindIdRouteImport
-      parentRoute: typeof rootRouteImport
+    '/{-$flavor}/codex/$kind/$id': {
+      id: '/{-$flavor}/codex/$kind/$id'
+      path: '/codex/$kind/$id'
+      fullPath: '/{-$flavor}/codex/$kind/$id'
+      preLoaderRoute: typeof Char123FlavorChar125CodexKindIdRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/db/$kind/$id': {
-      id: '/db/$kind/$id'
+    '/{-$flavor}/db/$kind/$id': {
+      id: '/{-$flavor}/db/$kind/$id'
       path: '/db/$kind/$id'
-      fullPath: '/db/$kind/$id'
-      preLoaderRoute: typeof DbKindIdRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/db/$kind/$id'
+      preLoaderRoute: typeof Char123FlavorChar125DbKindIdRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/logs/character/$realm/$name': {
-      id: '/logs/character/$realm/$name'
+    '/{-$flavor}/logs/character/$realm/$name': {
+      id: '/{-$flavor}/logs/character/$realm/$name'
       path: '/logs/character/$realm/$name'
-      fullPath: '/logs/character/$realm/$name'
-      preLoaderRoute: typeof LogsCharacterRealmNameRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/logs/character/$realm/$name'
+      preLoaderRoute: typeof Char123FlavorChar125LogsCharacterRealmNameRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/logs/report/$code/': {
-      id: '/logs/report/$code/'
+    '/{-$flavor}/logs/report/$code/': {
+      id: '/{-$flavor}/logs/report/$code/'
       path: '/logs/report/$code'
-      fullPath: '/logs/report/$code/'
-      preLoaderRoute: typeof LogsReportCodeIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/logs/report/$code/'
+      preLoaderRoute: typeof Char123FlavorChar125LogsReportCodeIndexRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
-    '/logs/report/$code/$fightId': {
-      id: '/logs/report/$code/$fightId'
+    '/{-$flavor}/logs/report/$code/$fightId': {
+      id: '/{-$flavor}/logs/report/$code/$fightId'
       path: '/logs/report/$code/$fightId'
-      fullPath: '/logs/report/$code/$fightId'
-      preLoaderRoute: typeof LogsReportCodeFightIdRouteImport
-      parentRoute: typeof rootRouteImport
+      fullPath: '/{-$flavor}/logs/report/$code/$fightId'
+      preLoaderRoute: typeof Char123FlavorChar125LogsReportCodeFightIdRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
     }
   }
 }
 
+interface Char123FlavorChar125RouteRouteChildren {
+  Char123FlavorChar125AddonsRoute: typeof Char123FlavorChar125AddonsRoute
+  Char123FlavorChar125MarketRoute: typeof Char123FlavorChar125MarketRoute
+  Char123FlavorChar125PacksRoute: typeof Char123FlavorChar125PacksRoute
+  Char123FlavorChar125IndexRoute: typeof Char123FlavorChar125IndexRoute
+  Char123FlavorChar125KindIdRoute: typeof Char123FlavorChar125KindIdRoute
+  Char123FlavorChar125LogsRankingsRoute: typeof Char123FlavorChar125LogsRankingsRoute
+  Char123FlavorChar125NewsSlugRoute: typeof Char123FlavorChar125NewsSlugRoute
+  Char123FlavorChar125CodexIndexRoute: typeof Char123FlavorChar125CodexIndexRoute
+  Char123FlavorChar125DbIndexRoute: typeof Char123FlavorChar125DbIndexRoute
+  Char123FlavorChar125LogsIndexRoute: typeof Char123FlavorChar125LogsIndexRoute
+  Char123FlavorChar125CodexKindIdRoute: typeof Char123FlavorChar125CodexKindIdRoute
+  Char123FlavorChar125DbKindIdRoute: typeof Char123FlavorChar125DbKindIdRoute
+  Char123FlavorChar125LogsCharacterRealmNameRoute: typeof Char123FlavorChar125LogsCharacterRealmNameRoute
+  Char123FlavorChar125LogsReportCodeFightIdRoute: typeof Char123FlavorChar125LogsReportCodeFightIdRoute
+  Char123FlavorChar125LogsReportCodeIndexRoute: typeof Char123FlavorChar125LogsReportCodeIndexRoute
+}
+
+const Char123FlavorChar125RouteRouteChildren: Char123FlavorChar125RouteRouteChildren =
+  {
+    Char123FlavorChar125AddonsRoute: Char123FlavorChar125AddonsRoute,
+    Char123FlavorChar125MarketRoute: Char123FlavorChar125MarketRoute,
+    Char123FlavorChar125PacksRoute: Char123FlavorChar125PacksRoute,
+    Char123FlavorChar125IndexRoute: Char123FlavorChar125IndexRoute,
+    Char123FlavorChar125KindIdRoute: Char123FlavorChar125KindIdRoute,
+    Char123FlavorChar125LogsRankingsRoute:
+      Char123FlavorChar125LogsRankingsRoute,
+    Char123FlavorChar125NewsSlugRoute: Char123FlavorChar125NewsSlugRoute,
+    Char123FlavorChar125CodexIndexRoute: Char123FlavorChar125CodexIndexRoute,
+    Char123FlavorChar125DbIndexRoute: Char123FlavorChar125DbIndexRoute,
+    Char123FlavorChar125LogsIndexRoute: Char123FlavorChar125LogsIndexRoute,
+    Char123FlavorChar125CodexKindIdRoute: Char123FlavorChar125CodexKindIdRoute,
+    Char123FlavorChar125DbKindIdRoute: Char123FlavorChar125DbKindIdRoute,
+    Char123FlavorChar125LogsCharacterRealmNameRoute:
+      Char123FlavorChar125LogsCharacterRealmNameRoute,
+    Char123FlavorChar125LogsReportCodeFightIdRoute:
+      Char123FlavorChar125LogsReportCodeFightIdRoute,
+    Char123FlavorChar125LogsReportCodeIndexRoute:
+      Char123FlavorChar125LogsReportCodeIndexRoute,
+  }
+
+const Char123FlavorChar125RouteRouteWithChildren =
+  Char123FlavorChar125RouteRoute._addFileChildren(
+    Char123FlavorChar125RouteRouteChildren,
+  )
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
-  AddonsRoute: AddonsRoute,
+  Char123FlavorChar125RouteRoute: Char123FlavorChar125RouteRouteWithChildren,
   AppRoute: AppRoute,
-  MarketRoute: MarketRoute,
-  PacksRoute: PacksRoute,
-  LogsRankingsRoute: LogsRankingsRoute,
-  NewsSlugRoute: NewsSlugRoute,
-  FlavorIndexRoute: FlavorIndexRoute,
-  DbIndexRoute: DbIndexRoute,
-  LogsIndexRoute: LogsIndexRoute,
-  FlavorKindIdRoute: FlavorKindIdRoute,
-  DbKindIdRoute: DbKindIdRoute,
-  LogsCharacterRealmNameRoute: LogsCharacterRealmNameRoute,
-  LogsReportCodeFightIdRoute: LogsReportCodeFightIdRoute,
-  LogsReportCodeIndexRoute: LogsReportCodeIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

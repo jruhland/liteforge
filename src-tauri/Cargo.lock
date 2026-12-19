@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "cssparser"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11119743ad110e8c1bdccd930d7f5c30c99e5fc76a7b63ec9807e84eef0c5f59"
 dependencies = [
@@ -2209,7 +2209,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "liteforge"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
@@ -2239,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "liteforge-combat-log"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "serde",
 ]
@@ -4001,7 +4001,7 @@ dependencies = [
 
 [[package]]
 name = "tao"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "018765afffb658648fbdfa825af8f117ceee0499296811802d8359663932e7b7"
 dependencies = [

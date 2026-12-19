@@ -1,10 +1,11 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { sharedClient } from "../../../shared/client";
-import { LogsView } from "../../../shared/LogsView";
-import { buildLogsPathFromState } from "../../logsNavHelper";
-import { useWebShell } from "../../shellContext";
+import { sharedClient } from "../../../../shared/client";
+import { flavorToSlug, resolveRouteFlavor } from "../../../../shared/flavors";
+import { LogsView } from "../../../../shared/LogsView";
+import { buildLogsPathFromState } from "../../../logsNavHelper";
+import { useWebShell } from "../../../shellContext";
 
-export const Route = createFileRoute("/logs/report/$code/$fightId")({
+export const Route = createFileRoute("/{-$flavor}/logs/report/$code/$fightId")({
   loader: async ({ params }) => {
     const code = params.code.trim().toUpperCase();
     const fightId = Number(params.fightId) || 1;
@@ -38,12 +39,19 @@ export const Route = createFileRoute("/logs/report/$code/$fightId")({
 
 function LogsReportFightRoute() {
   const { code, fightId, overview } = Route.useLoaderData();
+  const params = Route.useParams();
   const navigate = useNavigate();
   const { activeFlavor, webSession, showToast } = useWebShell();
+  const effectiveFlavor =
+    overview?.flavor ||
+    (params.flavor
+      ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
+      : activeFlavor);
+  const flSlug = flavorToSlug(effectiveFlavor);
 
   return (
     <LogsView
-      defaultFlavor={overview?.flavor || activeFlavor}
+      defaultFlavor={effectiveFlavor}
       initialOverview={overview}
       loggedInUserId={webSession?.user.id ?? null}
       routeState={{
@@ -52,10 +60,14 @@ function LogsReportFightRoute() {
         fightId,
       }}
       onRouteChange={(next) => {
-        void navigate({ to: buildLogsPathFromState(next) });
+        void navigate({ to: buildLogsPathFromState(next, effectiveFlavor) });
       }}
       onJumpToMarket={(q) => {
-        void navigate({ to: "/market", search: { q } });
+        void navigate({
+          to: "/{-$flavor}/market",
+          params: { flavor: flSlug },
+          search: { q },
+        });
       }}
       showToast={showToast}
     />

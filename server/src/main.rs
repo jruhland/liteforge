@@ -1411,6 +1411,8 @@ async fn main() {
         .route("/retail/{*path}", get(proxy_tanstack_ssr))
         .route("/db", get(proxy_tanstack_ssr))
         .route("/db/{*path}", get(proxy_tanstack_ssr))
+        .route("/codex", get(proxy_tanstack_ssr))
+        .route("/codex/{*path}", get(proxy_tanstack_ssr))
         .route("/logs", get(proxy_tanstack_ssr))
         .route("/logs/{*path}", get(proxy_tanstack_ssr))
         .route("/market", get(proxy_tanstack_ssr))

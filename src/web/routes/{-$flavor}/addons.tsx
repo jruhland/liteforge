@@ -1,35 +1,36 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { sharedClient } from "../../shared/client";
-import { getFlavorInfo, normalizeGameFlavor } from "../../shared/flavors";
-import { WebAddonCatalogView } from "../../shared/WebAddonCatalogView";
-import { useWebShell } from "../shellContext";
+import { sharedClient } from "../../../shared/client";
+import {
+  flavorToSlug,
+  getFlavorInfo,
+  resolveRouteFlavor,
+} from "../../../shared/flavors";
+import { WebAddonCatalogView } from "../../../shared/WebAddonCatalogView";
+import { useWebShell } from "../../shellContext";
 
-export const Route = createFileRoute("/addons")({
+export const Route = createFileRoute("/{-$flavor}/addons")({
   validateSearch: (
     search: Record<string, unknown>,
-  ): { q?: string; flavor?: string } => ({
+  ): { q?: string } => ({
     ...(typeof search.q === "string" && search.q.trim()
       ? { q: search.q.trim() }
-      : {}),
-    ...(typeof search.flavor === "string" && search.flavor.trim()
-      ? { flavor: normalizeGameFlavor(search.flavor) }
       : {}),
   }),
   loaderDeps: ({ search }) => ({
     q: search.q ?? "",
-    flavor: search.flavor ?? "forever",
   }),
-  loader: async ({ deps }) => {
+  loader: async ({ params, deps }) => {
+    const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     const res = await sharedClient
       .searchAddonCatalog({
-        flavor: deps.flavor,
+        flavor: fl,
         q: deps.q,
         sort: "popular",
       })
       .catch(() => ({ addons: [], total: 0 }));
     return {
       addons: res.addons,
-      flavor: deps.flavor,
+      flavor: fl,
       q: deps.q,
     };
   },
@@ -53,16 +54,25 @@ export const Route = createFileRoute("/addons")({
 });
 
 function AddonsRouteComponent() {
-  const { addons, q } = Route.useLoaderData();
+  const { addons, q, flavor } = Route.useLoaderData();
+  const params = Route.useParams();
   const navigate = useNavigate();
   const { activeFlavor, showToast } = useWebShell();
+  const effectiveFlavor = params.flavor
+    ? (resolveRouteFlavor(params.flavor) ?? flavor)
+    : activeFlavor;
 
   return (
     <WebAddonCatalogView
-      initialFlavor={activeFlavor}
+      initialFlavor={effectiveFlavor}
       initialQuery={q}
       initialAddons={addons}
-      onOpenAppPage={() => void navigate({ to: "/" })}
+      onOpenAppPage={() =>
+        void navigate({
+          to: "/{-$flavor}",
+          params: { flavor: flavorToSlug(effectiveFlavor) },
+        })
+      }
       showToast={showToast}
     />
   );
