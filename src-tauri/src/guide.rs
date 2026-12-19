@@ -2173,7 +2173,11 @@ impl GuideService {
         let initial = fs::read_to_string(&cache_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<GuideDataset>(&raw).ok())
-            .filter(|ds| ds.id == "forever-session-1" && !ds.steps.is_empty())
+            .filter(|ds| {
+                ds.id == "forever-session-1"
+                    && !ds.steps.is_empty()
+                    && ds.steps.iter().any(|s| s.id == "s1-0415a")
+            })
             .map(|ds| (enrich_dataset(ds), "live-cache".to_string()))
             .unwrap_or_else(|| {
                 let ds: GuideDataset = serde_json::from_str(BUNDLED_GUIDE_JSON)
@@ -2323,7 +2327,12 @@ impl GuideService {
                     .unwrap_or(false);
                 let data_file_path = comp_dir.join("LiteForgeGuideData.lua");
                 let has_current_data = fs::read_to_string(&data_file_path)
-                    .map(|d| d.contains("classGuides = {}") && d.contains("s1-3001"))
+                    .map(|d| {
+                        d.contains("classGuides = {}")
+                            && d.contains("s1-0415a")
+                            && d.contains("96830")
+                            && d.contains("Seeking Strahad")
+                    })
                     .unwrap_or(false);
                 if installed && (upgraded || !has_current_data) {
                     need_guide_files_write = true;
@@ -4160,6 +4169,129 @@ LiteForgeCompanionDB = {
             "dungeon-blackmaw",
         ] {
             assert!(path_ids.contains(expected_path), "Missing Forever dungeon path {expected_path}");
+        }
+    }
+
+    #[test]
+    fn seamless_1_to_60_handoff_and_1_30_questiedb_fixes_across_all_routes() {
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().to_path_buf());
+        let svc = GuideService::new(&store);
+        let (ds, _) = svc.get_dataset();
+
+        for &race in RACES {
+            for &cls in CLASSES {
+                if !class_available_for_race(race, cls) {
+                    continue;
+                }
+                let def_spec = [default_spec_for_class(cls)];
+                let specs: &[&str] = match cls {
+                    "warrior" => &["arms", "prot"],
+                    "paladin" => &["ret", "prot"],
+                    _ => &def_spec,
+                };
+                for &start in STARTS {
+                    for &spec in specs {
+                        let settings = GuideRouteSettings {
+                            race: race.to_string(),
+                            class_name: cls.to_string(),
+                            start: start.to_string(),
+                            spec: spec.to_string(),
+                        };
+                        let route = applicable_steps(Some(&settings), &ds.steps);
+                        assert!(!route.is_empty());
+
+                        // Non-Tauren on Mulgore leg must never see Tauren-only #96130 Chakuyak or #854 Journey to the Crossroads
+                        if race != "tauren" {
+                            for st in &route {
+                                let qids = step_required_quest_ids(st, &settings);
+                                assert!(
+                                    !qids.contains(&96130) && !qids.contains(&854),
+                                    "Non-Tauren {race}:{cls}:{start} saw Tauren-only quest in {}",
+                                    st.id
+                                );
+                            }
+                        }
+                        // Undead must never see #1049 Compendium of the Fallen
+                        if race == "undead" {
+                            for st in &route {
+                                let qids = step_required_quest_ids(st, &settings);
+                                assert!(
+                                    !qids.contains(&1049),
+                                    "Undead {cls} saw non-Undead quest #1049 in {}",
+                                    st.id
+                                );
+                            }
+                        }
+
+                        // Verify 1-30 -> 30-60 city continuity, zero open quests at seam, and zero unclosed quests at Lv 60
+                        let mut open_log: HashSet<u32> = HashSet::new();
+                        let mut cur_zone: Option<&str> = None;
+                        let mut seam_checked = false;
+                        for st in &route {
+                            let is_30_60 = st.id.starts_with("s1-3");
+                            if is_30_60 && !st.path.is_some() && !seam_checked {
+                                seam_checked = true;
+                                assert!(
+                                    open_log.is_empty(),
+                                    "Open quests left at 1-30 -> 30-60 seam for {race}:{cls}:{start}:{spec}: {:?}",
+                                    open_log
+                                );
+                                let first_30_zone = st
+                                    .locations
+                                    .as_ref()
+                                    .and_then(|locs| locs.first())
+                                    .map(|l| l.zone.as_str());
+                                assert_eq!(
+                                    cur_zone,
+                                    first_30_zone,
+                                    "City mismatch at Lv 30 seam for {race}:{cls}:{start}:{spec}"
+                                );
+                            }
+
+                            if st.path.is_none() {
+                                if let Some(locs) = &st.locations {
+                                    if let Some(loc) = locs
+                                        .iter()
+                                        .find(|l| matches_audience(l.audience.as_ref(), &settings))
+                                    {
+                                        if !loc.zone.is_empty() {
+                                            cur_zone = Some(loc.zone.as_str());
+                                        }
+                                    }
+                                }
+                            }
+
+                            let lower = st.text.to_ascii_lowercase();
+                            let is_opt = lower.contains("optional")
+                                || lower.contains("if you")
+                                || lower.contains("any remaining")
+                                || !st.conditions.is_empty();
+                            let qids = step_required_quest_ids(st, &settings);
+                            if st.category == "accept" && !is_opt && st.path.is_none() {
+                                for q in qids {
+                                    open_log.insert(q);
+                                }
+                                assert!(
+                                    open_log.len() <= 35,
+                                    "Forever 35-quest log overflow ({}) at {} for {race}:{cls}",
+                                    open_log.len(),
+                                    st.id
+                                );
+                            } else if st.category == "turn-in" {
+                                for q in qids {
+                                    open_log.remove(&q);
+                                }
+                            }
+                        }
+                        assert!(
+                            open_log.is_empty(),
+                            "Unfinished quests at Lv 60 end for {race}:{cls}:{start}:{spec}: {:?}",
+                            open_log
+                        );
+                    }
+                }
+            }
         }
     }
 }
