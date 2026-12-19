@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/app'
 import { Route as Char123FlavorChar125RouteRouteImport } from './routes/{-$flavor}/route'
 import { Route as Char123FlavorChar125IndexRouteImport } from './routes/{-$flavor}/index'
 import { Route as Char123FlavorChar125AddonsRouteImport } from './routes/{-$flavor}/addons'
+import { Route as Char123FlavorChar125GuidesRouteImport } from './routes/{-$flavor}/guides'
 import { Route as Char123FlavorChar125MarketRouteImport } from './routes/{-$flavor}/market'
 import { Route as Char123FlavorChar125PacksRouteImport } from './routes/{-$flavor}/packs'
 import { Route as Char123FlavorChar125KindIdRouteImport } from './routes/{-$flavor}/$kind.$id'
@@ -52,6 +53,12 @@ const Char123FlavorChar125AddonsRoute =
   Char123FlavorChar125AddonsRouteImport.update({
     id: '/addons',
     path: '/addons',
+    getParentRoute: () => Char123FlavorChar125RouteRoute,
+  } as any)
+const Char123FlavorChar125GuidesRoute =
+  Char123FlavorChar125GuidesRouteImport.update({
+    id: '/guides',
+    path: '/guides',
     getParentRoute: () => Char123FlavorChar125RouteRoute,
   } as any)
 const Char123FlavorChar125MarketRoute =
@@ -161,6 +168,7 @@ export interface FileRoutesByFullPath {
   '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
+  '/{-$flavor}/guides': typeof Char123FlavorChar125GuidesRoute
   '/{-$flavor}/market': typeof Char123FlavorChar125MarketRoute
   '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
   '/{-$flavor}/': typeof Char123FlavorChar125IndexRoute
@@ -183,6 +191,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/app': typeof AppRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
+  '/{-$flavor}/guides': typeof Char123FlavorChar125GuidesRoute
   '/{-$flavor}/market': typeof Char123FlavorChar125MarketRoute
   '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
   '/{-$flavor}': typeof Char123FlavorChar125IndexRoute
@@ -207,6 +216,7 @@ export interface FileRoutesById {
   '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
+  '/{-$flavor}/guides': typeof Char123FlavorChar125GuidesRoute
   '/{-$flavor}/market': typeof Char123FlavorChar125MarketRoute
   '/{-$flavor}/packs': typeof Char123FlavorChar125PacksRoute
   '/{-$flavor}/': typeof Char123FlavorChar125IndexRoute
@@ -232,6 +242,7 @@ export interface FileRouteTypes {
     | '/{-$flavor}'
     | '/app'
     | '/{-$flavor}/addons'
+    | '/{-$flavor}/guides'
     | '/{-$flavor}/market'
     | '/{-$flavor}/packs'
     | '/{-$flavor}/'
@@ -254,6 +265,7 @@ export interface FileRouteTypes {
   to:
     | '/app'
     | '/{-$flavor}/addons'
+    | '/{-$flavor}/guides'
     | '/{-$flavor}/market'
     | '/{-$flavor}/packs'
     | '/{-$flavor}'
@@ -277,6 +289,7 @@ export interface FileRouteTypes {
     | '/{-$flavor}'
     | '/app'
     | '/{-$flavor}/addons'
+    | '/{-$flavor}/guides'
     | '/{-$flavor}/market'
     | '/{-$flavor}/packs'
     | '/{-$flavor}/'
@@ -330,6 +343,13 @@ declare module '@tanstack/react-router' {
       path: '/addons'
       fullPath: '/{-$flavor}/addons'
       preLoaderRoute: typeof Char123FlavorChar125AddonsRouteImport
+      parentRoute: typeof Char123FlavorChar125RouteRoute
+    }
+    '/{-$flavor}/guides': {
+      id: '/{-$flavor}/guides'
+      path: '/guides'
+      fullPath: '/{-$flavor}/guides'
+      preLoaderRoute: typeof Char123FlavorChar125GuidesRouteImport
       parentRoute: typeof Char123FlavorChar125RouteRoute
     }
     '/{-$flavor}/market': {
@@ -456,6 +476,7 @@ declare module '@tanstack/react-router' {
 
 interface Char123FlavorChar125RouteRouteChildren {
   Char123FlavorChar125AddonsRoute: typeof Char123FlavorChar125AddonsRoute
+  Char123FlavorChar125GuidesRoute: typeof Char123FlavorChar125GuidesRoute
   Char123FlavorChar125MarketRoute: typeof Char123FlavorChar125MarketRoute
   Char123FlavorChar125PacksRoute: typeof Char123FlavorChar125PacksRoute
   Char123FlavorChar125IndexRoute: typeof Char123FlavorChar125IndexRoute
@@ -479,6 +500,7 @@ interface Char123FlavorChar125RouteRouteChildren {
 const Char123FlavorChar125RouteRouteChildren: Char123FlavorChar125RouteRouteChildren =
   {
     Char123FlavorChar125AddonsRoute: Char123FlavorChar125AddonsRoute,
+    Char123FlavorChar125GuidesRoute: Char123FlavorChar125GuidesRoute,
     Char123FlavorChar125MarketRoute: Char123FlavorChar125MarketRoute,
     Char123FlavorChar125PacksRoute: Char123FlavorChar125PacksRoute,
     Char123FlavorChar125IndexRoute: Char123FlavorChar125IndexRoute,

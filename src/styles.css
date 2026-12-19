@@ -11257,3 +11257,195 @@ a.lf-dropdown-sync-btn {
   flex-direction: column;
   gap: 2px;
 }
+
+/* Web Guides Hub */
+.lf-guides-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 20px 18px 40px;
+}
+
+.lf-guides-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 22px 24px;
+  border-radius: 14px;
+  border: 1px solid var(--border-gold);
+  background: linear-gradient(135deg, rgba(197, 155, 69, 0.14), rgba(17, 19, 24, 0.92));
+}
+
+.lf-guides-hero h1 {
+  margin: 4px 0 6px;
+  font-size: 28px;
+  line-height: 1.15;
+}
+
+.lf-guides-hero p {
+  margin: 0;
+  max-width: 680px;
+}
+
+.lf-guides-kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--gold-bright);
+}
+
+.lf-guides-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lf-guides-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lf-guides-class-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lf-guides-class-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.lf-guides-class-pill.active,
+.lf-guides-class-pill:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.lf-guides-class-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+}
+
+.lf-guides-spec-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lf-guides-detail-grid {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr 1fr;
+  gap: 14px;
+}
+
+@media (max-width: 900px) {
+  .lf-guides-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lf-guides-spec-head,
+.lf-guides-row-head,
+.lf-guides-pack-head,
+.lf-guides-pack-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lf-guides-summary {
+  margin: 10px 0 12px;
+  line-height: 1.55;
+}
+
+.lf-guides-stat-line {
+  font-size: 13px;
+  line-height: 1.5;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  margin-top: 6px;
+}
+
+.lf-guides-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.lf-guides-list.train li::marker {
+  color: #4ade80;
+}
+
+.lf-guides-list.skip li::marker {
+  color: #fbbf24;
+}
+
+.lf-guides-milestones {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.lf-guides-milestone-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 12.5px;
+}
+
+.lf-guides-lvl-badge {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+  border: 1px solid var(--border-gold);
+}
+
+.lf-guides-packs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.lf-guides-pack-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 13px;
+}
