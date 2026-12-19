@@ -679,7 +679,10 @@ export function GuideView({
 
     const onFocus = () => void pollSavedVariables();
     window.addEventListener("focus", onFocus);
-    const timer = window.setInterval(() => void pollSavedVariables(), 4000);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void pollSavedVariables();
+    }, 4000);
     return () => {
       disposed = true;
       window.removeEventListener("focus", onFocus);

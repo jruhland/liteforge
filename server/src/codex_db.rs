@@ -1170,8 +1170,10 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
         "
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
         PRAGMA temp_store = MEMORY;
         PRAGMA cache_size = -32000;
+        PRAGMA mmap_size = 268435456;
 
         CREATE TABLE IF NOT EXISTS codex_meta (
             key   TEXT PRIMARY KEY,
@@ -1203,6 +1205,8 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_codex_items_name ON codex_items (flavor, name_lower);
         CREATE INDEX IF NOT EXISTS idx_codex_items_quality ON codex_items (flavor, quality DESC, item_level DESC);
+        CREATE INDEX IF NOT EXISTS idx_codex_items_equip_loc ON codex_items (flavor, equip_loc, item_level DESC);
+        CREATE INDEX IF NOT EXISTS idx_codex_items_updated ON codex_items (flavor, updated_at DESC);
 
         CREATE TABLE IF NOT EXISTS codex_spells (
             flavor         TEXT NOT NULL,

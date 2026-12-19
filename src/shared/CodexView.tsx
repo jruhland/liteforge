@@ -118,7 +118,6 @@ export interface CodexViewProps {
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
   companionInstalled?: boolean;
-  companionOutdated?: boolean;
   externalSyncSummary?: CodexSyncSummary | null;
   onInstallCompanion?: () => void;
   onOpenCompanionHub?: () => void;

@@ -3187,23 +3187,6 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clients, appVersion]);
 
-  const companionOutdated = useMemo(() => {
-    if (!tradeskills?.companionInstalled || !appVersion) return false;
-    const cur = (companionAddon?.installedVersion ?? "")
-      .trim()
-      .replace(/^v/i, "");
-    const target = appVersion.trim().replace(/^v/i, "");
-    if (!cur || !target) return false;
-    const parse = (s: string) =>
-      s
-        .split(".")
-        .slice(0, 3)
-        .map((n) => parseInt(n, 10) || 0);
-    const [a0, a1, a2] = parse(cur);
-    const [b0, b1, b2] = parse(target);
-    return b0 > a0 || (b0 === a0 && (b1 > a1 || (b1 === a1 && b2 > a2)));
-  }, [tradeskills?.companionInstalled, companionAddon, appVersion]);
-
   const filteredInstalled = useMemo(() => {
     const q = installedQuery.trim().toLowerCase();
     return installed.filter((a) => {
@@ -4809,7 +4792,6 @@ export function App() {
               defaultFlavor={activeClient?.flavor ?? "forever"}
               activeDesktopClient={activeClient}
               companionInstalled={tradeskills?.companionInstalled}
-              companionOutdated={companionOutdated}
               externalSyncSummary={companionCodexSync}
               onInstallCompanion={() => void handleInstallCompanion()}
               onOpenCompanionHub={() => setPageView("companion")}
