@@ -7,20 +7,18 @@ export async function loadMarketSsrData(
   initialQuery?: string,
   initialItemId?: number,
 ): Promise<WebMarketInitialData> {
-  const realms = await sharedClient.listRealms().catch(() => []);
+  const allRealms = await sharedClient.listRealms().catch(() => []);
+  const realms = allRealms.filter((r) => r.flavor === flavor);
 
   let selectedIdx = 0;
-  if (preferredRealm) {
+  if (preferredRealm && realms.length > 0) {
     const byRealm = realms.findIndex(
       (r) => r.realm.toLowerCase() === preferredRealm.toLowerCase(),
     );
     if (byRealm >= 0) selectedIdx = byRealm;
-  } else {
-    const byFlavor = realms.findIndex((r) => r.flavor === flavor);
-    if (byFlavor >= 0) selectedIdx = byFlavor;
   }
 
-  const target = realms[selectedIdx];
+  const target = realms[selectedIdx] ?? null;
   const marketResp = target
     ? await sharedClient
         .getRealmMarket({

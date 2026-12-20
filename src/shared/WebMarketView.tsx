@@ -8,6 +8,7 @@ import {
 import { CandlestickChart, CopperPrice, Sparkline } from "../marketHelpers";
 import type { OhlcCandle } from "../types";
 import { sharedClient } from "./client";
+import { getFlavorInfo } from "./flavors";
 import type {
   CodexItemDetail,
   WebRealmMarketItem,
@@ -140,32 +141,39 @@ export function WebMarketView(props: WebMarketViewProps) {
     setPageLimit(80);
   }, [query, categoryFilter, selectedIdx]);
 
+  const targetFlavor = props.activeFlavor || "forever";
+  const scopedRealms = useMemo(
+    () => realms.filter((r) => r.flavor === targetFlavor),
+    [realms, targetFlavor],
+  );
+
   useEffect(() => {
     if (props.initialData) {
       setRealms(props.initialData.realms);
-      if (props.initialData.selectedIdx !== undefined) {
-        setSelectedIdx(props.initialData.selectedIdx);
-      }
+      setSelectedIdx(props.initialData.selectedIdx ?? 0);
       if (props.initialData.items) {
         setItems(props.initialData.items);
-        if (
-          props.initialData.items.length > 0 &&
-          !selectedItemId &&
-          !props.initialItemId
-        ) {
-          setSelectedItemId(props.initialData.items[0].id);
-        }
+        setSelectedItemId(
+          props.initialItemId ?? props.initialData.items[0]?.id ?? null,
+        );
+      } else {
+        setItems([]);
+        setSelectedItemId(props.initialItemId ?? null);
       }
       setLoading(false);
       return;
     }
     setLoading(true);
+    setSelectedIdx(0);
+    setItems([]);
+    setSelectedItemId(props.initialItemId ?? null);
     void sharedClient
       .listRealms()
       .then((rs) => {
         setRealms(rs);
+        const filtered = rs.filter((r) => r.flavor === targetFlavor);
         if (props.initialRealm) {
-          const matchIdx = rs.findIndex(
+          const matchIdx = filtered.findIndex(
             (r) => r.realm.toLowerCase() === props.initialRealm!.toLowerCase(),
           );
           if (matchIdx >= 0) {
@@ -173,29 +181,14 @@ export function WebMarketView(props: WebMarketViewProps) {
             return;
           }
         }
-        const targetFlavor = props.activeFlavor || "forever";
-        const matchFlavorIdx = rs.findIndex((r) => r.flavor === targetFlavor);
-        setSelectedIdx(matchFlavorIdx >= 0 ? matchFlavorIdx : 0);
+        setSelectedIdx(0);
       })
       .catch((err) => props.showToast?.(String(err), true))
       .finally(() => setLoading(false));
-  }, [props.initialData]);
+  }, [props.initialData, targetFlavor]);
 
-  useEffect(() => {
-    if (!props.activeFlavor || realms.length === 0) return;
-    const matchFlavorIdx = realms.findIndex(
-      (r) => r.flavor === props.activeFlavor,
-    );
-    if (
-      matchFlavorIdx >= 0 &&
-      realms[selectedIdx]?.flavor !== props.activeFlavor
-    ) {
-      setSelectedIdx(matchFlavorIdx);
-    }
-  }, [props.activeFlavor, realms]);
-
-  const activeRealm = realms[selectedIdx] ?? null;
-  const activeFlavor = activeRealm?.flavor || props.activeFlavor || "forever";
+  const activeRealm = scopedRealms[selectedIdx] ?? scopedRealms[0] ?? null;
+  const activeFlavor = targetFlavor;
 
   useEffect(() => {
     if (!activeRealm) return;
@@ -416,7 +409,7 @@ export function WebMarketView(props: WebMarketViewProps) {
               Codex drop &amp; vendor intelligence.
             </p>
           </div>
-          {realms.length > 0 && (
+          {scopedRealms.length > 1 ? (
             <label
               style={{
                 display: "inline-flex",
@@ -432,24 +425,37 @@ export function WebMarketView(props: WebMarketViewProps) {
               <select
                 className="lf-select"
                 style={{ minWidth: 0, maxWidth: "100%" }}
-                value={String(selectedIdx)}
+                value={String(selectedIdx < scopedRealms.length ? selectedIdx : 0)}
                 onChange={(e) => setSelectedIdx(Number(e.currentTarget.value))}
               >
-                {realms.map((r, idx) => (
-                  <option
-                    key={`${r.flavor}:${r.ruleset}:${r.realm}:${idx}`}
-                    value={String(idx)}
-                  >
-                    {r.realm} ({r.flavor}
-                    {r.ruleset && r.ruleset !== "default"
-                      ? ` · ${r.ruleset}`
-                      : ""}{" "}
-                    · {r.itemCount.toLocaleString()} items)
-                  </option>
-                ))}
+                {scopedRealms.map((r, idx) => {
+                  const showRuleset =
+                    r.ruleset &&
+                    r.ruleset !== "default" &&
+                    r.ruleset.toLowerCase() !== r.realm.toLowerCase();
+                  return (
+                    <option
+                      key={`${r.ruleset}:${r.realm}:${idx}`}
+                      value={String(idx)}
+                    >
+                      {r.realm}
+                      {showRuleset ? ` · ${r.ruleset}` : ""} (
+                      {r.itemCount.toLocaleString()} items)
+                    </option>
+                  );
+                })}
               </select>
             </label>
-          )}
+          ) : scopedRealms.length === 1 ? (
+            <span className="meta" style={{ fontWeight: 600 }}>
+              {scopedRealms[0].realm} (
+              {scopedRealms[0].itemCount.toLocaleString()} items)
+            </span>
+          ) : !loading ? (
+            <span className="meta">
+              No {getFlavorInfo(activeFlavor).label} snapshots yet
+            </span>
+          ) : null}
         </div>
 
         <div className="lf-codex-toolbar">
