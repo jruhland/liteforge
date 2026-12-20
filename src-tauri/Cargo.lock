@@ -2209,12 +2209,13 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "liteforge"
-version = "0.71.4"
+version = "0.71.5"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
  "flate2",
  "futures-util",
+ "liteforge-addon-client",
  "liteforge-combat-log",
  "regex",
  "reqwest 0.12.28",
@@ -2235,6 +2236,14 @@ dependencies = [
  "url",
  "walkdir",
  "zip 2.6.1",
+]
+
+[[package]]
+name = "liteforge-addon-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

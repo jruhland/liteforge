@@ -788,6 +788,69 @@ pub async fn get_codex_zone_map_floors(
     .into_response()
 }
 
+/// Backend-driven boss, rare, and elite pins for dungeon & zone maps from crowdsourced Codex data.
+pub async fn get_codex_zone_map_pins(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ZoneMapQuery>,
+) -> Response {
+    let zone_trim = q.zone.trim();
+    if zone_trim.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let flavor = if q.flavor.trim().is_empty() {
+        "forever"
+    } else {
+        q.flavor.trim()
+    };
+    let mut pins: Vec<serde_json::Value> = Vec::new();
+    if let Ok(db) = state.codex_db.lock() {
+        if let Ok(mut stmt) = db.prepare(
+            "SELECT npc_id, name, sub_name, rank, min_level, max_level, x, y, kill_samples
+             FROM codex_npcs
+             WHERE (flavor = ?1 OR flavor = 'forever')
+               AND LOWER(zone_name) = LOWER(?2)
+               AND x > 0 AND y > 0
+             ORDER BY rank DESC, kill_samples DESC
+             LIMIT 120",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![flavor, zone_trim], |r| {
+                let rank: i64 = r.get(3)?;
+                let kind = if rank >= 3 {
+                    "boss"
+                } else if rank == 2 || rank == 4 {
+                    "rare"
+                } else if rank == 1 {
+                    "elite"
+                } else {
+                    "npc"
+                };
+                Ok(serde_json::json!({
+                    "npcId": r.get::<_, i64>(0)?,
+                    "name": r.get::<_, String>(1)?,
+                    "subName": r.get::<_, String>(2)?,
+                    "rank": rank,
+                    "kind": kind,
+                    "minLevel": r.get::<_, i64>(4)?,
+                    "maxLevel": r.get::<_, i64>(5)?,
+                    "x": r.get::<_, f64>(6)?,
+                    "y": r.get::<_, f64>(7)?,
+                    "killSamples": r.get::<_, i64>(8)?,
+                }))
+            }) {
+                for p in rows.flatten() {
+                    pins.push(p);
+                }
+            }
+        }
+    }
+    axum::Json(serde_json::json!({
+        "zone": zone_trim,
+        "flavor": flavor,
+        "pins": pins,
+    }))
+    .into_response()
+}
+
 pub async fn get_codex_zone_map(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ZoneMapQuery>,

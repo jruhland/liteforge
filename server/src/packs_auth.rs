@@ -1048,10 +1048,7 @@ pub async fn authorize_bnet_redirect(
 
     {
         let db = state.db.lock().unwrap();
-        let _ = db.execute(
-            "DELETE FROM oauth_pending WHERE expires_at < ?1",
-            params![now as i64],
-        );
+            let _ = crate::db::packs_repo::delete_expired_oauth_pending(&db, now as i64);
         if let Err(e) = db.execute(
             "INSERT INTO oauth_pending (
                 state, poll_hash, redirect_uri, bnet_region,
@@ -1135,10 +1132,7 @@ pub async fn start_bnet_oauth(
 
     {
         let db = state.db.lock().unwrap();
-        let _ = db.execute(
-            "DELETE FROM oauth_pending WHERE expires_at < ?1",
-            params![now as i64],
-        );
+            let _ = crate::db::packs_repo::delete_expired_oauth_pending(&db, now as i64);
         if let Err(e) = db.execute(
             "INSERT INTO oauth_pending (
                 state, poll_hash, redirect_uri, bnet_region,
@@ -1643,7 +1637,7 @@ pub async fn poll_bnet_oauth(
     };
 
     if expires_at < now as i64 {
-        let _ = db.execute("DELETE FROM oauth_pending WHERE poll_hash = ?1", params![poll_hash]);
+        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&db, &poll_hash);
         return (
             StatusCode::GONE,
             Json(BnetPollResponse {
@@ -1656,7 +1650,7 @@ pub async fn poll_bnet_oauth(
     }
 
     if let Some(err) = error_msg {
-        let _ = db.execute("DELETE FROM oauth_pending WHERE poll_hash = ?1", params![poll_hash]);
+        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&db, &poll_hash);
         return (
             StatusCode::OK,
             Json(BnetPollResponse {
@@ -1669,7 +1663,7 @@ pub async fn poll_bnet_oauth(
     }
 
     if let Some(tok) = issued_token {
-        let _ = db.execute("DELETE FROM oauth_pending WHERE poll_hash = ?1", params![poll_hash]);
+        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&db, &poll_hash);
         if let Some(user) = authenticate_token(&db, &tok, now) {
             return (
                 StatusCode::OK,
@@ -1726,11 +1720,11 @@ pub async fn logout_auth(
         let db = state.db.lock().unwrap();
         if let Some(tok) = extract_bearer_token(&headers) {
             let hash = sha256_hex(&tok);
-            let _ = db.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash]);
+            let _ = crate::db::packs_repo::delete_session_by_hash(&db, &hash);
         }
         if let Some(cookie_tok) = extract_cookie_token(&headers) {
             let hash = sha256_hex(&cookie_tok);
-            let _ = db.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash]);
+            let _ = crate::db::packs_repo::delete_session_by_hash(&db, &hash);
         }
     }
     (
@@ -1877,13 +1871,7 @@ fn row_to_summary(
 // ============================================================================
 
 pub fn is_guild_member(conn: &Connection, guild_id: i64, user_id: i64) -> bool {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM guild_members WHERE guild_id = ?1 AND user_id = ?2)",
-        params![guild_id, user_id],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|v| v > 0)
-    .unwrap_or(false)
+    crate::db::packs_repo::is_guild_member(conn, guild_id, user_id)
 }
 
 pub fn user_guild_ids(conn: &Connection, user_id: i64) -> Vec<i64> {
@@ -1899,12 +1887,7 @@ pub fn user_guild_ids(conn: &Connection, user_id: i64) -> Vec<i64> {
 }
 
 pub fn guild_name_by_id(conn: &Connection, guild_id: i64) -> Option<String> {
-    conn.query_row(
-        "SELECT name FROM guilds WHERE id = ?1",
-        params![guild_id],
-        |r| r.get(0),
-    )
-    .ok()
+    crate::db::packs_repo::get_guild_name(conn, guild_id)
 }
 
 pub fn can_access_shared_item(

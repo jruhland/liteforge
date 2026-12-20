@@ -679,14 +679,7 @@ fn load_report_overview_from_db(
     conn: &Connection,
     report_code: &str,
 ) -> Option<LogReportOverview> {
-    let gz: Vec<u8> = conn
-        .query_row(
-            "SELECT overview_gz FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-            params![report_code],
-            |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None)?;
+    let gz = crate::db::logs_repo::get_report_overview_gz(conn, report_code)?;
     let mut ov: LogReportOverview = gunzip_json(&gz).ok()?;
     ov.author_name.clear();
     Some(ov)
@@ -1371,34 +1364,17 @@ pub fn compute_player_parse_percentile(
     if val <= 0.0 {
         return Some(0.0);
     }
-    let (total_sql, below_sql) = if use_hps {
-        (
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role = 'healer'",
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role = 'healer' AND hps < ?4",
-        )
-    } else {
-        (
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role != 'healer'",
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role != 'healer' AND dps < ?4",
-        )
-    };
-    let total: i64 = conn
-        .query_row(
-            total_sql,
-            params![flavor, encounter_id as i64, class_name],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let (total, below) = crate::db::logs_repo::ranking_percentile_counts(
+        conn,
+        flavor,
+        encounter_id as i64,
+        class_name,
+        use_hps,
+        val - 0.01,
+    );
     if total <= 1 {
         return Some(100.0);
     }
-    let below: i64 = conn
-        .query_row(
-            below_sql,
-            params![flavor, encounter_id as i64, class_name, val - 0.01],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
     let pct = ((below as f64 / (total - 1) as f64) * 100.0)
         .round()
         .clamp(1.0, 100.0);
@@ -2498,14 +2474,7 @@ pub async fn delete_log_report(
             .into_response();
     };
 
-    let owner_opt: Option<(String, Option<i64>)> = db
-        .query_row(
-            "SELECT code, author_user_id FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-            params![clean_code],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .unwrap_or(None);
+    let owner_opt = crate::db::logs_repo::find_report_owner(&db, &clean_code);
 
     let Some((real_code, owner_id)) = owner_opt else {
         return (
@@ -2523,9 +2492,7 @@ pub async fn delete_log_report(
             .into_response();
     };
 
-    let _ = db.execute("DELETE FROM log_rankings WHERE report_code = ?1", params![real_code]);
-    let _ = db.execute("DELETE FROM log_fights WHERE report_code = ?1", params![real_code]);
-    let _ = db.execute("DELETE FROM log_reports WHERE code = ?1", params![real_code]);
+    crate::db::logs_repo::delete_report_cascade(&db, &real_code);
     let _ = fs::remove_dir_all(state.logs_dir.join(&real_code));
 
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()

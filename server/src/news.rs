@@ -4,7 +4,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::Arc,

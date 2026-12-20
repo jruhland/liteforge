@@ -55,8 +55,12 @@ export function FightReplayViewer({
   const [speed, setSpeed] = useState<1 | 2 | 4>(1);
   const [showTrails, setShowTrails] = useState(true);
   const [showMapArt, setShowMapArt] = useState(true);
+  const [showPins, setShowPins] = useState(true);
   const [mapArtError, setMapArtError] = useState(false);
   const [floors, setFloors] = useState<Array<{ floor: number; uiMapId: number; label: string }>>([]);
+  const [mapPins, setMapPins] = useState<
+    Array<{ npcId: number; name: string; kind: string; x: number; y: number; maxLevel: number }>
+  >([]);
   const [activeFloor, setActiveFloor] = useState(0);
   const [hovered, setHovered] = useState<LogReplayActorSample | null>(null);
 
@@ -70,6 +74,7 @@ export function FightReplayViewer({
     }
     if (!params.toString()) {
       setFloors([]);
+      setMapPins([]);
       return;
     }
     let cancelled = false;
@@ -83,6 +88,35 @@ export function FightReplayViewer({
       .catch(() => {
         if (!cancelled) setFloors([]);
       });
+    if (zoneName) {
+      void fetch(
+        `${resolveApiBase()}/api/v1/db/zone-map/pins?zone=${encodeURIComponent(zoneName)}`,
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            data: {
+              pins?: Array<{
+                npcId: number;
+                name: string;
+                kind: string;
+                x: number;
+                y: number;
+                maxLevel: number;
+              }>;
+            } | null,
+          ) => {
+            if (!cancelled) {
+              setMapPins(Array.isArray(data?.pins) ? data!.pins : []);
+            }
+          },
+        )
+        .catch(() => {
+          if (!cancelled) setMapPins([]);
+        });
+    } else {
+      setMapPins([]);
+    }
     return () => {
       cancelled = true;
     };
@@ -167,6 +201,26 @@ export function FightReplayViewer({
       .map(([key, v]) => ({ key, color: v.color, points: v.pts.join(" "), isBoss: v.isBoss }));
   }, [safeFrames, frameIdx, showTrails, mode, project]);
 
+  // Detect player death/wipe positions from HP transitions across frames
+  const deathMarkers = useMemo(() => {
+    const lastAlive = new Set<string>();
+    const seenDead = new Set<string>();
+    const out: Array<{ name: string; x: number; y: number; tMs: number }> = [];
+    for (let i = 0; i <= Math.min(frameIdx, safeFrames.length - 1); i++) {
+      const f = safeFrames[i];
+      for (const s of f.samples) {
+        if (s.isBoss) continue;
+        if (s.hpPct > 0) {
+          lastAlive.add(s.actorName);
+        } else if (lastAlive.has(s.actorName) && !seenDead.has(s.actorName)) {
+          seenDead.add(s.actorName);
+          out.push({ name: s.actorName, x: s.x, y: s.y, tMs: f.offsetMs });
+        }
+      }
+    }
+    return out;
+  }, [safeFrames, frameIdx]);
+
   if (!bounds || safeFrames.length === 0) {
     return (
       <div className="lf-section-card">
@@ -231,6 +285,15 @@ export function FightReplayViewer({
               onClick={() => setShowMapArt((v) => !v)}
             >
               Minimap
+            </button>
+          )}
+          {mode === "dungeon" && mapPins.length > 0 && (
+            <button
+              type="button"
+              className={`lf-mini-btn ${showPins ? "active" : ""}`}
+              onClick={() => setShowPins((v) => !v)}
+            >
+              Pins ({mapPins.length})
             </button>
           )}
           {mode === "dungeon" && showMapArt && floors.length > 1 && (
@@ -301,6 +364,66 @@ export function FightReplayViewer({
               opacity={0.9}
             />
           )}
+
+          {/* Codex Boss / Rare Pins (Dungeon Mode) */}
+          {mode === "dungeon" && showPins && mapPins.map((pin) => {
+            const px = (pin.x / 100) * W;
+            const py = (pin.y / 100) * H;
+            const fill =
+              pin.kind === "boss"
+                ? "#ef4444"
+                : pin.kind === "rare"
+                  ? "#f59e0b"
+                  : "#38bdf8";
+            return (
+              <g key={`pin:${pin.npcId}`}>
+                <circle
+                  cx={px}
+                  cy={py}
+                  r={pin.kind === "boss" ? 6 : 4.5}
+                  fill={fill}
+                  fillOpacity={0.85}
+                  stroke="#0c0f15"
+                  strokeWidth={1.5}
+                >
+                  <title>
+                    {pin.name} ({pin.kind}
+                    {pin.maxLevel > 0 ? ` · Lv ${pin.maxLevel}` : ""})
+                  </title>
+                </circle>
+              </g>
+            );
+          })}
+
+          {/* Player Death / Wipe Markers */}
+          {deathMarkers.map((dm) => {
+            const { px, py } = project(dm.x, dm.y);
+            return (
+              <g key={`death:${dm.name}:${dm.tMs}`}>
+                <line
+                  x1={px - 6}
+                  y1={py - 6}
+                  x2={px + 6}
+                  y2={py + 6}
+                  stroke="#ef4444"
+                  strokeWidth={2.5}
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={px + 6}
+                  y1={py - 6}
+                  x2={px - 6}
+                  y2={py + 6}
+                  stroke="#ef4444"
+                  strokeWidth={2.5}
+                  strokeLinecap="round"
+                />
+                <title>
+                  {dm.name} died at {fmtTime(dm.tMs)}
+                </title>
+              </g>
+            );
+          })}
 
           {/* Individual Movement Trails */}
           {actorTrails.map((tr) => (

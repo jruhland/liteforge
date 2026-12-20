@@ -336,26 +336,38 @@ impl CurseForgeClient {
             };
             let id_str = m.id.to_string();
             let installed = installed_ids.contains(&id_str);
-            let latest_version = m.latest_files_indexes.first().map(|f| f.filename.clone());
+            let first_file = m.latest_files_indexes.first();
+            let latest_version = first_file.map(|f| f.filename.clone());
+            let latest_file_id = first_file.map(|f| f.file_id.to_string());
+            let game_versions: Vec<String> = m
+                .latest_files_indexes
+                .iter()
+                .map(|f| f.game_version.clone())
+                .filter(|v| !v.is_empty())
+                .collect();
             results.push(SearchResult {
                 provider: ProviderKind::CurseForge,
-                id: id_str,
-                slug: m.slug,
+                external_id: id_str,
                 name: m.name,
-                summary: m.summary,
                 author: m
                     .authors
                     .first()
                     .map(|a| a.name.clone())
                     .unwrap_or_default(),
+                summary: m.summary,
                 download_count: m.download_count.max(0) as u64,
                 thumbnail_url: m.logo.map(|l| l.thumbnail_url),
                 website_url: m.links.map(|l| l.website_url),
-                categories: m.categories.into_iter().map(|c| c.name).collect(),
+                manual_download_url: None,
+                source_url: None,
                 latest_version,
+                latest_file_id,
+                allow_mod_distribution: true,
+                installed,
+                categories: m.categories.into_iter().map(|c| c.name).collect(),
+                game_versions,
                 last_updated: m.date_modified,
-                already_installed: installed,
-                game_flavor: flavor,
+                screenshots: Vec::new(),
             });
         }
         if results.is_empty() {

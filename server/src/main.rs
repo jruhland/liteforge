@@ -546,19 +546,16 @@ fn upsert_payload(
         .map(|s| s.chars().take(48).collect::<String>())
         .unwrap_or_else(|| "anonymous".to_string());
 
-    tx.execute(
-        "INSERT INTO uploads_log (flavor, region, ruleset, realm, uploader, item_count, backup_file, uploaded_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            flavor,
-            region,
-            ruleset,
-            realm,
-            uploader,
-            accepted as i64,
-            backup_rel,
-            ts as i64
-        ],
+    db::market_repo::insert_upload_log(
+        &tx,
+        &flavor,
+        &region,
+        &ruleset,
+        &realm,
+        &uploader,
+        accepted as i64,
+        &backup_rel,
+        ts as i64,
     )
     .map_err(|e| format!("Insert uploads_log failed: {}", e))?;
 
@@ -567,55 +564,27 @@ fn upsert_payload(
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let candles: i64 = db
-        .query_row("SELECT COUNT(*) FROM candles", [], |r| r.get(0))
-        .unwrap_or(0);
-    let news_posts: i64 = db
-        .query_row("SELECT COUNT(*) FROM news_posts", [], |r| r.get(0))
-        .unwrap_or(0);
-    let realms: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT flavor, realm FROM candles)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let packs: i64 = db
-        .query_row("SELECT COUNT(*) FROM community_packs", [], |r| r.get(0))
-        .unwrap_or(0);
-    let users: i64 = db
-        .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
-        .unwrap_or(0);
-    let reports: i64 = db
-        .query_row("SELECT COUNT(*) FROM log_reports", [], |r| r.get(0))
-        .unwrap_or(0);
-    let boss_kills: i64 = db
-        .query_row("SELECT COALESCE(SUM(boss_kills), 0) FROM log_reports", [], |r| {
-            r.get(0)
-        })
-        .unwrap_or(0);
-    drop(db);
-
-    let codex_db = state.codex_db.lock().unwrap();
-    let codex_items: i64 = codex_db
-        .query_row("SELECT COUNT(*) FROM codex_items", [], |r| r.get(0))
-        .unwrap_or(0);
-    let codex_quests: i64 = codex_db
-        .query_row("SELECT COUNT(*) FROM codex_quests", [], |r| r.get(0))
-        .unwrap_or(0);
-    let codex_npcs: i64 = codex_db
-        .query_row("SELECT COUNT(*) FROM codex_npcs", [], |r| r.get(0))
-        .unwrap_or(0);
-    let codex_objects: i64 = codex_db
-        .query_row("SELECT COUNT(*) FROM codex_objects", [], |r| r.get(0))
-        .unwrap_or(0);
-    let codex_spells: i64 = codex_db
-        .query_row("SELECT COUNT(*) FROM codex_spells", [], |r| r.get(0))
-        .unwrap_or(0);
-    let codex_comments: i64 = codex_db
-        .query_row("SELECT COUNT(*) FROM codex_comments", [], |r| r.get(0))
-        .unwrap_or(0);
+    let counts = {
+        let db = state.db.lock().unwrap();
+        db::market_repo::load_health_counts(&db)
+    };
+    let codex_counts = {
+        let codex_db = state.codex_db.lock().unwrap();
+        db::market_repo::load_codex_health_counts(&codex_db)
+    };
+    let candles = counts.candles;
+    let news_posts = counts.news_posts;
+    let realms = counts.realms;
+    let packs = counts.packs;
+    let users = counts.users;
+    let reports = counts.reports;
+    let boss_kills = counts.boss_kills;
+    let codex_items = codex_counts.items;
+    let codex_quests = codex_counts.quests;
+    let codex_npcs = codex_counts.npcs;
+    let codex_objects = codex_counts.objects;
+    let codex_spells = codex_counts.spells;
+    let codex_comments = codex_counts.comments;
     Json(serde_json::json!({
         "ok": true,
         "newsPosts": news_posts,
@@ -1683,6 +1652,10 @@ async fn main() {
         .route(
             "/api/v1/db/zone-map/floors",
             get(media::get_codex_zone_map_floors),
+        )
+        .route(
+            "/api/v1/db/zone-map/pins",
+            get(media::get_codex_zone_map_pins),
         )
         .route("/api/v1/db/item/{item_id}", get(codex_db::get_codex_item))
         .route("/api/v1/db/quest/{quest_id}", get(codex_db::get_codex_quest))

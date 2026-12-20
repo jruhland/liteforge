@@ -5020,12 +5020,11 @@ pub async fn get_codex_stats(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let all_fl = (flavor == "all") as i64;
+    let all_fl = flavor == "all";
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
 
     let count_q = |sql: &str| -> i64 {
-        db.query_row(sql, params![all_fl, flavor], |r| r.get(0))
-            .unwrap_or(0)
+        crate::db::codex_repo::count_by_flavor(&db, sql, all_fl, &flavor)
     };
 
     let item_count = count_q("SELECT COUNT(*) FROM codex_items WHERE (?1 = 1 OR flavor = ?2)");
@@ -5644,13 +5643,7 @@ pub async fn vote_codex_comment(
     let now = now_secs() as i64;
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
 
-    let exists: bool = db
-        .query_row(
-            "SELECT COUNT(*) > 0 FROM codex_comments WHERE id = ?1 AND COALESCE(is_deleted, 0) = 0",
-            params![comment_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
+    let exists = crate::db::codex_repo::comment_exists_active(&db, comment_id);
     if !exists {
         return (
             StatusCode::NOT_FOUND,
@@ -5668,10 +5661,7 @@ pub async fn vote_codex_comment(
         .unwrap_or(0);
 
     let effective_vote = if desired == 0 || desired == current_vote {
-        let _ = db.execute(
-            "DELETE FROM codex_comment_votes WHERE comment_id = ?1 AND user_id = ?2",
-            params![comment_id, user.id],
-        );
+        let _ = crate::db::codex_repo::delete_comment_vote(&db, comment_id, user.id);
         0
     } else {
         let _ = db.execute(
@@ -5722,13 +5712,7 @@ pub async fn delete_codex_comment(
 
     let now = now_secs() as i64;
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let has_replies: bool = db
-        .query_row(
-            "SELECT COUNT(*) > 0 FROM codex_comments WHERE parent_id = ?1",
-            params![comment_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
+    let has_replies = crate::db::codex_repo::comment_has_replies(&db, comment_id);
 
     if has_replies {
         let changed = db
@@ -5766,10 +5750,7 @@ pub async fn delete_codex_comment(
         )
             .into_response();
     }
-    let _ = db.execute(
-        "DELETE FROM codex_comment_votes WHERE comment_id = ?1",
-        params![comment_id],
-    );
+    let _ = crate::db::codex_repo::delete_comment_votes_for_comment(&db, comment_id);
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "softDeleted": false })),

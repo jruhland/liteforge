@@ -896,10 +896,12 @@ pub fn upsert_armory_character(
             if clean_prof.is_empty() || book.items.is_empty() {
                 continue;
             }
-            let _ = db.execute(
-                "DELETE FROM crafter_recipes
-                 WHERE flavor = ?1 AND realm_slug = ?2 AND char_name_lower = ?3 AND profession = ?4",
-                params![flavor, realm_slug, name_lower, clean_prof],
+            let _ = crate::db::armory_repo::delete_crafter_recipes_for_char(
+                db,
+                flavor,
+                &realm_slug,
+                &name_lower,
+                clean_prof,
             );
             for item in book.items.iter().take(600) {
                 let rname = item.name.trim();
@@ -2715,16 +2717,7 @@ pub async fn save_armory_build(
 
     let mut code = generate_share_code();
     for _ in 0..5 {
-        let taken: bool = db
-            .query_row(
-                "SELECT 1 FROM armory_builds WHERE code = ?1",
-                params![code],
-                |_| Ok(true),
-            )
-            .optional()
-            .unwrap_or(None)
-            .unwrap_or(false);
-        if !taken {
+        if !crate::db::armory_repo::build_code_exists(&db, &code) {
             break;
         }
         code = generate_share_code();
@@ -2998,11 +2991,7 @@ pub async fn delete_armory_build(
         )
             .into_response();
     };
-    let deleted = db
-        .execute(
-            "DELETE FROM armory_builds WHERE code = ?1 AND author_user_id = ?2",
-            params![code.trim(), authed.id],
-        )
+    let deleted = crate::db::armory_repo::delete_build_for_author(&db, code.trim(), authed.id)
         .unwrap_or(0);
     if deleted == 0 {
         return (

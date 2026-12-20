@@ -6,7 +6,7 @@ use axum::{
 };
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
@@ -26,158 +26,22 @@ use crate::{sanitize_part, AppState};
 // - Drop-in CurseForge-compatible API surface (`/api/v1/cf/*`)
 // ============================================================================
 
+use liteforge_addon_client::{
+    encode_query_component as urlencoding_simple, is_allowed_upstream_url,
+    parse_cf_mod_to_normalized as parse_cf_mod_to_mirror_input,
+    resolve_cf_upstream_base as cf_api_base, CfCompatAuthor, CfCompatCategory, CfCompatFileIndex,
+    CfCompatLinks, CfCompatLogo, CfCompatMod, CfCompatPagination,
+    NormalizedAddonMeta as MirrorAddonInput, WOW_CF_GAME_ID,
+};
+
 const EMBED_DIM: usize = 128;
 const MAX_MIRRORED_BLOB_BYTES: usize = 100 * 1024 * 1024; // 100 MiB safety ceiling
-const WOW_CF_GAME_ID: u32 = 1;
 
 fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-fn cf_api_base() -> String {
-    std::env::var("CURSEFORGE_API_BASE")
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://api.curseforge.com".to_string())
-}
-
-fn is_allowed_upstream_url(url: &str, api_base: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return true;
-    }
-    // Only allow plain HTTP when explicitly pointed at a local test server
-    let base_lower = api_base.to_ascii_lowercase();
-    (base_lower.starts_with("http://127.0.0.1") || base_lower.starts_with("http://localhost"))
-        && (lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost"))
-}
-
-fn map_cf_game_version_type_to_flavor(type_id: u64) -> Option<&'static str> {
-    match type_id {
-        517 => Some("retail"),
-        67408 => Some("classic_era"),
-        73246 => Some("mop_classic"),
-        73713 => Some("tbc_classic"),
-        79434 => Some("cataclysm"),
-        77522 => Some("classic_era"), // Classic Anniversary / Season
-        _ => None,
-    }
-}
-
-/// Convert a raw CurseForge v1 mod JSON object into a normalized `MirrorAddonInput`.
-pub fn parse_cf_mod_to_mirror_input(val: &serde_json::Value) -> Option<MirrorAddonInput> {
-    let mod_id = val.get("id")?.as_i64()?;
-    let name = val.get("name")?.as_str()?.trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
-    let slug = val
-        .get("slug")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let summary = val
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let download_count = val
-        .get("downloadCount")
-        .and_then(|v| v.as_i64())
-        .or_else(|| val.get("downloadCount").and_then(|v| v.as_f64()).map(|f| f as i64))
-        .unwrap_or(0);
-
-    let author = val
-        .get("authors")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|a| a.get("name"))
-        .and_then(|n| n.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let categories: Vec<String> = val
-        .get("categories")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| c.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut flavor_set: HashSet<String> = HashSet::new();
-    let mut latest_file_id: Option<i64> = None;
-    let mut latest_version: Option<String> = None;
-
-    if let Some(files) = val.get("latestFilesIndexes").and_then(|v| v.as_array()) {
-        for f in files {
-            if latest_file_id.is_none() {
-                latest_file_id = f.get("fileId").and_then(|v| v.as_i64());
-                latest_version = f
-                    .get("filename")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-            }
-            if let Some(tid) = f.get("gameVersionTypeId").and_then(|v| v.as_u64()) {
-                if let Some(fl) = map_cf_game_version_type_to_flavor(tid) {
-                    flavor_set.insert(fl.to_string());
-                }
-            }
-        }
-    }
-    if latest_file_id.is_none() {
-        if let Some(files) = val.get("latestFiles").and_then(|v| v.as_array()) {
-            if let Some(f) = files.first() {
-                latest_file_id = f.get("id").and_then(|v| v.as_i64());
-                latest_version = f
-                    .get("displayName")
-                    .or_else(|| f.get("fileName"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-            }
-        }
-    }
-
-    let mut flavors: Vec<String> = flavor_set.into_iter().collect();
-    flavors.sort();
-
-    let thumbnail_url = val
-        .get("logo")
-        .and_then(|l| l.get("thumbnailUrl"))
-        .and_then(|u| u.as_str())
-        .map(|s| s.to_string());
-    let website_url = val
-        .get("links")
-        .and_then(|l| l.get("websiteUrl"))
-        .and_then(|u| u.as_str())
-        .map(|s| s.to_string());
-    let last_updated = val
-        .get("dateModified")
-        .and_then(|d| d.as_str())
-        .map(|s| s.to_string());
-
-    Some(MirrorAddonInput {
-        mod_id,
-        provider: "curseforge".to_string(),
-        external_id: mod_id.to_string(),
-        slug,
-        name,
-        author,
-        summary,
-        categories,
-        flavors,
-        download_count,
-        thumbnail_url,
-        website_url,
-        latest_version,
-        latest_file_id,
-        last_updated,
-    })
 }
 
 async fn cf_proxy_fetch_json(
@@ -428,38 +292,6 @@ pub fn read_compacted_addon_blob(data_dir: &Path, rel_path: &str) -> Result<Vec<
     Ok(raw)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MirrorAddonInput {
-    pub mod_id: i64,
-    #[serde(default = "default_cf_provider")]
-    pub provider: String,
-    #[serde(default)]
-    pub external_id: String,
-    #[serde(default)]
-    pub slug: String,
-    pub name: String,
-    #[serde(default)]
-    pub author: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub categories: Vec<String>,
-    #[serde(default)]
-    pub flavors: Vec<String>,
-    #[serde(default)]
-    pub download_count: i64,
-    pub thumbnail_url: Option<String>,
-    pub website_url: Option<String>,
-    pub latest_version: Option<String>,
-    pub latest_file_id: Option<i64>,
-    pub last_updated: Option<String>,
-}
-
-fn default_cf_provider() -> String {
-    "curseforge".to_string()
-}
-
 /// Upsert mirrored addon metadata ONLY when its deterministic content_hash changed.
 /// Returns `Ok(true)` if written/updated, or `Ok(false)` if unchanged (no embedding recompute, no FTS5 churn).
 pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i64) -> rusqlite::Result<bool> {
@@ -554,73 +386,8 @@ pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i
 }
 
 // ============================================================================
-// CurseForge-Compatible Response Types (`/api/v1/cf/*`)
+// CurseForge-Compatible Response Types (re-exported from `liteforge-addon-client`)
 // ============================================================================
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CfCompatCategory {
-    pub id: u32,
-    pub name: String,
-    pub slug: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CfCompatAuthor {
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CfCompatLogo {
-    pub thumbnail_url: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CfCompatLinks {
-    pub website_url: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CfCompatFileIndex {
-    pub game_version: String,
-    pub file_id: i64,
-    pub filename: String,
-    pub release_type: i64,
-    pub game_version_type_id: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CfCompatMod {
-    pub id: i64,
-    pub name: String,
-    pub slug: String,
-    pub summary: String,
-    pub download_count: i64,
-    pub authors: Vec<CfCompatAuthor>,
-    pub categories: Vec<CfCompatCategory>,
-    pub logo: Option<CfCompatLogo>,
-    pub links: Option<CfCompatLinks>,
-    pub date_modified: Option<String>,
-    pub latest_files_indexes: Vec<CfCompatFileIndex>,
-    #[serde(default)]
-    pub search_score: f32,
-    pub provider: String,
-    pub mirrored: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CfCompatPagination {
-    pub index: usize,
-    pub page_size: usize,
-    pub result_count: usize,
-    pub total_count: usize,
-}
 
 fn to_cf_compat_mod(
     mod_id: i64,
@@ -897,20 +664,6 @@ pub async fn cf_compat_search(
             }
         })),
     )
-}
-
-fn urlencoding_simple(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
 }
 
 pub async fn cf_compat_get_mod(
