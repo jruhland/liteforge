@@ -3,6 +3,7 @@ RUN corepack enable
 WORKDIR /web
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json vite.web.config.ts ./
 COPY scripts ./scripts
+COPY public ./public
 COPY src ./src
 RUN pnpm install --frozen-lockfile && pnpm build:web
 
@@ -10,6 +11,7 @@ FROM rust:1-alpine AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /build
 COPY crates/combat-log ./crates/combat-log
+COPY crates/addon-client ./crates/addon-client
 COPY server/Cargo.toml server/Cargo.lock ./server/
 COPY server/src ./server/src
 WORKDIR /build/server
