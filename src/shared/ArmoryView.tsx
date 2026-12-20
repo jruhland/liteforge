@@ -2891,7 +2891,7 @@ export function ArmoryView({
 
   // Hub state
   const [myChars, setMyChars] = useState<ArmoryCharacterSummary[]>([]);
-  const [myCharsScope, setMyCharsScope] = useState<"edition" | "all">("edition");
+  const [myCharsScope, setMyCharsScope] = useState<string>("all");
   const [publicChars, setPublicChars] = useState<ArmoryCharacterSummary[]>([]);
   const [communityBuilds, setCommunityBuilds] = useState<ArmoryBuildSummary[]>([]);
   const [myBuilds, setMyBuilds] = useState<ArmoryBuildSummary[]>([]);
@@ -4345,20 +4345,30 @@ export function ArmoryView({
       {authUser ? (() => {
         const sortedAllMyChars = [...myChars].sort(
           (a, b) =>
-            Number(b.flavor === flavor) - Number(a.flavor === flavor) ||
-            Number(b.flavor === "forever") - Number(a.flavor === "forever") ||
             b.level - a.level ||
-            b.avgItemLevel - a.avgItemLevel,
+            b.avgItemLevel - a.avgItemLevel ||
+            a.name.localeCompare(b.name),
         );
-        const editionMyChars = sortedAllMyChars.filter(
-          (c) => c.flavor === flavor,
-        );
+        const flavorCounts = new Map<string, number>();
+        for (const c of sortedAllMyChars) {
+          flavorCounts.set(c.flavor, (flavorCounts.get(c.flavor) ?? 0) + 1);
+        }
+        const flavorTabs = Array.from(flavorCounts.entries())
+          .map(([fl, count]) => ({
+            flavor: fl,
+            label: GAME_FLAVORS.find((f) => f.id === fl)?.shortLabel ?? fl,
+            count,
+          }))
+          .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
         const effectiveScope =
-          myCharsScope === "edition" && editionMyChars.length > 0
-            ? "edition"
+          myCharsScope !== "all" && flavorCounts.has(myCharsScope)
+            ? myCharsScope
             : "all";
         const visibleMyChars =
-          effectiveScope === "edition" ? editionMyChars : sortedAllMyChars;
+          effectiveScope === "all"
+            ? sortedAllMyChars
+            : sortedAllMyChars.filter((c) => c.flavor === effectiveScope);
 
         return (
           <section className="lf-armory-block">
@@ -4366,31 +4376,30 @@ export function ArmoryView({
               <div>
                 <h2>My Synced Characters</h2>
                 <span>
-                  {editionMyChars.length === 0 && sortedAllMyChars.length > 0
-                    ? `No ${flavorInfo.shortLabel} characters synced yet — click Sync Battle.net Characters above to import your ${flavorInfo.shortLabel} characters (showing all ${sortedAllMyChars.length} synced characters).`
-                    : "Accessible anytime from your Battle.net dropdown menu · Click any character to view or share their public Armory link"}
+                  Accessible anytime from your Battle.net dropdown menu · Click any character to view or share their public Armory link
                 </span>
               </div>
-              {sortedAllMyChars.length > 0 &&
-                editionMyChars.length > 0 &&
-                editionMyChars.length < sortedAllMyChars.length && (
-                  <div className="lf-kind-pills">
+              {flavorTabs.length > 1 && (
+                <div className="lf-kind-pills">
+                  {flavorTabs.map((t) => (
                     <button
+                      key={t.flavor}
                       type="button"
-                      className={effectiveScope === "edition" ? "active" : ""}
-                      onClick={() => setMyCharsScope("edition")}
+                      className={effectiveScope === t.flavor ? "active" : ""}
+                      onClick={() => setMyCharsScope(t.flavor)}
                     >
-                      {flavorInfo.shortLabel} ({editionMyChars.length})
+                      {t.label} ({t.count})
                     </button>
-                    <button
-                      type="button"
-                      className={effectiveScope === "all" ? "active" : ""}
-                      onClick={() => setMyCharsScope("all")}
-                    >
-                      All Editions ({sortedAllMyChars.length})
-                    </button>
-                  </div>
-                )}
+                  ))}
+                  <button
+                    type="button"
+                    className={effectiveScope === "all" ? "active" : ""}
+                    onClick={() => setMyCharsScope("all")}
+                  >
+                    All ({sortedAllMyChars.length})
+                  </button>
+                </div>
+              )}
             </div>
 
             {visibleMyChars.length === 0 ? (
