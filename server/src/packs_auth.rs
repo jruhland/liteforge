@@ -125,6 +125,8 @@ pub struct GuildSummary {
     pub name: String,
     pub slug: String,
     pub realm: String,
+    #[serde(default)]
+    pub ruleset: String,
     pub flavor: String,
     pub faction: String,
     pub role: String,
@@ -332,6 +334,7 @@ pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Err
             name          TEXT NOT NULL,
             slug          TEXT NOT NULL,
             realm         TEXT NOT NULL,
+            ruleset       TEXT NOT NULL DEFAULT 'default',
             flavor        TEXT NOT NULL DEFAULT 'forever',
             faction       TEXT NOT NULL DEFAULT 'all',
             owner_user_id INTEGER NOT NULL,
@@ -353,6 +356,26 @@ pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Err
     // Safe migrations for existing SQLite DBs on Fly.io volume
     let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_callback TEXT", []);
     let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_state TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE guilds ADD COLUMN ruleset TEXT NOT NULL DEFAULT 'default'",
+        [],
+    );
+    // Backfill Forever guild rulesets from overloaded `realm` column using canonical GameScope rules
+    let mut legacy_forever: Vec<(i64, String)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, realm FROM guilds WHERE flavor = 'forever' AND (ruleset = '' OR ruleset = 'default')",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))) {
+            legacy_forever.extend(rows.flatten());
+        }
+    }
+    for (gid, rlm) in legacy_forever {
+        let rs = crate::game_scope::normalize_ruleset("forever", "", &rlm);
+        let _ = conn.execute(
+            "UPDATE guilds SET ruleset = ?1 WHERE id = ?2",
+            params![rs, gid],
+        );
+    }
     let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN return_to TEXT", []);
     let _ = conn.execute(
         "ALTER TABLE community_packs ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
@@ -1906,10 +1929,11 @@ pub fn create_guild_in_db(
     let slug = format!("{}-{}", slugify(&realm), slugify(&name));
     let invite_code = format!("lfg_{}", random_hex(8));
 
+    let ruleset = crate::game_scope::normalize_ruleset(&flavor, "", &realm);
     conn.execute(
-        "INSERT INTO guilds (name, slug, realm, flavor, faction, owner_user_id, invite_code, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![name, slug, realm, flavor, faction, user.id, invite_code, now as i64],
+        "INSERT INTO guilds (name, slug, realm, ruleset, flavor, faction, owner_user_id, invite_code, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![name, slug, realm, ruleset, flavor, faction, user.id, invite_code, now as i64],
     )
     .map_err(|e| {
         if e.to_string().contains("UNIQUE") {
@@ -1932,6 +1956,7 @@ pub fn create_guild_in_db(
         name,
         slug,
         realm,
+        ruleset,
         flavor,
         faction,
         role: "owner".to_string(),
@@ -1944,7 +1969,7 @@ pub fn create_guild_in_db(
 pub fn list_user_guilds_in_db(conn: &Connection, user_id: i64) -> Vec<GuildSummary> {
     let mut out = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT g.id, g.name, g.slug, g.realm, g.flavor, g.faction, m.role,
+        "SELECT g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction, m.role,
                 (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id),
                 g.invite_code, g.created_at
          FROM guild_members m
@@ -1953,20 +1978,25 @@ pub fn list_user_guilds_in_db(conn: &Connection, user_id: i64) -> Vec<GuildSumma
          ORDER BY (m.role = 'owner') DESC, g.name ASC",
     ) {
         if let Ok(rows) = stmt.query_map(params![user_id], |r| {
-            let role: String = r.get(6)?;
-            let inv: String = r.get(8)?;
+            let role: String = r.get(7)?;
+            let inv: String = r.get(9)?;
             let can_see_invite = role == "owner" || role == "officer" || role == "member";
+            let raw_realm: String = r.get(3)?;
+            let raw_ruleset: String = r.get(4)?;
+            let flavor: String = r.get(5)?;
+            let ruleset = crate::game_scope::normalize_ruleset(&flavor, &raw_ruleset, &raw_realm);
             Ok(GuildSummary {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 slug: r.get(2)?,
-                realm: r.get(3)?,
-                flavor: r.get(4)?,
-                faction: r.get(5)?,
+                realm: raw_realm,
+                ruleset,
+                flavor,
+                faction: r.get(6)?,
                 role,
-                member_count: r.get(7)?,
+                member_count: r.get(8)?,
                 invite_code: if can_see_invite { Some(inv) } else { None },
-                created_at: r.get(9)?,
+                created_at: r.get(10)?,
             })
         }) {
             out.extend(rows.flatten());
@@ -2030,6 +2060,8 @@ pub struct GuildKillRankingRow {
     pub name: String,
     pub slug: String,
     pub realm: String,
+    #[serde(default)]
+    pub ruleset: String,
     pub flavor: String,
     pub faction: String,
     pub member_count: i64,
@@ -2089,7 +2121,7 @@ pub async fn get_guild_rankings(
     let db = state.db.lock().unwrap();
     let mut stmt = match db.prepare(
         "SELECT
-            g.id, g.name, g.slug, g.realm, g.flavor, g.faction,
+            g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction,
             (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id) AS member_count,
             COALESCE(COUNT(DISTINCT CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN f.boss_name END), 0) AS unique_kills,
             COALESCE(SUM(CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN 1 ELSE 0 END), 0) AS total_kills,
@@ -2115,20 +2147,25 @@ pub async fn get_guild_rankings(
     };
     let mut rows: Vec<GuildKillRankingRow> = stmt
         .query_map(params![flavor], |r| {
+            let raw_realm: String = r.get(3)?;
+            let raw_ruleset: String = r.get(4)?;
+            let fl: String = r.get(5)?;
+            let ruleset = crate::game_scope::normalize_ruleset(&fl, &raw_ruleset, &raw_realm);
             Ok(GuildKillRankingRow {
                 rank: 0,
                 guild_id: r.get(0)?,
                 name: r.get(1)?,
                 slug: r.get(2)?,
-                realm: r.get(3)?,
-                flavor: r.get(4)?,
-                faction: r.get(5)?,
-                member_count: r.get(6)?,
-                unique_bosses_killed: r.get(7)?,
-                total_boss_kills: r.get(8)?,
-                total_reports: r.get(9)?,
-                best_kill_ms: r.get(10)?,
-                latest_kill_at: r.get(11)?,
+                realm: raw_realm,
+                ruleset,
+                flavor: fl,
+                faction: r.get(6)?,
+                member_count: r.get(7)?,
+                unique_bosses_killed: r.get(8)?,
+                total_boss_kills: r.get(9)?,
+                total_reports: r.get(10)?,
+                best_kill_ms: r.get(11)?,
+                latest_kill_at: r.get(12)?,
             })
         })
         .ok()

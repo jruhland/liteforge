@@ -6,6 +6,7 @@ pub mod companion;
 pub mod deeplink;
 pub mod discovery;
 pub mod fingerprint;
+pub mod game_scope;
 pub mod guide;
 pub mod installer;
 pub mod market;

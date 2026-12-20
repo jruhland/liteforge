@@ -985,18 +985,7 @@ fn normalize_bnet_faction(raw: &str) -> String {
 }
 
 fn normalize_forever_ruleset_label(raw: &str) -> String {
-    let t = raw.trim();
-    if t.is_empty() {
-        return String::new();
-    }
-    match t.to_ascii_uppercase().as_str() {
-        "NORMAL" | "PVE" => "Normal".to_string(),
-        "PVP" => "PvP".to_string(),
-        "RP" | "ROLEPLAY" => "Roleplay".to_string(),
-        "RPPVP" | "RP_PVP" | "ROLEPLAY_PVP" => "RP-PvP".to_string(),
-        "HARDCORE" | "HC" => "Hardcore".to_string(),
-        _ => t.to_string(),
-    }
+    crate::game_scope::normalize_ruleset_label(raw)
 }
 
 fn strip_url_query(raw: &str) -> String {

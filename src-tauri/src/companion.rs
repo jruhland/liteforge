@@ -1020,44 +1020,31 @@ pub async fn sync_loot_council_awards(
         return Ok(0);
     }
 
-    let client_flavor = match client.flavor {
-        crate::models::WowFlavor::Forever => "forever",
-        crate::models::WowFlavor::ClassicEra => "classic_era",
-        crate::models::WowFlavor::ClassicAnniversary => "classic_anniversary",
-        crate::models::WowFlavor::Classic | crate::models::WowFlavor::ClassicPtr => "classic",
-        _ => "retail",
-    };
     let mut uploaded = 0usize;
     for award in pending {
-        let award_realm = award.realm.trim().to_ascii_lowercase();
-        let target_guild = guilds
+        let award_scope =
+            crate::game_scope::GameScope::from_client(client.flavor, &cfg.market_region, "", &award.realm);
+        let parsed_guilds: Vec<(i64, crate::game_scope::GameScope)> = guilds
             .iter()
-            .find(|g| {
-                let gf = g
-                    .get("flavor")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let gr = g
-                    .get("realm")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                gf == client_flavor && (!award_realm.is_empty() && gr == award_realm)
+            .filter_map(|g| {
+                let id = g.get("id")?.as_i64()?;
+                let gf = g.get("flavor").and_then(|v| v.as_str()).unwrap_or("");
+                let grs = g.get("ruleset").and_then(|v| v.as_str()).unwrap_or("");
+                let grlm = g.get("realm").and_then(|v| v.as_str()).unwrap_or("");
+                Some((
+                    id,
+                    crate::game_scope::GameScope::from_parts(gf, &cfg.market_region, grs, grlm),
+                ))
             })
-            .or_else(|| {
-                guilds.iter().find(|g| {
-                    let gf = g
-                        .get("flavor")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    gf == client_flavor
-                })
-            })
-            .or_else(|| guilds.first());
+            .collect();
+        let target_guild_id = parsed_guilds
+            .iter()
+            .find(|(_, gs)| gs.matches_partition(&award_scope))
+            .or_else(|| parsed_guilds.iter().find(|(_, gs)| gs.flavor == award_scope.flavor))
+            .or_else(|| parsed_guilds.first())
+            .map(|(id, _)| *id);
 
-        let Some(guild_id) = target_guild.and_then(|g| g.get("id")).and_then(|v| v.as_i64()) else {
+        let Some(guild_id) = target_guild_id else {
             continue;
         };
         let payload = serde_json::json!({

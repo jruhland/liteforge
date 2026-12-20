@@ -30,6 +30,7 @@ mod guild_ops;
 mod guild_raids;
 mod logs_server;
 mod game_config;
+mod game_scope;
 mod media;
 mod og_card;
 mod news;
@@ -234,36 +235,7 @@ pub(crate) fn sanitize_part(s: &str, max_len: usize) -> String {
 ///   `"roleplay-pvp"`, etc.) from the selected Forever ruleset when `"default"` / empty is passed.
 /// - In Retail & Classic flavors, uses `"default"` so data is keyed cleanly by Server (`realm`).
 fn normalize_upload_ruleset(flavor: &str, raw_ruleset: &str, realm: &str) -> String {
-    if flavor != "forever" {
-        return "default".to_string();
-    }
-    let clean_rs = sanitize_part(raw_ruleset, 24).replace(' ', "-");
-    if !clean_rs.is_empty() && clean_rs != "default" {
-        return match clean_rs.as_str() {
-            "hc" => "hardcore".to_string(),
-            _ => clean_rs,
-        };
-    }
-
-    let mut base = realm.trim();
-    for suffix in ["-Horde", "-Alliance", "-Neutral", " Horde", " Alliance", " Neutral"] {
-        if base.len() > suffix.len()
-            && base[base.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        {
-            base = base[..base.len() - suffix.len()].trim();
-            break;
-        }
-    }
-    let lower = base.to_ascii_lowercase();
-    match lower.as_str() {
-        "" | "default" => "pvp".to_string(),
-        "hc" | "hardcore" => "hardcore".to_string(),
-        "pvp" => "pvp".to_string(),
-        "pve" | "normal" => "pve".to_string(),
-        "rp-pvp" | "rppvp" | "roleplay pvp" | "roleplay-pvp" => "roleplay-pvp".to_string(),
-        "rp" | "roleplay" => "roleplay".to_string(),
-        other => sanitize_part(other, 24).replace(' ', "-"),
-    }
+    game_scope::normalize_ruleset(flavor, raw_ruleset, realm)
 }
 
 fn migrate_legacy_forever_rulesets(conn: &mut Connection) {
