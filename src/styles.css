@@ -10615,6 +10615,146 @@ a.lf-dropdown-sync-btn {
   background: #fbbf24;
 }
 
+/* Armory Reputations, PvP & Crafter Directory */
+.lf-armory-rep-pvp-wrap {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.lf-armory-pvp-card,
+.lf-armory-rep-card {
+  background: rgba(13, 17, 26, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 10px;
+  padding: 14px;
+}
+
+.lf-armory-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.lf-armory-panel-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  color: #f3f4f6;
+}
+
+.lf-armory-pvp-rank {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f5c542;
+}
+
+.lf-armory-pvp-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px;
+}
+
+.lf-armory-pvp-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lf-armory-pvp-stats span {
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.lf-armory-pvp-stats strong {
+  font-size: 14px;
+  color: #f9fafb;
+}
+
+.lf-armory-rep-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.lf-armory-rep-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lf-armory-rep-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.lf-armory-rep-meta strong {
+  color: #e5e7eb;
+}
+
+.lf-armory-rep-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.lf-armory-rep-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.lf-crafter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.lf-crafter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(13, 17, 26, 0.8);
+  color: #f3f4f6;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.lf-crafter-card:hover {
+  border-color: rgba(212, 168, 83, 0.55);
+  background: rgba(22, 28, 42, 0.9);
+}
+
+.lf-crafter-card-top,
+.lf-crafter-card-sub {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.lf-crafter-skill {
+  font-size: 11px;
+  color: #d4a853;
+  white-space: nowrap;
+}
+
+.lf-crafter-card-sub {
+  font-size: 11.5px;
+  color: #9ca3af;
+}
+
 .lf-wow-tree-canvas.horizontal {
   padding: 12px 14px 14px;
 }

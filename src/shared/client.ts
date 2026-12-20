@@ -4,6 +4,7 @@ import type {
   ArmoryBuildSummary,
   ArmoryCharacterDetail,
   ArmoryCharacterSummary,
+  CrafterDirectoryEntry,
   ArmoryMyCharactersResponse,
   CodexComment,
   CodexEntityKind,
@@ -1047,6 +1048,27 @@ export const sharedClient = {
       throw new Error(errMsg);
     }
     return (await resp.json()) as ArmoryBnetSyncResponse;
+  },
+
+  listCrafters(params?: {
+    flavor?: string;
+    q?: string;
+    profession?: string;
+    realm?: string;
+    faction?: string;
+    limit?: number;
+  }): Promise<{ flavor: string; crafters: CrafterDirectoryEntry[] }> {
+    const qs = new URLSearchParams();
+    if (params?.flavor) qs.set("flavor", params.flavor);
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.profession?.trim()) qs.set("profession", params.profession.trim());
+    if (params?.realm?.trim()) qs.set("realm", params.realm.trim());
+    if (params?.faction?.trim()) qs.set("faction", params.faction.trim());
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return getJson<{ flavor: string; crafters: CrafterDirectoryEntry[] }>(
+      `/api/v1/armory/crafters${suffix}`,
+    );
   },
 
   listArmoryCharacters(params?: {

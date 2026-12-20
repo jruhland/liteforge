@@ -1041,6 +1041,37 @@ export interface ArmoryCharacterSummary {
   syncedAt: number;
 }
 
+export interface ArmoryReputation {
+  name: string;
+  standingId: number;
+  barMin: number;
+  barMax: number;
+  barValue: number;
+}
+
+export interface ArmoryPvpSummary {
+  rank: number;
+  rankName: string;
+  rankProgress: number;
+  lifetimeKills: number;
+  lifetimeHighestRank: number;
+  yesterdayKills: number;
+  yesterdayHonor: number;
+}
+
+export interface CrafterDirectoryEntry {
+  charName: string;
+  realm: string;
+  realmSlug: string;
+  faction: string;
+  profession: string;
+  skillLevel: number;
+  recipeName: string;
+  itemId: number;
+  updatedAt: number;
+  flavor: string;
+}
+
 export interface ArmoryCharacterDetail extends ArmoryCharacterSummary {
   renderUrl?: string;
   isOwner: boolean;
@@ -1048,6 +1079,8 @@ export interface ArmoryCharacterDetail extends ArmoryCharacterSummary {
   talents: ArmoryTalentsPayload;
   stats: ArmoryStatsPayload;
   professions: ArmoryProfession[];
+  reputations?: ArmoryReputation[];
+  pvp?: ArmoryPvpSummary;
 }
 
 export interface ArmoryMyCharactersResponse {

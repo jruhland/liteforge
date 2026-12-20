@@ -17,3 +17,11 @@ Track ideas here with explicit status and reasoning so we don't re-pitch the sam
   - *Why rejected:* Explicitly thrown away by user. Do not re-propose.
 - **Codex Weekly Digest → In-Game Companion Tooltips** *(from `v0.54.0` brainstorm #5)*
   - *Why rejected:* Explicitly thrown away by user. Do not re-propose.
+- **Profession Profit Dashboard (`/{flavor}/professions`)** *(from Codex brainstorm #2)*
+  - *Why rejected:* User explicitly rejected AH web profit dashboards ("worthless, never mention again"). AH tooling belongs in the addon, not web dashboards.
+- **Full Quest-Chain & Object `/way` Macros + Farming Loops** *(from Codex brainstorm #3)*
+  - *Why rejected:* User explicitly dismissed ("worthless, never mention again").
+- **Market Watchlist & Web Price Alerts (Discord/Bell Notifications)** *(from `v0.51.0` brainstorm #2)*
+  - *Why rejected:* User explicitly asked to stop suggesting AH web features; anything posted online for AH is not useful — use guides instead.
+- **Codex Coverage & "Most Needed" Bounty Board** *(from `v0.51.0` brainstorm #4)*
+  - *Why rejected:* User doesn't want bounties; players naturally collect data by using the addon, and client data mining fills the rest once installed.

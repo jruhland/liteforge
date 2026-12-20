@@ -37,7 +37,7 @@ jobs:
           for toc in addon/LiteForgeCompanion*/LiteForgeCompanion*.toc; do
             sed -i "s/^## Version:.*/## Version: $VER/" "$toc"
           done
-          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion LiteForgeCompanion_Cooldowns LiteForgeCompanion_Guide LiteForgeCompanion_Codex)
+          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion LiteForgeCompanion_Cooldowns LiteForgeCompanion_Guide LiteForgeCompanion_Codex LiteForgeCompanion_Armory)
 
       - name: Upload Hot-UI OTA assets to latest GitHub Release
         env:

@@ -431,6 +431,58 @@ struct OutgoingArmoryProfession {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct OutgoingArmoryReputation {
+    name: String,
+    #[serde(default)]
+    standing_id: i64,
+    #[serde(default)]
+    bar_min: i64,
+    #[serde(default)]
+    bar_max: i64,
+    #[serde(default)]
+    bar_value: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryPvpSummary {
+    #[serde(default)]
+    rank: i64,
+    #[serde(default)]
+    rank_name: String,
+    #[serde(default)]
+    rank_progress: f64,
+    #[serde(default)]
+    lifetime_kills: i64,
+    #[serde(default)]
+    lifetime_highest_rank: i64,
+    #[serde(default)]
+    yesterday_kills: i64,
+    #[serde(default)]
+    yesterday_honor: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryRecipeItem {
+    name: String,
+    #[serde(default)]
+    item_id: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingArmoryRecipeBook {
+    #[serde(default)]
+    skill: i64,
+    #[serde(default)]
+    updated_at: i64,
+    #[serde(default)]
+    items: Vec<OutgoingArmoryRecipeItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct OutgoingArmoryCharacter {
     name: String,
     realm: String,
@@ -454,6 +506,12 @@ struct OutgoingArmoryCharacter {
     stats: OutgoingArmoryStats,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     professions: Vec<OutgoingArmoryProfession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reputations: Vec<OutgoingArmoryReputation>,
+    #[serde(default)]
+    pvp: OutgoingArmoryPvpSummary,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    recipes: BTreeMap<String, OutgoingArmoryRecipeBook>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1055,6 +1113,9 @@ fn parse_lua_armory_character(
     let mut talents = OutgoingArmoryTalents::default();
     let mut stats = OutgoingArmoryStats::default();
     let mut professions = Vec::new();
+    let mut reputations = Vec::new();
+    let mut pvp = OutgoingArmoryPvpSummary::default();
+    let mut recipes: BTreeMap<String, OutgoingArmoryRecipeBook> = BTreeMap::new();
 
     if let Some(arm) = arm_tbl {
         if let Some(eq_tbl) = arm.get("equipment").and_then(|v| v.as_table()) {
@@ -1173,6 +1234,82 @@ fn parse_lua_armory_character(
             prof_rows.sort_by_key(|p| p.0);
             professions = prof_rows.into_iter().map(|p| p.1).collect();
         }
+
+        if let Some(rep_tbl) = arm.get("reputations").and_then(|v| v.as_table()) {
+            let mut rep_rows: Vec<(usize, OutgoingArmoryReputation)> = Vec::new();
+            for (rk, rv) in rep_tbl {
+                let Some(robj) = rv.as_table() else { continue };
+                let Some(rname) = val_str(robj.get("name")) else {
+                    continue;
+                };
+                let idx = rk.parse::<usize>().unwrap_or(0);
+                rep_rows.push((
+                    idx,
+                    OutgoingArmoryReputation {
+                        name: rname,
+                        standing_id: val_i64(robj.get("standingId")).unwrap_or(4),
+                        bar_min: val_i64(robj.get("barMin")).unwrap_or(0),
+                        bar_max: val_i64(robj.get("barMax")).unwrap_or(0),
+                        bar_value: val_i64(robj.get("barValue")).unwrap_or(0),
+                    },
+                ));
+            }
+            rep_rows.sort_by_key(|p| p.0);
+            reputations = rep_rows.into_iter().map(|p| p.1).collect();
+        }
+
+        if let Some(pvp_tbl) = arm.get("pvp").and_then(|v| v.as_table()) {
+            pvp = OutgoingArmoryPvpSummary {
+                rank: val_i64(pvp_tbl.get("rank")).unwrap_or(0).max(0),
+                rank_name: val_str(pvp_tbl.get("rankName")).unwrap_or_default(),
+                rank_progress: pvp_tbl
+                    .get("rankProgress")
+                    .and_then(|v| match v {
+                        LuaVal::Num(n) => Some(*n),
+                        _ => None,
+                    })
+                    .unwrap_or(0.0),
+                lifetime_kills: val_i64(pvp_tbl.get("lifetimeKills")).unwrap_or(0).max(0),
+                lifetime_highest_rank: val_i64(pvp_tbl.get("lifetimeHighestRank"))
+                    .unwrap_or(0)
+                    .max(0),
+                yesterday_kills: val_i64(pvp_tbl.get("yesterdayKills")).unwrap_or(0).max(0),
+                yesterday_honor: val_i64(pvp_tbl.get("yesterdayHonor")).unwrap_or(0).max(0),
+            };
+        }
+
+        if let Some(rec_map) = arm.get("recipes").and_then(|v| v.as_table()) {
+            for (prof_name, book_val) in rec_map {
+                let Some(bobj) = book_val.as_table() else {
+                    continue;
+                };
+                let skill = val_i64(bobj.get("skill")).unwrap_or(0).max(0);
+                let updated_at = val_i64(bobj.get("updatedAt")).unwrap_or(0).max(0);
+                let mut items = Vec::new();
+                if let Some(it_tbl) = bobj.get("items").and_then(|v| v.as_table()) {
+                    for (_, iv) in it_tbl {
+                        let Some(iobj) = iv.as_table() else { continue };
+                        let Some(iname) = val_str(iobj.get("name")) else {
+                            continue;
+                        };
+                        items.push(OutgoingArmoryRecipeItem {
+                            name: iname,
+                            item_id: val_i64(iobj.get("itemId")).unwrap_or(0).max(0),
+                        });
+                    }
+                }
+                if !items.is_empty() {
+                    recipes.insert(
+                        prof_name.clone(),
+                        OutgoingArmoryRecipeBook {
+                            skill,
+                            updated_at,
+                            items,
+                        },
+                    );
+                }
+            }
+        }
     }
 
     Some(OutgoingArmoryCharacter {
@@ -1188,6 +1325,9 @@ fn parse_lua_armory_character(
         talents,
         stats,
         professions,
+        reputations,
+        pvp,
+        recipes,
     })
 }
 

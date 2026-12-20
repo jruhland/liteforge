@@ -1629,6 +1629,10 @@ async fn main() {
             get(armory::list_public_armory_characters),
         )
         .route(
+            "/api/v1/armory/crafters",
+            get(armory::list_crafters),
+        )
+        .route(
             "/api/v1/armory/character/{realm}/{name}",
             get(armory::get_public_armory_character),
         )

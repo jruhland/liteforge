@@ -6,6 +6,7 @@ Durable principles learned from user feedback. Check these before designing or s
 - **Match the real WoW Forever client exactly.** Never ship hand-authored approximations for talent trees, Legacy grids, empty placeholders, ranks, or prerequisites when client data or a verified mirror (`wowforevertalents.com`, build `1.60.1.71427`) is available.
 - **Be honest about gaps.** If Battle.net doesn't return data (e.g., Legacy perks or pre-fix talent ranks), surface a concise explanatory state instead of showing silent empty grids.
 - **Opportunistic Codex ingestion.** Any cheap, authentic data source we already touch (e.g., Battle.net & Companion Armory syncs) should feed Codex automatically.
+- **Modular passive data mining via separate child addons.** New collectors (like `LiteForgeCompanion_Armory` for Reputations, PvP, and known profession recipes) belong in their own disableable child addon rather than bloating existing modules.
 
 ## Auth, Sync & Attribution
 - **Battle.net login required for all uploads** (market scans, combat logs, Codex, WTF backups). Attribute uploads by BattleTag, never computer username.
@@ -22,3 +23,10 @@ Durable principles learned from user feedback. Check these before designing or s
 - **Pause non-essential desktop polling when hidden** (`document.hidden`).
 - **Keep `BACKEND_API_VERSION` unchanged** whenever Rust IPC contracts stay backwards-compatible so changes ship instantly via Hot-UI OTA.
 - **Avoid heavy reverse-engineering maintenance burdens** (e.g., full combat sims).
+- **Abstract OpenGraph & rich embeds once.** Use the single `buildOgMeta()` helper (`src/web/og.ts`) backed by `server/src/og_card.rs` (`/api/v1/og/card.png` and `/api/v1/og/codex/...png`) so every current and future page gets rich Discord/Slack PNG previews automatically with zero per-page boilerplate.
+
+## Scope & Feature Guardrails
+- **Never expose user BattleTags on public UI.** Strip `#12345` discriminators everywhere in public Codex comments, packs, and uploads.
+- **No web-only Auction House tools/alerts.** Keep AH utility inside the addon/desktop; use Guides for economy advice.
+- **No contributor bounty boards.** Natural Companion usage plus client data mining handles Codex coverage.
+- **Strict WoW Forever content fidelity.** No Molten Core in Forever guides/encounters; respect the 40-quest cap; route players to Mount Hyjal as early as level 57.

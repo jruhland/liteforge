@@ -3157,6 +3157,7 @@ export function App() {
             "liteforgecompanion_codex",
             "liteforgecompanion_guide",
             "liteforgecompanion_cooldowns",
+            "liteforgecompanion_armory",
           ].every((req) =>
             comp.folders.some((f) => f.toLowerCase() === req),
           );

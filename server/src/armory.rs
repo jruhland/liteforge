@@ -251,6 +251,77 @@ pub struct ArmoryCharacterDetail {
     pub talents: ArmoryTalentsPayload,
     pub stats: ArmoryStatsPayload,
     pub professions: Vec<ArmoryProfession>,
+    #[serde(default)]
+    pub reputations: Vec<ArmoryReputation>,
+    #[serde(default)]
+    pub pvp: ArmoryPvpSummary,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmoryReputation {
+    pub name: String,
+    #[serde(default)]
+    pub standing_id: i64,
+    #[serde(default)]
+    pub bar_min: i64,
+    #[serde(default)]
+    pub bar_max: i64,
+    #[serde(default)]
+    pub bar_value: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmoryPvpSummary {
+    #[serde(default)]
+    pub rank: i64,
+    #[serde(default)]
+    pub rank_name: String,
+    #[serde(default)]
+    pub rank_progress: f64,
+    #[serde(default)]
+    pub lifetime_kills: i64,
+    #[serde(default)]
+    pub lifetime_highest_rank: i64,
+    #[serde(default)]
+    pub yesterday_kills: i64,
+    #[serde(default)]
+    pub yesterday_honor: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmoryRecipeItem {
+    pub name: String,
+    #[serde(default)]
+    pub item_id: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmoryRecipeBook {
+    #[serde(default)]
+    pub skill: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub items: Vec<ArmoryRecipeItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrafterDirectoryEntry {
+    pub char_name: String,
+    pub realm: String,
+    pub realm_slug: String,
+    pub faction: String,
+    pub profession: String,
+    pub skill_level: i64,
+    pub recipe_name: String,
+    pub item_id: i64,
+    pub updated_at: i64,
+    pub flavor: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -364,8 +435,37 @@ pub fn init_armory_tables(conn: &Connection) -> rusqlite::Result<()> {
             ON armory_builds (flavor, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_armory_builds_author
             ON armory_builds (author_user_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS crafter_recipes (
+            flavor            TEXT NOT NULL,
+            realm_slug        TEXT NOT NULL,
+            realm             TEXT NOT NULL DEFAULT '',
+            char_name         TEXT NOT NULL,
+            char_name_lower   TEXT NOT NULL,
+            faction           TEXT NOT NULL DEFAULT '',
+            profession        TEXT NOT NULL,
+            recipe_name       TEXT NOT NULL,
+            recipe_name_lower TEXT NOT NULL,
+            item_id           INTEGER NOT NULL DEFAULT 0,
+            skill_level       INTEGER NOT NULL DEFAULT 0,
+            updated_at        INTEGER NOT NULL,
+            PRIMARY KEY (flavor, realm_slug, char_name_lower, profession, recipe_name_lower)
+        );
+        CREATE INDEX IF NOT EXISTS idx_crafter_recipes_name
+            ON crafter_recipes (flavor, recipe_name_lower);
+        CREATE INDEX IF NOT EXISTS idx_crafter_recipes_item
+            ON crafter_recipes (flavor, item_id);
         ",
     )?;
+    // Safe idempotent column migrations for Reputations & PvP
+    let _ = conn.execute(
+        "ALTER TABLE armory_characters ADD COLUMN reputations_json TEXT NOT NULL DEFAULT '[]'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE armory_characters ADD COLUMN pvp_json TEXT NOT NULL DEFAULT '{}'",
+        [],
+    );
     Ok(())
 }
 
@@ -609,6 +709,12 @@ pub struct IncomingSyncCharacter {
     pub stats: ArmoryStatsPayload,
     #[serde(default)]
     pub professions: Vec<ArmoryProfession>,
+    #[serde(default)]
+    pub reputations: Vec<ArmoryReputation>,
+    #[serde(default)]
+    pub pvp: ArmoryPvpSummary,
+    #[serde(default)]
+    pub recipes: HashMap<String, ArmoryRecipeBook>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -681,22 +787,28 @@ pub fn upsert_armory_character(
     let tal_json = serde_json::to_string(&ch.talents).unwrap_or_else(|_| "{}".into());
     let st_json = serde_json::to_string(&ch.stats).unwrap_or_else(|_| "{}".into());
     let prof_json = serde_json::to_string(&ch.professions).unwrap_or_else(|_| "[]".into());
+    let rep_json = serde_json::to_string(&ch.reputations).unwrap_or_else(|_| "[]".into());
+    let pvp_json = serde_json::to_string(&ch.pvp).unwrap_or_else(|_| "{}".into());
     let has_eq = !clean_eq.is_empty();
     let has_tal = !ch.talents.trees.is_empty() || !spec_name.is_empty();
     let has_stats = ch.stats.health > 0 || ch.stats.stamina > 0 || ch.stats.armor > 0;
     let has_profs = !ch.professions.is_empty();
+    let has_reps = !ch.reputations.is_empty();
+    let has_pvp = ch.pvp.rank > 0 || ch.pvp.lifetime_kills > 0 || ch.pvp.lifetime_highest_rank > 0;
 
     db.execute(
         "INSERT INTO armory_characters (
             owner_user_id, owner_battletag, flavor, region, realm, realm_slug,
             name, name_lower, level, race, class_name, faction, guild_name, title,
             spec_name, talent_summary, avg_item_level, avatar_url, render_url,
-            equipment_json, talents_json, stats_json, professions_json, source, synced_at
+            equipment_json, talents_json, stats_json, professions_json,
+            reputations_json, pvp_json, source, synced_at
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
             ?15, ?16, ?17, ?18, ?19,
-            ?20, ?21, ?22, ?23, ?24, ?25
+            ?20, ?21, ?22, ?23,
+            ?30, ?31, ?24, ?25
          )
          ON CONFLICT(flavor, realm_slug, name_lower) DO UPDATE SET
             owner_user_id = excluded.owner_user_id,
@@ -717,6 +829,8 @@ pub fn upsert_armory_character(
             talents_json = CASE WHEN ?27 THEN excluded.talents_json ELSE armory_characters.talents_json END,
             stats_json = CASE WHEN ?28 THEN excluded.stats_json ELSE armory_characters.stats_json END,
             professions_json = CASE WHEN ?29 THEN excluded.professions_json ELSE armory_characters.professions_json END,
+            reputations_json = CASE WHEN ?32 THEN excluded.reputations_json ELSE armory_characters.reputations_json END,
+            pvp_json = CASE WHEN ?33 THEN excluded.pvp_json ELSE armory_characters.pvp_json END,
             source = excluded.source,
             synced_at = excluded.synced_at",
         params![
@@ -749,8 +863,53 @@ pub fn upsert_armory_character(
             has_tal,
             has_stats,
             has_profs,
+            rep_json,
+            pvp_json,
+            has_reps,
+            has_pvp,
         ],
     )?;
+
+    // Upsert known profession recipes into the public Crafter Directory index
+    if !ch.recipes.is_empty() {
+        for (prof_name, book) in &ch.recipes {
+            let clean_prof = prof_name.trim();
+            if clean_prof.is_empty() || book.items.is_empty() {
+                continue;
+            }
+            let _ = db.execute(
+                "DELETE FROM crafter_recipes
+                 WHERE flavor = ?1 AND realm_slug = ?2 AND char_name_lower = ?3 AND profession = ?4",
+                params![flavor, realm_slug, name_lower, clean_prof],
+            );
+            for item in book.items.iter().take(600) {
+                let rname = item.name.trim();
+                if rname.is_empty() {
+                    continue;
+                }
+                let _ = db.execute(
+                    "INSERT OR REPLACE INTO crafter_recipes (
+                        flavor, realm_slug, realm, char_name, char_name_lower, faction,
+                        profession, recipe_name, recipe_name_lower, item_id, skill_level, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        flavor,
+                        realm_slug,
+                        clean_realm,
+                        clean_name,
+                        name_lower,
+                        faction,
+                        clean_prof,
+                        rname,
+                        rname.to_lowercase(),
+                        item.item_id.max(0),
+                        book.skill.max(0),
+                        if book.updated_at > 0 { book.updated_at } else { now },
+                    ],
+                );
+            }
+        }
+    }
     Ok(true)
 }
 
@@ -1429,6 +1588,9 @@ pub async fn sync_user_characters_from_bnet(
             talents: ArmoryTalentsPayload::default(),
             stats: ArmoryStatsPayload::default(),
             professions: Vec::new(),
+            reputations: Vec::new(),
+            pvp: ArmoryPvpSummary::default(),
+            recipes: HashMap::new(),
         };
 
         // 1. Character summary (tries realmless Forever URL / href first, falls back cleanly)
@@ -2117,7 +2279,8 @@ pub async fn get_public_armory_character(
                 "SELECT id, owner_user_id, owner_battletag, flavor, region, realm, realm_slug,
                         name, level, race, class_name, faction, guild_name, title,
                         spec_name, talent_summary, avg_item_level, avatar_url, render_url,
-                        equipment_json, talents_json, stats_json, professions_json, source, synced_at
+                        equipment_json, talents_json, stats_json, professions_json,
+                        source, synced_at, reputations_json, pvp_json
                  FROM armory_characters
                  WHERE (realm_slug = ?1 OR LOWER(realm) = ?2 OR (?5 = 'forever' AND ?1 = 'forever'))
                    AND (name_lower = ?3 OR REPLACE(name_lower, ' ', '-') = ?3 OR REPLACE(name_lower, '-', ' ') = ?3)
@@ -2158,6 +2321,8 @@ pub async fn get_public_armory_character(
                         r.get::<_, String>(22)?,
                         r.get::<_, String>(23)?,
                         r.get::<_, i64>(24)?,
+                        r.get::<_, String>(25)?,
+                        r.get::<_, String>(26)?,
                     ))
                 },
             )
@@ -2189,6 +2354,8 @@ pub async fn get_public_armory_character(
     let talents: ArmoryTalentsPayload = serde_json::from_str(&row.20).unwrap_or_default();
     let stats: ArmoryStatsPayload = serde_json::from_str(&row.21).unwrap_or_default();
     let professions: Vec<ArmoryProfession> = serde_json::from_str(&row.22).unwrap_or_default();
+    let reputations: Vec<ArmoryReputation> = serde_json::from_str(&row.25).unwrap_or_default();
+    let pvp: ArmoryPvpSummary = serde_json::from_str(&row.26).unwrap_or_default();
 
     let detail = ArmoryCharacterDetail {
         id: row.0,
@@ -2214,11 +2381,109 @@ pub async fn get_public_armory_character(
         talents,
         stats,
         professions,
+        reputations,
+        pvp,
         source: row.23,
         synced_at: row.24,
     };
 
     (StatusCode::OK, Json(detail)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CraftersQuery {
+    #[serde(default)]
+    pub flavor: String,
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub profession: String,
+    #[serde(default)]
+    pub realm: String,
+    #[serde(default)]
+    pub faction: String,
+    #[serde(default = "default_crafters_limit")]
+    pub limit: i64,
+}
+
+fn default_crafters_limit() -> i64 {
+    60
+}
+
+pub async fn list_crafters(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<CraftersQuery>,
+) -> impl IntoResponse {
+    let flavor = if q.flavor.trim().is_empty() || q.flavor == "all" {
+        "forever".to_string()
+    } else {
+        sanitize_part(&q.flavor, 24)
+    };
+    let search = q.q.trim().to_lowercase();
+    let prof = q.profession.trim().to_lowercase();
+    let realm = q.realm.trim().to_lowercase();
+    let faction = q.faction.trim().to_lowercase();
+    let limit = q.limit.clamp(1, 200);
+
+    let pattern = format!("%{search}%");
+    let rows_res: Result<Vec<CrafterDirectoryEntry>, String> = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        db.prepare(
+            "SELECT char_name, realm, realm_slug, faction, profession, skill_level,
+                    recipe_name, item_id, updated_at, flavor
+             FROM crafter_recipes
+             WHERE flavor = ?1
+               AND (?2 = '' OR recipe_name_lower LIKE ?3 OR char_name_lower LIKE ?3)
+               AND (?4 = '' OR LOWER(profession) = ?4)
+               AND (?5 = '' OR LOWER(realm) = ?5 OR realm_slug = ?5)
+               AND (?6 = '' OR LOWER(faction) = ?6)
+             ORDER BY skill_level DESC, updated_at DESC
+             LIMIT ?7",
+        )
+        .map_err(|e| e.to_string())
+        .and_then(|mut stmt| {
+            let iter = stmt
+                .query_map(
+                    params![flavor, search, pattern, prof, realm, faction, limit],
+                    |r| {
+                        Ok(CrafterDirectoryEntry {
+                            char_name: r.get(0)?,
+                            realm: r.get(1)?,
+                            realm_slug: r.get(2)?,
+                            faction: r.get(3)?,
+                            profession: r.get(4)?,
+                            skill_level: r.get(5)?,
+                            recipe_name: r.get(6)?,
+                            item_id: r.get(7)?,
+                            updated_at: r.get(8)?,
+                            flavor: r.get(9)?,
+                        })
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(iter.filter_map(Result::ok).collect())
+        })
+    };
+
+    let rows = match rows_res {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response();
+        }
+    };
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "flavor": flavor,
+            "crafters": rows,
+        })),
+    )
+        .into_response()
 }
 
 // ============================================================================
@@ -2799,6 +3064,9 @@ mod tests {
                 rank: 300,
                 max_rank: 300,
             }],
+            reputations: Vec::new(),
+            pvp: ArmoryPvpSummary::default(),
+            recipes: HashMap::new(),
         };
 
         assert!(upsert_armory_character(
@@ -3021,6 +3289,9 @@ mod tests {
             talents: ArmoryTalentsPayload::default(),
             stats: ArmoryStatsPayload::default(),
             professions: Vec::new(),
+            reputations: Vec::new(),
+            pvp: ArmoryPvpSummary::default(),
+            recipes: HashMap::new(),
         };
         apply_bnet_character_summary_json("forever", &mut incoming, &summary_json);
         assert_eq!(incoming.name, "Sylendra Eulenfeld");

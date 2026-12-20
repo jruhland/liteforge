@@ -50,12 +50,15 @@ import type {
   ArmoryCharacterSummary,
   ArmoryEquippedItem,
   ArmoryProfession,
+  ArmoryPvpSummary,
+  ArmoryReputation,
   ArmoryStatsPayload,
   ArmoryTalentOrderStep,
   ArmoryTalentsPayload,
   ArmoryTalentTreeAllocation,
   CodexItemDetail,
   CodexSearchHit,
+  CrafterDirectoryEntry,
   SharedAuthUser,
 } from "./types";
 import { equipLocLabel, qualityHex, wowClassColor } from "./ui";
@@ -3528,6 +3531,11 @@ export function ArmoryView({
                       />
                     ))}
                   </div>
+
+                  <ArmoryReputationsAndPvpPanel
+                    pvp={charDetail.pvp}
+                    reputations={charDetail.reputations}
+                  />
                 </>
               ) : curTab === "legacy" && showLegacy ? (
                 <WowTabbedTalentFrame
@@ -4681,6 +4689,259 @@ export function ArmoryView({
           </div>
         )}
       </section>
+
+      <CrafterFinderSection
+        flavor={flavor}
+        flavorLabel={flavorInfo.shortLabel}
+        onNavigateCharacter={onNavigateCharacter}
+      />
     </div>
+  );
+}
+
+const STANDING_LABELS: Record<number, { label: string; color: string }> = {
+  1: { label: "Hated", color: "#dc2626" },
+  2: { label: "Hostile", color: "#ea580c" },
+  3: { label: "Unfriendly", color: "#f59e0b" },
+  4: { label: "Neutral", color: "#eab308" },
+  5: { label: "Friendly", color: "#22c55e" },
+  6: { label: "Honored", color: "#10b981" },
+  7: { label: "Revered", color: "#3b82f6" },
+  8: { label: "Exalted", color: "#a855f7" },
+};
+
+function ArmoryReputationsAndPvpPanel({
+  pvp,
+  reputations,
+}: {
+  pvp?: ArmoryPvpSummary;
+  reputations?: ArmoryReputation[];
+}) {
+  const [repQuery, setRepQuery] = useState("");
+  const hasPvp =
+    Boolean(pvp) &&
+    ((pvp?.rank || 0) > 0 ||
+      (pvp?.lifetimeKills || 0) > 0 ||
+      (pvp?.lifetimeHighestRank || 0) > 0 ||
+      Boolean(pvp?.rankName));
+  const reps = reputations || [];
+  const filteredReps = useMemo(() => {
+    const q = repQuery.trim().toLowerCase();
+    const list = q ? reps.filter((r) => r.name.toLowerCase().includes(q)) : reps;
+    return [...list].sort(
+      (a, b) => (b.standingId - a.standingId) || (b.barValue - a.barValue),
+    );
+  }, [reps, repQuery]);
+
+  if (!hasPvp && reps.length === 0) return null;
+
+  return (
+    <div className="lf-armory-rep-pvp-wrap">
+      {hasPvp && pvp ? (
+        <section className="lf-armory-pvp-card">
+          <div className="lf-armory-panel-head">
+            <h3>PvP Standing</h3>
+            {pvp.rankName ? (
+              <span className="lf-armory-pvp-rank">
+                {pvp.rankName}
+                {pvp.rank > 0 ? ` (Rank ${pvp.rank})` : ""}
+              </span>
+            ) : pvp.rank > 0 ? (
+              <span className="lf-armory-pvp-rank">Rank {pvp.rank}</span>
+            ) : null}
+          </div>
+          <div className="lf-armory-pvp-stats">
+            <div>
+              <span>Lifetime HKs</span>
+              <strong>{pvp.lifetimeKills.toLocaleString()}</strong>
+            </div>
+            <div>
+              <span>Highest Rank</span>
+              <strong>{pvp.lifetimeHighestRank || "—"}</strong>
+            </div>
+            <div>
+              <span>Yesterday</span>
+              <strong>
+                {pvp.yesterdayKills.toLocaleString()} HK
+                {pvp.yesterdayHonor > 0
+                  ? ` · ${pvp.yesterdayHonor.toLocaleString()} Honor`
+                  : ""}
+              </strong>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {reps.length > 0 ? (
+        <section className="lf-armory-rep-card">
+          <div className="lf-armory-panel-head">
+            <h3>Reputations ({reps.length})</h3>
+            {reps.length > 6 ? (
+              <input
+                type="search"
+                className="lf-input lf-armory-dir-search"
+                value={repQuery}
+                onChange={(e) => setRepQuery(e.target.value)}
+                placeholder="Filter factions…"
+                style={{ maxWidth: 200 }}
+              />
+            ) : null}
+          </div>
+          <div className="lf-armory-rep-list">
+            {filteredReps.map((r) => {
+              const st = STANDING_LABELS[r.standingId] || STANDING_LABELS[4];
+              const max = Math.max(1, r.barMax - r.barMin);
+              const cur = Math.max(0, Math.min(max, r.barValue - r.barMin));
+              const pct = Math.round((cur / max) * 100);
+              return (
+                <div key={r.name} className="lf-armory-rep-row">
+                  <div className="lf-armory-rep-meta">
+                    <strong>{r.name}</strong>
+                    <span style={{ color: st.color }}>
+                      {st.label} · {cur.toLocaleString()} / {max.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="lf-armory-rep-bar">
+                    <div
+                      className="lf-armory-rep-fill"
+                      style={{ width: `${pct}%`, background: st.color }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function CrafterFinderSection({
+  flavor,
+  flavorLabel,
+  onNavigateCharacter,
+}: {
+  flavor: string;
+  flavorLabel: string;
+  onNavigateCharacter?: (flavor: string, realmSlug: string, name: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [profession, setProfession] = useState("");
+  const [faction, setFaction] = useState("");
+  const [rows, setRows] = useState<CrafterDirectoryEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      setLoading(true);
+      sharedClient
+        .listCrafters({
+          flavor,
+          q: query,
+          profession,
+          faction,
+          limit: 40,
+        })
+        .then((res) => {
+          if (!cancelled) setRows(res.crafters || []);
+        })
+        .catch(() => {
+          if (!cancelled) setRows([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [flavor, query, profession, faction]);
+
+  return (
+    <section className="lf-armory-block" style={{ marginTop: 24 }}>
+      <div className="lf-armory-block-head">
+        <div>
+          <h2>{flavorLabel} Crafter Directory</h2>
+          <span>
+            Find players who synced known profession recipes with{" "}
+            <code>LiteForgeCompanion_Armory</code>
+          </span>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search recipe or crafter…"
+            className="lf-input lf-armory-dir-search"
+          />
+          <select
+            className="lf-input"
+            value={profession}
+            onChange={(e) => setProfession(e.target.value)}
+            aria-label="Filter by profession"
+          >
+            <option value="">All Professions</option>
+            <option value="Alchemy">Alchemy</option>
+            <option value="Blacksmithing">Blacksmithing</option>
+            <option value="Enchanting">Enchanting</option>
+            <option value="Engineering">Engineering</option>
+            <option value="Leatherworking">Leatherworking</option>
+            <option value="Tailoring">Tailoring</option>
+            <option value="Cooking">Cooking</option>
+          </select>
+          <select
+            className="lf-input"
+            value={faction}
+            onChange={(e) => setFaction(e.target.value)}
+            aria-label="Filter by faction"
+          >
+            <option value="">All Factions</option>
+            <option value="Alliance">Alliance</option>
+            <option value="Horde">Horde</option>
+          </select>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="lf-armory-empty">Searching crafters…</div>
+      ) : rows.length === 0 ? (
+        <div className="lf-armory-empty">
+          No matching crafters yet. Open your profession window in-game with{" "}
+          <strong>LiteForgeCompanion_Armory</strong> enabled to list your recipes
+          here automatically.
+        </div>
+      ) : (
+        <div className="lf-crafter-grid">
+          {rows.map((r) => (
+            <button
+              key={`${r.realmSlug}:${r.charName}:${r.profession}:${r.recipeName}`}
+              type="button"
+              className="lf-crafter-card"
+              onClick={() =>
+                onNavigateCharacter?.(flavor, r.realmSlug || r.realm, r.charName)
+              }
+            >
+              <div className="lf-crafter-card-top">
+                <strong>{r.recipeName}</strong>
+                <span className="lf-crafter-skill">
+                  {r.profession} {r.skillLevel > 0 ? r.skillLevel : ""}
+                </span>
+              </div>
+              <div className="lf-crafter-card-sub">
+                <span>{r.charName}</span>
+                <span>
+                  {r.faction ? `${r.faction} · ` : ""}
+                  {r.realm}
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
