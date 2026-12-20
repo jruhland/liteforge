@@ -878,13 +878,16 @@ pub async fn list_news_posts(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListNewsQuery>,
 ) -> impl IntoResponse {
-    // If DB is completely empty on cold boot before first background sync finishes, run sync once
+    // Never block HTTP requests on Blizzard fetches — kick off background sync if empty.
     let is_empty: bool = {
         let db = state.db.lock().unwrap();
         crate::db::news_repo::is_empty(&db)
     };
     if is_empty {
-        sync_blizzard_blue_posts(&state).await;
+        let st = state.clone();
+        tokio::spawn(async move {
+            sync_blizzard_blue_posts(&st).await;
+        });
     }
 
     let raw_flavor = q.flavor.as_deref().unwrap_or("forever").trim().to_ascii_lowercase();
@@ -979,16 +982,18 @@ pub async fn get_news_post_detail(
             .into_response();
     };
 
-    // Lazy-hydrate full `cooked` HTML from Blizzard Discourse if only excerpt was cached so far
+    // Never block HTTP requests on live Blizzard fetches — serve cached DB content
+    // immediately and hydrate full HTML asynchronously in the background if missing.
     if body_html.trim().is_empty() {
-        if let Some(fresh_html) = fetch_single_post_cooked(&state.http, summary.post_id).await {
-            body_html = fresh_html.clone();
-            summary.has_full_body = true;
-            let db = state.db.lock().unwrap();
-            let _ = crate::db::news_repo::update_body_html(&db, summary.post_id, &fresh_html);
-        } else {
-            body_html = format!("<p>{}</p>", summary.excerpt);
-        }
+        body_html = format!("<p>{}</p>", summary.excerpt);
+        let st = state.clone();
+        let pid = summary.post_id;
+        tokio::spawn(async move {
+            if let Some(fresh_html) = fetch_single_post_cooked(&st.http, pid).await {
+                let db = st.db.lock().unwrap();
+                let _ = crate::db::news_repo::update_body_html(&db, pid, &fresh_html);
+            }
+        });
     }
 
     let related: Vec<NewsPostSummary> = {

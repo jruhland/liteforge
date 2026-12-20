@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { resolveApiBase, webAuthHeaders } from "./client";
 import { getFlavorInfo } from "./flavors";
 import { useGuildRaidEvents, useGuildTeams } from "./guildQueries";
 import { GuildOpsPanel } from "./GuildOpsPanel";
@@ -79,10 +80,101 @@ export function WebGuildRankingsView(props: {
   const flInfo = getFlavorInfo(props.flavor);
   const [query, setQuery] = useState("");
   const [factionFilter, setFactionFilter] = useState<"all" | "alliance" | "horde">("all");
+  const [realmFilter, setRealmFilter] = useState("all");
+  const [viewMode, setViewMode] = useState<"rankings" | "lfg">("rankings");
+  const [liveRaids, setLiveRaids] = useState<
+    Array<{
+      guildName: string;
+      guildSlug: string;
+      realm: string;
+      zoneName: string;
+      reportCode: string;
+      bossKills: number;
+      wipes: number;
+    }>
+  >([]);
+  const [lfgPosts, setLfgPosts] = useState<
+    Array<{
+      id: number;
+      characterName: string;
+      realm: string;
+      className: string;
+      specName: string;
+      role: string;
+      availability: string;
+      note: string;
+    }>
+  >([]);
+  const [lfgRoleFilter, setLfgRoleFilter] = useState<"all" | "tank" | "healer" | "dps">("all");
+  const [lfgChar, setLfgChar] = useState("");
+  const [lfgRealm, setLfgRealm] = useState("");
+  const [lfgRole, setLfgRole] = useState<"tank" | "healer" | "dps">("dps");
+  const [lfgAvail, setLfgAvail] = useState("");
+  const [lfgNote, setLfgNote] = useState("");
+  const [lfgMsg, setLfgMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(`${resolveApiBase()}/api/v1/guilds/live-progress?flavor=${encodeURIComponent(props.flavor)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { activeRaids?: typeof liveRaids } | null) => {
+        if (!cancelled && d?.activeRaids) setLiveRaids(d.activeRaids);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [props.flavor]);
+
+  const loadLfg = () => {
+    void fetch(
+      `${resolveApiBase()}/api/v1/lfg?flavor=${encodeURIComponent(props.flavor)}&role=${encodeURIComponent(lfgRoleFilter)}`,
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { posts?: typeof lfgPosts } | null) => {
+        if (d?.posts) setLfgPosts(d.posts);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (viewMode === "lfg") loadLfg();
+  }, [viewMode, props.flavor, lfgRoleFilter]);
+
+  const postLfg = async () => {
+    setLfgMsg(null);
+    const res = await fetch(`${resolveApiBase()}/api/v1/lfg`, {
+      method: "POST",
+      headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({
+        flavor: props.flavor,
+        characterName: lfgChar.trim(),
+        realm: lfgRealm.trim(),
+        role: lfgRole,
+        availability: lfgAvail.trim(),
+        note: lfgNote.trim(),
+      }),
+    });
+    const d = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setLfgMsg(d.error || "Sign in with Battle.net to list your character.");
+      return;
+    }
+    setLfgChar("");
+    setLfgNote("");
+    setLfgMsg("Listed your character as Looking for Guild!");
+    loadLfg();
+  };
+
+  const uniqueRealms = useMemo(
+    () => Array.from(new Set(props.rankings.map((r) => r.realm).filter(Boolean))).sort(),
+    [props.rankings],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return props.rankings.filter((r) => {
+      if (realmFilter !== "all" && r.realm !== realmFilter) return false;
       if (
         factionFilter !== "all" &&
         r.faction.toLowerCase() !== factionFilter
@@ -98,7 +190,7 @@ export function WebGuildRankingsView(props: {
       }
       return true;
     });
-  }, [props.rankings, query, factionFilter]);
+  }, [props.rankings, query, factionFilter, realmFilter]);
 
   return (
     <div className="lf-atlas-shell">
@@ -113,28 +205,142 @@ export function WebGuildRankingsView(props: {
             time from uploaded Combat Logs.
           </p>
         </div>
-        <div className="lf-guides-spec-tabs">
-          {(["all", "alliance", "horde"] as const).map((f) => (
-            <button
-              key={f}
-              type="button"
-              className={`lf-guides-class-pill ${factionFilter === f ? "active" : ""}`}
-              onClick={() => setFactionFilter(f)}
+        <div className="lf-guides-spec-tabs" style={{ flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`lf-mini-btn ${viewMode === "rankings" ? "active" : ""}`}
+            onClick={() => setViewMode("rankings")}
+          >
+            Kill Rankings
+          </button>
+          <button
+            type="button"
+            className={`lf-mini-btn ${viewMode === "lfg" ? "active" : ""}`}
+            onClick={() => setViewMode("lfg")}
+          >
+            Players LFG
+          </button>
+          {viewMode === "rankings" &&
+            (["all", "alliance", "horde"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={`lf-guides-class-pill ${factionFilter === f ? "active" : ""}`}
+                onClick={() => setFactionFilter(f)}
+              >
+                {f === "all" ? "All Factions" : f === "alliance" ? "Alliance" : "Horde"}
+              </button>
+            ))}
+          {viewMode === "rankings" && uniqueRealms.length > 1 && (
+            <select
+              className="lf-input"
+              style={{ maxWidth: 160 }}
+              value={realmFilter}
+              onChange={(e) => setRealmFilter(e.target.value)}
             >
-              {f === "all" ? "All Factions" : f === "alliance" ? "Alliance" : "Horde"}
-            </button>
-          ))}
-          <input
-            type="search"
-            className="lf-input"
-            style={{ maxWidth: 220 }}
-            placeholder="Filter guilds…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+              <option value="all">All Realms</option>
+              {uniqueRealms.map((rm) => (
+                <option key={rm} value={rm}>{rm}</option>
+              ))}
+            </select>
+          )}
+          {viewMode === "rankings" && (
+            <input
+              type="search"
+              className="lf-input"
+              style={{ maxWidth: 220 }}
+              placeholder="Filter guilds…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
         </div>
       </div>
 
+      {liveRaids.length > 0 && viewMode === "rankings" && (
+        <div className="lf-section-card" style={{ marginBottom: 12 }}>
+          <div className="lf-guides-row-head" style={{ marginBottom: 8 }}>
+            <strong style={{ fontSize: "0.9rem" }}>Recent Raid Activity (48h)</strong>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {liveRaids.map((lr) => (
+              <button
+                key={lr.reportCode}
+                type="button"
+                className="lf-mini-btn"
+                onClick={() => props.onSelectGuild(lr.guildSlug)}
+              >
+                <strong>{lr.guildName}</strong> · {lr.zoneName} ({lr.bossKills} kills / {lr.wipes} wipes)
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {viewMode === "lfg" ? (
+        <div className="lf-section-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="lf-guides-row-head" style={{ flexWrap: "wrap", gap: 8 }}>
+            <h4 style={{ margin: 0 }}>Players Looking for Guild ({lfgPosts.length})</h4>
+            <div className="lf-guides-spec-tabs">
+              {(["all", "tank", "healer", "dps"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  className={`lf-guides-class-pill ${lfgRoleFilter === r ? "active" : ""}`}
+                  onClick={() => setLfgRoleFilter(r)}
+                >
+                  {r === "all" ? "All Roles" : r.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 6 }}>
+            <input className="lf-input" placeholder="Character name" value={lfgChar} onChange={(e) => setLfgChar(e.target.value)} />
+            <input className="lf-input" placeholder="Realm / Ruleset" value={lfgRealm} onChange={(e) => setLfgRealm(e.target.value)} />
+            <select className="lf-input" value={lfgRole} onChange={(e) => setLfgRole(e.target.value as "tank" | "healer" | "dps")}>
+              <option value="tank">Tank</option>
+              <option value="healer">Healer</option>
+              <option value="dps">DPS</option>
+            </select>
+            <input className="lf-input" placeholder="Raid days / times" value={lfgAvail} onChange={(e) => setLfgAvail(e.target.value)} />
+            <input className="lf-input" placeholder="Short note" value={lfgNote} onChange={(e) => setLfgNote(e.target.value)} />
+            <button type="button" className="lf-btn-primary" onClick={() => void postLfg()}>
+              Post as LFG
+            </button>
+          </div>
+          {lfgMsg ? <div className="meta">{lfgMsg}</div> : null}
+
+          {lfgPosts.length === 0 ? (
+            <p className="meta" style={{ margin: 0 }}>
+              No players listed as Looking for Guild yet for {flInfo.label}.
+            </p>
+          ) : (
+            <table className="lf-data-table">
+              <thead>
+                <tr>
+                  <th>Character</th>
+                  <th>Realm</th>
+                  <th>Role</th>
+                  <th>Availability</th>
+                  <th>Note</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lfgPosts.map((p) => (
+                  <tr key={p.id}>
+                    <td><strong>{p.characterName}</strong></td>
+                    <td className="meta">{p.realm}</td>
+                    <td style={{ textTransform: "uppercase" }}>{p.role}</td>
+                    <td className="meta">{p.availability || "—"}</td>
+                    <td className="meta">{p.note || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ) : (
       <div className="lf-section-card">
         {filtered.length === 0 ? (
           <p className="meta">
@@ -187,6 +393,7 @@ export function WebGuildRankingsView(props: {
           </table>
         )}
       </div>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CharacterBossKillsCard } from "./CharacterBossKillsCard";
 import { CharacterHubTabs } from "./CharacterHubTabs";
 import {
   ARMORY_LEFT_SLOTS,
@@ -3546,6 +3547,12 @@ export function ArmoryView({
                     onOpenCodexItem={(id) =>
                       onNavigateCodexItem?.(charDetail.flavor, id)
                     }
+                  />
+
+                  <CharacterBossKillsCard
+                    realm={charDetail.realmSlug || charDetail.realm}
+                    name={charDetail.name}
+                    flavor={charDetail.flavor}
                   />
                 </>
               ) : curTab === "legacy" && showLegacy ? (
