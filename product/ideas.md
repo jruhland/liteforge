@@ -39,6 +39,10 @@ Track ideas here with explicit status and reasoning so we don't re-pitch the sam
   - *Why rejected:* Explicitly junked by user. Do not re-propose.
 - **Public PvP & Reputation Leaderboards** *(from `v0.60.0` brainstorm #5)*
   - *Why rejected:* Explicitly junked by user. Do not re-propose.
+- **Addon Profile Sync & "Updated Since Last Launch" Digest** *(from `v0.65.1` brainstorm #2)*
+  - *Why rejected:* Explicitly tossed by user. Do not re-propose.
+- **Real-Log Spec Benchmarks ("What Top 10% Do Differently")** *(from `v0.65.1` brainstorm #3)*
+  - *Why rejected:* Explicitly tossed by user. Do not re-propose.
 - **Multi-Character Lockout, Rested XP & Cooldown Tracker** *(from `v0.61.0` brainstorm #2)*
   - *Why rejected:* Better suited in-game than in our app/website.
 - **Attunement & Major Chain Progress Tracker (Completed Quests → Codex)** *(from `v0.61.0` brainstorm #5)*

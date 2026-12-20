@@ -26,6 +26,7 @@ mod armory;
 mod codex_db;
 mod guides;
 mod guild_ops;
+mod guild_raids;
 mod logs_server;
 mod game_config;
 mod media;
@@ -419,6 +420,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     wtf_backups::init_wtf_backups_tables(&conn)?;
     guides::init_guide_tables(&conn)?;
     guild_ops::init_guild_ops_tables(&conn)?;
+    guild_raids::init_guild_raid_tables(&conn)?;
     addon_mirror::init_addon_mirror_tables(&conn)?;
     Ok(conn)
 }
@@ -1596,6 +1598,42 @@ async fn main() {
         .route(
             "/api/v1/og/raid-recap/{code}",
             get(guild_ops::get_raid_recap_png),
+        )
+        .route(
+            "/api/v1/auth/discord/status",
+            get(guild_raids::get_discord_link_status),
+        )
+        .route(
+            "/api/v1/auth/discord/start",
+            get(guild_raids::start_discord_link),
+        )
+        .route(
+            "/api/v1/auth/discord/callback",
+            get(guild_raids::discord_link_callback),
+        )
+        .route(
+            "/api/v1/auth/discord",
+            delete(guild_raids::unlink_discord),
+        )
+        .route(
+            "/api/v1/guilds/{id}/teams",
+            get(guild_raids::list_guild_teams).post(guild_raids::create_guild_team),
+        )
+        .route(
+            "/api/v1/guilds/{id}/teams/{team_id}",
+            delete(guild_raids::delete_guild_team),
+        )
+        .route(
+            "/api/v1/guilds/{id}/raid-events",
+            get(guild_raids::list_guild_raid_events).post(guild_raids::create_guild_raid_event),
+        )
+        .route(
+            "/api/v1/guilds/{id}/raid-events/{event_id}/signups",
+            post(guild_raids::upsert_raid_signup),
+        )
+        .route(
+            "/api/v1/guilds/{id}/raid-events/{event_id}/signups/{signup_id}",
+            delete(guild_raids::delete_raid_signup),
         )
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))

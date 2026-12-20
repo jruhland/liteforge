@@ -1,0 +1,502 @@
+import { useEffect, useState } from "react";
+import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
+
+interface GuildTeam {
+  id: number;
+  name: string;
+  raidDays: string;
+  defaultLootRule: string;
+  defaultLootRuleLabel: string;
+  description: string;
+}
+
+interface RaidSignup {
+  id: number;
+  displayName: string;
+  characterName: string;
+  className: string;
+  specNote: string;
+  role: string;
+  status: string;
+  isPug: boolean;
+  srItem: string;
+  note: string;
+  isMine: boolean;
+}
+
+interface RaidEvent {
+  id: number;
+  teamId: number | null;
+  teamName: string;
+  title: string;
+  instanceName: string;
+  startsAt: number;
+  maxSize: number;
+  lootRule: string;
+  lootRuleLabel: string;
+  lootNotes: string;
+  allowPugs: boolean;
+  discordSynced: boolean;
+  createdBy: string;
+  signups: RaidSignup[];
+}
+
+interface AttendanceRow {
+  characterName: string;
+  confirmed: number;
+  total: number;
+  pct: number;
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  return { ...webAuthHeaders(), ...(extra || {}) };
+}
+
+const LOOT_RULES = [
+  ["ms_os", "MS > OS"],
+  ["sr", "Soft Reserve (SR)"],
+  ["plus_one", "+1"],
+  ["loot_council", "Loot Council"],
+  ["none", "Not Set"],
+] as const;
+
+export function GuildRaidEventsPanel(props: {
+  guildId: number;
+  guildName: string;
+  isMember: boolean;
+}) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  // Discord Link state
+  const [discordConfigured, setDiscordConfigured] = useState(false);
+  const [discordLinked, setDiscordLinked] = useState(false);
+  const [discordUsername, setDiscordUsername] = useState("");
+
+  // Multi-team state
+  const [teams, setTeams] = useState<GuildTeam[]>([]);
+  const [selectedTeamId, setSelectedTeamId] = useState<number | null>(null);
+  const [showNewTeam, setShowNewTeam] = useState(false);
+  const [tName, setTName] = useState("");
+  const [tDays, setTDays] = useState("");
+  const [tLoot, setTLoot] = useState("ms_os");
+
+  // Events & Attendance
+  const [events, setEvents] = useState<RaidEvent[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
+  const [showNewEvent, setShowNewEvent] = useState(false);
+  const [eTitle, setETitle] = useState("");
+  const [eInst, setEInst] = useState("");
+  const [eWhen, setEWhen] = useState("");
+  const [eSize, setESize] = useState(40);
+  const [eLoot, setELoot] = useState("ms_os");
+  const [eLootNotes, setELootNotes] = useState("");
+  const [eAllowPugs, setEAllowPugs] = useState(true);
+
+  // Quick RSVP state per event
+  const [rsvpEventId, setRsvpEventId] = useState<number | null>(null);
+  const [rChar, setRChar] = useState("");
+  const [rClass, setRClass] = useState("");
+  const [rRole, setRRole] = useState<"tank" | "healer" | "dps">("dps");
+  const [rStatus, setRStatus] = useState<"confirmed" | "bench" | "late" | "absent">("confirmed");
+  const [rSr, setRSr] = useState("");
+  const [rIsPug, setRIsPug] = useState(false);
+
+  async function loadDiscord() {
+    try {
+      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/auth/discord/status`, {
+        headers: authHeaders(),
+      });
+      if (r.ok) {
+        const d = (await r.json()) as {
+          configured?: boolean;
+          linked?: boolean;
+          discordUsername?: string;
+        };
+        setDiscordConfigured(Boolean(d.configured));
+        setDiscordLinked(Boolean(d.linked));
+        setDiscordUsername(d.discordUsername || "");
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  async function loadTeams() {
+    try {
+      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/teams`);
+      if (r.ok) {
+        const d = (await r.json()) as { teams?: GuildTeam[] };
+        setTeams(d.teams || []);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  async function loadEvents(teamFilter = selectedTeamId) {
+    try {
+      const qs = teamFilter ? `?team_id=${teamFilter}` : "";
+      const r = await fetch(
+        `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events${qs}`,
+        { headers: authHeaders() },
+      );
+      if (r.ok) {
+        const d = (await r.json()) as {
+          events?: RaidEvent[];
+          attendance?: AttendanceRow[];
+        };
+        setEvents(d.events || []);
+        setAttendance(d.attendance || []);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  useEffect(() => {
+    void loadDiscord();
+    void loadTeams();
+    void loadEvents(null);
+  }, [props.guildId]);
+
+  useEffect(() => {
+    void loadEvents(selectedTeamId);
+  }, [selectedTeamId]);
+
+  async function handleLinkDiscord() {
+    setErr(null);
+    const r = await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/auth/discord/start?return_to=${encodeURIComponent(window.location.pathname)}`,
+      { headers: authHeaders() },
+    );
+    const d = (await r.json().catch(() => ({}))) as { url?: string; error?: string };
+    if (!r.ok || !d.url) {
+      setErr(d.error || "Sign in with Battle.net first to link Discord.");
+      return;
+    }
+    window.location.href = d.url;
+  }
+
+  async function handleUnlinkDiscord() {
+    await fetch(`${DEFAULT_SERVER_BASE}/api/v1/auth/discord`, {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    await loadDiscord();
+    setMsg("Discord account unlinked.");
+  }
+
+  async function handleCreateTeam() {
+    setErr(null);
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/teams`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        name: tName,
+        raidDays: tDays,
+        defaultLootRule: tLoot,
+      }),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Failed to create team.");
+      return;
+    }
+    setTName("");
+    setTDays("");
+    setShowNewTeam(false);
+    setMsg("Raid team created.");
+    await loadTeams();
+  }
+
+  async function handleCreateEvent() {
+    setErr(null);
+    const parsedTs = eWhen ? Math.floor(new Date(eWhen).getTime() / 1000) : Math.floor(Date.now() / 1000) + 86400;
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        teamId: selectedTeamId,
+        title: eTitle,
+        instanceName: eInst,
+        startsAt: Number.isFinite(parsedTs) ? parsedTs : Math.floor(Date.now() / 1000) + 86400,
+        maxSize: eSize,
+        lootRule: eLoot,
+        lootNotes: eLootNotes,
+        allowPugs: eAllowPugs,
+      }),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Failed to schedule raid.");
+      return;
+    }
+    setETitle("");
+    setEInst("");
+    setELootNotes("");
+    setShowNewEvent(false);
+    setMsg("Raid scheduled! If Discord webhook is enabled, the embed will auto-post and stay updated.");
+    await loadEvents(selectedTeamId);
+  }
+
+  async function handleSubmitSignup(eventId: number) {
+    setErr(null);
+    const r = await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events/${eventId}/signups`,
+      {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          characterName: rChar,
+          className: rClass,
+          role: rRole,
+          status: rStatus,
+          isPug: rIsPug,
+          srItem: rSr,
+        }),
+      },
+    );
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Failed to submit signup.");
+      return;
+    }
+    setRsvpEventId(null);
+    setRChar("");
+    setRSr("");
+    setRIsPug(false);
+    setMsg("Signup saved — Discord message updated automatically.");
+    await loadEvents(selectedTeamId);
+  }
+
+  async function handleRemoveSignup(eventId: number, signupId: number) {
+    await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events/${eventId}/signups/${signupId}`,
+      { method: "DELETE", headers: authHeaders() },
+    );
+    await loadEvents(selectedTeamId);
+  }
+
+  return (
+    <div className="lf-section-card" style={{ marginTop: 18 }}>
+      <div className="lf-guides-row-head" style={{ flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+        <div>
+          <h3 style={{ margin: 0 }}>Raid Signups &amp; Teams</h3>
+          <span className="meta">
+            Multi-team schedules, loot rules (MS &gt; OS, SR, +1, Loot Council), PUG fills &amp; auto-updating Discord embeds
+          </span>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {discordLinked ? (
+            <>
+              <span className="lf-crafter-skill">Discord: @{discordUsername}</span>
+              <button type="button" className="lf-mini-btn" onClick={() => void handleUnlinkDiscord()}>
+                Unlink
+              </button>
+            </>
+          ) : discordConfigured ? (
+            <button type="button" className="lf-mini-btn" onClick={() => void handleLinkDiscord()}>
+              Link Discord
+            </button>
+          ) : null}
+          {props.isMember ? (
+            <>
+              <button type="button" className="lf-mini-btn" onClick={() => setShowNewTeam((v) => !v)}>
+                + New Team
+              </button>
+              <button type="button" className="lf-btn-primary" onClick={() => setShowNewEvent((v) => !v)}>
+                + Schedule Raid
+              </button>
+            </>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Multi-Team Filter Strip */}
+      <div className="lf-guides-spec-tabs" style={{ marginBottom: 12 }}>
+        <button
+          type="button"
+          className={`lf-guides-class-pill ${selectedTeamId === null ? "active" : ""}`}
+          onClick={() => setSelectedTeamId(null)}
+        >
+          All Teams
+        </button>
+        {teams.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`lf-guides-class-pill ${selectedTeamId === t.id ? "active" : ""}`}
+            onClick={() => {
+              setSelectedTeamId(t.id);
+              setELoot(t.defaultLootRule || "ms_os");
+            }}
+          >
+            {t.name}
+            {t.raidDays ? ` · ${t.raidDays}` : ""}
+          </button>
+        ))}
+      </div>
+
+      {err ? <div className="lf-armory-empty" style={{ color: "#fca5a5" }}>{err}</div> : null}
+      {msg ? <div className="lf-wow-tree-empty-note" style={{ borderRadius: 6, marginBottom: 10 }}>{msg}</div> : null}
+
+      {showNewTeam ? (
+        <div className="lf-armory-pvp-card" style={{ marginBottom: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input className="lf-input" placeholder="Team name (e.g. Team Alpha)" value={tName} onChange={(e) => setTName(e.target.value)} />
+          <input className="lf-input" placeholder="Days (e.g. Tue/Thu 8pm)" value={tDays} onChange={(e) => setTDays(e.target.value)} />
+          <select className="lf-input" value={tLoot} onChange={(e) => setTLoot(e.target.value)}>
+            {LOOT_RULES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
+          </select>
+          <button type="button" className="lf-btn-primary" onClick={() => void handleCreateTeam()}>Create Team</button>
+        </div>
+      ) : null}
+
+      {showNewEvent ? (
+        <div className="lf-armory-pvp-card" style={{ marginBottom: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <h4 style={{ margin: 0 }}>Schedule Raid Event</h4>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input className="lf-input" placeholder="Title (e.g. Onyxia + BWL)" value={eTitle} onChange={(e) => setETitle(e.target.value)} />
+            <input className="lf-input" placeholder="Instance" value={eInst} onChange={(e) => setEInst(e.target.value)} />
+            <input type="datetime-local" className="lf-input" value={eWhen} onChange={(e) => setEWhen(e.target.value)} />
+            <input type="number" className="lf-input" style={{ width: 80 }} min={5} max={40} value={eSize} onChange={(e) => setESize(Number(e.target.value) || 40)} />
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <select className="lf-input" value={eLoot} onChange={(e) => setELoot(e.target.value)}>
+              {LOOT_RULES.map(([id, lbl]) => <option key={id} value={id}>Loot: {lbl}</option>)}
+            </select>
+            <input className="lf-input" placeholder="Loot notes (e.g. 2x SR, HR binding)" value={eLootNotes} onChange={(e) => setELootNotes(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+            <label style={{ fontSize: 12, color: "#d1d5db", display: "flex", alignItems: "center", gap: 6 }}>
+              <input type="checkbox" checked={eAllowPugs} onChange={(e) => setEAllowPugs(e.target.checked)} />
+              Allow PUG fills
+            </label>
+          </div>
+          <div>
+            <button type="button" className="lf-btn-primary" onClick={() => void handleCreateEvent()}>Publish Event</button>
+          </div>
+        </div>
+      ) : null}
+
+      {events.length === 0 ? (
+        <p className="meta">No raid events scheduled yet.</p>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {events.map((ev) => {
+            const tanks = ev.signups.filter((s) => s.status === "confirmed" && s.role === "tank");
+            const heals = ev.signups.filter((s) => s.status === "confirmed" && s.role === "healer");
+            const dps = ev.signups.filter((s) => s.status === "confirmed" && s.role === "dps");
+            const totalConf = tanks.length + heals.length + dps.length;
+            const dt = new Date(ev.startsAt * 1000).toLocaleString();
+            return (
+              <div key={ev.id} className="lf-armory-pvp-card">
+                <div className="lf-guides-row-head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                  <div>
+                    <h4 style={{ margin: 0 }}>
+                      {ev.title}
+                      {ev.teamName ? <span style={{ color: "#d4a853" }}> · {ev.teamName}</span> : null}
+                    </h4>
+                    <span className="meta">
+                      {ev.instanceName ? `${ev.instanceName} · ` : ""}
+                      {dt} · <strong>{totalConf}/{ev.maxSize}</strong> · Loot:{" "}
+                      <strong>{ev.lootRuleLabel}</strong>
+                      {ev.allowPugs ? " · PUGs open" : ""}
+                      {ev.discordSynced ? " · Discord synced" : ""}
+                    </span>
+                    {ev.lootNotes ? <div className="meta">{ev.lootNotes}</div> : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="lf-btn-primary"
+                    onClick={() => setRsvpEventId(rsvpEventId === ev.id ? null : ev.id)}
+                  >
+                    {rsvpEventId === ev.id ? "Close" : "RSVP / Add PUG"}
+                  </button>
+                </div>
+
+                {rsvpEventId === ev.id ? (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, padding: 10, borderRadius: 8, background: "rgba(0,0,0,0.28)" }}>
+                    <input className="lf-input" placeholder="Character name" value={rChar} onChange={(e) => setRChar(e.target.value)} />
+                    <input className="lf-input" placeholder="Class" value={rClass} onChange={(e) => setRClass(e.target.value)} style={{ width: 120 }} />
+                    <select className="lf-input" value={rRole} onChange={(e) => setRRole(e.target.value as "tank" | "healer" | "dps")}>
+                      <option value="tank">Tank</option>
+                      <option value="healer">Healer</option>
+                      <option value="dps">DPS</option>
+                    </select>
+                    <select className="lf-input" value={rStatus} onChange={(e) => setRStatus(e.target.value as "confirmed" | "bench" | "late" | "absent")}>
+                      <option value="confirmed">Confirmed</option>
+                      <option value="bench">Bench</option>
+                      <option value="late">Late</option>
+                      <option value="absent">Absent</option>
+                    </select>
+                    {ev.lootRule === "sr" ? (
+                      <input className="lf-input" placeholder="Soft Reserve item" value={rSr} onChange={(e) => setRSr(e.target.value)} />
+                    ) : null}
+                    {props.isMember ? (
+                      <label style={{ fontSize: 12, color: "#d1d5db", display: "flex", alignItems: "center", gap: 4 }}>
+                        <input type="checkbox" checked={rIsPug} onChange={(e) => setRIsPug(e.target.checked)} />
+                        PUG fill
+                      </label>
+                    ) : null}
+                    <button type="button" className="lf-btn-primary" onClick={() => void handleSubmitSignup(ev.id)}>
+                      Save
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="lf-armory-pvp-stats">
+                  {([
+                    ["Tanks", tanks],
+                    ["Healers", heals],
+                    ["DPS", dps],
+                  ] as const).map(([label, list]) => (
+                    <div key={label}>
+                      <span>{label} ({list.length})</span>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 4 }}>
+                        {list.length === 0 ? (
+                          <span className="meta">—</span>
+                        ) : (
+                          list.map((s) => (
+                            <span key={s.id} style={{ fontSize: 12, color: "#e5e7eb", display: "flex", justifyContent: "space-between", gap: 6 }}>
+                              <span>
+                                {s.characterName}
+                                {s.isPug ? " [PUG]" : ""}
+                                {ev.lootRule === "sr" && s.srItem ? ` (SR: ${s.srItem})` : ""}
+                              </span>
+                              {(s.isMine || props.isMember) ? (
+                                <button
+                                  type="button"
+                                  className="lf-text-link"
+                                  style={{ fontSize: 11 }}
+                                  onClick={() => void handleRemoveSignup(ev.id, s.id)}
+                                >
+                                  ×
+                                </button>
+                              ) : null}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {attendance.length > 0 ? (
+        <div className="lf-armory-pvp-card" style={{ marginTop: 14 }}>
+          <h4 style={{ margin: "0 0 8px" }}>Attendance %</h4>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            {attendance.slice(0, 20).map((a) => (
+              <span key={a.characterName} className="lf-crafter-skill">
+                {a.characterName}: {a.pct}% ({a.confirmed}/{a.total})
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
