@@ -617,14 +617,18 @@ fn parse_bnet_spec_talent_ranks(spec: &Value) -> HashMap<String, i64> {
         // Prefer explicit 0-indexed grid coordinates when present
         let tier_opt = t
             .get("tier")
+            .or_else(|| t.get("tier_index"))
             .or_else(|| t.get("row"))
             .or_else(|| t.pointer("/talent/tier"))
+            .or_else(|| t.pointer("/talent/tier_index"))
             .or_else(|| t.pointer("/talent/row"))
             .and_then(|x| x.as_i64());
         let col_opt = t
             .get("column")
+            .or_else(|| t.get("column_index"))
             .or_else(|| t.get("col"))
             .or_else(|| t.pointer("/talent/column"))
+            .or_else(|| t.pointer("/talent/column_index"))
             .or_else(|| t.pointer("/talent/col"))
             .and_then(|x| x.as_i64());
         if let (Some(tier), Some(col)) = (tier_opt, col_opt) {
@@ -1861,6 +1865,24 @@ pub async fn sync_user_characters_from_bnet(
                                         .unwrap_or(0);
                                     if !tname.is_empty() {
                                         let ranks = parse_bnet_spec_talent_ranks(sp);
+                                        if pts > 0 && ranks.is_empty() {
+                                            let talent_count = sp
+                                                .get("talents")
+                                                .and_then(|x| x.as_array())
+                                                .map(|a| a.len())
+                                                .unwrap_or(0);
+                                            let sample_keys: Vec<String> = sp
+                                                .get("talents")
+                                                .and_then(|x| x.as_array())
+                                                .and_then(|a| a.first())
+                                                .and_then(|v| v.as_object())
+                                                .map(|o| o.keys().cloned().collect())
+                                                .unwrap_or_default();
+                                            eprintln!(
+                                                "[armory] bnet spec '{}' has {} spent_points but 0 parsed ranks (talents_len={}, sample_keys={:?})",
+                                                tname, pts, talent_count, sample_keys
+                                            );
+                                        }
                                         incoming.talents.trees.push(ArmoryTalentTreeAllocation {
                                             name: tname,
                                             points: pts,

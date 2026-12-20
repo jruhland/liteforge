@@ -1811,10 +1811,13 @@ export function normalizeTalentsForClass(
     );
   }
   const trees: ArmoryTalentTreeAllocation[] = defs.map((def, idx) => {
+    const defLow = def.name.trim().toLowerCase();
     const matched =
-      incoming?.trees?.find(
-        (t) => t.name.toLowerCase() === def.name.toLowerCase(),
-      ) || incoming?.trees?.[idx];
+      incoming?.trees?.find((t) => {
+        const tLow = t.name.trim().toLowerCase();
+        return tLow === defLow || tLow.startsWith(defLow) || defLow.startsWith(tLow);
+      }) ||
+      (incoming?.trees?.length === defs.length ? incoming.trees[idx] : undefined);
     const cleanRanks: Record<string, number> = {};
     if (matched?.ranks) {
       const nameIndex = new Map<string, TalentNodeDef>();
