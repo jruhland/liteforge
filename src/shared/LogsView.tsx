@@ -17,6 +17,7 @@ import {
   UserIcon,
 } from "../icons";
 import { isTauriDesktop, sharedClient } from "./client";
+import { FightReplayViewer } from "./FightReplayViewer";
 import type {
   DesktopClientLoggingStatus,
   DesktopLocalCombatLogPreview,
@@ -45,6 +46,7 @@ export type FightAnalysisTab =
   | "healing"
   | "taken"
   | "deaths"
+  | "replay"
   | "buffs"
   | "casts"
   | "events"
@@ -2391,6 +2393,7 @@ export function LogsView(props: LogsViewProps) {
                             "deaths",
                             `Deaths (${fightDetail.deaths.length})`,
                           ],
+                          ["replay", "Replay & Map"],
                           ["buffs", "Buffs & Consumables"],
                           ["casts", "Casts & Interrupts"],
                           ["events", "Raw Events"],
@@ -2697,6 +2700,15 @@ export function LogsView(props: LogsViewProps) {
                     )}
 
                     {/* TAB: DEATHS & 12-SECOND EVENT RECAPS */}
+                    {fightTab === "replay" && (
+                      <FightReplayViewer
+                        zoneName={overview.zoneName}
+                        bossName={fightDetail.summary.name}
+                        bounds={fightDetail.replayBounds}
+                        frames={fightDetail.replayFrames}
+                      />
+                    )}
+
                     {fightTab === "deaths" && (
                       <div className="lf-section-card">
                         <h3>

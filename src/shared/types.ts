@@ -752,6 +752,29 @@ export interface LogFightSummaryCard {
   rawEndLine?: number;
 }
 
+export interface LogReplayBounds {
+  uiMapId: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface LogReplayActorSample {
+  actorName: string;
+  className: string;
+  role: string;
+  isBoss: boolean;
+  x: number;
+  y: number;
+  hpPct: number;
+}
+
+export interface LogReplayFrame {
+  offsetMs: number;
+  samples: LogReplayActorSample[];
+}
+
 export interface LogFightDetailPayload {
   summary: LogFightSummaryCard;
   bucketSec: number;
@@ -761,6 +784,8 @@ export interface LogFightDetailPayload {
   deaths: LogPlayerDeathRecord[];
   mechanics: LogInterruptDispelRecord[];
   coachTips: LogRaidCoachTip[];
+  replayBounds?: LogReplayBounds | null;
+  replayFrames?: LogReplayFrame[];
 }
 
 export interface LogReportParticipantSummary {

@@ -167,6 +167,35 @@ pub struct RawEventsPage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReplayBounds {
+    pub ui_map_id: u32,
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_y: f32,
+    pub max_y: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayActorSample {
+    pub actor_name: String,
+    pub class_name: String,
+    pub role: String,
+    pub is_boss: bool,
+    pub x: f32,
+    pub y: f32,
+    pub hp_pct: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayFrame {
+    pub offset_ms: u64,
+    pub samples: Vec<ReplayActorSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FightDetailPayload {
     pub summary: FightSummaryCard,
     pub bucket_sec: u32,
@@ -176,6 +205,10 @@ pub struct FightDetailPayload {
     pub deaths: Vec<PlayerDeathRecord>,
     pub mechanics: Vec<InterruptDispelRecord>,
     pub coach_tips: Vec<RaidCoachTip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_bounds: Option<ReplayBounds>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replay_frames: Vec<ReplayFrame>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,6 +510,8 @@ struct ActiveSegment {
     mechanics: Vec<InterruptDispelRecord>,
     timeline_dmg_2s: HashMap<u32, u64>,
     timeline_heal_2s: HashMap<u32, u64>,
+    replay_ui_map_id: u32,
+    replay_buckets_2s: std::collections::BTreeMap<u32, HashMap<String, ReplayActorSample>>,
 }
 
 impl ActiveSegment {
@@ -497,6 +532,8 @@ impl ActiveSegment {
             mechanics: Vec::new(),
             timeline_dmg_2s: HashMap::new(),
             timeline_heal_2s: HashMap::new(),
+            replay_ui_map_id: 0,
+            replay_buckets_2s: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -957,6 +994,55 @@ pub fn parse_combat_log_reader<R: BufRead>(
             // Retail inserts advanced combat logging unit info (~16 fields: infoGUID, ownerGUID, hp, maxHp, ap, sp, ...)
             // Detect if dmg_idx points to a GUID instead of an integer amount!
             let actual_dmg_idx = find_numeric_damage_offset(&fields, dmg_idx);
+            if actual_dmg_idx > dmg_idx {
+                if let Some((px, py, map_id, hp_pct)) = extract_advanced_unit_pos(&fields, dmg_idx, actual_dmg_idx) {
+                    let info_guid = fields.get(dmg_idx).copied().unwrap_or("");
+                    let bucket = ((ts_ms - seg.start_ms).max(0) / 2000) as u32;
+                    if bucket < 180 && seg.replay_buckets_2s.len() <= 180 {
+                        if seg.replay_ui_map_id == 0 {
+                            seg.replay_ui_map_id = map_id;
+                        }
+                        if seg.replay_ui_map_id == map_id {
+                            let (actor_name, class_name, role, is_boss) = if info_guid == src_guid {
+                                let id_opt = identities.get(src_guid);
+                                (
+                                    split_name_realm(src_name_raw).0,
+                                    id_opt.map(|i| i.class_name.clone()).unwrap_or_default(),
+                                    id_opt.map(|i| i.role.clone()).unwrap_or_else(|| "dps".to_string()),
+                                    src_is_npc && !src_is_pet,
+                                )
+                            } else if info_guid == dst_guid {
+                                let id_opt = identities.get(dst_guid);
+                                (
+                                    split_name_realm(dst_name_raw).0,
+                                    id_opt.map(|i| i.class_name.clone()).unwrap_or_default(),
+                                    id_opt.map(|i| i.role.clone()).unwrap_or_else(|| "dps".to_string()),
+                                    dst_is_npc && !dst_guid.starts_with("Pet-"),
+                                )
+                            } else {
+                                (String::new(), String::new(), "dps".to_string(), false)
+                            };
+                            if !actor_name.is_empty() && !info_guid.is_empty() {
+                                seg.replay_buckets_2s
+                                    .entry(bucket)
+                                    .or_default()
+                                    .insert(
+                                        info_guid.to_string(),
+                                        ReplayActorSample {
+                                            actor_name,
+                                            class_name,
+                                            role,
+                                            is_boss,
+                                            x: px,
+                                            y: py,
+                                            hp_pct,
+                                        },
+                                    );
+                            }
+                        }
+                    }
+                }
+            }
             let amount = parse_u64(fields.get(actual_dmg_idx));
             let overkill = parse_u64(fields.get(actual_dmg_idx + 1));
             // Flags at tail of DAMAGE: ...,resisted,blocked,absorbed,critical,glancing,crushing
@@ -1536,6 +1622,47 @@ pub fn parse_combat_log_reader<R: BufRead>(
             raw_end_line: seg.end_line,
         };
 
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut replay_frames: Vec<ReplayFrame> = Vec::new();
+        for (bucket, actor_map) in seg.replay_buckets_2s {
+            let mut samples: Vec<ReplayActorSample> = actor_map.into_values().collect();
+            samples.sort_by(|a, b| a.actor_name.cmp(&b.actor_name));
+            for s in &samples {
+                if s.x < min_x {
+                    min_x = s.x;
+                }
+                if s.x > max_x {
+                    max_x = s.x;
+                }
+                if s.y < min_y {
+                    min_y = s.y;
+                }
+                if s.y > max_y {
+                    max_y = s.y;
+                }
+            }
+            if !samples.is_empty() {
+                replay_frames.push(ReplayFrame {
+                    offset_ms: (bucket as u64) * 2000,
+                    samples,
+                });
+            }
+        }
+        let replay_bounds = if !replay_frames.is_empty() && min_x.is_finite() && min_y.is_finite() {
+            Some(ReplayBounds {
+                ui_map_id: seg.replay_ui_map_id,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+            })
+        } else {
+            None
+        };
+
         fights.push(FightDetailPayload {
             summary,
             bucket_sec: 2,
@@ -1545,6 +1672,8 @@ pub fn parse_combat_log_reader<R: BufRead>(
             deaths: seg.deaths,
             mechanics: seg.mechanics,
             coach_tips,
+            replay_bounds,
+            replay_frames,
         });
     }
 
@@ -1595,6 +1724,59 @@ pub fn parse_combat_log_reader<R: BufRead>(
         participants,
         fights,
     })
+}
+
+fn extract_advanced_unit_pos(
+    fields: &[&str],
+    adv_start: usize,
+    adv_end: usize,
+) -> Option<(f32, f32, u32, u8)> {
+    // Advanced Combat Logging unit block contains:
+    // infoGUID, ownerGUID, currHP, maxHP, ..., posX, posY, uiMapID, facing, itemLevel
+    let len = adv_end.checked_sub(adv_start)?;
+    if len < 14 {
+        return None;
+    }
+    let curr_hp = fields.get(adv_start + 2)?.trim().parse::<f64>().ok()?;
+    let max_hp = fields.get(adv_start + 3)?.trim().parse::<f64>().ok()?;
+    if max_hp <= 0.0 || curr_hp < 0.0 || curr_hp > max_hp * 1.5 {
+        return None;
+    }
+    let hp_pct = ((curr_hp / max_hp) * 100.0).clamp(0.0, 100.0).round() as u8;
+    // Try standard tail layouts: [..., posX, posY, uiMapID, facing, ilvl] (end-5..end-3)
+    // and [..., posX, posY, uiMapID, facing] (end-4..end-2)
+    for back in [5usize, 4usize] {
+        if adv_end < adv_start + back {
+            continue;
+        }
+        let x_idx = adv_end - back;
+        let y_idx = x_idx + 1;
+        let map_idx = x_idx + 2;
+        if let (Some(xs), Some(ys), Some(ms)) = (
+            fields.get(x_idx),
+            fields.get(y_idx),
+            fields.get(map_idx),
+        ) {
+            if let (Ok(px), Ok(py), Ok(map_id)) = (
+                xs.trim().parse::<f32>(),
+                ys.trim().parse::<f32>(),
+                ms.trim().parse::<u32>(),
+            ) {
+                if map_id > 0
+                    && map_id < 10_000
+                    && px.is_finite()
+                    && py.is_finite()
+                    && px.abs() > 0.01
+                    && py.abs() > 0.01
+                    && px.abs() < 25_000.0
+                    && py.abs() < 25_000.0
+                {
+                    return Some((px, py, map_id, hp_pct));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn find_numeric_damage_offset(fields: &[&str], standard_idx: usize) -> usize {

@@ -34,6 +34,7 @@ Concise inventory of implemented LiteForge capabilities (check here before propo
 ## Combat Logs & Raid Prep
 - **3-Layer Cloud Log Deduplication & Live Logging** (`v0.46.0`) — Exact SHA-256, cross-player `pull_fingerprint` dedupe, partial-upload merging, 30s live polling into one report code.
 - **Visual Death & Cooldown Timeline Scrubber** (`src/shared/LogsView.tsx`) — Interactive range scrubber over pull DPS/HPS with nearby-death badges and clickable red death pins jumping straight to the 12s event recap.
+- **Boss Room Replay & Dungeon Run-Line Minimap** (`crates/combat-log/src/lib.rs`, `src/shared/FightReplayViewer.tsx`) — Extracts WoW Advanced Combat Logging world coordinates `(posX, posY, uiMapID, hp%)` into compact 2s replay frames and renders both a minimal WarcraftLogs-style boss room arena (role rings, HP hover, movement trails) and a full-dungeon run-line path overlaid on zone/dungeon minimaps with Play/Pause/1×–4× scrubber controls.
 - **Guild Home Hub & Boss Kill Progression Rankings** (`/{flavor}/guilds`, `/{flavor}/guild/:slug`, `server/src/packs_auth.rs`) — Public kill leaderboard ranked by unique boss kills, total kills, and best clear time; guild home with boss progression matrix, recent guild combat logs, and shared packs.
 - **Raid Prep & AH Consumable Cost Checker** (`v0.48.0`) — `Buffs & Consumables` tab in LogsView.
 
