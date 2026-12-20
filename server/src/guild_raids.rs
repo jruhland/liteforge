@@ -120,6 +120,7 @@ pub fn init_guild_raid_tables(conn: &Connection) -> rusqlite::Result<()> {
             status         TEXT NOT NULL DEFAULT 'confirmed',
             is_pug         INTEGER NOT NULL DEFAULT 0,
             sr_item        TEXT NOT NULL DEFAULT '',
+            sr_item_id     INTEGER NOT NULL DEFAULT 0,
             note           TEXT NOT NULL DEFAULT '',
             updated_at     INTEGER NOT NULL
         );
@@ -127,6 +128,10 @@ pub fn init_guild_raid_tables(conn: &Connection) -> rusqlite::Result<()> {
             ON guild_raid_signups (event_id, status, role);
         ",
     )?;
+    let _ = conn.execute(
+        "ALTER TABLE guild_raid_signups ADD COLUMN sr_item_id INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     Ok(())
 }
 
@@ -527,6 +532,8 @@ pub struct RaidSignupView {
     pub status: String,
     pub is_pug: bool,
     pub sr_item: String,
+    #[serde(default)]
+    pub sr_item_id: i64,
     pub note: String,
     pub is_mine: bool,
 }
@@ -602,6 +609,8 @@ pub struct UpsertSignupRequest {
     pub is_pug: bool,
     #[serde(default)]
     pub sr_item: String,
+    #[serde(default)]
+    pub sr_item_id: i64,
     #[serde(default)]
     pub note: String,
 }
@@ -748,7 +757,7 @@ fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
             let signups: Vec<RaidSignupView> = db
                 .prepare(
                     "SELECT id, display_name, character_name, class_name, spec_note, role,
-                            status, is_pug, sr_item, note
+                            status, is_pug, sr_item, note, sr_item_id
                      FROM guild_raid_signups WHERE event_id = ?1 ORDER BY updated_at ASC",
                 )
                 .and_then(|mut s| {
@@ -763,6 +772,7 @@ fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
                             status: r.get(6)?,
                             is_pug: r.get::<_, i64>(7)? != 0,
                             sr_item: r.get(8)?,
+                            sr_item_id: r.get(10)?,
                             note: r.get(9)?,
                             is_mine: false,
                         })
@@ -881,7 +891,7 @@ pub async fn list_guild_raid_events(
         let signups: Vec<RaidSignupView> = db
             .prepare(
                 "SELECT id, user_id, display_name, character_name, class_name, spec_note,
-                        role, status, is_pug, sr_item, note
+                        role, status, is_pug, sr_item, note, sr_item_id
                  FROM guild_raid_signups WHERE event_id = ?1
                  ORDER BY CASE status WHEN 'confirmed' THEN 0 WHEN 'late' THEN 1 WHEN 'bench' THEN 2 ELSE 3 END, updated_at ASC",
             )
@@ -901,6 +911,7 @@ pub async fn list_guild_raid_events(
                             status: st,
                             is_pug: r.get::<_, i64>(8)? != 0,
                             sr_item: r.get(9)?,
+                            sr_item_id: r.get(11)?,
                             note: r.get(10)?,
                             is_mine: viewer_id.is_some() && viewer_id == uid,
                         },
@@ -1061,8 +1072,8 @@ pub async fn upsert_raid_signup(
         if req.is_pug && is_member {
             let _ = db.execute(
                 "INSERT INTO guild_raid_signups
-                    (event_id, user_id, display_name, character_name, class_name, spec_note, role, status, is_pug, sr_item, note, updated_at)
-                 VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10)",
+                    (event_id, user_id, display_name, character_name, class_name, spec_note, role, status, is_pug, sr_item, sr_item_id, note, updated_at)
+                 VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?11, ?9, ?10)",
                 params![
                     event_id,
                     char_name,
@@ -1073,7 +1084,8 @@ pub async fn upsert_raid_signup(
                     status,
                     req.sr_item.trim().chars().take(100).collect::<String>(),
                     req.note.trim().chars().take(200).collect::<String>(),
-                    now
+                    now,
+                    req.sr_item_id.max(0)
                 ],
             );
         } else {
@@ -1089,7 +1101,7 @@ pub async fn upsert_raid_signup(
                 let _ = db.execute(
                     "UPDATE guild_raid_signups
                      SET character_name = ?1, class_name = ?2, spec_note = ?3,
-                         role = ?4, status = ?5, sr_item = ?6, note = ?7, updated_at = ?8
+                         role = ?4, status = ?5, sr_item = ?6, sr_item_id = ?10, note = ?7, updated_at = ?8
                      WHERE id = ?9",
                     params![
                         char_name.chars().take(64).collect::<String>(),
@@ -1100,14 +1112,15 @@ pub async fn upsert_raid_signup(
                         req.sr_item.trim().chars().take(100).collect::<String>(),
                         req.note.trim().chars().take(200).collect::<String>(),
                         now,
-                        sid
+                        sid,
+                        req.sr_item_id.max(0)
                     ],
                 );
             } else {
                 let _ = db.execute(
                     "INSERT INTO guild_raid_signups
-                        (event_id, user_id, display_name, character_name, class_name, spec_note, role, status, is_pug, sr_item, note, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        (event_id, user_id, display_name, character_name, class_name, spec_note, role, status, is_pug, sr_item, sr_item_id, note, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?13, ?11, ?12)",
                     params![
                         event_id,
                         user.id,
@@ -1120,7 +1133,8 @@ pub async fn upsert_raid_signup(
                         is_pug,
                         req.sr_item.trim().chars().take(100).collect::<String>(),
                         req.note.trim().chars().take(200).collect::<String>(),
-                        now
+                        now,
+                        req.sr_item_id.max(0)
                     ],
                 );
             }
@@ -1220,6 +1234,7 @@ mod tests {
                 status: "confirmed".into(),
                 is_pug: true,
                 sr_item: "Vis'kag".into(),
+                sr_item_id: 17075,
                 note: String::new(),
                 is_mine: false,
             }],

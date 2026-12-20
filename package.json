@@ -1,7 +1,7 @@
 {
   "name": "liteforge",
   "private": true,
-  "version": "0.66.1",
+  "version": "0.66.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,8 +11,8 @@
     "build:ota": "vite build --config vite.ota.config.ts && node scripts/package-ota-ui.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
-    "clean:stale": "find src-tauri/target -mindepth 4 -maxdepth 4 -path '*/build/*' -type d -mtime +14 -exec rm -rf {} + ; find src-tauri/target -mindepth 3 -maxdepth 3 -path '*/incremental/*' -type d -mtime +14 -exec rm -rf {} + ; du -sh src-tauri/target",
-    "clean:all": "cargo clean --manifest-path src-tauri/Cargo.toml && cargo clean gc"
+    "clean:stale": "for d in src-tauri/target server/target crates/*/target; do [ -d \"$d\" ] && find \"$d\" -path '*/incremental/*' -type d -mtime +3 -exec rm -rf {} + 2>/dev/null || true; done; rm -rf src-tauri/target/debug/incremental server/target/debug/incremental crates/*/target/debug/incremental; du -sh src-tauri/target server/target crates/*/target 2>/dev/null || true",
+    "clean:all": "cargo clean --manifest-path src-tauri/Cargo.toml && cargo clean --manifest-path server/Cargo.toml && rm -rf crates/*/target && (cargo clean gc 2>/dev/null || true)"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.8",

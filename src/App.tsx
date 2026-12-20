@@ -3192,6 +3192,7 @@ export function App() {
             "liteforgecompanion_guide",
             "liteforgecompanion_cooldowns",
             "liteforgecompanion_armory",
+            "liteforgecompanion_lootcouncil",
           ].every((req) =>
             comp.folders.some((f) => f.toLowerCase() === req),
           );

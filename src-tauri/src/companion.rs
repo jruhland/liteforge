@@ -32,6 +32,11 @@ const COMPANION_ARMORY_TOC: &str =
 const COMPANION_ARMORY_LUA: &str =
     include_str!("../../addon/LiteForgeCompanion_Armory/Armory.lua");
 
+const COMPANION_LC_TOC: &str =
+    include_str!("../../addon/LiteForgeCompanion_LootCouncil/LiteForgeCompanion_LootCouncil.toc");
+const COMPANION_LC_LUA: &str =
+    include_str!("../../addon/LiteForgeCompanion_LootCouncil/LootCouncil.lua");
+
 const COMPANION_ZIP_URL: &str =
     "https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip";
 const MAX_COOLDOWN_SECS: u64 = 14 * 86_400; // 14 days max valid tradeskill cooldown
@@ -43,6 +48,7 @@ pub const COMPANION_SUITE_FOLDERS: &[&str] = &[
     "LiteForgeCompanion_Guide",
     "LiteForgeCompanion_Codex",
     "LiteForgeCompanion_Armory",
+    "LiteForgeCompanion_LootCouncil",
 ];
 
 pub fn companion_guide_dir(client: &WowClient) -> PathBuf {
@@ -151,6 +157,18 @@ fn write_bundled_companion_suite(addons_root: &Path, app_ver: &str) -> Result<()
             "LiteForgeCompanion_Armory",
             "Armory.lua",
             COMPANION_ARMORY_LUA,
+            false,
+        ),
+        (
+            "LiteForgeCompanion_LootCouncil",
+            "LiteForgeCompanion_LootCouncil.toc",
+            COMPANION_LC_TOC,
+            true,
+        ),
+        (
+            "LiteForgeCompanion_LootCouncil",
+            "LootCouncil.lua",
+            COMPANION_LC_LUA,
             false,
         ),
     ];
