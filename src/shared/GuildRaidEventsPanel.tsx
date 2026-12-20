@@ -189,7 +189,6 @@ export function GuildRaidEventsPanel(props: {
   useEffect(() => {
     void loadDiscord();
     void loadTeams();
-    void loadEvents(null);
     void fetch(`${DEFAULT_SERVER_BASE}/api/v1/db/raid-instances?flavor=forever`)
       .then((r) => (r.ok ? r.json() : { instances: [] }))
       .then((d: { instances?: Array<{ name: string; maxPlayers: number; kind: string }> }) => {

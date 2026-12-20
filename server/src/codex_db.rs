@@ -5135,7 +5135,11 @@ pub async fn list_codex_raid_instances(
         }
     }
 
-    (StatusCode::OK, Json(serde_json::json!({ "instances": instances })))
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=300, stale-while-revalidate=600")],
+        Json(serde_json::json!({ "instances": instances })),
+    )
 }
 
 pub async fn list_codex_zones(

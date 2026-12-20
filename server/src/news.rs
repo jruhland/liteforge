@@ -944,11 +944,15 @@ pub async fn list_news_posts(
         }
     }
 
-    Json(NewsFeedResponse {
-        flavor: flavor.to_string(),
-        total,
-        posts,
-    })
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
+        Json(NewsFeedResponse {
+            flavor: flavor.to_string(),
+            total,
+            posts,
+        }),
+    )
 }
 
 pub async fn get_news_post_detail(
@@ -994,6 +998,7 @@ pub async fn get_news_post_detail(
 
     (
         StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
         Json(NewsPostDetail {
             post: summary,
             body_html,
