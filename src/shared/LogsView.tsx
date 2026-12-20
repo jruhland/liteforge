@@ -404,7 +404,10 @@ function RaidTimelineChart(props: {
   hps: number[];
   bucketSec: number;
   deathsMs: number[];
+  deathLabels?: string[];
+  onSelectDeath?: (idx: number) => void;
 }) {
+  const [scrubBucket, setScrubBucket] = useState<number | null>(null);
   if (!props.dps.length) return null;
   const w = 680;
   const h = 116;
@@ -413,6 +416,14 @@ function RaidTimelineChart(props: {
   const maxVal = Math.max(1, ...props.dps, ...props.hps);
   const len = props.dps.length;
   const totalMs = Math.max(1000, len * props.bucketSec * 1000);
+  const activeIdx = scrubBucket != null ? Math.min(len - 1, Math.max(0, scrubBucket)) : null;
+  const activeMs = activeIdx != null ? activeIdx * props.bucketSec * 1000 : null;
+  const nearbyDeaths =
+    activeMs != null
+      ? props.deathsMs
+          .map((dm, idx) => ({ dm, idx, label: props.deathLabels?.[idx] || `Death #${idx + 1}` }))
+          .filter((d) => Math.abs(d.dm - activeMs) <= 6000)
+      : [];
 
   const buildPath = (arr: number[]) =>
     arr
@@ -466,19 +477,77 @@ function RaidTimelineChart(props: {
             padX +
             Math.max(0, Math.min(1, dm / totalMs)) * (w - padX * 2);
           return (
-            <line
+            <g
               key={idx}
-              x1={x}
-              y1={padY - 4}
-              x2={x}
-              y2={h - padY}
-              stroke="#ef4444"
-              strokeWidth="1.4"
-              strokeDasharray="3 2"
-            />
+              style={props.onSelectDeath ? { cursor: "pointer" } : undefined}
+              onClick={() => props.onSelectDeath?.(idx)}
+            >
+              <title>{props.deathLabels?.[idx] || `Death #${idx + 1}`} — Click for 12s recap</title>
+              <line
+                x1={x}
+                y1={padY - 4}
+                x2={x}
+                y2={h - padY}
+                stroke="#ef4444"
+                strokeWidth="1.6"
+                strokeDasharray="3 2"
+              />
+              <circle cx={x} cy={padY - 2} r="3.6" fill="#ef4444" />
+            </g>
           );
         })}
+        {activeIdx != null && (
+          <line
+            x1={padX + (len <= 1 ? 0 : (activeIdx / (len - 1)) * (w - padX * 2))}
+            y1={0}
+            x2={padX + (len <= 1 ? 0 : (activeIdx / (len - 1)) * (w - padX * 2))}
+            y2={h}
+            stroke="#f5d78e"
+            strokeWidth="1.4"
+            strokeOpacity="0.85"
+          />
+        )}
       </svg>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          marginTop: 8,
+          flexWrap: "wrap",
+          fontSize: 12,
+        }}
+      >
+        <input
+          type="range"
+          min={0}
+          max={Math.max(0, len - 1)}
+          value={activeIdx ?? 0}
+          onChange={(e) => setScrubBucket(Number(e.target.value))}
+          aria-label="Scrub fight timeline"
+          style={{ flex: 1, minWidth: 160, accentColor: "#f59e0b" }}
+        />
+        {activeIdx != null && activeMs != null ? (
+          <span className="meta">
+            <strong>{fmtOffsetSec(activeMs)}</strong> · DPS{" "}
+            <strong>{fmtCompact(props.dps[activeIdx] || 0)}</strong> · HPS{" "}
+            <strong>{fmtCompact(props.hps[activeIdx] || 0)}</strong>
+          </span>
+        ) : (
+          <span className="meta">Scrub timeline or click a red death pin</span>
+        )}
+        {nearbyDeaths.map((d) => (
+          <button
+            key={d.idx}
+            type="button"
+            className="lf-mini-btn"
+            style={{ color: "#fca5a5", borderColor: "rgba(239,68,68,0.4)" }}
+            onClick={() => props.onSelectDeath?.(d.idx)}
+          >
+            ☠ {d.label} ({fmtOffsetSec(d.dm)})
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -2301,6 +2370,13 @@ export function LogsView(props: LogsViewProps) {
                       hps={fightDetail.timelineHps}
                       bucketSec={fightDetail.bucketSec}
                       deathsMs={fightDetail.deaths.map((d) => d.offsetMs)}
+                      deathLabels={fightDetail.deaths.map(
+                        (d) => `${d.playerName} (${d.killingAbility})`,
+                      )}
+                      onSelectDeath={(idx) => {
+                        setFightTab("deaths");
+                        setExpandedDeathIdx(idx);
+                      }}
                     />
 
                     {/* WCL Fight Analysis Sub-Tabs */}

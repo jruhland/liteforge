@@ -25,3 +25,9 @@ Track ideas here with explicit status and reasoning so we don't re-pitch the sam
   - *Why rejected:* User explicitly asked to stop suggesting AH web features; anything posted online for AH is not useful — use guides instead.
 - **Codex Coverage & "Most Needed" Bounty Board** *(from `v0.51.0` brainstorm #4)*
   - *Why rejected:* User doesn't want bounties; players naturally collect data by using the addon, and client data mining fills the rest once installed.
+- **In-Game Encounter Cheat-Sheet (Companion HUD)** *(from `v0.55.0` brainstorm #1)*
+  - *Why rejected:* Explicitly tossed by user. Do not re-propose.
+- **Selective Cloud WTF Restore & Macro/Keybind Sync** *(from `v0.55.0` brainstorm #3)*
+  - *Why rejected:* Explicitly tossed by user. Do not re-propose.
+- **Drop-In Embeddable Tooltip Script (`liteforge-tooltips.js`)** *(from `v0.55.0` brainstorm #4)*
+  - *Why rejected:* Explicitly tossed by user. Do not re-propose.

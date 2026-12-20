@@ -2017,6 +2017,312 @@ pub async fn list_guilds(
     (StatusCode::OK, Json(serde_json::json!({ "guilds": guilds }))).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct GuildFlavorQuery {
+    pub flavor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuildKillRankingRow {
+    pub rank: usize,
+    pub guild_id: i64,
+    pub name: String,
+    pub slug: String,
+    pub realm: String,
+    pub flavor: String,
+    pub faction: String,
+    pub member_count: i64,
+    pub unique_bosses_killed: i64,
+    pub total_boss_kills: i64,
+    pub total_reports: i64,
+    pub best_kill_ms: Option<i64>,
+    pub latest_kill_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuildBossProgressRow {
+    pub boss_name: String,
+    pub zone_name: String,
+    pub kills: i64,
+    pub wipes: i64,
+    pub best_duration_ms: Option<i64>,
+    pub latest_report_code: String,
+    pub latest_fight_id: i64,
+    pub latest_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuildRecentReportRow {
+    pub code: String,
+    pub title: String,
+    pub zone_name: String,
+    pub boss_kills: i64,
+    pub wipes: i64,
+    pub duration_ms: i64,
+    pub started_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuildSharedPackRow {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub tagline: String,
+    pub item_count: i64,
+    pub downloads: i64,
+}
+
+pub async fn get_guild_rankings(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GuildFlavorQuery>,
+) -> impl IntoResponse {
+    let flavor = q
+        .flavor
+        .as_deref()
+        .unwrap_or("forever")
+        .trim()
+        .to_ascii_lowercase();
+    let db = state.db.lock().unwrap();
+    let mut stmt = match db.prepare(
+        "SELECT
+            g.id, g.name, g.slug, g.realm, g.flavor, g.faction,
+            (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id) AS member_count,
+            COALESCE(COUNT(DISTINCT CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN f.boss_name END), 0) AS unique_kills,
+            COALESCE(SUM(CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN 1 ELSE 0 END), 0) AS total_kills,
+            COALESCE(COUNT(DISTINCT r.code), 0) AS total_reports,
+            MIN(CASE WHEN f.is_boss = 1 AND f.kill = 1 AND f.duration_ms > 0 THEN f.duration_ms END) AS best_kill_ms,
+            MAX(CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN r.started_at END) AS latest_kill_at
+         FROM guilds g
+         LEFT JOIN log_reports r ON r.guild_id = g.id AND r.flavor = g.flavor
+         LEFT JOIN log_fights f ON f.report_code = r.code
+         WHERE g.flavor = ?1
+         GROUP BY g.id
+         ORDER BY unique_kills DESC, total_kills DESC, COALESCE(best_kill_ms, 999999999) ASC, member_count DESC
+         LIMIT 100",
+    ) {
+        Ok(s) => s,
+        Err(_) => {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({ "flavor": flavor, "rankings": [] })),
+            )
+                .into_response()
+        }
+    };
+    let mut rows: Vec<GuildKillRankingRow> = stmt
+        .query_map(params![flavor], |r| {
+            Ok(GuildKillRankingRow {
+                rank: 0,
+                guild_id: r.get(0)?,
+                name: r.get(1)?,
+                slug: r.get(2)?,
+                realm: r.get(3)?,
+                flavor: r.get(4)?,
+                faction: r.get(5)?,
+                member_count: r.get(6)?,
+                unique_bosses_killed: r.get(7)?,
+                total_boss_kills: r.get(8)?,
+                total_reports: r.get(9)?,
+                best_kill_ms: r.get(10)?,
+                latest_kill_at: r.get(11)?,
+            })
+        })
+        .ok()
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default();
+    for (idx, row) in rows.iter_mut().enumerate() {
+        row.rank = idx + 1;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "flavor": flavor, "rankings": rows })),
+    )
+        .into_response()
+}
+
+pub async fn get_guild_hub(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(slug): AxumPath<String>,
+    Query(q): Query<GuildFlavorQuery>,
+) -> impl IntoResponse {
+    let flavor = q
+        .flavor
+        .as_deref()
+        .unwrap_or("forever")
+        .trim()
+        .to_ascii_lowercase();
+    let slug_clean = slug.trim().to_ascii_lowercase();
+    let db = state.db.lock().unwrap();
+    let viewer_uid = authenticate_headers(&db, &headers).map(|u| u.id);
+
+    let g_row = db
+        .query_row(
+            "SELECT g.id, g.name, g.slug, g.realm, g.flavor, g.faction, g.created_at,
+                    (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id)
+             FROM guilds g WHERE g.flavor = ?1 AND LOWER(g.slug) = ?2",
+            params![flavor, slug_clean],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some((gid, gname, gslug, grealm, gflavor, gfaction, gcreated, member_count)) = g_row else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Guild not found." })),
+        )
+            .into_response();
+    };
+
+    let is_member = viewer_uid
+        .map(|uid| {
+            db.query_row(
+                "SELECT 1 FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
+                params![gid, uid],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+        })
+        .unwrap_or(false);
+
+    let bosses: Vec<GuildBossProgressRow> = db
+        .prepare(
+            "SELECT f.boss_name, r.zone_name,
+                    SUM(CASE WHEN f.kill = 1 THEN 1 ELSE 0 END) AS kills,
+                    SUM(CASE WHEN f.kill = 0 THEN 1 ELSE 0 END) AS wipes,
+                    MIN(CASE WHEN f.kill = 1 AND f.duration_ms > 0 THEN f.duration_ms END) AS best_ms,
+                    MAX(r.code) AS latest_code,
+                    MAX(f.fight_id) AS latest_fight_id,
+                    MAX(r.started_at) AS latest_at
+             FROM log_reports r
+             JOIN log_fights f ON f.report_code = r.code
+             WHERE r.guild_id = ?1 AND f.is_boss = 1
+             GROUP BY f.boss_name, r.zone_name
+             ORDER BY kills DESC, latest_at DESC",
+        )
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![gid], |r| {
+                Ok(GuildBossProgressRow {
+                    boss_name: r.get(0)?,
+                    zone_name: r.get(1)?,
+                    kills: r.get(2)?,
+                    wipes: r.get(3)?,
+                    best_duration_ms: r.get(4)?,
+                    latest_report_code: r.get(5)?,
+                    latest_fight_id: r.get(6)?,
+                    latest_at: r.get(7)?,
+                })
+            })
+            .ok()
+            .map(|it| it.flatten().collect())
+        })
+        .unwrap_or_default();
+
+    let recent_reports: Vec<GuildRecentReportRow> = db
+        .prepare(
+            "SELECT code, title, zone_name, boss_kills, wipes, duration_ms, started_at
+             FROM log_reports
+             WHERE guild_id = ?1
+             ORDER BY started_at DESC
+             LIMIT 15",
+        )
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![gid], |r| {
+                Ok(GuildRecentReportRow {
+                    code: r.get(0)?,
+                    title: r.get(1)?,
+                    zone_name: r.get(2)?,
+                    boss_kills: r.get(3)?,
+                    wipes: r.get(4)?,
+                    duration_ms: r.get(5)?,
+                    started_at: r.get(6)?,
+                })
+            })
+            .ok()
+            .map(|it| it.flatten().collect())
+        })
+        .unwrap_or_default();
+
+    let vis_filter = if is_member {
+        "('public', 'guild')"
+    } else {
+        "('public')"
+    };
+    let packs_sql = format!(
+        "SELECT id, kind, name, tagline, item_count, downloads
+         FROM community_packs
+         WHERE guild_id = ?1 AND visibility IN {}
+         ORDER BY downloads DESC, updated_at DESC
+         LIMIT 20",
+        vis_filter
+    );
+    let shared_packs: Vec<GuildSharedPackRow> = db
+        .prepare(&packs_sql)
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![gid], |r| {
+                Ok(GuildSharedPackRow {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    name: r.get(2)?,
+                    tagline: r.get(3)?,
+                    item_count: r.get(4)?,
+                    downloads: r.get(5)?,
+                })
+            })
+            .ok()
+            .map(|it| it.flatten().collect())
+        })
+        .unwrap_or_default();
+
+    let unique_bosses_killed = bosses.iter().filter(|b| b.kills > 0).count();
+    let total_boss_kills: i64 = bosses.iter().map(|b| b.kills).sum();
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "guild": {
+                "id": gid,
+                "name": gname,
+                "slug": gslug,
+                "realm": grealm,
+                "flavor": gflavor,
+                "faction": gfaction,
+                "memberCount": member_count,
+                "createdAt": gcreated,
+                "isMember": is_member,
+                "uniqueBossesKilled": unique_bosses_killed,
+                "totalBossKills": total_boss_kills,
+            },
+            "bosses": bosses,
+            "recentReports": recent_reports,
+            "sharedPacks": shared_packs,
+        })),
+    )
+        .into_response()
+}
+
 pub async fn create_guild(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

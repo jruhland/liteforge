@@ -1513,6 +1513,7 @@ async fn main() {
         .route("/api/v1/item/{item_id}/candles", get(get_single_item_candles))
         .route("/api/v1/realms", get(list_realms))
         .route("/api/v1/db/stats", get(codex_db::get_codex_stats))
+        .route("/api/v1/db/factions", get(codex_db::list_codex_factions))
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))
         .route("/api/v1/db/search", get(codex_db::search_codex))
@@ -1606,6 +1607,8 @@ async fn main() {
             get(packs_auth::list_guilds).post(packs_auth::create_guild),
         )
         .route("/api/v1/guilds/join", post(packs_auth::join_guild))
+        .route("/api/v1/guilds/rankings", get(packs_auth::get_guild_rankings))
+        .route("/api/v1/guilds/{slug}/hub", get(packs_auth::get_guild_hub))
         .route(
             "/api/v1/guilds/{guild_id}/rotate-invite",
             post(packs_auth::rotate_guild_invite),

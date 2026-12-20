@@ -11,6 +11,7 @@ Concise inventory of implemented LiteForge capabilities (check here before propo
 - **Upgrade Checklist (BiS Diff) & Stat-Weight Profiles** (`v0.48.0`) — Editable Pawn-style weights, upgrade scoring in slot picker, Codex drop sources.
 - **Armory → Codex Ingestion** (`v0.49.4`) — Both Battle.net and Companion syncs feed equipped items into Codex.
 - **Armory Reputations, PvP Standing & Public Crafter Directory** (`v0.56.0`) — Separate disableable `LiteForgeCompanion_Armory` child addon captures factions, PvP rank/HKs/honor, and known profession recipes (`TRADE_SKILL_SHOW` / `CRAFT_SHOW`), indexed in `crafter_recipes` and searchable via `GET /api/v1/armory/crafters` inside Armory.
+- **Codex Factions** (`v0.57.0`) — `codex_factions` table automatically populated from synced character reputations, exposed via `GET /api/v1/db/factions`, and browsable under the `Factions` tab in CodexView.
 
 ## Codex & World Data
 - **Passive Crowdsourced Codex Collector** (`addon/LiteForgeCompanion_Codex/Codex.lua`, perf overhaul `v0.48.1`) — Local-first SavedVariables spool, SHA-256 dedupe, auto-upload every 10 minutes under Battle.net auth. `O(1)` tracked-count trimming & throttled back-scan ticker.
@@ -31,6 +32,8 @@ Concise inventory of implemented LiteForge capabilities (check here before propo
 
 ## Combat Logs & Raid Prep
 - **3-Layer Cloud Log Deduplication & Live Logging** (`v0.46.0`) — Exact SHA-256, cross-player `pull_fingerprint` dedupe, partial-upload merging, 30s live polling into one report code.
+- **Visual Death & Cooldown Timeline Scrubber** (`src/shared/LogsView.tsx`) — Interactive range scrubber over pull DPS/HPS with nearby-death badges and clickable red death pins jumping straight to the 12s event recap.
+- **Guild Home Hub & Boss Kill Progression Rankings** (`/{flavor}/guilds`, `/{flavor}/guild/:slug`, `server/src/packs_auth.rs`) — Public kill leaderboard ranked by unique boss kills, total kills, and best clear time; guild home with boss progression matrix, recent guild combat logs, and shared packs.
 - **Raid Prep & AH Consumable Cost Checker** (`v0.48.0`) — `Buffs & Consumables` tab in LogsView.
 
 ## Auction House Market
