@@ -38,6 +38,7 @@ mod news;
 mod packs_auth;
 mod security;
 mod seo;
+mod wago_sync;
 mod wtf_backups;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
@@ -1445,6 +1446,7 @@ async fn main() {
     });
 
     news::spawn_background_news_poller(state.clone());
+    wago_sync::spawn_background_wago_poller(state.clone());
     codex_db::spawn_market_codex_bridge_worker(state.clone());
     armory::spawn_bnet_forever_backfill(state.clone());
 
@@ -1640,6 +1642,10 @@ async fn main() {
             delete(guild_raids::delete_raid_signup),
         )
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
+        .route(
+            "/api/v1/db/wago-sync-status",
+            get(wago_sync::get_wago_sync_status),
+        )
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))
         .route("/api/v1/db/search", get(codex_db::search_codex))
         .route(
