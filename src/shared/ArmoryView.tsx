@@ -666,6 +666,7 @@ function WowTabbedTalentFrame({
     "grouped",
   );
   const [previewCount, setPreviewCount] = useState<number | null>(null);
+  const [comparePresetIdx, setComparePresetIdx] = useState<number | null>(null);
   const [copiedOrderToast, setCopiedOrderToast] = useState(false);
   const lastPointerTypeRef = useRef<string>("mouse");
 
@@ -673,7 +674,41 @@ function WowTabbedTalentFrame({
     setActiveTreeIdx(bestDefaultTree);
     setInspectedKey(null);
     setPreviewCount(null);
+    setComparePresetIdx(null);
   }, [frameTitle, system]);
+
+  const comparePreset =
+    comparePresetIdx !== null && presets[comparePresetIdx]
+      ? presets[comparePresetIdx]
+      : null;
+
+  const compareStats = useMemo(() => {
+    if (!comparePreset) return null;
+    let matched = 0;
+    let extra = 0;
+    let missing = 0;
+    for (let ti = 0; ti < treeDefs.length; ti++) {
+      const curRanks = allocations[ti]?.ranks || {};
+      const cmpRanks = comparePreset.trees[ti] || {};
+      const keys = new Set([
+        ...Object.keys(curRanks),
+        ...Object.keys(cmpRanks),
+      ]);
+      for (const k of keys) {
+        const cv = curRanks[k] || 0;
+        const rv = cmpRanks[k] || 0;
+        if (cv === rv && cv > 0) matched += cv;
+        else if (cv > rv) {
+          if (rv > 0) matched += rv;
+          extra += cv - rv;
+        } else if (rv > cv) {
+          if (cv > 0) matched += cv;
+          missing += rv - cv;
+        }
+      }
+    }
+    return { matched, extra, missing };
+  }, [comparePreset, allocations, treeDefs]);
 
   const safeTreeIdx =
     activeTreeIdx >= 0 && activeTreeIdx < treeDefs.length ? activeTreeIdx : 0;
@@ -965,9 +1000,30 @@ function WowTabbedTalentFrame({
             ) : null}
           </div>
 
-          {editable && onChange ? (
+          {presets.length > 0 ? (
             <div className="lf-wow-preset-row">
-              {presets.length > 0 ? (
+              <select
+                className="lf-wow-preset-select"
+                value={comparePresetIdx !== null ? String(comparePresetIdx) : ""}
+                aria-label={`Compare ${frameTitle} against preset`}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw === "") {
+                    setComparePresetIdx(null);
+                  } else {
+                    const idx = Number(raw);
+                    setComparePresetIdx(Number.isNaN(idx) ? null : idx);
+                  }
+                }}
+              >
+                <option value="">⇄ Compare Build…</option>
+                {presets.map((p, idx) => (
+                  <option key={p.label} value={idx}>
+                    vs. {p.label}
+                  </option>
+                ))}
+              </select>
+              {editable && onChange ? (
                 <select
                   className="lf-wow-preset-select"
                   value=""
@@ -987,6 +1043,28 @@ function WowTabbedTalentFrame({
                   ))}
                 </select>
               ) : null}
+              {editable && onChange && cleanOrder.length > 0 ? (
+                <button
+                  type="button"
+                  className="lf-wow-btn"
+                  onClick={handleUndoLastPoint}
+                  title="Undo last spent point"
+                >
+                  ↶ Undo
+                </button>
+              ) : null}
+              {editable && onChange && totalSpentFull > 0 ? (
+                <button
+                  type="button"
+                  className="lf-wow-btn danger"
+                  onClick={handleResetAll}
+                >
+                  Reset All
+                </button>
+              ) : null}
+            </div>
+          ) : editable && onChange && (cleanOrder.length > 0 || totalSpentFull > 0) ? (
+            <div className="lf-wow-preset-row">
               {cleanOrder.length > 0 ? (
                 <button
                   type="button"
@@ -1090,6 +1168,27 @@ function WowTabbedTalentFrame({
             ) : null}
           </div>
 
+          {comparePreset && compareStats ? (
+            <div className="lf-wow-compare-strip" role="status">
+              <span>
+                Comparing vs. <strong>{comparePreset.label}</strong>:
+                {" "}
+                <em className="match">{compareStats.matched} matched</em>
+                {" · "}
+                <em className="extra">+{compareStats.extra} higher</em>
+                {" · "}
+                <em className="missing">−{compareStats.missing} missing</em>
+              </span>
+              <button
+                type="button"
+                className="lf-wow-btn xs"
+                onClick={() => setComparePresetIdx(null)}
+              >
+                ✕ Clear
+              </button>
+            </div>
+          ) : null}
+
           {!editable && activeAlloc.points > 0 && sumTreeRanks(activeRanks) === 0 ? (
             <div className="lf-wow-tree-empty-note" role="status">
               Only tree point totals (<strong>{activeAlloc.points}</strong> pts) were returned for this import. Click <strong>Sync Now</strong> or log in with LiteForge Companion to capture individual talent ranks.
@@ -1181,10 +1280,15 @@ function WowTabbedTalentFrame({
                 (st) => st.treeIdx === safeTreeIdx && st.key === key,
               );
 
+              const compareRank = comparePreset
+                ? comparePreset.trees[safeTreeIdx]?.[key] || 0
+                : 0;
+              const compareDelta = comparePreset ? rank - compareRank : 0;
+
               return (
                 <div
                   key={cellKey}
-                  className={`lf-wow-talent-slot ${stateClass} ${isInspected ? "inspected" : ""}`}
+                  className={`lf-wow-talent-slot ${stateClass} ${isInspected ? "inspected" : ""} ${compareDelta > 0 ? "cmp-extra" : compareDelta < 0 ? "cmp-missing" : ""}`}
                 >
                   <button
                     type="button"
@@ -1234,7 +1338,7 @@ function WowTabbedTalentFrame({
                     <span className="lf-wow-talent-rank">
                       {rank}/{node.maxRank}
                     </span>
-                    {firstOrderIdx >= 0 ? (
+                          {firstOrderIdx >= 0 ? (
                       <span
                         className="lf-wow-talent-order-pip"
                         title={
@@ -1246,6 +1350,14 @@ function WowTabbedTalentFrame({
                         {isLegacy
                           ? `#${firstOrderIdx + 1}`
                           : `L${firstPointLevel + firstOrderIdx}`}
+                      </span>
+                    ) : null}
+                    {compareDelta !== 0 ? (
+                      <span
+                        className={`lf-wow-talent-diff-pip ${compareDelta > 0 ? "extra" : "missing"}`}
+                        title={`vs. ${comparePreset?.label}: ${rank} vs ${compareRank}`}
+                      >
+                        {compareDelta > 0 ? `+${compareDelta}` : compareDelta}
                       </span>
                     ) : null}
                   </button>
