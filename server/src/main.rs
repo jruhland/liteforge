@@ -24,6 +24,7 @@ mod addon_catalog;
 mod addon_mirror;
 mod armory;
 mod codex_db;
+mod discord_app;
 mod guides;
 mod guild_ops;
 mod guild_raids;
@@ -1614,6 +1615,14 @@ async fn main() {
         .route(
             "/api/v1/auth/discord",
             delete(guild_raids::unlink_discord),
+        )
+        .route(
+            "/api/v1/discord/app-info",
+            get(discord_app::get_discord_app_info),
+        )
+        .route(
+            "/api/v1/discord/interactions",
+            post(discord_app::handle_discord_interaction),
         )
         .route(
             "/api/v1/guilds/{id}/teams",

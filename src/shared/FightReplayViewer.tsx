@@ -150,7 +150,7 @@ export function FightReplayViewer({
   }
 
   const currentFrame = safeFrames[Math.min(frameIdx, safeFrames.length - 1)];
-  const mapArtUrl = `${resolveApiBase()}/api/v1/media/zone-map/${encodeURIComponent(zoneName)}.jpg`;
+  const mapArtUrl = `${resolveApiBase()}/api/v1/db/zone-map?zone=${encodeURIComponent(zoneName)}`;
 
   return (
     <div className="lf-section-card">

@@ -1,6 +1,11 @@
-use crate::models::{CharacterTradeskills, TradeskillCooldown, TradeskillSnapshot, WowClient};
+use crate::models::{
+    CharacterTradeskills, TradeskillCooldown, TradeskillSnapshot, WowClient,
+    DEFAULT_MARKET_SERVER_URL,
+};
 use crate::ota_ui;
+use crate::store::Store;
 use reqwest::Client;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -812,6 +817,277 @@ pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills
     out
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LootCouncilAward {
+    pub item_id: i64,
+    pub item_name: String,
+    pub boss_name: String,
+    pub awarded_to: String,
+    pub response: String,
+    pub note: String,
+    pub awarded_by: String,
+    pub realm: String,
+    pub ts: i64,
+}
+
+impl LootCouncilAward {
+    fn dedup_key(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(format!(
+            "{}|{}|{}|{}|{}",
+            self.item_id, self.item_name, self.awarded_to, self.realm, self.ts
+        ));
+        format!("{:x}", h.finalize())
+    }
+}
+
+pub fn parse_loot_council_awards(raw: &str) -> Vec<LootCouncilAward> {
+    let Some(root) = parse_lua_global_table(raw, "LiteForgeCompanionDB") else {
+        return Vec::new();
+    };
+    let Some(lc) = root.get("lootCouncil").and_then(|v| v.as_table()) else {
+        return Vec::new();
+    };
+    let Some(awards) = lc.get("awards").and_then(|v| v.as_table()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in awards.values() {
+        let Some(t) = entry.as_table() else {
+            continue;
+        };
+        let item_name = t
+            .get("itemName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let awarded_to = t
+            .get("awardedTo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if item_name.is_empty() || awarded_to.is_empty() {
+            continue;
+        }
+        let item_id = t.get("itemId").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+        let boss_name = t
+            .get("bossName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let response = t
+            .get("response")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let note = t
+            .get("note")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let awarded_by = t
+            .get("awardedBy")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let realm = t
+            .get("realm")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let ts = t.get("ts").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+        out.push(LootCouncilAward {
+            item_id: item_id.max(0),
+            item_name,
+            boss_name,
+            awarded_to,
+            response,
+            note,
+            awarded_by,
+            realm,
+            ts,
+        });
+    }
+    out.sort_by_key(|a| a.ts);
+    out
+}
+
+pub fn read_loot_council_awards(client: &WowClient) -> Vec<LootCouncilAward> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for account_dir in client_wtf_account_roots(client) {
+        let sv_dir = account_dir.join("SavedVariables");
+        if !sv_dir.is_dir() {
+            continue;
+        }
+        let sv_file = sv_dir.join("LiteForgeCompanion.lua");
+        let Ok(raw) = fs::read_to_string(&sv_file) else {
+            continue;
+        };
+        for award in parse_loot_council_awards(&raw) {
+            if seen.insert(award.dedup_key()) {
+                out.push(award);
+            }
+        }
+    }
+    out
+}
+
+fn loot_council_sync_state_path(store: &Store) -> PathBuf {
+    store.data_dir().join("loot_council_synced.json")
+}
+
+fn load_synced_loot_keys(store: &Store) -> HashSet<String> {
+    let path = loot_council_sync_state_path(store);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn save_synced_loot_keys(store: &Store, keys: &HashSet<String>) {
+    let path = loot_council_sync_state_path(store);
+    let mut list: Vec<&String> = keys.iter().collect();
+    list.sort();
+    // Cap history so state file stays tiny
+    if list.len() > 2000 {
+        list = list.split_off(list.len() - 2000);
+    }
+    if let Ok(json) = serde_json::to_string(&list) {
+        let _ = fs::write(path, json);
+    }
+}
+
+/// Syncs unsent `LiteForgeCompanionDB.lootCouncil.awards` to the authenticated user's
+/// matching guild via `POST /api/v1/guilds/{id}/loot-awards`. Leaves awards on local disk
+/// until the user signs in with Battle.net and belongs to a guild.
+pub async fn sync_loot_council_awards(
+    http: &Client,
+    store: &Store,
+    client: &WowClient,
+) -> Result<usize, String> {
+    let cfg = store.load_config();
+    let Some(sess) = cfg.auth_session.filter(|s| !s.token.trim().is_empty()) else {
+        return Ok(0);
+    };
+    let awards = read_loot_council_awards(client);
+    if awards.is_empty() {
+        return Ok(0);
+    }
+    let mut synced = load_synced_loot_keys(store);
+    let pending: Vec<LootCouncilAward> = awards
+        .into_iter()
+        .filter(|a| !synced.contains(&a.dedup_key()))
+        .collect();
+    if pending.is_empty() {
+        return Ok(0);
+    }
+
+    let server_url = cfg
+        .market_server_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_MARKET_SERVER_URL)
+        .trim_end_matches('/');
+
+    let guilds_resp = http
+        .get(format!("{server_url}/api/v1/guilds"))
+        .bearer_auth(&sess.token)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch guilds for loot council sync: {e}"))?;
+    if !guilds_resp.status().is_success() {
+        return Ok(0);
+    }
+    let guilds_json: serde_json::Value = guilds_resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid guilds JSON: {e}"))?;
+    let Some(guilds) = guilds_json.get("guilds").and_then(|v| v.as_array()) else {
+        return Ok(0);
+    };
+    if guilds.is_empty() {
+        return Ok(0);
+    }
+
+    let client_flavor = match client.flavor {
+        crate::models::WowFlavor::Forever => "forever",
+        crate::models::WowFlavor::ClassicEra => "classic_era",
+        crate::models::WowFlavor::ClassicAnniversary => "classic_anniversary",
+        crate::models::WowFlavor::Classic | crate::models::WowFlavor::ClassicPtr => "classic",
+        _ => "retail",
+    };
+    let mut uploaded = 0usize;
+    for award in pending {
+        let award_realm = award.realm.trim().to_ascii_lowercase();
+        let target_guild = guilds
+            .iter()
+            .find(|g| {
+                let gf = g
+                    .get("flavor")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let gr = g
+                    .get("realm")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                gf == client_flavor && (!award_realm.is_empty() && gr == award_realm)
+            })
+            .or_else(|| {
+                guilds.iter().find(|g| {
+                    let gf = g
+                        .get("flavor")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    gf == client_flavor
+                })
+            })
+            .or_else(|| guilds.first());
+
+        let Some(guild_id) = target_guild.and_then(|g| g.get("id")).and_then(|v| v.as_i64()) else {
+            continue;
+        };
+        let payload = serde_json::json!({
+            "item_id": award.item_id,
+            "item_name": award.item_name,
+            "boss_name": award.boss_name,
+            "awarded_to": award.awarded_to,
+            "response": award.response,
+            "note": award.note,
+            "awarded_at": award.ts,
+        });
+        let resp = http
+            .post(format!("{server_url}/api/v1/guilds/{guild_id}/loot-awards"))
+            .bearer_auth(&sess.token)
+            .json(&payload)
+            .send()
+            .await;
+        if let Ok(r) = resp {
+            if r.status().is_success() {
+                synced.insert(award.dedup_key());
+                uploaded += 1;
+            }
+        }
+    }
+    if uploaded > 0 {
+        save_synced_loot_keys(store, &synced);
+    }
+    Ok(uploaded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,5 +1196,35 @@ LiteForgeCompanionDB = {{
             .find(|c| c.name == "Mooncloth")
             .expect("Mooncloth present");
         assert_eq!(mooncloth.ready_at, last_seen);
+    }
+
+    #[test]
+    fn parses_loot_council_awards_from_saved_variables() {
+        let sample = r#"
+LiteForgeCompanionDB = {
+  ["schemaVersion"] = 3,
+  ["lootCouncil"] = {
+    ["awards"] = {
+      [1] = {
+        ["itemId"] = 19019,
+        ["itemName"] = "Thunderfury, Blessed Blade of the Windseeker",
+        ["bossName"] = "Garr",
+        ["awardedTo"] = "Maintank",
+        ["response"] = "BIS",
+        ["note"] = "Main tank prio",
+        ["awardedBy"] = "Raidlead",
+        ["realm"] = "Crusader Strike",
+        ["ts"] = 1765001234,
+      },
+    },
+  },
+}
+"#;
+        let awards = parse_loot_council_awards(sample);
+        assert_eq!(awards.len(), 1);
+        assert_eq!(awards[0].item_id, 19019);
+        assert_eq!(awards[0].awarded_to, "Maintank");
+        assert_eq!(awards[0].response, "BIS");
+        assert_eq!(awards[0].ts, 1765001234);
     }
 }

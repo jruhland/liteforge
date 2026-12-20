@@ -706,7 +706,7 @@ pub fn build_discord_event_embed(
     })
 }
 
-fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
+pub(crate) fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
     tokio::spawn(async move {
         let sync_ctx = {
             let db = state.db.lock().expect("db mutex poisoned");

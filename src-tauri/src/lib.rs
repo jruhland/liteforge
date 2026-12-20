@@ -3840,6 +3840,15 @@ pub fn run() {
                                     market_bg_handle.emit("codex-auto-uploaded", &codex_res);
                             }
                         }
+
+                        if let Ok(lc_count) =
+                            companion::sync_loot_council_awards(&http, &store, &client).await
+                        {
+                            if lc_count > 0 {
+                                let _ =
+                                    market_bg_handle.emit("loot-council-auto-uploaded", lc_count);
+                            }
+                        }
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
                 }

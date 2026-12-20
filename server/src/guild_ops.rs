@@ -545,7 +545,11 @@ pub struct CreateLootAwardRequest {
     pub boss_name: String,
     pub awarded_to: String,
     #[serde(default)]
+    pub response: String,
+    #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub awarded_at: i64,
 }
 
 pub async fn get_guild_wishlist(
@@ -727,19 +731,61 @@ pub async fn create_guild_loot_award(
             .into_response();
     }
     let now = now_secs() as i64;
+    let item_id = req.item_id.max(0);
+    let clean_item_name: String = item_name.chars().take(120).collect();
+    let clean_boss_name: String = req.boss_name.trim().chars().take(100).collect();
+    let clean_awarded_to: String = awarded_to.chars().take(64).collect();
+    let awarded_at = if req.awarded_at > 1_500_000_000 && req.awarded_at <= now + 86_400 {
+        req.awarded_at
+    } else {
+        now
+    };
+    let clean_note_raw = req.note.trim();
+    let clean_resp = req.response.trim().to_ascii_uppercase();
+    let clean_note: String = if !clean_resp.is_empty() && !clean_note_raw.to_ascii_uppercase().contains(&clean_resp) {
+        if clean_note_raw.is_empty() {
+            format!("[{clean_resp}]")
+        } else {
+            format!("[{clean_resp}] {clean_note_raw}")
+        }
+    } else {
+        clean_note_raw.to_string()
+    }
+    .chars()
+    .take(240)
+    .collect();
+
+    // Idempotent dedup for desktop Companion LootCouncil sync
+    let exists: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM guild_loot_awards
+             WHERE guild_id = ?1 AND item_id = ?2 AND item_name = ?3
+               AND awarded_to = ?4 AND awarded_at = ?5",
+            params![guild_id, item_id, clean_item_name, clean_awarded_to, awarded_at],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if exists > 0 {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "deduped": true })),
+        )
+            .into_response();
+    }
+
     let _ = db.execute(
         "INSERT INTO guild_loot_awards
             (guild_id, item_id, item_name, boss_name, awarded_to, note, awarded_by, awarded_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             guild_id,
-            req.item_id.max(0),
-            item_name.chars().take(120).collect::<String>(),
-            req.boss_name.trim().chars().take(100).collect::<String>(),
-            awarded_to.chars().take(64).collect::<String>(),
-            req.note.trim().chars().take(240).collect::<String>(),
+            item_id,
+            clean_item_name,
+            clean_boss_name,
+            clean_awarded_to,
+            clean_note,
             strip_battletag(&user.battletag),
-            now
+            awarded_at
         ],
     );
     (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
