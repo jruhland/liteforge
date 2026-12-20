@@ -23,7 +23,9 @@ use tower_http::limit::RequestBodyLimitLayer;
 mod addon_catalog;
 mod armory;
 mod codex_db;
+mod guides;
 mod logs_server;
+mod game_config;
 mod media;
 mod og_card;
 mod news;
@@ -413,6 +415,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     logs_server::init_logs_tables(&conn)?;
     news::init_news_tables(&conn)?;
     wtf_backups::init_wtf_backups_tables(&conn)?;
+    guides::init_guide_tables(&conn)?;
     Ok(conn)
 }
 
@@ -1498,6 +1501,10 @@ async fn main() {
         .route("/health", get(health))
         .route("/api/v1/og/card.png", get(og_card::get_generic_og_card))
         .route(
+            "/api/v1/config/raid-planner",
+            get(game_config::get_raid_planner_config),
+        )
+        .route(
             "/api/v1/og/codex/{flavor}/{kind}/{id_png}",
             get(og_card::get_codex_og_card),
         )
@@ -1514,6 +1521,22 @@ async fn main() {
         .route("/api/v1/realms", get(list_realms))
         .route("/api/v1/db/stats", get(codex_db::get_codex_stats))
         .route("/api/v1/db/factions", get(codex_db::list_codex_factions))
+        .route("/api/v1/db/guides-for", get(guides::guides_for_entity))
+        .route(
+            "/api/v1/guides",
+            get(guides::list_guides).post(guides::create_guide),
+        )
+        .route("/api/v1/guides/pending", get(guides::list_pending_guides))
+        .route(
+            "/api/v1/guides/{slug}",
+            get(guides::get_guide)
+                .put(guides::update_guide)
+                .delete(guides::delete_guide),
+        )
+        .route(
+            "/api/v1/guides/{slug}/review",
+            post(guides::review_guide),
+        )
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))
         .route("/api/v1/db/search", get(codex_db::search_codex))

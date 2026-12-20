@@ -1066,6 +1066,28 @@ export interface ArmoryCharacterSummary {
   syncedAt: number;
 }
 
+export interface CommunityGuideSummary {
+  slug: string;
+  flavor: string;
+  authorName: string;
+  title: string;
+  category: string;
+  classTag: string;
+  summary: string;
+  visibility: "private" | "guild" | "public" | string;
+  guildId?: number | null;
+  guildName?: string | null;
+  reviewStatus: "not_required" | "pending" | "approved" | "rejected" | string;
+  reviewNote: string;
+  isAuthor: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CommunityGuideDetail extends CommunityGuideSummary {
+  bodyMd: string;
+}
+
 export interface CodexFactionEntry {
   slug: string;
   name: string;

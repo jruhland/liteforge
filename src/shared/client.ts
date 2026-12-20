@@ -5,6 +5,8 @@ import type {
   ArmoryCharacterDetail,
   ArmoryCharacterSummary,
   CodexFactionEntry,
+  CommunityGuideDetail,
+  CommunityGuideSummary,
   CrafterDirectoryEntry,
   ArmoryMyCharactersResponse,
   CodexComment,
@@ -1049,6 +1051,150 @@ export const sharedClient = {
       throw new Error(errMsg);
     }
     return (await resp.json()) as ArmoryBnetSyncResponse;
+  },
+
+  async listCommunityGuides(params?: {
+    flavor?: string;
+    category?: string;
+    q?: string;
+    scope?: "all" | "mine" | "guild";
+  }): Promise<{
+    flavor: string;
+    isReviewer: boolean;
+    guides: CommunityGuideSummary[];
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.flavor) qs.set("flavor", params.flavor);
+    if (params?.category) qs.set("category", params.category);
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.scope) qs.set("scope", params.scope);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const resp = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guides${suffix}`, {
+      headers: webAuthHeaders(),
+    });
+    if (!resp.ok) throw new Error(`Failed (${resp.status})`);
+    return resp.json();
+  },
+
+  async getCommunityGuide(slug: string): Promise<CommunityGuideDetail> {
+    const resp = await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}`,
+      { headers: webAuthHeaders() },
+    );
+    if (!resp.ok) throw new Error(`Failed (${resp.status})`);
+    return resp.json();
+  },
+
+  async createCommunityGuide(payload: {
+    flavor: string;
+    title: string;
+    category: string;
+    classTag?: string;
+    summary?: string;
+    bodyMd: string;
+    visibility: "private" | "guild" | "public";
+    guildId?: number | null;
+  }): Promise<{ ok: boolean; slug: string; visibility: string; reviewStatus: string }> {
+    const resp = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guides`, {
+      method: "POST",
+      headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error((err as { error?: string }).error || `Failed (${resp.status})`);
+    }
+    return resp.json();
+  },
+
+  async updateCommunityGuide(
+    slug: string,
+    payload: {
+      flavor: string;
+      title: string;
+      category: string;
+      classTag?: string;
+      summary?: string;
+      bodyMd: string;
+      visibility: "private" | "guild" | "public";
+      guildId?: number | null;
+    },
+  ): Promise<{ ok: boolean; slug: string; visibility: string; reviewStatus: string }> {
+    const resp = await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}`,
+      {
+        method: "PUT",
+        headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error((err as { error?: string }).error || `Failed (${resp.status})`);
+    }
+    return resp.json();
+  },
+
+  async deleteCommunityGuide(slug: string): Promise<void> {
+    const resp = await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}`,
+      {
+        method: "DELETE",
+        headers: webAuthHeaders(),
+      },
+    );
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error((err as { error?: string }).error || `Failed (${resp.status})`);
+    }
+  },
+
+  async listPendingGuides(): Promise<{ guides: CommunityGuideSummary[] }> {
+    const resp = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guides/pending`, {
+      headers: webAuthHeaders(),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error((err as { error?: string }).error || `Failed (${resp.status})`);
+    }
+    return resp.json();
+  },
+
+  async reviewCommunityGuide(
+    slug: string,
+    action: "approve" | "reject",
+    note = "",
+  ): Promise<void> {
+    const resp = await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}/review`,
+      {
+        method: "POST",
+        headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ action, note }),
+      },
+    );
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error((err as { error?: string }).error || `Failed (${resp.status})`);
+    }
+  },
+
+  async listGuidesForEntity(params: {
+    flavor: string;
+    kind: string;
+    id: number;
+  }): Promise<{ guides: CommunityGuideSummary[] }> {
+    const qs = new URLSearchParams({
+      flavor: params.flavor,
+      kind: params.kind,
+      id: String(params.id),
+    });
+    const resp = await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/db/guides-for?${qs.toString()}`,
+      { headers: webAuthHeaders() },
+    );
+    if (!resp.ok) return { guides: [] };
+    return resp.json();
   },
 
   listCodexFactions(params?: {

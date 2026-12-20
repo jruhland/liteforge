@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { CommunityGuidesPanel } from "./CommunityGuidesPanel";
 import { getFlavorInfo } from "./flavors";
 import type { WebCommunityPackSummary } from "./types";
 import { WebRaidPlannerView } from "./WebRaidPlannerView";
@@ -509,7 +510,7 @@ export function WebGuidesView({
   onOpenLogs,
 }: WebGuidesViewProps) {
   const flInfo = getFlavorInfo(activeFlavor);
-  const [guideTab, setGuideTab] = useState<"leveling" | "encounters" | "raid-planner">("leveling");
+  const [guideTab, setGuideTab] = useState<"leveling" | "encounters" | "raid-planner" | "community">("leveling");
   const [instanceFilter, setInstanceFilter] = useState<"all" | "dungeon" | "raid">("all");
   const [selectedInstanceId, setSelectedInstanceId] = useState("onyxia");
   const [selectedClassId, setSelectedClassId] = useState("hunter");
@@ -625,10 +626,19 @@ export function WebGuidesView({
         >
           Raid &amp; Dual-Spec Planner
         </button>
+        <button
+          type="button"
+          className={`lf-mini-btn ${guideTab === "community" ? "active" : ""}`}
+          onClick={() => setGuideTab("community")}
+        >
+          Community Guides
+        </button>
       </div>
 
-      {guideTab === "raid-planner" ? (
-        <WebRaidPlannerView />
+      {guideTab === "community" ? (
+        <CommunityGuidesPanel flavor={activeFlavor} />
+      ) : guideTab === "raid-planner" ? (
+        <WebRaidPlannerView flavor={activeFlavor} />
       ) : guideTab === "encounters" ? (
         <section className="lf-guides-section">
           <div className="lf-guides-row-head">

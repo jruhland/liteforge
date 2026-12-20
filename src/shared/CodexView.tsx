@@ -61,10 +61,48 @@ export interface SelectedCodexEntity {
 }
 
 function RelatedGuidesStrip(input: CodexGuideMatchInput) {
-  const links = useMemo(
+  const staticLinks = useMemo(
     () => resolveRelatedGuides(input),
     [input.flavor, input.kind, input.id, input.name, input.classHint, (input.zoneNames || []).join("|"), (input.npcNames || []).join("|")],
   );
+  const [communityLinks, setCommunityLinks] = useState<
+    Array<{ id: string; title: string; subtitle: string; category: string; href: string; reason: string }>
+  >([]);
+
+  useEffect(() => {
+    if (!input.id || input.id <= 0 || input.kind === "all") {
+      setCommunityLinks([]);
+      return;
+    }
+    let cancelled = false;
+    sharedClient
+      .listGuidesForEntity({
+        flavor: input.flavor,
+        kind: input.kind,
+        id: input.id,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const flSlug = input.flavor === "forever" ? "forever" : input.flavor;
+        const mapped = (res.guides || []).map((g) => ({
+          id: `comm:${g.slug}`,
+          title: g.title,
+          subtitle: g.summary || `by ${g.authorName}`,
+          category: g.visibility === "guild" ? "Guild" : g.visibility === "private" ? "Private" : g.category,
+          href: `/${flSlug}/guides?tab=community&guide=${encodeURIComponent(g.slug)}`,
+          reason: `Linked from community guide by ${g.authorName}`,
+        }));
+        setCommunityLinks(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setCommunityLinks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [input.flavor, input.kind, input.id]);
+
+  const links = [...communityLinks, ...staticLinks];
   if (links.length === 0) return null;
   return (
     <div className="lf-codex-section" style={{ marginTop: 14 }}>
@@ -81,7 +119,7 @@ function RelatedGuidesStrip(input: CodexGuideMatchInput) {
             <div className="lf-crafter-card-top">
               <strong>{g.title}</strong>
               <span className="lf-crafter-skill">
-                {g.category === "raid" ? "Raid" : g.category === "dungeon" ? "Dungeon" : "Class"}
+                {g.category === "raid" ? "Raid" : g.category === "dungeon" ? "Dungeon" : g.category === "class" ? "Class" : g.category}
               </span>
             </div>
             <div className="lf-crafter-card-sub">
