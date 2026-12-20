@@ -1660,6 +1660,10 @@ async fn main() {
         )
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route(
+            "/api/v1/db/raid-instances",
+            get(codex_db::list_codex_raid_instances),
+        )
+        .route(
             "/api/v1/db/wago-sync-status",
             get(wago_sync::get_wago_sync_status),
         )

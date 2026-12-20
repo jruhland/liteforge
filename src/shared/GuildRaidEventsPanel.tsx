@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { DEFAULT_SERVER_BASE, sharedClient, webAuthHeaders } from "./client";
+import { WeeklyRaidCalendarPicker, WOW_CLASS_SPECS } from "./RecruitmentPickers";
 import type { CodexSearchHit } from "./types";
 
 interface GuildTeam {
@@ -89,6 +90,9 @@ export function GuildRaidEventsPanel(props: {
   const [showNewEvent, setShowNewEvent] = useState(false);
   const [eTitle, setETitle] = useState("");
   const [eInst, setEInst] = useState("");
+  const [codexInstances, setCodexInstances] = useState<
+    Array<{ name: string; maxPlayers: number; kind: string }>
+  >([]);
   const [eWhen, setEWhen] = useState("");
   const [eSize, setESize] = useState(40);
   const [eLoot, setELoot] = useState("ms_os");
@@ -186,6 +190,17 @@ export function GuildRaidEventsPanel(props: {
     void loadDiscord();
     void loadTeams();
     void loadEvents(null);
+    void fetch(`${DEFAULT_SERVER_BASE}/api/v1/db/raid-instances?flavor=forever`)
+      .then((r) => (r.ok ? r.json() : { instances: [] }))
+      .then((d: { instances?: Array<{ name: string; maxPlayers: number; kind: string }> }) => {
+        const list = Array.isArray(d.instances) ? d.instances : [];
+        setCodexInstances(list);
+        if (list.length > 0 && !eInst) {
+          setEInst(list[0].name);
+          setESize(list[0].maxPlayers || 40);
+        }
+      })
+      .catch(() => {});
   }, [props.guildId]);
 
   useEffect(() => {
@@ -373,24 +388,51 @@ export function GuildRaidEventsPanel(props: {
       {msg ? <div className="lf-wow-tree-empty-note" style={{ borderRadius: 6, marginBottom: 10 }}>{msg}</div> : null}
 
       {showNewTeam ? (
-        <div className="lf-armory-pvp-card" style={{ marginBottom: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input className="lf-input" placeholder="Team name (e.g. Team Alpha)" value={tName} onChange={(e) => setTName(e.target.value)} />
-          <input className="lf-input" placeholder="Days (e.g. Tue/Thu 8pm)" value={tDays} onChange={(e) => setTDays(e.target.value)} />
-          <select className="lf-input" value={tLoot} onChange={(e) => setTLoot(e.target.value)}>
-            {LOOT_RULES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
-          </select>
-          <button type="button" className="lf-btn-primary" onClick={() => void handleCreateTeam()}>Create Team</button>
+        <div className="lf-armory-pvp-card" style={{ marginBottom: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input className="lf-input" placeholder="Team name (e.g. Team Alpha)" value={tName} onChange={(e) => setTName(e.target.value)} />
+            <select className="lf-input" value={tLoot} onChange={(e) => setTLoot(e.target.value)}>
+              {LOOT_RULES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
+            </select>
+            <button type="button" className="lf-btn-primary" onClick={() => void handleCreateTeam()}>Create Team</button>
+          </div>
+          <WeeklyRaidCalendarPicker value={tDays} onChange={setTDays} />
         </div>
       ) : null}
 
       {showNewEvent ? (
         <div className="lf-armory-pvp-card" style={{ marginBottom: 12, display: "flex", flexDirection: "column", gap: 8 }}>
           <h4 style={{ margin: 0 }}>Schedule Raid Event</h4>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <input className="lf-input" placeholder="Title (e.g. Onyxia + BWL)" value={eTitle} onChange={(e) => setETitle(e.target.value)} />
-            <input className="lf-input" placeholder="Instance" value={eInst} onChange={(e) => setEInst(e.target.value)} />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <select
+              className="lf-input"
+              aria-label="Select raid instance from Codex"
+              value={eInst}
+              onChange={(e) => {
+                const name = e.target.value;
+                setEInst(name);
+                const found = codexInstances.find((x) => x.name === name);
+                if (found) {
+                  setESize(found.maxPlayers || 40);
+                  if (!eTitle.trim()) setETitle(found.name);
+                }
+              }}
+            >
+              {codexInstances.length === 0 ? (
+                <option value="">Loading Codex raids…</option>
+              ) : (
+                codexInstances.map((inst) => (
+                  <option key={inst.name} value={inst.name}>
+                    {inst.name} ({inst.maxPlayers}-player)
+                  </option>
+                ))
+              )}
+            </select>
+            <input className="lf-input" placeholder="Title (defaults to instance)" value={eTitle} onChange={(e) => setETitle(e.target.value)} />
             <input type="datetime-local" className="lf-input" value={eWhen} onChange={(e) => setEWhen(e.target.value)} />
-            <input type="number" className="lf-input" style={{ width: 80 }} min={5} max={40} value={eSize} onChange={(e) => setESize(Number(e.target.value) || 40)} />
+            <span style={{ fontSize: 12, color: "#d4a853", fontWeight: 600 }}>
+              {eSize} players
+            </span>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <select className="lf-input" value={eLoot} onChange={(e) => setELoot(e.target.value)}>
@@ -447,7 +489,12 @@ export function GuildRaidEventsPanel(props: {
                 {rsvpEventId === ev.id ? (
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, padding: 10, borderRadius: 8, background: "rgba(0,0,0,0.28)" }}>
                     <input className="lf-input" placeholder="Character name" value={rChar} onChange={(e) => setRChar(e.target.value)} />
-                    <input className="lf-input" placeholder="Class" value={rClass} onChange={(e) => setRClass(e.target.value)} style={{ width: 120 }} />
+                    <select className="lf-input" aria-label="Class" value={rClass} onChange={(e) => setRClass(e.target.value)} style={{ width: 130 }}>
+                      <option value="">Class…</option>
+                      {WOW_CLASS_SPECS.map((c) => (
+                        <option key={c.name} value={c.name}>{c.name}</option>
+                      ))}
+                    </select>
                     <select className="lf-input" value={rRole} onChange={(e) => setRRole(e.target.value as "tank" | "healer" | "dps")}>
                       <option value="tank">Tank</option>
                       <option value="healer">Healer</option>
