@@ -1273,6 +1273,31 @@ export function CodexView(props: CodexViewProps) {
                     npcNames={(itemDetail.droppedBy || []).map((d) => d.npcName || "")}
                   />
 
+                  {itemDetail.revisions && itemDetail.revisions.length > 0 && (
+                    <div className="lf-section-card">
+                      <h4>
+                        Patch History ({itemDetail.revisions.length})
+                      </h4>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {itemDetail.revisions.map((rev) => (
+                          <div key={rev.versionNum} className="lf-atlas-item-card">
+                            <div className="lf-guides-row-head">
+                              <strong>
+                                v{rev.versionNum} — Patch {rev.patchTag || "unknown"}
+                              </strong>
+                              <span className="meta">
+                                {new Date(rev.observedAt * 1000).toLocaleDateString()}
+                              </span>
+                            </div>
+                            <div className="meta">
+                              iLvl {rev.itemLevel} · Changed:{" "}
+                              <strong>{rev.changedFields.join(", ")}</strong>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <CodexCommentsSection
                     flavor={itemDetail.flavor}
                     kind="item"

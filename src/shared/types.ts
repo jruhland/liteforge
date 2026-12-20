@@ -295,6 +295,19 @@ export interface CodexObjectDropSource {
   y: number;
 }
 
+export interface CodexItemRevision {
+  versionNum: number;
+  patchTag: string;
+  name: string;
+  quality: number;
+  itemLevel: number;
+  reqLevel: number;
+  sellCopper: number;
+  tooltipLines: string[];
+  changedFields: string[];
+  observedAt: number;
+}
+
 export interface CodexItemDetail {
   flavor: string;
   id: number;
@@ -321,6 +334,7 @@ export interface CodexItemDetail {
   soldBy: CodexVendorSource[];
   craftedBy?: CodexRecipeSummary[];
   reagentFor?: CodexRecipeSummary[];
+  revisions?: CodexItemRevision[];
   comments?: CodexComment[];
 }
 

@@ -452,6 +452,21 @@ pub struct CodexMarketItemMeta {
     pub sell_copper: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexItemRevision {
+    pub version_num: i64,
+    pub patch_tag: String,
+    pub name: String,
+    pub quality: i64,
+    pub item_level: i64,
+    pub req_level: i64,
+    pub sell_copper: i64,
+    pub tooltip_lines: Vec<String>,
+    pub changed_fields: Vec<String>,
+    pub observed_at: i64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexItemDetail {
@@ -482,6 +497,8 @@ pub struct CodexItemDetail {
     pub crafted_by: Vec<CodexRecipeSummary>,
     #[serde(default)]
     pub reagent_for: Vec<CodexRecipeSummary>,
+    #[serde(default)]
+    pub revisions: Vec<CodexItemRevision>,
     pub comments: Vec<CodexComment>,
 }
 
@@ -838,6 +855,8 @@ pub struct CodexIngestPayload {
     pub contributor: Option<String>,
     #[serde(default)]
     pub batch_sha256: Option<String>,
+    #[serde(default)]
+    pub patch_tag: Option<String>,
     #[serde(default)]
     pub items: Vec<CodexIngestItem>,
     #[serde(default)]
@@ -1500,6 +1519,26 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_codex_recipe_reagents_item
             ON codex_recipe_reagents (flavor, item_id);
 
+        CREATE TABLE IF NOT EXISTS codex_item_revisions (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            flavor              TEXT NOT NULL,
+            item_id             INTEGER NOT NULL,
+            version_num         INTEGER NOT NULL,
+            patch_tag           TEXT NOT NULL DEFAULT '',
+            content_hash        TEXT NOT NULL,
+            name                TEXT NOT NULL,
+            quality             INTEGER NOT NULL DEFAULT 1,
+            item_level          INTEGER NOT NULL DEFAULT 0,
+            req_level           INTEGER NOT NULL DEFAULT 0,
+            sell_copper         INTEGER NOT NULL DEFAULT 0,
+            tooltip_json        TEXT NOT NULL DEFAULT '[]',
+            changed_fields_json TEXT NOT NULL DEFAULT '[]',
+            observed_at         INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(flavor, item_id, content_hash)
+        );
+        CREATE INDEX IF NOT EXISTS idx_codex_item_revisions_lookup
+            ON codex_item_revisions (flavor, item_id, version_num DESC);
+
         CREATE TABLE IF NOT EXISTS codex_factions (
             flavor       TEXT NOT NULL,
             faction_slug TEXT NOT NULL,
@@ -2076,6 +2115,13 @@ pub fn ingest_codex_payload_with_hash(
                 params![flavor, start_q, item.id],
             )?;
         }
+        record_item_revision_if_changed(
+            &tx,
+            &flavor,
+            item.id,
+            payload.patch_tag.as_deref(),
+            now,
+        );
         items_upserted += 1;
     }
 
@@ -3897,6 +3943,166 @@ fn query_item_recipes(
     (crafted_by, reagent_for)
 }
 
+fn default_patch_tag_for_flavor(flavor: &str) -> &'static str {
+    match flavor {
+        "forever" => "1.60",
+        "classic_era" => "1.15",
+        "classic_anniversary" => "2.5",
+        "classic" => "5.5",
+        "retail" => "11.x",
+        _ => "unknown",
+    }
+}
+
+pub fn record_item_revision_if_changed(
+    conn: &Connection,
+    flavor: &str,
+    item_id: i64,
+    explicit_patch_tag: Option<&str>,
+    observed_at: i64,
+) {
+    let cur = conn
+        .query_row(
+            "SELECT name, quality, item_level, req_level, sell_copper, tooltip_json
+             FROM codex_items WHERE flavor = ?1 AND item_id = ?2",
+            params![flavor, item_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some((name, quality, ilvl, rlvl, sell, tooltip_json)) = cur else {
+        return;
+    };
+
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{name}|{quality}|{ilvl}|{rlvl}|{sell}|{tooltip_json}").as_bytes());
+    let content_hash = format!("{:x}", hasher.finalize());
+
+    let prev: Option<(i64, String, String, i64, i64, i64, i64, String)> = conn
+        .query_row(
+            "SELECT version_num, content_hash, name, quality, item_level, req_level, sell_copper, tooltip_json
+             FROM codex_item_revisions
+             WHERE flavor = ?1 AND item_id = ?2
+             ORDER BY version_num DESC
+             LIMIT 1",
+            params![flavor, item_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+
+    let (version_num, changed_fields): (i64, Vec<&'static str>) = match prev {
+        Some((_, prev_hash, ..)) if prev_hash == content_hash => return,
+        Some((p_ver, _, p_name, p_qual, p_ilvl, p_rlvl, p_sell, p_tip)) => {
+            let mut ch = Vec::new();
+            if p_name != name {
+                ch.push("name");
+            }
+            if p_qual != quality {
+                ch.push("quality");
+            }
+            if p_ilvl != ilvl {
+                ch.push("itemLevel");
+            }
+            if p_rlvl != rlvl {
+                ch.push("reqLevel");
+            }
+            if p_sell != sell {
+                ch.push("sellPrice");
+            }
+            if p_tip != tooltip_json {
+                ch.push("tooltip");
+            }
+            (p_ver + 1, ch)
+        }
+        None => (1, vec!["initial"]),
+    };
+
+    let patch_tag = explicit_patch_tag
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_patch_tag_for_flavor(flavor));
+    let changed_json = serde_json::to_string(&changed_fields).unwrap_or_else(|_| "[]".into());
+
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO codex_item_revisions (
+            flavor, item_id, version_num, patch_tag, content_hash,
+            name, quality, item_level, req_level, sell_copper,
+            tooltip_json, changed_fields_json, observed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            flavor,
+            item_id,
+            version_num,
+            patch_tag,
+            content_hash,
+            name,
+            quality,
+            ilvl,
+            rlvl,
+            sell,
+            tooltip_json,
+            changed_json,
+            observed_at,
+        ],
+    );
+}
+
+fn query_item_revisions(conn: &Connection, flavor: &str, item_id: i64) -> Vec<CodexItemRevision> {
+    conn.prepare(
+        "SELECT version_num, patch_tag, name, quality, item_level, req_level,
+                sell_copper, tooltip_json, changed_fields_json, observed_at
+         FROM codex_item_revisions
+         WHERE flavor = ?1 AND item_id = ?2
+         ORDER BY version_num DESC
+         LIMIT 20",
+    )
+    .ok()
+    .and_then(|mut st| {
+        st.query_map(params![flavor, item_id], |r| {
+            let tip_json: String = r.get(7)?;
+            let ch_json: String = r.get(8)?;
+            Ok(CodexItemRevision {
+                version_num: r.get(0)?,
+                patch_tag: r.get(1)?,
+                name: r.get(2)?,
+                quality: r.get(3)?,
+                item_level: r.get(4)?,
+                req_level: r.get(5)?,
+                sell_copper: r.get(6)?,
+                tooltip_lines: serde_json::from_str(&tip_json).unwrap_or_default(),
+                changed_fields: serde_json::from_str(&ch_json).unwrap_or_default(),
+                observed_at: r.get(9)?,
+            })
+        })
+        .ok()
+        .map(|it| it.flatten().collect())
+    })
+    .unwrap_or_default()
+}
+
 pub fn query_item_detail(
     conn: &Connection,
     market_conn: Option<&Connection>,
@@ -4090,6 +4296,7 @@ pub fn query_item_detail(
     }
 
     let (crafted_by, reagent_for) = query_item_recipes(conn, market_conn, flavor, item_id);
+    let revisions = query_item_revisions(conn, flavor, item_id);
     let comments = query_entity_comments(conn, flavor, "item", item_id);
 
     Some(CodexItemDetail {
@@ -4118,6 +4325,7 @@ pub fn query_item_detail(
         sold_by,
         crafted_by,
         reagent_for,
+        revisions,
         comments,
     })
 }
@@ -7370,6 +7578,7 @@ mod tests {
             realm: Some("Forever".into()),
             contributor: Some("Jarrod#1234".into()),
             batch_sha256: None,
+            patch_tag: None,
             recipes: vec![],
             items: vec![CodexIngestItem {
                 id: 999_001,
@@ -7561,6 +7770,7 @@ mod tests {
             realm: Some("PvP-Horde".to_string()),
             contributor: Some("Kaizoku#11304".to_string()),
             batch_sha256: Some(batch_sha.to_string()),
+            patch_tag: None,
             items: vec![CodexIngestItem {
                 id: 19019,
                 name: "Thunderfury, Blessed Blade of the Windseeker".to_string(),
@@ -7736,5 +7946,58 @@ mod tests {
         assert!(chain[1].is_current);
         assert_eq!(total_xp, 22500);
         assert_eq!(total_copper, 55000);
+    }
+
+    #[test]
+    fn tracks_item_revisions_and_patch_tags_on_stat_or_tooltip_changes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_codex_tables(&mut conn).unwrap();
+
+        let v1 = CodexIngestPayload {
+            flavor: "forever".into(),
+            patch_tag: Some("1.60.0".into()),
+            items: vec![CodexIngestItem {
+                id: 55501,
+                name: "Dawnblade".into(),
+                quality: Some(3),
+                ilvl: Some(58),
+                rlvl: Some(55),
+                tooltip_lines: vec!["+10 Strength".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        ingest_codex_payload(&mut conn, &v1, "Tester#1", "b1.gz", 1000).unwrap();
+
+        // Identical observation must not add a duplicate revision
+        ingest_codex_payload(&mut conn, &v1, "Tester#1", "b2.gz", 2000).unwrap();
+        let d1 = query_item_detail(&conn, None, "forever", 55501).unwrap();
+        assert_eq!(d1.revisions.len(), 1);
+        assert_eq!(d1.revisions[0].version_num, 1);
+        assert_eq!(d1.revisions[0].patch_tag, "1.60.0");
+
+        // Stat / tooltip buff in patch 1.60.1 creates v2 with changed fields
+        let v2 = CodexIngestPayload {
+            flavor: "forever".into(),
+            patch_tag: Some("1.60.1".into()),
+            items: vec![CodexIngestItem {
+                id: 55501,
+                name: "Dawnblade".into(),
+                quality: Some(4),
+                ilvl: Some(62),
+                rlvl: Some(55),
+                tooltip_lines: vec!["+16 Strength".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        ingest_codex_payload(&mut conn, &v2, "Tester#1", "b3.gz", 3000).unwrap();
+        let d2 = query_item_detail(&conn, None, "forever", 55501).unwrap();
+        assert_eq!(d2.revisions.len(), 2);
+        assert_eq!(d2.revisions[0].version_num, 2);
+        assert_eq!(d2.revisions[0].patch_tag, "1.60.1");
+        assert!(d2.revisions[0].changed_fields.contains(&"itemLevel".to_string()));
+        assert!(d2.revisions[0].changed_fields.contains(&"tooltip".to_string()));
+        assert!(d2.revisions[0].changed_fields.contains(&"quality".to_string()));
     }
 }
