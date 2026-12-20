@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { LiteForgeErrorBoundary, LiteForgeNotFound } from "../routerError";
 import {
   createRootRouteWithContext,
   HeadContent,
@@ -185,29 +186,9 @@ export const Route = createRootRouteWithContext<{
     links: [{ rel: "stylesheet", href: appCss }],
   }),
   component: RootComponent,
-  notFoundComponent: NotFoundPage,
+  errorComponent: LiteForgeErrorBoundary,
+  notFoundComponent: LiteForgeNotFound,
 });
-
-function NotFoundPage() {
-  return (
-    <div className="lf-news-page">
-      <div className="lf-section-card" style={{ padding: "28px", marginTop: "24px" }}>
-        <h2 style={{ marginTop: 0 }}>404 — Entry Not Found</h2>
-        <p style={{ color: "var(--web-ink-secondary)" }}>
-          The requested LiteForge page or Codex entry does not exist.
-        </p>
-        <Link
-          to="/{-$flavor}"
-          params={{ flavor: "forever" }}
-          className="lf-blue-read-btn"
-          style={{ display: "inline-flex", textDecoration: "none" }}
-        >
-          Return to Blue Tracker
-        </Link>
-      </div>
-    </div>
-  );
-}
 
 function RootComponent() {
   return (
