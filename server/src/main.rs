@@ -36,6 +36,7 @@ mod og_card;
 mod news;
 mod packs_auth;
 mod security;
+mod seo;
 mod wtf_backups;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
@@ -1253,6 +1254,8 @@ async fn serve_web_asset(
             "font/woff2"
         } else if clean_rel.ends_with(".json") || clean_rel.ends_with(".map") {
             "application/json; charset=utf-8"
+        } else if clean_rel.ends_with(".webmanifest") {
+            "application/manifest+json; charset=utf-8"
         } else {
             "application/octet-stream"
         };
@@ -1352,6 +1355,46 @@ async fn serve_web_asset(
         .into_response()
 }
 
+async fn proxy_tanstack_static_root(
+    State(state): State<Arc<AppState>>,
+    uri: Uri,
+) -> Response {
+    let fname = uri.path().trim_start_matches('/');
+    if fname.is_empty() || fname.contains('/') || fname.contains("..") || fname.contains('\\') {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let primary = state.web_dist_dir.join("client").join(fname);
+    let fallback = state.web_dist_dir.join(fname);
+    let public_fallback = std::path::PathBuf::from("../public").join(fname);
+    let bytes = match fs::read(&primary)
+        .or_else(|_| fs::read(&fallback))
+        .or_else(|_| fs::read(&public_fallback))
+    {
+        Ok(b) => b,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mime = if fname.ends_with(".ico") {
+        "image/x-icon"
+    } else if fname.ends_with(".png") {
+        "image/png"
+    } else if fname.ends_with(".svg") {
+        "image/svg+xml"
+    } else if fname.ends_with(".webmanifest") {
+        "application/manifest+json; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (header::CACHE_CONTROL, "public, max-age=86400".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 const FALLBACK_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
@@ -1439,6 +1482,15 @@ async fn main() {
     let compression = CompressionLayer::new().br(true).gzip(true);
 
     let app = Router::new()
+        .route("/robots.txt", get(seo::get_robots_txt))
+        .route("/sitemap.xml", get(seo::get_sitemap_xml))
+        .route("/llms.txt", get(seo::get_llms_txt))
+        .route("/favicon.ico", get(proxy_tanstack_static_root))
+        .route("/favicon-32x32.png", get(proxy_tanstack_static_root))
+        .route("/favicon-64x64.png", get(proxy_tanstack_static_root))
+        .route("/apple-touch-icon.png", get(proxy_tanstack_static_root))
+        .route("/icon.png", get(proxy_tanstack_static_root))
+        .route("/site.webmanifest", get(proxy_tanstack_static_root))
         .route("/", get(proxy_tanstack_ssr))
         .route("/news", get(proxy_tanstack_ssr))
         .route("/news/{*path}", get(proxy_tanstack_ssr))

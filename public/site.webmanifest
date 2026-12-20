@@ -1,0 +1,33 @@
+{
+  "name": "LiteForge",
+  "short_name": "LiteForge",
+  "description": "World of Warcraft Blue Post tracker, crowdsourced Codex, Armory, Raid Logs, Class Guides, Maps & Addon Manager.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c0f15",
+  "theme_color": "#c59b45",
+  "icons": [
+    {
+      "src": "/favicon-32x32.png",
+      "sizes": "32x32",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-64x64.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

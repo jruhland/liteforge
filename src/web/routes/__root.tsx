@@ -50,6 +50,7 @@ import type {
 import { qualityHex, wowClassColor } from "../../shared/ui";
 import { WowIcon } from "../../shared/WowTooltip";
 import appCss from "../../styles.css?url";
+import { buildGenericOgCardUrl } from "../og";
 import { getServerSessionUser, WebShellContext } from "../shellContext";
 
 const WEB_FLAVOR_STORAGE_KEY = "liteforge_web_flavor_v1";
@@ -167,24 +168,59 @@ export const Route = createRootRouteWithContext<{
     const verified = await sharedClient.verifyWebAuthSession().catch(() => null);
     return { ssrUser: verified?.user ?? null };
   },
-  head: () => ({
-    meta: [
-      { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
-      {
-        title: "LiteForge — World of Warcraft Blue Tracker, Codex & Raid Logs",
-      },
-      {
-        name: "description",
-        content:
-          "World of Warcraft developer Blue Post tracker, crowdsourced Codex encyclopedia, Auction House price history, combat logs, and addon directory.",
-      },
-      { property: "og:site_name", content: "LiteForge" },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
-    links: [{ rel: "stylesheet", href: appCss }],
-  }),
+  head: () => {
+    const title = "LiteForge — World of Warcraft Blue Tracker, Codex & Raid Logs";
+    const description =
+      "World of Warcraft developer Blue Post tracker, crowdsourced Codex encyclopedia, Armory, Auction House price history, raid logs with boss replays, class guides, interactive maps, and addon directory.";
+    const ogImage = buildGenericOgCardUrl({
+      title: "LiteForge",
+      subtitle: "WoW Blue Tracker, Codex, Armory, Guides & Raid Logs",
+      badge: "LITEFORGE",
+      accent: "#c59b45",
+      lines: [
+        "Forever · Classic · Retail",
+        "Crowdsourced Codex & Drop Rates",
+        "Boss Room Replays & Dungeon Run Lines",
+        "Class Builds, Rotations & Addon Directory",
+      ],
+    });
+    return {
+      meta: [
+        { charSet: "utf-8" },
+        { name: "viewport", content: "width=device-width, initial-scale=1" },
+        { title },
+        { name: "description", content: description },
+        {
+          name: "robots",
+          content: "index, follow, max-image-preview:large, max-snippet:-1",
+        },
+        { name: "theme-color", content: "#c59b45" },
+        { name: "application-name", content: "LiteForge" },
+        { name: "apple-mobile-web-app-title", content: "LiteForge" },
+        { property: "og:site_name", content: "LiteForge" },
+        { property: "og:type", content: "website" },
+        { property: "og:title", content: title },
+        { property: "og:description", content: description },
+        { property: "og:image", content: ogImage },
+        { property: "og:image:type", content: "image/png" },
+        { property: "og:image:width", content: "1200" },
+        { property: "og:image:height", content: "630" },
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:title", content: title },
+        { name: "twitter:description", content: description },
+        { name: "twitter:image", content: ogImage },
+      ],
+      links: [
+        { rel: "stylesheet", href: appCss },
+        { rel: "icon", type: "image/x-icon", href: "/favicon.ico" },
+        { rel: "shortcut icon", href: "/favicon.ico" },
+        { rel: "icon", type: "image/png", sizes: "32x32", href: "/favicon-32x32.png" },
+        { rel: "icon", type: "image/png", sizes: "64x64", href: "/favicon-64x64.png" },
+        { rel: "apple-touch-icon", sizes: "256x256", href: "/apple-touch-icon.png" },
+        { rel: "manifest", href: "/site.webmanifest" },
+      ],
+    };
+  },
   component: RootComponent,
   errorComponent: LiteForgeErrorBoundary,
   notFoundComponent: LiteForgeNotFound,
@@ -201,10 +237,37 @@ function RootComponent() {
 }
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
+  const jsonLd = JSON.stringify({
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        name: "LiteForge",
+        url: "https://liteforge.gg",
+        description:
+          "World of Warcraft Blue Post tracker, crowdsourced Codex encyclopedia, Armory, Raid Logs, Class Builds & Rotations, Interactive Maps, and Addon Manager.",
+        potentialAction: {
+          "@type": "SearchAction",
+          target: "https://liteforge.gg/forever/codex?q={search_term_string}",
+          "query-input": "required name=search_term_string",
+        },
+      },
+      {
+        "@type": "Organization",
+        name: "LiteForge",
+        url: "https://liteforge.gg",
+        logo: "https://liteforge.gg/icon.png",
+      },
+    ],
+  });
   return (
     <html lang="en" className="lf-web-doc">
       <head>
         <HeadContent />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: jsonLd }}
+        />
       </head>
       <body className="lf-web-body">
         <div id="app">{children}</div>
