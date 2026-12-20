@@ -12,7 +12,7 @@
     },
     {
       "id": "level-45",
-      "title": "Levels 40–45: Riverglades II, Krol'dok, Swamp of Sorrows, Badlands, Southern STV, Tanaris I & Feralas I",
+      "title": "Levels 40–45: Riverglades (Straight at 40!), Krol’dok, Swamp of Sorrows, Badlands, STV II, Tanaris I & Blasted Lands AH Turn-Ins",
       "status": "published"
     },
     {
@@ -17697,6 +17697,153 @@
             42.8
           ],
           "entityType": "npc"
+        }
+      ]
+    },
+    {
+      "id": "s1-bl-ah-prep",
+      "text": "Buy all 5 Blasted Lands turn-in bundles off the Auction House before heading east (zero grinding — pure free XP!): 6× Blasted Boar Lung, 6× Scorpok Pincer, 6× Snickerfang Jowl, 10× Basilisk Brain, 12× Vulture Gizzard.",
+      "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
+      "chapter": "level-45",
+      "category": "travel",
+      "secondaryCategories": [],
+      "conditions": [],
+      "noteLabel": "AH Prep (Free XP)",
+      "targetLevel": 45,
+      "playerNote": "Check AH prices right in LiteForge Market — you only need to turn each quest in once at Lv 45+ for massive instant bonus XP and a free +25 stat consumable!"
+    },
+    {
+      "id": "s1-bl-travel",
+      "text": "Fly to Stonard (Swamp of Sorrows) and ride south into northern Blasted Lands to Bloodmage Drazial & Bloodmage Lynnore at the Rise of the Defiler (50.6, 14.3).",
+      "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
+      "chapter": "level-45",
+      "category": "travel",
+      "secondaryCategories": [],
+      "conditions": [],
+      "noteLabel": "Blasted Lands",
+      "targetLevel": 45,
+      "locations": [
+        {
+          "zone": "Blasted Lands",
+          "x": 50.6,
+          "y": 14.3,
+          "kind": "npc",
+          "name": "Bloodmage Drazial & Lynnore"
+        }
+      ]
+    },
+    {
+      "id": "s1-bl-2581",
+      "text": "Turn in Snickerfang Jowls (3× Snickerfang Jowl, 2× Blasted Boar Lung, 1× Scorpok Pincer) to Bloodmage Drazial.",
+      "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
+      "chapter": "level-45",
+      "category": "turnin",
+      "secondaryCategories": [],
+      "conditions": [],
+      "questId": 2581,
+      "sourceUrl": "https://www.wowhead.com/forever/quest=2581/snickerfang-jowls",
+      "noteLabel": "Lv 45 Turn-In",
+      "targetLevel": 45,
+      "locations": [
+        {
+          "zone": "Blasted Lands",
+          "x": 50.6,
+          "y": 14.3,
+          "kind": "turnin",
+          "questId": 2581,
+          "name": "Bloodmage Drazial"
+        }
+      ]
+    },
+    {
+      "id": "s1-bl-2583",
+      "text": "Turn in A Boar’s Vitality (3× Blasted Boar Lung, 2× Scorpok Pincer, 1× Snickerfang Jowl) to Bloodmage Drazial.",
+      "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
+      "chapter": "level-45",
+      "category": "turnin",
+      "secondaryCategories": [],
+      "conditions": [],
+      "questId": 2583,
+      "sourceUrl": "https://www.wowhead.com/forever/quest=2583/a-boars-vitality",
+      "noteLabel": "Lv 45 Turn-In",
+      "targetLevel": 45,
+      "locations": [
+        {
+          "zone": "Blasted Lands",
+          "x": 50.6,
+          "y": 14.3,
+          "kind": "turnin",
+          "questId": 2583,
+          "name": "Bloodmage Drazial"
+        }
+      ]
+    },
+    {
+      "id": "s1-bl-2585",
+      "text": "Turn in The Decisive Strike (3× Scorpok Pincer, 2× Vulture Gizzard, 1× Blasted Boar Lung) to Bloodmage Drazial.",
+      "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
+      "chapter": "level-45",
+      "category": "turnin",
+      "secondaryCategories": [],
+      "conditions": [],
+      "questId": 2585,
+      "sourceUrl": "https://www.wowhead.com/forever/quest=2585/the-decisive-strike",
+      "noteLabel": "Lv 45 Turn-In",
+      "targetLevel": 45,
+      "locations": [
+        {
+          "zone": "Blasted Lands",
+          "x": 50.6,
+          "y": 14.3,
+          "kind": "turnin",
+          "questId": 2585,
+          "name": "Bloodmage Drazial"
+        }
+      ]
+    },
+    {
+      "id": "s1-bl-2601",
+      "text": "Turn in The Basilisk’s Bite (10× Basilisk Brain, 2× Vulture Gizzard) to Bloodmage Lynnore.",
+      "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
+      "chapter": "level-45",
+      "category": "turnin",
+      "secondaryCategories": [],
+      "conditions": [],
+      "questId": 2601,
+      "sourceUrl": "https://www.wowhead.com/forever/quest=2601/the-basilisks-bite",
+      "noteLabel": "Lv 45 Turn-In",
+      "targetLevel": 45,
+      "locations": [
+        {
+          "zone": "Blasted Lands",
+          "x": 50.6,
+          "y": 14.3,
+          "kind": "turnin",
+          "questId": 2601,
+          "name": "Bloodmage Lynnore"
+        }
+      ]
+    },
+    {
+      "id": "s1-bl-2603",
+      "text": "Turn in Vulture’s Vigor (10× Vulture Gizzard, 2× Snickerfang Jowl) to Bloodmage Lynnore.",
+      "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
+      "chapter": "level-45",
+      "category": "turnin",
+      "secondaryCategories": [],
+      "conditions": [],
+      "questId": 2603,
+      "sourceUrl": "https://www.wowhead.com/forever/quest=2603/vultures-vigor",
+      "noteLabel": "Lv 45 Turn-In",
+      "targetLevel": 45,
+      "locations": [
+        {
+          "zone": "Blasted Lands",
+          "x": 50.6,
+          "y": 14.3,
+          "kind": "turnin",
+          "questId": 2603,
+          "name": "Bloodmage Lynnore"
         }
       ]
     },

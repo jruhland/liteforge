@@ -10,6 +10,7 @@ export interface ClassGuideSpec {
   role: string;
   summary: string;
   statPriority: string;
+  rotation: string[];
   trainAlways: string[];
   skipToSaveGold: string[];
   talentTip: string;
@@ -31,10 +32,16 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "bm",
         specName: "Beast Mastery",
-        role: "Ranged DPS / Solo King",
+        role: "Ranged DPS / Pet Build",
         summary:
-          "Lowest downtime in 1–60. Your pet holds threat on elites and multi-pulls while you weave Auto Shot and Serpent Sting.",
+          "Pet-driven single-target and multi-pull build with minimal downtime. Keep your pet holding threat while weaving Auto Shot timers cleanly.",
         statPriority: "Agility > Stamina > Attack Power > Intellect",
+        rotation: [
+          "Open with Hunter's Mark and send your pet in to establish threat.",
+          "Apply Serpent Sting immediately, then weave Auto Shot between movement.",
+          "Use Bestial Wrath + Intimidation on elites or double-pulls.",
+          "Clip Mend Pet only when needed; Feign Death to reset bad threat or drop combat.",
+        ],
         trainAlways: [
           "Auto Shot / Arcane Shot (early ranks)",
           "Serpent Sting (top rank)",
@@ -62,15 +69,21 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "affliction",
         specName: "Affliction (Drain Tank)",
-        role: "Ranged DPS / Sustain",
+        role: "Ranged DPS / Sustain Build",
         summary:
-          "Fear/dot-juggle or drain-tank with Siphon Life + Life Tap. Virtually zero eating or drinking from 24 to 60.",
+          "Self-sustaining DoT & drain-tank build powered by Siphon Life and Life Tap. Keep rolling casts so your health and mana bars stay full.",
         statPriority: "Spell Power > Stamina > Shadow Power > Spirit",
+        rotation: [
+          "Open with Immolate (cast time) → Corruption → Siphon Life while your pet tags.",
+          "Channel Drain Life through Fel Concentration while DoTs tick.",
+          "Weave Fear / Howl of Terror on extra adds to dot-juggle cleanly.",
+          "Life Tap between pulls to convert regenerated HP straight into mana.",
+        ],
         trainAlways: [
-          "Corruption & Curse of Agony",
+          "Corruption & Siphon Life (30)",
           "Immolate (for openers)",
           "Drain Life & Life Tap",
-          "Siphon Life (30) & Dark Pact (40)",
+          "Dark Pact (40)",
           "Fear / Howl of Terror",
           "Summon Felhunter / Voidwalker (keep key grimoires)",
         ],
@@ -93,10 +106,16 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "frost",
         specName: "Frost",
-        role: "Ranged DPS / AoE & Control",
+        role: "Ranged DPS / Control & Shatter",
         summary:
-          "Safest caster leveling spec. Shatter combos, Ice Barrier, and Blizzard slow make soloing elites and dungeon groups effortless.",
+          "Control-focused caster build built around Shatter crits, Ice Barrier uptime, and safe AoE pulls with Blizzard and Cone of Cold.",
         statPriority: "Intellect > Spell Power > Stamina > Spirit",
+        rotation: [
+          "Pre-cast Ice Barrier before pulling; open with Frostbolt at max range.",
+          "Follow with Frostbolt spam; use Rank 1 Frostbolt to refresh slows cheaply.",
+          "When targets close in: Frost Nova (Rank 1) → step back → Shatter Frostbolt + Cone of Cold.",
+          "Pop Cold Snap / Ice Block on emergencies; Evocation on cooldown to reset mana.",
+        ],
         trainAlways: [
           "Frostbolt (every rank)",
           "Frost Nova (Rank 1 stays cheap!)",
@@ -124,10 +143,16 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "arms",
         specName: "Arms",
-        role: "Melee DPS (2H Cleave)",
+        role: "Melee DPS (2H Cleave Build)",
         summary:
-          "Highest solo kill speed once you unlock Sweeping Strikes (30) and Mortal Strike (40). Always prioritize your weapon upgrade.",
+          "Slow two-handed cleave build built around Overpower procs, Sweeping Strikes, and Mortal Strike. Always prioritize your highest top-end weapon.",
         statPriority: "Weapon DPS > Strength > Stamina > Agility",
+        rotation: [
+          "Keep Battle Shout active; open with Charge into target.",
+          "Press Mortal Strike on cooldown and dump rage into Whirlwind on 2+ mobs.",
+          "On dodges, immediately press Overpower; weave Sweeping Strikes on multi-pulls.",
+          "Execute below 20% HP if you have excess rage; use Hamstring (Rank 1) to kite between swings.",
+        ],
         trainAlways: [
           "Heroic Strike / Battle Shout",
           "Rend (early) & Overpower",
@@ -139,19 +164,25 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
         skipToSaveGold: [
           "Slam early ranks",
           "Thunder Clap past 1",
-          "Mocking Blow / Challenged Shout unless tanking",
+          "Mocking Blow / Challenging Shout unless tanking",
           "High-rank Hamstring (use Rank 1)",
         ],
         talentTip:
-          "Improved Overpower -> Deep Wounds -> Sweeping Strikes -> Mortal Strike.",
+          "Improved Overpower → Deep Wounds → Sweeping Strikes → Mortal Strike.",
       },
       {
         key: "prot",
         specName: "Protection",
-        role: "Tank (Dungeon & Multi-Pull)",
+        role: "Tank (Sword & Board Build)",
         summary:
-          "Instant dungeon groups and safe 2–3 mob pulls with Revenge + Shield Slam scaling. Great choice for duo or dungeon-heavy leveling.",
+          "High-mitigation tank build scaling off Revenge efficiency, Shield Block, and Shield Slam for multi-mob pulls and dungeon groups.",
         statPriority: "Stamina > Strength > Block Value > Agility",
+        rotation: [
+          "Keep Battle Shout and Demoralizing Shout up before heavy swings.",
+          "Press Shield Slam on cooldown as your primary threat button.",
+          "Use Shield Block to force Revenge procs and press Revenge every time it lights up.",
+          "Fill spare GCDs with Sunder Armor; save Taunt, Shield Bash, and Concussion Blow for control.",
+        ],
         trainAlways: [
           "Sunder Armor & Revenge",
           "Taunt & Shield Block",
@@ -178,46 +209,58 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "ret",
         specName: "Retribution",
-        role: "Melee DPS (2H Auto)",
+        role: "Melee DPS (2H Auto Build)",
         summary:
-          "Steady, safe soloing with Seal of Command and minimal downtime. Strongest with a slow two-handed weapon.",
+          "Slow two-handed auto-attack build built around Seal of Command procs, Judgement timing, and zero-downtime self-healing.",
         statPriority: "Weapon DPS > Strength > Stamina > Agility",
+        rotation: [
+          "Keep Blessing of Might (or Wisdom) and Retribution Aura active.",
+          "Activate Seal of Command before engaging; let slow 2H swings fish for procs.",
+          "Judge when Hammer of Justice is up for guaranteed burst, then immediately re-seal.",
+          "Use Flash of Light / Holy Light cleanly between pulls; save Divine Shield + Lay on Hands for emergencies.",
+        ],
         trainAlways: [
           "Seal of Command (20) & Seal of Righteousness",
           "Judgement & Blessing of Might / Wisdom",
           "Holy Light / Flash of Light (top rank)",
           "Divine Shield & Lay on Hands",
           "Hammer of Justice & Purify/Cleanse",
-          "Sanctity Aura & Retribution Aura",
+          "Retribution Aura",
         ],
         skipToSaveGold: [
-          "Seal of Light / Wisdom unless AoE grinding",
+          "Seal of Light / Wisdom unless AoE pulling",
           "Turn Undead / Exorcism early niche ranks",
           "High-rank Hammer of Justice (stun duration scales slowly)",
         ],
         talentTip:
-          "Benediction -> Seal of Command -> Pursuit of Justice -> Vengeance.",
+          "Benediction → Seal of Command → Pursuit of Justice → Vengeance.",
       },
       {
         key: "prot",
         specName: "Protection",
-        role: "Tank / AoE Grinder",
+        role: "Tank / AoE Pull Build",
         summary:
-          "Shines in dungeon spam and AoE grinding undead/melee camps with Consecration, Blessing of Sanctuary, and Retribution Aura.",
+          "Block-and-reflective-damage tank build designed around Consecration, Holy Shield, and Retribution Aura for multi-target pulls.",
         statPriority: "Stamina > Intellect > Strength > Spell Power",
+        rotation: [
+          "Keep Righteous Fury, Retribution Aura, and Blessing of Wisdom up before pulling.",
+          "Drop Consecration at the start of multi-mob pulls to lock AoE threat.",
+          "Keep Holy Shield active on cooldown for block mitigation and reflective damage.",
+          "Maintain Seal of Light or Wisdom and Judge only when mana permits.",
+        ],
         trainAlways: [
           "Consecration (keep current rank)",
           "Retribution Aura & Devotion Aura",
-          "Blessing of Sanctuary (30) & Wisdom",
+          "Blessing of Wisdom & Righteous Fury",
           "Holy Shield (40) & Seal of Light",
-          "Righteous Fury & Hammer of Justice",
+          "Hammer of Justice",
         ],
         skipToSaveGold: [
           "Seal of Command (unless swapping 2H)",
           "High-rank Judgement if mana-starved",
         ],
         talentTip:
-          "Take Consecration in Holy early (11 pts), then Redoubt, Precision, Blessing of Sanctuary, and Holy Shield.",
+          "Take Consecration in Holy early (11 pts), then Redoubt, Precision, and Holy Shield.",
       },
     ],
   },
@@ -229,10 +272,16 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "combat",
         specName: "Combat Swords",
-        role: "Melee DPS",
+        role: "Melee DPS (Dual-Wield Build)",
         summary:
-          "Top single-target melee leveling with Blade Flurry, Adrenaline Rush, and reliable Riposte parries.",
+          "Sustained single-target and two-target cleave build centered on Slice and Dice uptime, Riposte disarms, and Blade Flurry windows.",
         statPriority: "Weapon DPS > Agility > Strength > Stamina",
+        rotation: [
+          "Apply Instant Poison to both weapons; open with Sinister Strike.",
+          "Get Slice and Dice up early with 1–2 combo points and keep it rolling.",
+          "Press Riposte immediately whenever you parry to disarm and burst cheaply.",
+          "Finish with Eviscerate; pair Blade Flurry + Adrenaline Rush + Evasion on big pulls.",
+        ],
         trainAlways: [
           "Sinister Strike & Eviscerate",
           "Slice and Dice & Riposte (20)",
@@ -246,7 +295,7 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
           "Feint / Distract / Pick Pocket extras",
         ],
         talentTip:
-          "Precision + Dual Wield Spec + Riposte -> Blade Flurry -> Sword Spec -> Adrenaline Rush.",
+          "Precision + Dual Wield Spec + Riposte → Blade Flurry → Sword Spec → Adrenaline Rush.",
       },
     ],
   },
@@ -258,10 +307,16 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "feral",
         specName: "Feral (Cat)",
-        role: "Melee DPS / Hybrid",
+        role: "Melee DPS / Hybrid Build",
         summary:
-          "Zero downtime thanks to shifting out to Regrowth/Rejuvenation while energy regenerates, plus Feline Swiftness at 20.",
+          "Fast Cat Form combo-point build with effortless sustain — shift out to top yourself while energy ticks back up in the background.",
         statPriority: "Agility > Strength > Stamina > Intellect",
+        rotation: [
+          "Keep Mark of the Wild and Thorns active before pulling.",
+          "In Cat Form, build combo points with Claw (or Shred from behind on procs).",
+          "Use Rip on high-HP targets or Ferocious Bite to close out quick kills.",
+          "Shift out to Regrowth / Rejuvenation only when low, then return to Cat with full energy.",
+        ],
         trainAlways: [
           "Claw / Shred / Ferocious Bite (32)",
           "Rake & Rip (early)",
@@ -275,7 +330,7 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
           "Soothe Animal / Hibernate extras",
         ],
         talentTip:
-          "Ferocity -> Feral Instinct -> Feline Swiftness -> Omen of Clarity -> Leader of the Pack.",
+          "Ferocity → Feral Instinct → Feline Swiftness → Omen of Clarity → Leader of the Pack.",
       },
     ],
   },
@@ -287,10 +342,16 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "shadow",
         specName: "Shadow (Wand Spec)",
-        role: "Ranged DPS / Healer",
+        role: "Ranged DPS / Sustain Build",
         summary:
-          "Power Word: Shield + Mind Blast + SW:P + wand finishes give smooth, zero-water kills. Spirit Tap carries your entire mana bar.",
+          "Zero-water wand-and-DoT build powered by Power Word: Shield, Spirit Tap mana recovery, and Shadowform scaling at 40.",
         statPriority: "Wand DPS > Spirit > Spell Power > Intellect",
+        rotation: [
+          "Pre-shield with Power Word: Shield and keep Inner Fire + Fortitude active.",
+          "Open with Mind Blast → Shadow Word: Pain (plus Mind Flay once unlocked).",
+          "Finish with your wand to stay inside the 5-second rule and trigger Spirit Tap.",
+          "Toggle Shadowform at 40 for flat damage + physical mitigation; Psychic Scream on emergencies.",
+        ],
         trainAlways: [
           "Power Word: Shield & Shadow Word: Pain",
           "Mind Blast & Mind Flay (20)",
@@ -316,10 +377,16 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
       {
         key: "enhancement",
         specName: "Enhancement",
-        role: "Melee DPS / Hybrid",
+        role: "Melee DPS / Shock Hybrid Build",
         summary:
-          "Strong burst with Rockbiter/Windfury Weapon and Shock weaving, plus Ghost Wolf at 20 for fast zone travel.",
+          "Burst melee build weaving Rockbiter/Windfury procs, front-loaded Shocks, and Lightning Shield while preserving mana for Healing Wave.",
         statPriority: "Weapon DPS > Strength > Agility > Intellect",
+        rotation: [
+          "Keep Rockbiter (or Windfury at 30) on your weapon and Lightning Shield active.",
+          "Open with Flame Shock or a single Earth Shock to front-load threat and burst.",
+          "Press Stormstrike on cooldown (40+) and let white swings fish for Windfury/Flurry.",
+          "Stop casting shocks early so mana regenerates for instant Healing Wave resets between pulls.",
+        ],
         trainAlways: [
           "Rockbiter / Windfury Weapon (30)",
           "Earth Shock / Flame Shock",
@@ -333,7 +400,7 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
           "Situational Resist Totems early",
         ],
         talentTip:
-          "Shield Spec / Ancestral Knowledge -> Flurry -> Stormstrike.",
+          "Shield Spec / Ancestral Knowledge → Flurry → Stormstrike.",
       },
     ],
   },
@@ -342,9 +409,10 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
 const FOREVER_ROUTE_MILESTONES = [
   { range: "1–12", zones: "Starting Zones", note: "Fast class quests & weapon upgrades first." },
   { range: "12–22", zones: "Barrens / Westfall / Darkshore", note: "Keep quest log lean under the 40-quest cap." },
-  { range: "22–34", zones: "Ashenvale / Stonetalon / Duskwood / Wetlands", note: "Unlock mount prep & key travel forms." },
-  { range: "34–46", zones: "STV / Desolace / Arathi / Dustwallow", note: "Prioritize green/yellow chain hubs for gold efficiency." },
-  { range: "46–56", zones: "Tanaris / Un'Goro / Felwood / Plaguelands", note: "Skip low-XP fillers; prep turn-ins." },
+  { range: "22–34", zones: "Ashenvale / Stonetalon / Duskwood / Wetlands", note: "Unlock travel forms & Dalaran prep." },
+  { range: "34–39", zones: "Desolace / Shen'dralas / STV I / Dustwallow", note: "Bank mount gold & grab the Riverglades breadcrumb." },
+  { range: "40–45", zones: "Riverglades (Straight at 40!) / Krol'dok / STV II / Tanaris I", note: "Enter Riverglades immediately at 40 — top XP/hr & gold hub in WoW Forever." },
+  { range: "45–56", zones: "Blasted Lands AH Turn-Ins / Tanaris II / Un'Goro / Azshara / Felwood", note: "Buy all 5 Blasted Lands turn-in bundles on the AH for instant free XP!" },
   { range: "57–60", zones: "Mount Hyjal", note: "Enter Mount Hyjal as early as 57 for peak XP/hr & upgrades." },
 ];
 
@@ -563,13 +631,17 @@ export function WebGuidesView({
       <section className="lf-guides-hero">
         <div>
           <span className="lf-guides-kicker">
-            {flInfo.label} · 1–60 Leveling &amp; Gold Efficiency
+            {flInfo.label} · Class Builds &amp; Rotations
           </span>
-          <h1>Class Guides &amp; Leveling Routes</h1>
+          <h1>Class Builds &amp; Rotations</h1>
           <p className="meta">
-            Opinionated leveling specs, what to train vs. skip to save gold, and
-            community-shared leveling routes wired directly into Codex &amp; the
-            Talent Planner.
+            Opinionated specs, openers, core rotations, and train-vs-skip lists
+            for every class. For the step-by-step 1–60 quest path (including{" "}
+            <strong>Riverglades at 40</strong>,{" "}
+            <strong>Blasted Lands AH turn-ins</strong>, and{" "}
+            <strong>Mount Hyjal at 57</strong>), follow our{" "}
+            <strong>in-game path</strong> inside the LiteForge Companion Guide
+            addon.
           </p>
         </div>
         <div className="lf-guides-hero-actions">
@@ -815,8 +887,33 @@ export function WebGuidesView({
               <strong>{activeSpec.statPriority}</strong>
             </div>
             <div className="lf-guides-stat-line">
-              <span className="meta">Talent Path:</span>{" "}
+              <span className="meta">Talent Priority:</span>{" "}
               <span>{activeSpec.talentTip}</span>
+            </div>
+            <div style={{ marginTop: 12 }}>
+              <span className="meta" style={{ display: "block", marginBottom: 6 }}>
+                Core Rotation &amp; Opener
+              </span>
+              <ol className="lf-guides-list" style={{ paddingLeft: 18, margin: 0 }}>
+                {activeSpec.rotation.map((step) => (
+                  <li key={step} style={{ marginBottom: 4 }}>{step}</li>
+                ))}
+              </ol>
+            </div>
+            <div
+              style={{
+                marginTop: 14,
+                padding: "10px 12px",
+                borderRadius: 8,
+                background: "rgba(99, 102, 241, 0.10)",
+                border: "1px solid rgba(99, 102, 241, 0.28)",
+                fontSize: "0.86rem",
+              }}
+            >
+              <strong>Follow the in-game path:</strong> Class guides cover build
+              &amp; rotation only — install <strong>LiteForge Companion Guide</strong>{" "}
+              in LiteForge Desktop for live auto-advancing quest steps (Riverglades
+              at 40, Blasted Lands AH turn-ins at 45, Mount Hyjal at 57).
             </div>
           </div>
 
@@ -843,14 +940,14 @@ export function WebGuidesView({
       {/* Leveling Route Milestones */}
       <section className="lf-section-card lf-guides-section">
         <div className="lf-guides-row-head">
-          <h4>1–60 Zone Progression ({flInfo.label})</h4>
+          <h4>In-Game Path Highlights ({flInfo.label})</h4>
           {onOpenPacks && (
             <button
               type="button"
               className="lf-text-link"
               onClick={onOpenPacks}
             >
-              Pull Routes in Desktop / Packs →
+              Open In-Game Path &amp; Packs →
             </button>
           )}
         </div>
