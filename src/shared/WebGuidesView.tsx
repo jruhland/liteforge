@@ -346,13 +346,156 @@ const FOREVER_ROUTE_MILESTONES = [
   { range: "57–60", zones: "Mount Hyjal", note: "Enter Mount Hyjal as early as 57 for peak XP/hr & upgrades." },
 ];
 
+interface EncounterBoss {
+  name: string;
+  tank: string;
+  healer: string;
+  dps: string;
+}
+
+interface InstanceGuide {
+  id: string;
+  name: string;
+  type: "dungeon" | "raid";
+  levelRange: string;
+  zone: string;
+  players: string;
+  summary: string;
+  bosses: EncounterBoss[];
+}
+
+const INSTANCE_GUIDES: InstanceGuide[] = [
+  {
+    id: "deadmines",
+    name: "The Deadmines",
+    type: "dungeon",
+    levelRange: "17–26",
+    zone: "Westfall",
+    players: "5-player",
+    summary: "Iconic early Alliance dungeon (accessible to Horde via Stranglethorn run). Strong early weapon and leather upgrades.",
+    bosses: [
+      { name: "Rhahk'Zor", tank: "Hold against the wall to limit knockback.", healer: "Steady tank healing through heavy swings.", dps: "Burn guards first, then single-target." },
+      { name: "Mr. Smite", tank: "Expect two brief stuns when he swaps weapons.", healer: "Pre-shield or HoT before the 66% / 33% stuns.", dps: "Watch threat right after Smite returns from chest." },
+      { name: "Edwin VanCleef", tank: "Pick up stealthed guards at 50% HP immediately.", healer: "Save a cooldown for the 4-mob phase.", dps: "CC or cleave the guards, then finish VanCleef." },
+    ],
+  },
+  {
+    id: "sm",
+    name: "Scarlet Monastery",
+    type: "dungeon",
+    levelRange: "28–44",
+    zone: "Tirisfal Glades",
+    players: "5-player",
+    summary: "Four compact wings (GY, Library, Armory, Cathedral) — best dungeon XP/hr and classic weapon quest rewards in the 30s.",
+    bosses: [
+      { name: "Arcanist Doan", tank: "Interrupt Arcane Explosion if able; pull back from center.", healer: "Step outside Detonation bubble.", dps: "Run behind pillars or out of room during AoE bubble." },
+      { name: "Herod", tank: "Face away from group; move out of Whirlwind.", healer: "Top off melee after Whirlwind ticks.", dps: "Wait out Whirlwind; kill weak adds cleanly." },
+      { name: "High Inquisitor Whitemane", tank: "Control Mograine, then swap onto Whitemane after Sleep.", healer: "Dispel/top group after Mass Resurrection.", dps: "Interrupt Whitemane's Heal and burn her fast." },
+    ],
+  },
+  {
+    id: "zf",
+    name: "Zul'Farrak",
+    type: "dungeon",
+    levelRange: "42–50",
+    zone: "Tanaris",
+    players: "5-player",
+    summary: "Fast outdoor dungeon packed with high-XP quests and the iconic pyramid event. Great 44–49 dungeon bracket.",
+    bosses: [
+      { name: "Antu'sul", tank: "Keep away from hatchling eggs.", healer: "Watch spike damage during enrage.", dps: "Kill healing ward totems immediately." },
+      { name: "Witch Doctor Zum'rah", tank: "Grab freshly raised zombies cleanly.", healer: "Keep HoTs rolling during add waves.", dps: "Interrupt Healing Wave; kill wards & zombies." },
+      { name: "Chief Ukorz Sandscalp", tank: "Hold both bosses slightly separated.", healer: "Prepare for Cleave + Execute spike.", dps: "Focus Ruuzlu first, then finish Ukorz." },
+    ],
+  },
+  {
+    id: "brd",
+    name: "Blackrock Depths",
+    type: "dungeon",
+    levelRange: "52–60",
+    zone: "Blackrock Mountain",
+    players: "5-player",
+    summary: "Massive pre-raid hub with key attunements, fire resist pieces, and BiS trinkets.",
+    bosses: [
+      { name: "General Angerforge", tank: "Position by ramp to catch reinforcements.", healer: "Burst heal at 40% HP add call.", dps: "AoE/cleave guards quickly before finishing boss." },
+      { name: "Emperor Dagran Thaurissan", tank: "Watch Avatar of Flame immunity window.", healer: "Keep tank topped; dispellable magic if needed.", dps: "Keep Princess alive for loot/quest credit; stop DPS during immunity." },
+    ],
+  },
+  {
+    id: "strat",
+    name: "Stratholme",
+    type: "dungeon",
+    levelRange: "58–60",
+    zone: "Eastern Plaguelands",
+    players: "5-player",
+    summary: "Two wings (Live & Undead) dropping pre-raid BiS, Righteous Orbs, and the Baron mount.",
+    bosses: [
+      { name: "Balnazzar", tank: "Expect Sleep/Mind Control swaps; hold aggro fast.", healer: "Position safely to avoid silence interrupts.", dps: "CC mind-controlled allies rather than killing them." },
+      { name: "Baron Rivendare", tank: "Keep near center so skeletons funnel cleanly.", healer: "Watch Unholy Aura ticking damage.", dps: "Immediately clear skeleton waves to stop boss heal." },
+    ],
+  },
+  {
+    id: "onyxia",
+    name: "Onyxia's Lair",
+    type: "raid",
+    levelRange: "60",
+    zone: "Dustwallow Marsh",
+    players: "40-player",
+    summary: "Single-boss dragon lair rewarding Tier 2 helms and strong weapons. Clean positioning trivializes the fight.",
+    bosses: [
+      { name: "Onyxia", tank: "Phase 1: face to North wall, never stand behind tail. Phase 3: manage Fear with Fear Ward / Stance Dance.", healer: "Keep MT topped through Flame Breath; spot heal whelp tanks.", dps: "Phase 1: strict threat throttle. Phase 2: dodge Deep Breath & burst whelps. Phase 3: resume throttle after landing." },
+    ],
+  },
+  {
+    id: "zg",
+    name: "Zul'Gurub",
+    type: "raid",
+    levelRange: "60",
+    zone: "Stranglethorn Vale",
+    players: "20-player",
+    summary: "Fast 20-man catch-up raid with strong weapons, head/leg enchants, and flexible 3-day lockout.",
+    bosses: [
+      { name: "High Priestess Jeklik", tank: "Chain-interrupt Great Heal during bat phase.", healer: "Keep raid out of Fire Bombs.", dps: "Clear bats quickly; assign dedicated kick rotation." },
+      { name: "Hakkar the Soulflayer", tank: "Hold steady; swap cleanly on Mind Control.", healer: "Heavy raid healing during Blood Siphon.", dps: "Stand in Corrupted Blood poison just before Siphon to deny Hakkar's heal." },
+    ],
+  },
+  {
+    id: "bwl",
+    name: "Blackwing Lair",
+    type: "raid",
+    levelRange: "60",
+    zone: "Blackrock Mountain",
+    players: "40-player",
+    summary: "Tier 2 flagship raid demanding tight threat management, Onyxia Scale Cloaks, and coordinated tank swaps.",
+    bosses: [
+      { name: "Razorgore the Untamed", tank: "Kite/hold dragonkin and mages smoothly around platform.", healer: "Avoid healing aggro near spawn doors.", dps: "Keep orb controller safe and peel fast." },
+      { name: "Vaelastrasz the Corrupt", tank: "High-TPS rotation; swap smoothly before Burning Adrenaline kills MT.", healer: "Pre-heal tanks & raid-wide Fire Nova ticks.", dps: "Wait 2–3s for tank threat, then go all-out; run out on Burning Adrenaline." },
+      { name: "Nefarian", tank: "Equip Onyxia Scale Cloak; kite/position during Warrior/Hunter class calls.", healer: "Keep MT up through Shadow Flame; adapt to Priest class call.", dps: "AoE bone constructs smoothly in Phase 3." },
+    ],
+  },
+  {
+    id: "naxx",
+    name: "Naxxramas",
+    type: "raid",
+    levelRange: "60",
+    zone: "Eastern Plaguelands",
+    players: "40-player",
+    summary: "Pinnacle Classic 40-man raid across four wings culminating in Sapphiron and Kel'Thuzad.",
+    bosses: [
+      { name: "Patchwerk", tank: "Main tank + 2–3 Hateful Strike soakers kept topped above 75% HP.", healer: "Pre-cast big heals nonstop on Hateful tanks.", dps: "Pure DPS race — bring full consumables." },
+      { name: "Sapphiron", tank: "Keep Frost Resist cap; position cleanly around Ice Blocks.", healer: "Heavy constant raid-wide healing through Frost Aura.", dps: "Hide behind Ice Blocks for Frost Breath; decurse immediately." },
+      { name: "Kel'Thuzad", tank: "Separate adds in Phase 1; kick Frostbolt in Phase 2.", healer: "Spread out to avoid Frost Blast chains.", dps: "Hard interrupt rotation on Frostbolt; avoid Void Zones." },
+    ],
+  },
+];
+
 export interface WebGuidesViewProps {
   activeFlavor: string;
   initialPacks: WebCommunityPackSummary[];
-  onOpenCodex?: (q?: string) => void;
+  onOpenCodex?: (q?: string, kind?: string) => void;
   onOpenPlanner?: (classId: string) => void;
   onOpenPacks?: () => void;
   onOpenMarket?: () => void;
+  onOpenLogs?: () => void;
 }
 
 export function WebGuidesView({
@@ -362,11 +505,30 @@ export function WebGuidesView({
   onOpenPlanner,
   onOpenPacks,
   onOpenMarket,
+  onOpenLogs,
 }: WebGuidesViewProps) {
   const flInfo = getFlavorInfo(activeFlavor);
+  const [guideTab, setGuideTab] = useState<"leveling" | "encounters">("leveling");
+  const [instanceFilter, setInstanceFilter] = useState<"all" | "dungeon" | "raid">("all");
+  const [selectedInstanceId, setSelectedInstanceId] = useState("onyxia");
   const [selectedClassId, setSelectedClassId] = useState("hunter");
   const [selectedSpecKey, setSelectedSpecKey] = useState("bm");
   const [searchQuery, setSearchQuery] = useState("");
+
+  const filteredInstances = useMemo(
+    () =>
+      INSTANCE_GUIDES.filter(
+        (inst) => instanceFilter === "all" || inst.type === instanceFilter,
+      ),
+    [instanceFilter],
+  );
+  const activeInstance = useMemo(
+    () =>
+      filteredInstances.find((i) => i.id === selectedInstanceId) ??
+      filteredInstances[0] ??
+      INSTANCE_GUIDES[0],
+    [filteredInstances, selectedInstanceId],
+  );
 
   const activeClass = useMemo(
     () => CLASS_GUIDES.find((c) => c.id === selectedClassId) ?? CLASS_GUIDES[0],
@@ -439,6 +601,133 @@ export function WebGuidesView({
         </div>
       </section>
 
+      {/* Section Mode Toggle */}
+      <div className="lf-guides-spec-tabs">
+        <button
+          type="button"
+          className={`lf-mini-btn ${guideTab === "leveling" ? "active" : ""}`}
+          onClick={() => setGuideTab("leveling")}
+        >
+          Class &amp; 1–60 Leveling
+        </button>
+        <button
+          type="button"
+          className={`lf-mini-btn ${guideTab === "encounters" ? "active" : ""}`}
+          onClick={() => setGuideTab("encounters")}
+        >
+          Dungeons &amp; Raids ({INSTANCE_GUIDES.length})
+        </button>
+      </div>
+
+      {guideTab === "encounters" ? (
+        <section className="lf-guides-section">
+          <div className="lf-guides-row-head">
+            <div className="lf-guides-spec-tabs">
+              {(["all", "dungeon", "raid"] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className={`lf-guides-class-pill ${instanceFilter === t ? "active" : ""}`}
+                  onClick={() => setInstanceFilter(t)}
+                >
+                  {t === "all" ? "All Instances" : t === "dungeon" ? "Dungeons" : "Raids"}
+                </button>
+              ))}
+            </div>
+            {onOpenLogs && (
+              <button
+                type="button"
+                className="lf-text-link"
+                onClick={onOpenLogs}
+              >
+                Browse Top Raid Logs →
+              </button>
+            )}
+          </div>
+
+          <div className="lf-guides-class-bar">
+            {filteredInstances.map((inst) => (
+              <button
+                key={inst.id}
+                type="button"
+                className={`lf-guides-class-pill ${activeInstance.id === inst.id ? "active" : ""}`}
+                onClick={() => setSelectedInstanceId(inst.id)}
+              >
+                <span className="lf-guides-lvl-badge" style={{ padding: "1px 6px" }}>
+                  {inst.levelRange}
+                </span>
+                {inst.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="lf-section-card">
+            <div className="lf-guides-spec-head">
+              <div>
+                <h2 style={{ margin: 0 }}>{activeInstance.name}</h2>
+                <span className="meta">
+                  {activeInstance.players} · {activeInstance.zone} · Lv{" "}
+                  {activeInstance.levelRange}
+                </span>
+              </div>
+              <div className="lf-guides-hero-actions">
+                {onOpenCodex && (
+                  <button
+                    type="button"
+                    className="lf-mini-btn"
+                    onClick={() => onOpenCodex(activeInstance.bosses[0]?.name || activeInstance.name, "npc")}
+                  >
+                    Lookup Bosses in Codex →
+                  </button>
+                )}
+                {onOpenLogs && (
+                  <button
+                    type="button"
+                    className="lf-mini-btn active"
+                    onClick={onOpenLogs}
+                  >
+                    View Logs →
+                  </button>
+                )}
+              </div>
+            </div>
+            <p className="lf-guides-summary">{activeInstance.summary}</p>
+            <div className="lf-guides-boss-list">
+              {activeInstance.bosses.map((boss) => (
+                <div key={boss.name} className="lf-guides-boss-card">
+                  <div className="lf-guides-row-head">
+                    <strong>{boss.name}</strong>
+                    {onOpenCodex && (
+                      <button
+                        type="button"
+                        className="lf-text-link"
+                        onClick={() => onOpenCodex(boss.name, "npc")}
+                      >
+                        Loot &amp; Codex →
+                      </button>
+                    )}
+                  </div>
+                  <div className="lf-guides-role-grid">
+                    <div>
+                      <span className="lf-guides-role-tag tank">Tank</span>
+                      <span>{boss.tank}</span>
+                    </div>
+                    <div>
+                      <span className="lf-guides-role-tag healer">Healer</span>
+                      <span>{boss.healer}</span>
+                    </div>
+                    <div>
+                      <span className="lf-guides-role-tag dps">DPS</span>
+                      <span>{boss.dps}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : (
+      <>
       {/* Class Selector */}
       <section className="lf-guides-section">
         <div className="lf-guides-class-bar">
@@ -616,6 +905,8 @@ export function WebGuidesView({
           </div>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 }

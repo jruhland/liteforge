@@ -373,19 +373,40 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  function parseOmniPrefix(raw: string): {
+    kind: "all" | "item" | "spell" | "quest" | "npc" | "object" | "guide";
+    term: string;
+  } {
+    const m = raw.trim().match(/^(item|quest|spell|npc|object|guide):\s*(.*)$/i);
+    if (!m) {
+      return { kind: "all", term: raw.trim() };
+    }
+    return {
+      kind: m[1].toLowerCase() as
+        | "item"
+        | "spell"
+        | "quest"
+        | "npc"
+        | "object"
+        | "guide",
+      term: m[2].trim(),
+    };
+  }
+
   // Debounced Omnibar Codex live autocomplete
   useEffect(() => {
-    const q = omniQuery.trim();
-    if (q.length < 2) {
+    const parsed = parseOmniPrefix(omniQuery);
+    if (parsed.kind === "guide" || parsed.term.length < 2) {
       setOmniHits([]);
       return;
     }
+    const codexKind = parsed.kind;
     let cancelled = false;
     const t = setTimeout(() => {
       void sharedClient
         .searchCodex({
-          q,
-          kind: "all",
+          q: parsed.term,
+          kind: codexKind,
           flavor: activeFlavor,
           limit: 8,
         })
@@ -471,13 +492,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
   function handleOmniSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const q = omniQuery.trim();
+    const parsed = parseOmniPrefix(omniQuery);
     setOmniOpen(false);
     setMobileSearchOpen(false);
+    if (parsed.kind === "guide") {
+      void navigate({
+        to: "/{-$flavor}/guides",
+        params: { flavor: flavorToSlug(activeFlavor) },
+      });
+      return;
+    }
     void navigate({
       to: "/{-$flavor}/codex",
       params: { flavor: flavorToSlug(activeFlavor) },
-      search: q ? { q } : {},
+      search: {
+        ...(parsed.term ? { q: parsed.term } : {}),
+        ...(parsed.kind !== "all" ? { kind: parsed.kind } : {}),
+      } as never,
     });
   }
 
@@ -770,7 +801,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   <input
                     ref={omniInputRef}
                     type="text"
-                    placeholder={`Search ${currentFlavorInfo.shortLabel} Codex…`}
+                    placeholder={`Search ${currentFlavorInfo.shortLabel} (item:, quest:, spell:, npc:, guide:)…`}
                     value={omniQuery}
                     onFocus={() => {
                       if (omniHits.length > 0) setOmniOpen(true);
@@ -1415,7 +1446,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 <input
                   ref={mobileSearchInputRef}
                   type="search"
-                  placeholder={`Search ${currentFlavorInfo.shortLabel} Codex…`}
+                  placeholder={`Search ${currentFlavorInfo.shortLabel} (item:, quest:, spell:, npc:, guide:)…`}
                   value={omniQuery}
                   onChange={(e) => setOmniQuery(e.currentTarget.value)}
                 />

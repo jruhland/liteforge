@@ -55,9 +55,19 @@ function GuidesRouteComponent() {
     <WebGuidesView
       activeFlavor={effectiveFlavor}
       initialPacks={packs}
-      onOpenCodex={() => {
+      onOpenCodex={(q, kind) => {
         void navigate({
           to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: {
+            ...(q ? { q } : {}),
+            ...(kind ? { kind } : {}),
+          } as never,
+        });
+      }}
+      onOpenLogs={() => {
+        void navigate({
+          to: "/{-$flavor}/logs",
           params: { flavor: flSlug },
         });
       }}

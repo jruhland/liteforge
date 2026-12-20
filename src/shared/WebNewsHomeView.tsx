@@ -118,8 +118,26 @@ export function WebNewsHomeView(props: {
   );
   const [marketMovers, setMarketMovers] = useState<MarketMoverItem[]>([]);
   const [activeBadge, setActiveBadge] = useState<string>("all");
+  const [activeTopic, setActiveTopic] = useState<string>("all");
   const [newsFilter, setNewsFilter] = useState<string>("");
   const [loadingFlavor, setLoadingFlavor] = useState(false);
+
+  const TOPIC_FILTERS: Array<[string, string, RegExp | null]> = useMemo(
+    () => [
+      ["all", "All Topics", null],
+      ["hotfix", "Hotfixes", /hotfix|fixed|issue|bug|resolved/i],
+      ["class", "Classes", /warrior|paladin|hunter|rogue|priest|shaman|mage|warlock|druid|talent|spell|class/i],
+      ["raid", "Raids & Dungeons", /raid|dungeon|boss|encounter|naxx|bwl|zg|onyxia|hyjal|loot/i],
+      ["pvp", "PvP", /pvp|battleground|honor|arena|warsong|arathi|alterac/i],
+      ["items", "Items & Tuning", /item|drop|tuning|balance|buff|nerf|change/i],
+    ],
+    [],
+  );
+
+  const weeklyPostCount = useMemo(() => {
+    const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400;
+    return posts.filter((p) => (p.publishedAt || 0) >= cutoff).length;
+  }, [posts]);
 
   useEffect(() => {
     if (normalizeGameFlavor(props.initialData.flavor) === flavor) {
@@ -192,10 +210,17 @@ export function WebNewsHomeView(props: {
 
   const filteredPosts = useMemo(() => {
     const q = newsFilter.trim().toLowerCase();
+    const topicRe = TOPIC_FILTERS.find(([id]) => id === activeTopic)?.[2] ?? null;
     return posts.filter((p) => {
       if (
         activeBadge !== "all" &&
         p.badge.toLowerCase() !== activeBadge.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        topicRe &&
+        !topicRe.test(`${p.title} ${p.excerpt} ${p.categoryLabel}`)
       ) {
         return false;
       }
@@ -209,7 +234,7 @@ export function WebNewsHomeView(props: {
       }
       return true;
     });
-  }, [posts, activeBadge, newsFilter]);
+  }, [posts, activeBadge, activeTopic, newsFilter, TOPIC_FILTERS]);
 
   const leadPost = filteredPosts[0] ?? null;
   const spotlightPosts = filteredPosts.slice(1, 3);
@@ -249,6 +274,27 @@ export function WebNewsHomeView(props: {
             />
           </div>
         </div>
+      </div>
+
+      {/* Topic / Class Quick-Filter Strip */}
+      <div className="lf-news-topic-strip" role="tablist" aria-label="Blue post topics">
+        {TOPIC_FILTERS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={activeTopic === id}
+            className={`lf-guides-class-pill ${activeTopic === id ? "active" : ""}`}
+            onClick={() => setActiveTopic(id)}
+          >
+            {label}
+          </button>
+        ))}
+        {weeklyPostCount > 0 && (
+          <span className="lf-news-digest-pill">
+            {weeklyPostCount} blue {weeklyPostCount === 1 ? "post" : "posts"} this week
+          </span>
+        )}
       </div>
 
       {/* Live Market Movers Pulse Strip */}
