@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
 import { WebGuidesView } from "../../../shared/WebGuidesView";
+import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
 export const Route = createFileRoute("/{-$flavor}/guides")({
@@ -21,22 +22,19 @@ export const Route = createFileRoute("/{-$flavor}/guides")({
   },
   head: ({ loaderData }) => {
     const flLabel = getFlavorInfo(loaderData?.flavor || "forever").label;
-    const title = `Leveling & Class Guides (${flLabel}) — LiteForge`;
-    const desc =
-      "Opinionated 1–60 WoW class leveling specs, train-vs-skip gold-saving skill lists, early Mount Hyjal route milestones, and community leveling guides.";
-    return {
-      meta: [
-        { title },
-        { name: "description", content: desc },
-        { property: "og:type", content: "website" },
-        { property: "og:site_name", content: "LiteForge Guides" },
-        { property: "og:title", content: title },
-        { property: "og:description", content: desc },
-        { name: "twitter:card", content: "summary" },
-        { name: "twitter:title", content: title },
-        { name: "twitter:description", content: desc },
+    return buildOgMeta({
+      title: `Leveling & Class Guides (${flLabel}) — LiteForge`,
+      description:
+        "Opinionated 1–60 WoW class leveling specs, train-vs-skip gold-saving skill lists, dungeon & raid encounter guides, and community leveling routes.",
+      siteName: "LiteForge Guides",
+      badge: `${flLabel} GUIDES`,
+      subtitle: "1-60 Leveling Specs & Boss Encounters",
+      lines: [
+        "All 9 classes with Train vs Skip gold tips",
+        "Early Mount Hyjal (57-60) route milestones",
+        "Dungeon & Raid Tank / Healer / DPS callouts",
       ],
-    };
+    });
   },
   component: GuidesRouteComponent,
 });

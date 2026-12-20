@@ -51,6 +51,8 @@ export async function loadCodexIndexData(
   };
 }
 
+import { buildCodexOgCardUrl, buildOgMeta } from "./og";
+
 const QUALITY_THEME_HEX: Record<number, string> = {
   0: "#9d9d9d",
   1: "#ffffff",
@@ -66,29 +68,15 @@ export function buildCodexOgMeta(loaderData?: {
   ogImage?: string;
   themeColor?: string;
 }) {
-  const title = loaderData?.seoTitle || "LiteForge Codex";
-  const desc =
-    loaderData?.seoDesc ||
-    "Open crowdsourced World of Warcraft Codex database.";
-  const meta: Array<Record<string, string>> = [
-    { title },
-    { name: "description", content: desc },
-    { property: "og:type", content: "website" },
-    { property: "og:site_name", content: "LiteForge Codex" },
-    { property: "og:title", content: title },
-    { property: "og:description", content: desc },
-    { name: "twitter:card", content: "summary" },
-    { name: "twitter:title", content: title },
-    { name: "twitter:description", content: desc },
-  ];
-  if (loaderData?.ogImage) {
-    meta.push({ property: "og:image", content: loaderData.ogImage });
-    meta.push({ name: "twitter:image", content: loaderData.ogImage });
-  }
-  if (loaderData?.themeColor) {
-    meta.push({ name: "theme-color", content: loaderData.themeColor });
-  }
-  return { meta };
+  return buildOgMeta({
+    title: loaderData?.seoTitle || "LiteForge Codex",
+    description:
+      loaderData?.seoDesc ||
+      "Open crowdsourced World of Warcraft Codex database.",
+    siteName: "LiteForge Codex",
+    imageUrl: loaderData?.ogImage || undefined,
+    themeColor: loaderData?.themeColor || "#c59b45",
+  });
 }
 
 export async function loadCodexEntityData(
@@ -135,7 +123,7 @@ export async function loadCodexEntityData(
 
   let seoTitle = `${kind.toUpperCase()} #${numericId} — ${flInfo.label} Codex — LiteForge`;
   let seoDesc = `${flInfo.label} ${kind} #${numericId} details, drop rates, coordinates, and community tips on LiteForge Codex.`;
-  let ogImage = "";
+  let ogImage = buildCodexOgCardUrl(matchedFlavor, kind, numericId);
   let themeColor = "#c59b45";
 
   try {
@@ -143,9 +131,6 @@ export async function loadCodexEntityData(
       const d = await sharedClient.getCodexItem(numericId, matchedFlavor);
       codex.itemDetail = d;
       seoTitle = `${d.name} — ${flInfo.label} Item — LiteForge Codex`;
-      if (d.icon) {
-        ogImage = `https://liteforge.gg/api/media/icon/${encodeURIComponent(d.icon)}.png`;
-      }
       themeColor = QUALITY_THEME_HEX[d.quality] || "#c59b45";
       const sub = [
         d.itemLevel > 0 ? `Item Level ${d.itemLevel}` : "",
@@ -154,13 +139,13 @@ export async function loadCodexEntityData(
       ]
         .filter(Boolean)
         .join(" · ");
-      seoDesc = `${d.name}${sub ? ` (${sub})` : ""}. Drop sources, quest rewards, AH prices, and community tips on LiteForge Codex.`;
+      seoDesc =
+        d.tooltipLines && d.tooltipLines.length > 0
+          ? d.tooltipLines.slice(0, 6).join(" · ")
+          : `${d.name}${sub ? ` (${sub})` : ""}. Drop sources, quest rewards, and community tips on LiteForge Codex.`;
     } else if (kind === "spell") {
       const d = await sharedClient.getCodexSpell(numericId, matchedFlavor);
       codex.spellDetail = d;
-      if (d.icon) {
-        ogImage = `https://liteforge.gg/api/media/icon/${encodeURIComponent(d.icon)}.png`;
-      }
       themeColor = "#38bdf8";
       const rankSuffix = d.rankText ? ` (${d.rankText})` : "";
       seoTitle = `${d.name}${rankSuffix} — ${flInfo.label} Spell — LiteForge Codex`;

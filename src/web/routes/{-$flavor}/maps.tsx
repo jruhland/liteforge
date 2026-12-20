@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
 import { WebMapsAtlasView } from "../../../shared/WebMapsAtlasView";
+import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
 export const Route = createFileRoute("/{-$flavor}/maps")({
@@ -28,22 +29,19 @@ export const Route = createFileRoute("/{-$flavor}/maps")({
   head: ({ loaderData }) => {
     const flLabel = getFlavorInfo(loaderData?.flavor || "forever").label;
     const zLabel = loaderData?.initialZone ? `${loaderData.initialZone} — ` : "";
-    const title = `${zLabel}Zone Maps & Rare Finder (${flLabel}) — LiteForge`;
-    const desc =
-      "Interactive WoW zone maps with live NPC, rare, boss, quest, object, and notable drop pins cross-linked to LiteForge Codex.";
-    return {
-      meta: [
-        { title },
-        { name: "description", content: desc },
-        { property: "og:type", content: "website" },
-        { property: "og:site_name", content: "LiteForge Atlas" },
-        { property: "og:title", content: title },
-        { property: "og:description", content: desc },
-        { name: "twitter:card", content: "summary" },
-        { name: "twitter:title", content: title },
-        { name: "twitter:description", content: desc },
+    return buildOgMeta({
+      title: `${zLabel}Zone Maps & Rare Finder (${flLabel}) — LiteForge`,
+      description:
+        "Interactive WoW zone maps with live NPC, rare, boss, quest, object, and notable drop pins cross-linked to LiteForge Codex.",
+      siteName: "LiteForge Atlas",
+      badge: `${flLabel} ATLAS`,
+      subtitle: loaderData?.initialZone || "Interactive Zone Maps & Rare Finder",
+      lines: [
+        "Filter zones by level band (1-60)",
+        "Toggle Rares, Bosses, NPCs, Quests & Objects",
+        "Click through straight to Codex drop rates",
       ],
-    };
+    });
   },
   component: MapsRouteComponent,
 });

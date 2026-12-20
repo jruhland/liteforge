@@ -25,6 +25,7 @@ mod armory;
 mod codex_db;
 mod logs_server;
 mod media;
+mod og_card;
 mod news;
 mod packs_auth;
 mod security;
@@ -1488,9 +1489,18 @@ async fn main() {
         .route("/logs/{*path}", get(proxy_tanstack_ssr))
         .route("/market", get(proxy_tanstack_ssr))
         .route("/market/{*path}", get(proxy_tanstack_ssr))
+        .route("/guides", get(proxy_tanstack_ssr))
+        .route("/guides/{*path}", get(proxy_tanstack_ssr))
+        .route("/maps", get(proxy_tanstack_ssr))
+        .route("/maps/{*path}", get(proxy_tanstack_ssr))
         .route("/packs", get(proxy_tanstack_ssr))
         .route("/packs/{*path}", get(proxy_tanstack_ssr))
         .route("/health", get(health))
+        .route("/api/v1/og/card.png", get(og_card::get_generic_og_card))
+        .route(
+            "/api/v1/og/codex/{flavor}/{kind}/{id_png}",
+            get(og_card::get_codex_og_card),
+        )
         .route("/api/v1/news", get(news::list_news_posts))
         .route("/api/v1/news/{id_or_slug}", get(news::get_news_post_detail))
         .route("/api/v1/addons/catalog", get(addon_catalog::search_addon_catalog))
