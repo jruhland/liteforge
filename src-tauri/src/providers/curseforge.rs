@@ -1,4 +1,8 @@
 use crate::models::{AddonDetails, ProviderKind, ReleaseChannel, Screenshot, SearchResult, WowFlavor};
+use liteforge_addon_client::{
+    cf_mirror_download_url, cf_search_url, parse_curseforge_slug as shared_parse_cf_slug,
+    resolve_mirror_cf_base, CfCompatMod,
+};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
@@ -287,6 +291,84 @@ impl CurseForgeClient {
         }
     }
 
+    /// Route a search query through the self-hosted LiteForge mirror (`/api/v1/cf/mods/search`)
+    /// for hybrid FTS5 + typo-tolerant vector search without touching `cf.polymc.org`.
+    pub async fn search_via_mirror(
+        &self,
+        query: &str,
+        flavor: WowFlavor,
+        page: u32,
+        page_size: usize,
+        installed_ids: &HashSet<String>,
+    ) -> Option<Vec<SearchResult>> {
+        let flavor_slug = match flavor {
+            WowFlavor::Retail | WowFlavor::RetailPtr | WowFlavor::RetailBeta => "retail",
+            WowFlavor::Forever => "forever",
+            WowFlavor::ClassicEra => "classic_era",
+            WowFlavor::ClassicAnniversary => "tbc_classic",
+            WowFlavor::Classic | WowFlavor::ClassicPtr => "mop_classic",
+            WowFlavor::Unknown => "",
+        };
+        let url = cf_search_url(
+            &resolve_mirror_cf_base(),
+            query,
+            flavor_slug,
+            (page as usize) * page_size,
+            page_size,
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .header("Accept", "application/json")
+            .timeout(Duration::from_millis(2500))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: serde_json::Value = resp.json().await.ok()?;
+        let arr = body.get("data")?.as_array()?;
+        let mut results = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Ok(m) = serde_json::from_value::<CfCompatMod>(item.clone()) else {
+                continue;
+            };
+            let id_str = m.id.to_string();
+            let installed = installed_ids.contains(&id_str);
+            let latest_version = m.latest_files_indexes.first().map(|f| f.filename.clone());
+            results.push(SearchResult {
+                provider: ProviderKind::CurseForge,
+                id: id_str,
+                slug: m.slug,
+                name: m.name,
+                summary: m.summary,
+                author: m
+                    .authors
+                    .first()
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default(),
+                download_count: m.download_count.max(0) as u64,
+                thumbnail_url: m.logo.map(|l| l.thumbnail_url),
+                website_url: m.links.map(|l| l.website_url),
+                categories: m.categories.into_iter().map(|c| c.name).collect(),
+                latest_version,
+                last_updated: m.date_modified,
+                already_installed: installed,
+                game_flavor: flavor,
+            });
+        }
+        if results.is_empty() {
+            None
+        } else {
+            Some(results)
+        }
+    }
+
+    pub fn mirror_download_url(mod_id: u32, file_id: u32) -> String {
+        cf_mirror_download_url(&resolve_mirror_cf_base(), mod_id as i64, file_id as i64)
+    }
+
     pub async fn resolve_version_type_id(&self, flavor: WowFlavor) -> Result<u32, String> {
         let url = format!("{}/games/{}/version-types", CF_API_BASE, WOW_GAME_ID);
         if let Ok(resp) = self
@@ -389,11 +471,11 @@ impl CurseForgeClient {
         installed_ids: &HashSet<String>,
         channel: ReleaseChannel,
     ) -> Result<Vec<SearchResult>, String> {
-        let vt_id = self.resolve_version_type_id(flavor).await?;
         let trimmed = query.trim();
 
         // Direct CurseForge addon URL lookup (e.g. https://www.curseforge.com/wow/addons/details)
         if let Some(url_slug) = parse_curseforge_slug(trimmed) {
+            let vt_id = self.resolve_version_type_id(flavor).await?;
             let slug_params = vec![
                 ("gameId", WOW_GAME_ID.to_string()),
                 ("classId", "1".to_string()),
@@ -405,6 +487,19 @@ impl CurseForgeClient {
                 .filter_map(|m| cf_mod_to_search_result(m, vt_id, flavor, channel, installed_ids))
                 .collect());
         }
+
+        // Mirror-first: query LiteForge's self-hosted `/api/v1/cf/mods/search` (FTS5 + vector cosine)
+        // when no CF numeric category filter is active; falls back transparently to direct CF if empty/unreachable.
+        if category_ids.is_empty() && !trimmed.is_empty() && sort_field == 2 {
+            if let Some(mirror_hits) = self
+                .search_via_mirror(trimmed, flavor, page, 50, installed_ids)
+                .await
+            {
+                return Ok(mirror_hits);
+            }
+        }
+
+        let vt_id = self.resolve_version_type_id(flavor).await?;
 
         let page_size: u32 = 50;
         let build_params = |sf: u32, ps: u32, idx: u32, q_str: &str| {
@@ -766,20 +861,15 @@ pub fn pick_best_index(
 }
 
 pub fn parse_curseforge_slug(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let idx = lower.find("curseforge.com/wow/addons/")?;
-    let rest = &lower[idx + "curseforge.com/wow/addons/".len()..];
-    let slug = rest
-        .split(['/', '?', '#'])
-        .next()
-        .map(|s| s.trim())
-        .filter(|s| {
-            !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        })?;
-    Some(slug.to_string())
+    let slug = shared_parse_cf_slug(input)?;
+    if slug
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(slug)
+    } else {
+        None
+    }
 }
 
 fn candidate_slug_from_query(query: &str) -> Option<String> {

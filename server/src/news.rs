@@ -826,12 +826,11 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
                 .chars()
                 .take(280)
                 .collect();
-            let _ = db.execute(
-                "UPDATE news_posts
-                 SET body_html = ?1,
-                     excerpt = CASE WHEN excerpt = '' THEN ?2 ELSE excerpt END
-                 WHERE post_id = ?3",
-                params![cooked_clean, excerpt_if_empty, pid],
+            let _ = crate::db::news_repo::update_body_and_excerpt_if_empty(
+                &db,
+                pid,
+                &cooked_clean,
+                &excerpt_if_empty,
             );
         }
     }
@@ -852,7 +851,7 @@ pub fn spawn_background_news_poller(state: Arc<AppState>) {
     });
 }
 
-fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<NewsPostSummary> {
+pub(crate) fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<NewsPostSummary> {
     Ok(NewsPostSummary {
         post_id: r.get(0)?,
         slug: r.get(1)?,
@@ -882,8 +881,7 @@ pub async fn list_news_posts(
     // If DB is completely empty on cold boot before first background sync finishes, run sync once
     let is_empty: bool = {
         let db = state.db.lock().unwrap();
-        db.query_row("SELECT COUNT(*) = 0 FROM news_posts", [], |r| r.get(0))
-            .unwrap_or(false)
+        crate::db::news_repo::is_empty(&db)
     };
     if is_empty {
         sync_blizzard_blue_posts(&state).await;
@@ -966,28 +964,7 @@ pub async fn get_news_post_detail(
 
     let row_opt: Option<(NewsPostSummary, String)> = {
         let db = state.db.lock().unwrap();
-        let sql = if parsed_id.is_some() {
-            "SELECT post_id, slug, flavor, category_id, category_label, badge,
-                    topic_id, post_number, title, excerpt, (body_html != ''),
-                    author_name, author_role, author_avatar, source_url,
-                    reply_count, is_pinned, published_at, body_html
-             FROM news_posts
-             WHERE post_id = ?1 OR slug = ?2
-             LIMIT 1"
-        } else {
-            "SELECT post_id, slug, flavor, category_id, category_label, badge,
-                    topic_id, post_number, title, excerpt, (body_html != ''),
-                    author_name, author_role, author_avatar, source_url,
-                    reply_count, is_pinned, published_at, body_html
-             FROM news_posts
-             WHERE slug = ?2
-             LIMIT 1"
-        };
-        db.query_row(sql, params![parsed_id.unwrap_or(-1), clean], |r| {
-            Ok((row_to_summary(r)?, r.get::<_, String>(18)?))
-        })
-        .optional()
-        .unwrap_or(None)
+        crate::db::news_repo::find_by_id_or_slug(&db, parsed_id, clean)
     };
 
     let Some((mut summary, mut body_html)) = row_opt else {
@@ -1004,10 +981,7 @@ pub async fn get_news_post_detail(
             body_html = fresh_html.clone();
             summary.has_full_body = true;
             let db = state.db.lock().unwrap();
-            let _ = db.execute(
-                "UPDATE news_posts SET body_html = ?1 WHERE post_id = ?2",
-                params![fresh_html, summary.post_id],
-            );
+            let _ = crate::db::news_repo::update_body_html(&db, summary.post_id, &fresh_html);
         } else {
             body_html = format!("<p>{}</p>", summary.excerpt);
         }
@@ -1015,24 +989,7 @@ pub async fn get_news_post_detail(
 
     let related: Vec<NewsPostSummary> = {
         let db = state.db.lock().unwrap();
-        let mut rel = Vec::new();
-        if let Ok(mut stmt) = db.prepare(
-            "SELECT post_id, slug, flavor, category_id, category_label, badge,
-                    topic_id, post_number, title, excerpt, (body_html != ''),
-                    author_name, author_role, author_avatar, source_url,
-                    reply_count, is_pinned, published_at
-             FROM news_posts
-             WHERE flavor = ?1 AND post_id != ?2
-             ORDER BY published_at DESC
-             LIMIT 6",
-        ) {
-            if let Ok(rows) =
-                stmt.query_map(params![summary.flavor, summary.post_id], row_to_summary)
-            {
-                rel.extend(rows.flatten());
-            }
-        }
-        rel
+        crate::db::news_repo::list_related(&db, &summary.flavor, summary.post_id, 6)
     };
 
     (

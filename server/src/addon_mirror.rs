@@ -481,15 +481,7 @@ pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i
     );
     let content_hash = sha256_hex(hash_input.as_bytes());
 
-    let existing_hash: Option<String> = conn
-        .query_row(
-            "SELECT content_hash FROM addon_index WHERE mod_id = ?1",
-            params![input.mod_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
+    let existing_hash = crate::db::addon_mirror_repo::get_content_hash(conn, input.mod_id);
     if existing_hash.as_deref() == Some(content_hash.as_str()) {
         return Ok(false);
     }
@@ -549,21 +541,14 @@ pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i
     )?;
 
     // Keep FTS5 content index synchronized
-    let _ = conn.execute(
-        "DELETE FROM addon_index_fts WHERE rowid = ?1",
-        params![input.mod_id],
-    );
-    conn.execute(
-        "INSERT INTO addon_index_fts (rowid, name, author, summary, categories, slug)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            input.mod_id,
-            input.name,
-            input.author,
-            input.summary,
-            cats_text,
-            input.slug
-        ],
+    crate::db::addon_mirror_repo::replace_fts_entry(
+        conn,
+        input.mod_id,
+        &input.name,
+        &input.author,
+        &input.summary,
+        &cats_text,
+        &input.slug,
     )?;
     Ok(true)
 }
@@ -1157,14 +1142,7 @@ pub async fn cf_compat_download_blob(
     let row = {
         let db = state.db.lock().expect("db mutex poisoned");
         let _ = init_addon_mirror_tables(&db);
-        db.query_row(
-            "SELECT sha256, file_name, blob_rel_path FROM addon_files WHERE mod_id = ?1 AND file_id = ?2",
-            params![mod_id, file_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
-        )
-        .optional()
-        .ok()
-        .flatten()
+        crate::db::addon_mirror_repo::find_file_blob(&db, mod_id, file_id)
     };
     let data_dir = state
         .backups_dir
