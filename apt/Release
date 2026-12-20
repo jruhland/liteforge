@@ -1,17 +1,17 @@
-Date: Sun, 20 Dec 2026 03:17:26 +0000
+Date: Sun, 20 Dec 2026 14:42:32 +0000
 MD5Sum:
- b580d59de8e375af5f8289a58162f166              474 Packages
- c5a3c9c1cfc7ef04d2e38f769548669b              375 Packages.gz
- 7ef81d3ca7f0edaed45941be29b21f3d               38 Release
+ 338b8f2c067229b9ffa23f1159e8fe88              474 Packages
+ b6a0ada91f687b8f061ea9918742424c              374 Packages.gz
+ 69bff09c345ea38545eb18b9584233ea               38 Release
 SHA1:
- 0708f35ac3de628e05efed39aaa55834ffffe28b              474 Packages
- f678fe68366265db819c72ec4e35e3385e252583              375 Packages.gz
- 50c0ec258abb4a722838e2713736f10f1871f52b               38 Release
+ 998f50e09c78c6f27cd6af2ba729b8332d860a7f              474 Packages
+ 0344b8f44bc7824fb57ab441d322b6b863fcfec9              374 Packages.gz
+ fcfe74ed150a85114f15d4fdeb6bb7086710f4ae               38 Release
 SHA256:
- 2e8edef10c59ee883254494c41bcded53e36b276ca2d4c28296635aa5e8ed24e              474 Packages
- 12f4c8a75d9f5eb5f9cc2545c42c510adc86d6e9676db45cf63b174980871f97              375 Packages.gz
- 49814b3941b69562b4faf9b1103d4fa94d746ee341ab5f35757c5e56ab0f9080               38 Release
+ f4ac1904287719e665ff7c2682dd6d50672e45c9a7ec4007ef2dbe8d0a63d5cf              474 Packages
+ b5ce556c0dc2c7a0bcd4e89dd9aa923fb354fd1bc7f044582a7a58bcdf6d3cef              374 Packages.gz
+ 7cfdcf607d9d22cd936db7664550ae63f55e605adc078e021c23b43c3cb3f18c               38 Release
 SHA512:
- 718d9bb5c6abb29f93b358c8bd6dc3eb621786df4471d51d91337394dcb63249407f4f15b04a38fc2cfad59ab0a728bee15067791fb20a86bc87862ff0d0313f              474 Packages
- 4711af444e84c6b795206671f67b192de0450214de0f3f1bdbfcb326b5dd75236c67723a00787e09ea48f975ca73a0df17385259200e19ec1e7e4d608524632d              375 Packages.gz
- 90461c8fffce5933778c443f6b2567e0267062972a5cdeb8f5aa6247bf65603ddebe3ee09241a2d3b0cc5436cd5e6ba9a754a13acf76adb8265e1dc502216e0f               38 Release
+ a57c0e9b76a036831a66b589975d4d2c4e95f1fc6dea9d40f894459dd6fa5b65d40f5c0b6dee317b8f89d4d8d3c8b701c40a7c809f9c54c0efc73d26a51d0fb1              474 Packages
+ 20f83902cdaaa51f2aa627447a71d23fb28f8d450af4d481cecaec042dc29463882abe8f6ae10309d6ab9cffac2306d92fcda8780d47996f5641da679924140e              374 Packages.gz
+ bf7dc361cf0ad4bb908d2a5b33e8d5257cfac35af3febcb5ec278346fbf35fb3819db14ca1f2f065b4c052e265cce12faed78083e7baef22c190732a0597c7ca               38 Release
