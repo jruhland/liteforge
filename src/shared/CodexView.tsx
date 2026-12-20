@@ -63,7 +63,7 @@ export interface SelectedCodexEntity {
 function RelatedGuidesStrip(input: CodexGuideMatchInput) {
   const links = useMemo(
     () => resolveRelatedGuides(input),
-    [input.flavor, input.kind, input.name, input.classHint, (input.zoneNames || []).join("|"), (input.npcNames || []).join("|")],
+    [input.flavor, input.kind, input.id, input.name, input.classHint, (input.zoneNames || []).join("|"), (input.npcNames || []).join("|")],
   );
   if (links.length === 0) return null;
   return (
@@ -1226,6 +1226,7 @@ export function CodexView(props: CodexViewProps) {
                   <RelatedGuidesStrip
                     flavor={itemDetail.flavor}
                     kind="item"
+                    id={itemDetail.id}
                     name={itemDetail.name}
                     zoneNames={[
                       ...(itemDetail.droppedBy || []).map((d) => d.zoneName || ""),
@@ -1561,6 +1562,7 @@ export function CodexView(props: CodexViewProps) {
                   <RelatedGuidesStrip
                     flavor={spellDetail.flavor}
                     kind="spell"
+                    id={spellDetail.id}
                     name={spellDetail.name}
                     classHint={spellDetail.className}
                   />
@@ -1803,6 +1805,7 @@ export function CodexView(props: CodexViewProps) {
                   <RelatedGuidesStrip
                     flavor={questDetail.flavor}
                     kind="quest"
+                    id={questDetail.id}
                     name={questDetail.name}
                     zoneNames={[questDetail.zoneName || ""]}
                     npcNames={[
@@ -2297,6 +2300,7 @@ export function CodexView(props: CodexViewProps) {
                   <RelatedGuidesStrip
                     flavor={npcDetail.flavor}
                     kind="npc"
+                    id={npcDetail.id}
                     name={npcDetail.name}
                     zoneNames={[npcDetail.zoneName || ""]}
                   />
@@ -2486,6 +2490,7 @@ export function CodexView(props: CodexViewProps) {
                   <RelatedGuidesStrip
                     flavor={objectDetail.flavor}
                     kind="object"
+                    id={objectDetail.id}
                     name={objectDetail.name}
                     zoneNames={[objectDetail.zoneName || ""]}
                   />
