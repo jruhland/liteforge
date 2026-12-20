@@ -341,6 +341,8 @@ pub fn encode_png_rgba(img: &RgbaImage) -> Result<Vec<u8>, String> {
 #[derive(Debug, Clone)]
 pub struct ZoneMapSpec {
     pub ui_map_id: u32,
+    pub floor_index: u32,
+    pub label: String,
     pub layer_width: u32,
     pub layer_height: u32,
     pub tile_width: u32,
@@ -348,10 +350,25 @@ pub struct ZoneMapSpec {
     pub tiles: Vec<(u32, u32, u32)>, // (row, col, file_data_id)
 }
 
-static DB2_ZONE_INDEX: OnceLock<RwLock<HashMap<String, ZoneMapSpec>>> = OnceLock::new();
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneMapFloorInfo {
+    pub floor: u32,
+    pub ui_map_id: u32,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+}
 
-fn zone_index_lock() -> &'static RwLock<HashMap<String, ZoneMapSpec>> {
+static DB2_ZONE_INDEX: OnceLock<RwLock<HashMap<String, Vec<ZoneMapSpec>>>> = OnceLock::new();
+static DB2_UIMAP_INDEX: OnceLock<RwLock<HashMap<u32, Vec<ZoneMapSpec>>>> = OnceLock::new();
+
+fn zone_index_lock() -> &'static RwLock<HashMap<String, Vec<ZoneMapSpec>>> {
     DB2_ZONE_INDEX.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn uimap_index_lock() -> &'static RwLock<HashMap<u32, Vec<ZoneMapSpec>>> {
+    DB2_UIMAP_INDEX.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
 pub fn normalize_zone_key(raw: &str) -> String {
@@ -397,11 +414,16 @@ async fn ensure_db2_zone_index_loaded(http: &reqwest::Client, cache_dir: &Path) 
     if !write_guard.is_empty() {
         return;
     }
+    let mut uimap_guard = uimap_index_lock().write().await;
 
     let db2_dir = cache_dir.join("db2");
     let _ = fs::create_dir_all(&db2_dir);
 
-    // Load both Classic Era (covers Classic + shared Forever zones) and Retail (covers TBC/Outland, Northrend, MoP/Pandaria, Dragon Isles, Khaz Algar)
+    // Track (zone_key, ui_map_id, layer_index) to avoid duplicate floor entries across products
+    let mut seen_floors: std::collections::HashSet<(String, u32, u32)> =
+        std::collections::HashSet::new();
+
+    // Load both Classic Era (overworld zones) and Retail (multi-floor dungeon & raid maps missing from Classic Era DB2!)
     for product in ["wow_classic_era", "wow"] {
         let uimap_csv = fetch_or_cache_text(
             http,
@@ -428,7 +450,7 @@ async fn ensure_db2_zone_index_loaded(http: &reqwest::Client, cache_dir: &Path) 
         };
 
         // 1. Parse UiMap: Name_lang,ID,...,Type
-        // Prefer Type == 3 (Zone) or Type == 4 (Dungeon) or Type == 2 (Continent) over orphan duplicates
+        // Prefer Type == 3 (Zone) and Type == 4 (Dungeon)
         let mut map_names: Vec<(String, u32, u32)> = Vec::new();
         for (idx, line) in uimap_txt.lines().enumerate() {
             if idx == 0 || line.trim().is_empty() {
@@ -444,8 +466,14 @@ async fn ensure_db2_zone_index_loaded(http: &reqwest::Client, cache_dir: &Path) 
                 }
             }
         }
-        // Sort so Type 3 (Zone) registers before other types
-        map_names.sort_by_key(|(_, id, mtype)| (if *mtype == 3 { 0 } else { 1 }, *id));
+        map_names.sort_by_key(|(_, id, mtype)| {
+            let prio = match *mtype {
+                3 => 0,
+                4 => 1,
+                _ => 2,
+            };
+            (prio, *id)
+        });
 
         // 2. Parse UiMapXMapArt: ID,PhaseID,UiMapArtID,UiMapID
         let mut uimap_to_art: HashMap<u32, u32> = HashMap::new();
@@ -465,7 +493,9 @@ async fn ensure_db2_zone_index_loaded(http: &reqwest::Client, cache_dir: &Path) 
         }
 
         // 3. Parse UiMapArtTile: ID,RowIndex,ColIndex,LayerIndex,FileDataID,UiMapArtID
-        let mut art_tiles: HashMap<u32, Vec<(u32, u32, u32)>> = HashMap::new();
+        // Keep ALL layers (not just layer 0) so multi-floor dungeons preserve every floor!
+        let mut art_tiles: HashMap<u32, std::collections::BTreeMap<u32, Vec<(u32, u32, u32)>>> =
+            HashMap::new();
         for (idx, line) in tile_txt.lines().enumerate() {
             if idx == 0 || line.trim().is_empty() {
                 continue;
@@ -477,44 +507,66 @@ async fn ensure_db2_zone_index_loaded(http: &reqwest::Client, cache_dir: &Path) 
                 let layer = cols[3].trim().parse::<u32>().unwrap_or(0);
                 let fdid = cols[4].trim().parse::<u32>().unwrap_or(0);
                 let art_id = cols[5].trim().parse::<u32>().unwrap_or(0);
-                if layer == 0 && fdid > 0 && art_id > 0 {
-                    art_tiles.entry(art_id).or_default().push((row, col, fdid));
+                if fdid > 0 && art_id > 0 {
+                    art_tiles
+                        .entry(art_id)
+                        .or_default()
+                        .entry(layer)
+                        .or_default()
+                        .push((row, col, fdid));
                 }
             }
         }
 
-        for (name, map_id, _) in map_names {
+        for (name, map_id, mtype) in map_names {
             let key = normalize_zone_key(&name);
-            if key.is_empty() || write_guard.contains_key(&key) {
+            if key.is_empty() {
                 continue;
             }
             let Some(&art_id) = uimap_to_art.get(&map_id) else {
                 continue;
             };
-            let Some(tiles) = art_tiles.get(&art_id) else {
+            let Some(layers_map) = art_tiles.get(&art_id) else {
                 continue;
             };
-            if tiles.is_empty() {
+            // Skip adding duplicate overworld zones from Retail if Classic Era already populated it
+            if product == "wow" && mtype == 3 && write_guard.contains_key(&key) {
                 continue;
             }
-            let max_col = tiles.iter().map(|t| t.1).max().unwrap_or(0) + 1;
-            let max_row = tiles.iter().map(|t| t.0).max().unwrap_or(0) + 1;
-            let (lw, lh, tw, th) = if max_col == 4 && max_row == 3 {
-                (1002, 668, 256, 256)
-            } else {
-                (max_col * 256, max_row * 256, 256, 256)
-            };
-            write_guard.insert(
-                key,
-                ZoneMapSpec {
+            for (&layer_idx, tiles) in layers_map {
+                if tiles.is_empty() {
+                    continue;
+                }
+                if !seen_floors.insert((key.clone(), map_id, layer_idx)) {
+                    continue;
+                }
+                let max_col = tiles.iter().map(|t| t.1).max().unwrap_or(0) + 1;
+                let max_row = tiles.iter().map(|t| t.0).max().unwrap_or(0) + 1;
+                let (lw, lh, tw, th) = if max_col == 4 && max_row == 3 {
+                    (1002, 668, 256, 256)
+                } else {
+                    (max_col * 256, max_row * 256, 256, 256)
+                };
+                let entry_list = write_guard.entry(key.clone()).or_default();
+                let next_floor = entry_list.len() as u32;
+                let label = if next_floor == 0 && layers_map.len() == 1 {
+                    name.clone()
+                } else {
+                    format!("Floor {}", next_floor + 1)
+                };
+                let spec = ZoneMapSpec {
                     ui_map_id: map_id,
+                    floor_index: next_floor,
+                    label,
                     layer_width: lw,
                     layer_height: lh,
                     tile_width: tw,
                     tile_height: th,
                     tiles: tiles.clone(),
-                },
-            );
+                };
+                uimap_guard.entry(map_id).or_default().push(spec.clone());
+                entry_list.push(spec);
+            }
         }
     }
 }
@@ -668,6 +720,72 @@ pub struct ZoneMapQuery {
     pub zone: String,
     #[serde(default)]
     pub flavor: String,
+    #[serde(default)]
+    pub floor: Option<u32>,
+    #[serde(default, alias = "ui_map_id")]
+    pub ui_map_id: Option<u32>,
+}
+
+pub async fn get_codex_zone_map_floors(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ZoneMapQuery>,
+) -> Response {
+    let zone_key = normalize_zone_key(&q.zone);
+    if zone_key.is_empty() && q.ui_map_id.unwrap_or(0) == 0 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let root = media_cache_root(&state);
+    ensure_db2_zone_index_loaded(&state.http, &root).await;
+
+    let floors: Vec<ZoneMapFloorInfo> = if let Some(mid) = q.ui_map_id.filter(|&id| id > 0) {
+        let uguard = uimap_index_lock().read().await;
+        uguard
+            .get(&mid)
+            .map(|list| {
+                list.iter()
+                    .enumerate()
+                    .map(|(i, s)| ZoneMapFloorInfo {
+                        floor: i as u32,
+                        ui_map_id: s.ui_map_id,
+                        label: if list.len() > 1 {
+                            format!("Floor {}", i + 1)
+                        } else {
+                            s.label.clone()
+                        },
+                        width: s.layer_width,
+                        height: s.layer_height,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        let zguard = zone_index_lock().read().await;
+        zguard
+            .get(&zone_key)
+            .map(|list| {
+                list.iter()
+                    .enumerate()
+                    .map(|(i, s)| ZoneMapFloorInfo {
+                        floor: i as u32,
+                        ui_map_id: s.ui_map_id,
+                        label: if list.len() > 1 {
+                            format!("Floor {}", i + 1)
+                        } else {
+                            s.label.clone()
+                        },
+                        width: s.layer_width,
+                        height: s.layer_height,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    axum::Json(serde_json::json!({
+        "zone": q.zone,
+        "floors": floors,
+    }))
+    .into_response()
 }
 
 pub async fn get_codex_zone_map(
@@ -675,7 +793,9 @@ pub async fn get_codex_zone_map(
     Query(q): Query<ZoneMapQuery>,
 ) -> Response {
     let zone_key = normalize_zone_key(&q.zone);
-    if zone_key.is_empty() {
+    let requested_mid = q.ui_map_id.unwrap_or(0);
+    let requested_floor = q.floor.unwrap_or(0) as usize;
+    if zone_key.is_empty() && requested_mid == 0 {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let flavor = crate::sanitize_part(
@@ -732,6 +852,8 @@ pub async fn get_codex_zone_map(
                 .collect();
             Some(ZoneMapSpec {
                 ui_map_id: ui_map_id.max(0) as u32,
+                floor_index: 0,
+                label: q.zone.clone(),
                 layer_width: lw_u,
                 layer_height: lh_u,
                 tile_width: tw_u,
@@ -741,21 +863,39 @@ pub async fn get_codex_zone_map(
         })
     };
 
-    let spec = if let Some(cs) = crowdsourced_spec {
-        cs
+    let spec = if requested_floor == 0 && requested_mid == 0 && crowdsourced_spec.is_some() {
+        crowdsourced_spec.unwrap()
     } else {
         ensure_db2_zone_index_loaded(&state.http, &root).await;
-        let guard = zone_index_lock().read().await;
-        let Some(found) = guard.get(&zone_key).cloned() else {
-            return StatusCode::NOT_FOUND.into_response();
+        let found = if requested_mid > 0 {
+            let uguard = uimap_index_lock().read().await;
+            uguard
+                .get(&requested_mid)
+                .and_then(|list| list.get(requested_floor).or_else(|| list.first()))
+                .cloned()
+        } else {
+            None
         };
-        found
+        let found = match found {
+            Some(s) => Some(s),
+            None => {
+                let zguard = zone_index_lock().read().await;
+                zguard
+                    .get(&zone_key)
+                    .and_then(|list| list.get(requested_floor).or_else(|| list.first()))
+                    .cloned()
+            }
+        };
+        match found.or(crowdsourced_spec) {
+            Some(s) => s,
+            None => return StatusCode::NOT_FOUND.into_response(),
+        }
     };
 
     let cache_key = if spec.ui_map_id > 0 {
-        format!("uimap_{}_{}.png", spec.ui_map_id, zone_key)
+        format!("uimap_{}_f{}_{}.png", spec.ui_map_id, spec.floor_index, zone_key)
     } else {
-        format!("zone_{}.png", zone_key)
+        format!("zone_{}_f{}.png", zone_key, spec.floor_index)
     };
     let png_path = maps_dir.join(&cache_key);
     if let Ok(cached) = fs::read(&png_path) {

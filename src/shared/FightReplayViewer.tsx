@@ -55,7 +55,38 @@ export function FightReplayViewer({
   const [speed, setSpeed] = useState<1 | 2 | 4>(1);
   const [showTrails, setShowTrails] = useState(true);
   const [showMapArt, setShowMapArt] = useState(true);
+  const [mapArtError, setMapArtError] = useState(false);
+  const [floors, setFloors] = useState<Array<{ floor: number; uiMapId: number; label: string }>>([]);
+  const [activeFloor, setActiveFloor] = useState(0);
   const [hovered, setHovered] = useState<LogReplayActorSample | null>(null);
+
+  useEffect(() => {
+    setActiveFloor(0);
+    setMapArtError(false);
+    const params = new URLSearchParams();
+    if (zoneName) params.set("zone", zoneName);
+    if (bounds?.uiMapId && bounds.uiMapId > 0) {
+      params.set("ui_map_id", String(bounds.uiMapId));
+    }
+    if (!params.toString()) {
+      setFloors([]);
+      return;
+    }
+    let cancelled = false;
+    void fetch(`${resolveApiBase()}/api/v1/db/zone-map/floors?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { floors?: Array<{ floor: number; uiMapId: number; label: string }> } | null) => {
+        if (!cancelled) {
+          setFloors(Array.isArray(data?.floors) ? data!.floors : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFloors([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [zoneName, bounds?.uiMapId]);
 
   useEffect(() => {
     setFrameIdx(0);
@@ -150,7 +181,13 @@ export function FightReplayViewer({
   }
 
   const currentFrame = safeFrames[Math.min(frameIdx, safeFrames.length - 1)];
-  const mapArtUrl = `${resolveApiBase()}/api/v1/db/zone-map?zone=${encodeURIComponent(zoneName)}`;
+  const mapParams = new URLSearchParams();
+  if (zoneName) mapParams.set("zone", zoneName);
+  if (bounds?.uiMapId && bounds.uiMapId > 0) {
+    mapParams.set("ui_map_id", String(bounds.uiMapId));
+  }
+  mapParams.set("floor", String(activeFloor));
+  const mapArtUrl = `${resolveApiBase()}/api/v1/db/zone-map?${mapParams.toString()}`;
 
   return (
     <div className="lf-section-card">
@@ -196,6 +233,23 @@ export function FightReplayViewer({
               Minimap
             </button>
           )}
+          {mode === "dungeon" && showMapArt && floors.length > 1 && (
+            <div style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
+              {floors.map((fl) => (
+                <button
+                  key={`${fl.uiMapId}:${fl.floor}`}
+                  type="button"
+                  className={`lf-mini-btn ${activeFloor === fl.floor ? "active" : ""}`}
+                  onClick={() => {
+                    setActiveFloor(fl.floor);
+                    setMapArtError(false);
+                  }}
+                >
+                  {fl.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -213,7 +267,7 @@ export function FightReplayViewer({
           style={{ width: "100%", height: "auto", display: "block" }}
         >
           {/* Optional Dungeon / Zone Minimap underlay */}
-          {mode === "dungeon" && showMapArt && (
+          {mode === "dungeon" && showMapArt && !mapArtError && (
             <image
               href={mapArtUrl}
               x={0}
@@ -221,7 +275,8 @@ export function FightReplayViewer({
               width={W}
               height={H}
               preserveAspectRatio="xMidYMid slice"
-              opacity={0.32}
+              opacity={0.38}
+              onError={() => setMapArtError(true)}
             />
           )}
 

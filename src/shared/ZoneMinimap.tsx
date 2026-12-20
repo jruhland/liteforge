@@ -104,11 +104,12 @@ const ZONE_AREA_IDS: Record<string, number> = {
   "vale of eternal blossoms": 5840,
 };
 
-export function resolveZoneMapImageUrls(zoneName: string): string[] {
+export function resolveZoneMapImageUrls(zoneName: string, floor?: number): string[] {
   const clean = zoneName.trim();
   const norm = clean.toLowerCase();
   if (!norm) return [];
-  const selfHosted = `${resolveApiBase()}/api/v1/db/zone-map?zone=${encodeURIComponent(clean)}`;
+  const floorParam = floor !== undefined ? `&floor=${floor}` : "";
+  const selfHosted = `${resolveApiBase()}/api/v1/db/zone-map?zone=${encodeURIComponent(clean)}${floorParam}`;
   let areaId = ZONE_AREA_IDS[norm];
   if (!areaId) {
     for (const [k, id] of Object.entries(ZONE_AREA_IDS)) {
@@ -239,14 +240,41 @@ export function ZoneMinimap(props: ZoneMinimapProps) {
     ? activeZone
     : availableZones[0] || props.zoneName;
 
+  const [floors, setFloors] = useState<Array<{ floor: number; uiMapId: number; label: string }>>([]);
+  const [activeFloor, setActiveFloor] = useState(0);
+
+  useEffect(() => {
+    setActiveFloor(0);
+    if (!currentZone) {
+      setFloors([]);
+      return;
+    }
+    let cancelled = false;
+    void fetch(
+      `${resolveApiBase()}/api/v1/db/zone-map/floors?zone=${encodeURIComponent(currentZone)}`,
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { floors?: Array<{ floor: number; uiMapId: number; label: string }> } | null) => {
+        if (!cancelled) {
+          setFloors(Array.isArray(data?.floors) ? data!.floors : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFloors([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentZone]);
+
   const mapUrls = useMemo(
-    () => resolveZoneMapImageUrls(currentZone),
-    [currentZone],
+    () => resolveZoneMapImageUrls(currentZone, floors.length > 1 ? activeFloor : undefined),
+    [currentZone, floors.length, activeFloor],
   );
   const [imgIdx, setImgIdx] = useState(0);
   useEffect(() => {
     setImgIdx(0);
-  }, [currentZone]);
+  }, [currentZone, activeFloor]);
 
   const [pinFilter, setPinFilter] = useState<ZonePinFilter>("all");
   const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(
@@ -390,6 +418,21 @@ export function ZoneMinimap(props: ZoneMinimapProps) {
           )}
         </div>
       </div>
+
+      {floors.length > 1 && (
+        <div className="lf-minimap-filters" aria-label="Dungeon floors">
+          {floors.map((fl) => (
+            <button
+              key={`${fl.uiMapId}:${fl.floor}`}
+              type="button"
+              className={`lf-mini-btn ${activeFloor === fl.floor ? "active" : ""}`}
+              onClick={() => setActiveFloor(fl.floor)}
+            >
+              {fl.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {availableZones.length > 1 && (
         <div className="lf-minimap-filters">

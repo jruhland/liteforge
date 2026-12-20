@@ -1654,6 +1654,10 @@ async fn main() {
         .route("/api/v1/db/items/brief", get(codex_db::get_codex_items_brief))
         .route("/api/v1/db/icon/{spec}", get(media::get_codex_icon))
         .route("/api/v1/db/zone-map", get(media::get_codex_zone_map))
+        .route(
+            "/api/v1/db/zone-map/floors",
+            get(media::get_codex_zone_map_floors),
+        )
         .route("/api/v1/db/item/{item_id}", get(codex_db::get_codex_item))
         .route("/api/v1/db/quest/{quest_id}", get(codex_db::get_codex_quest))
         .route("/api/v1/db/npc/{npc_id}", get(codex_db::get_codex_npc))
