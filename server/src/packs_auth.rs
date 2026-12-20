@@ -129,11 +129,29 @@ pub struct GuildSummary {
     pub ruleset: String,
     pub flavor: String,
     pub faction: String,
+    #[serde(default = "default_group_kind")]
+    pub kind: String,
+    #[serde(default = "default_group_source")]
+    pub source: String,
+    #[serde(default = "default_group_visibility")]
+    pub visibility: String,
     pub role: String,
     pub member_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_code: Option<String>,
     pub created_at: i64,
+}
+
+fn default_group_kind() -> String {
+    "guild".to_string()
+}
+
+fn default_group_source() -> String {
+    "manual".to_string()
+}
+
+fn default_group_visibility() -> String {
+    "public".to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -358,6 +376,22 @@ pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Err
     let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_state TEXT", []);
     let _ = conn.execute(
         "ALTER TABLE guilds ADD COLUMN ruleset TEXT NOT NULL DEFAULT 'default'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE guilds ADD COLUMN kind TEXT NOT NULL DEFAULT 'guild'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE guilds ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE guilds ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE guild_members ADD COLUMN auto_joined INTEGER NOT NULL DEFAULT 0",
         [],
     );
     // Backfill Forever guild rulesets from overloaded `realm` column using canonical GameScope rules
@@ -1959,6 +1993,9 @@ pub fn create_guild_in_db(
         ruleset,
         flavor,
         faction,
+        kind: default_group_kind(),
+        source: default_group_source(),
+        visibility: default_group_visibility(),
         role: "owner".to_string(),
         member_count: 1,
         invite_code: Some(invite_code),
@@ -1966,20 +2003,94 @@ pub fn create_guild_in_db(
     })
 }
 
+/// Automatically creates (if absent) a `kind = 'guild'` Group keyed by `GameScope`
+/// and auto-joins the user as a member (`auto_joined = 1`).
+/// Called whenever Battle.net Armory sync or Companion sync discovers a character's guild.
+pub fn ensure_synced_guild_group(
+    conn: &Connection,
+    user_id: i64,
+    scope: &crate::game_scope::GameScope,
+    raw_guild_name: &str,
+    raw_faction: &str,
+    sync_source: &str,
+    now: u64,
+) -> Option<i64> {
+    let guild_name = raw_guild_name.trim();
+    if user_id <= 0 || guild_name.is_empty() {
+        return None;
+    }
+    let clean_name: String = guild_name.chars().take(64).collect();
+    let partition = scope.partition_key();
+    let slug = format!("{}-{}", slugify(&partition), slugify(&clean_name));
+    let flavor = scope.flavor.as_str();
+    let realm_display = if scope.flavor == "forever" {
+        crate::game_scope::normalize_ruleset_label(&scope.ruleset)
+    } else {
+        scope.realm.clone()
+    };
+    let faction = match raw_faction.trim().to_ascii_lowercase().as_str() {
+        "alliance" => "alliance",
+        "horde" => "horde",
+        _ => "all",
+    };
+    let group_source = if sync_source.contains("companion") {
+        "auto_companion"
+    } else {
+        "auto_bnet"
+    };
+    let invite_code = format!("lfg_{}", random_hex(8));
+
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO guilds
+            (name, slug, realm, ruleset, flavor, faction, kind, source, visibility, owner_user_id, invite_code, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'guild', ?7, 'public', ?8, ?9, ?10)",
+        params![
+            clean_name,
+            slug,
+            realm_display,
+            scope.ruleset,
+            flavor,
+            faction,
+            group_source,
+            user_id,
+            invite_code,
+            now as i64
+        ],
+    );
+
+    let gid: i64 = conn
+        .query_row(
+            "SELECT id FROM guilds WHERE flavor = ?1 AND slug = ?2",
+            params![flavor, slug],
+            |r| r.get(0),
+        )
+        .ok()?;
+
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO guild_members (guild_id, user_id, role, joined_at, auto_joined)
+         VALUES (?1, ?2, 'member', ?3, 1)",
+        params![gid, user_id, now as i64],
+    );
+
+    Some(gid)
+}
+
 pub fn list_user_guilds_in_db(conn: &Connection, user_id: i64) -> Vec<GuildSummary> {
     let mut out = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction, m.role,
+        "SELECT g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction,
+                COALESCE(g.kind, 'guild'), COALESCE(g.source, 'manual'), COALESCE(g.visibility, 'public'),
+                m.role,
                 (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id),
                 g.invite_code, g.created_at
          FROM guild_members m
          JOIN guilds g ON g.id = m.guild_id
          WHERE m.user_id = ?1
-         ORDER BY (m.role = 'owner') DESC, g.name ASC",
+         ORDER BY (g.kind = 'guild') DESC, (m.role = 'owner') DESC, g.name ASC",
     ) {
         if let Ok(rows) = stmt.query_map(params![user_id], |r| {
-            let role: String = r.get(7)?;
-            let inv: String = r.get(9)?;
+            let role: String = r.get(10)?;
+            let inv: String = r.get(12)?;
             let can_see_invite = role == "owner" || role == "officer" || role == "member";
             let raw_realm: String = r.get(3)?;
             let raw_ruleset: String = r.get(4)?;
@@ -1993,10 +2104,13 @@ pub fn list_user_guilds_in_db(conn: &Connection, user_id: i64) -> Vec<GuildSumma
                 ruleset,
                 flavor,
                 faction: r.get(6)?,
+                kind: r.get(7)?,
+                source: r.get(8)?,
+                visibility: r.get(9)?,
                 role,
-                member_count: r.get(8)?,
+                member_count: r.get(11)?,
                 invite_code: if can_see_invite { Some(inv) } else { None },
-                created_at: r.get(10)?,
+                created_at: r.get(13)?,
             })
         }) {
             out.extend(rows.flatten());
@@ -2045,6 +2159,151 @@ pub async fn list_guilds(
     };
     let guilds = list_user_guilds_in_db(&db, user.id);
     (StatusCode::OK, Json(serde_json::json!({ "guilds": guilds }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateGroupRequest {
+    pub name: String,
+    #[serde(default = "default_custom_group_kind")]
+    pub kind: String, // "custom" | "creator"
+    #[serde(default = "default_group_visibility")]
+    pub visibility: String, // "public" | "invite_only" | "paid"
+    #[serde(default)]
+    pub flavor: String,
+    #[serde(default)]
+    pub realm: String,
+    #[serde(default)]
+    pub ruleset: String,
+    #[serde(default)]
+    pub faction: String,
+}
+
+fn default_custom_group_kind() -> String {
+    "custom".to_string()
+}
+
+pub async fn list_groups(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (StatusCode::OK, Json(serde_json::json!({ "groups": [] }))).into_response();
+    };
+    let groups = list_user_guilds_in_db(&db, user.id);
+    (StatusCode::OK, Json(serde_json::json!({ "groups": groups }))).into_response()
+}
+
+pub async fn create_group(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateGroupRequest>,
+) -> impl IntoResponse {
+    let kind = req.kind.trim().to_ascii_lowercase();
+    if kind == "guild" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "In-game guilds are automatically created and joined when your characters sync. Choose 'custom' or 'creator' for special groups."
+            })),
+        )
+            .into_response();
+    }
+    let clean_kind = if kind == "creator" { "creator" } else { "custom" };
+    let visibility = match req.visibility.trim().to_ascii_lowercase().as_str() {
+        "invite_only" | "private" => "invite_only",
+        "paid" => "paid",
+        _ => "public",
+    };
+    let name: String = req.name.trim().chars().take(64).collect();
+    if name.len() < 2 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Group name must be at least 2 characters." })),
+        )
+            .into_response();
+    }
+    let scope = crate::game_scope::GameScope::from_parts(
+        if req.flavor.trim().is_empty() { "forever" } else { &req.flavor },
+        "us",
+        &req.ruleset,
+        &req.realm,
+    );
+    let faction = match req.faction.trim().to_ascii_lowercase().as_str() {
+        "alliance" => "alliance",
+        "horde" => "horde",
+        _ => "all",
+    };
+    let now = now_secs() as i64;
+    let db = state.db.lock().unwrap();
+    let Some(user) = authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    let prefix = if clean_kind == "creator" { "creator" } else { "grp" };
+    let slug = format!("{}-{}-{}", prefix, slugify(&name), random_hex(3));
+    let invite_code = format!("lfg_{}", random_hex(8));
+    let realm_display = if scope.realm.is_empty() {
+        scope.display_label()
+    } else {
+        scope.realm.clone()
+    };
+    if let Err(e) = db.execute(
+        "INSERT INTO guilds
+            (name, slug, realm, ruleset, flavor, faction, kind, source, visibility, owner_user_id, invite_code, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual', ?8, ?9, ?10, ?11)",
+        params![
+            name,
+            slug,
+            realm_display,
+            scope.ruleset,
+            scope.flavor,
+            faction,
+            clean_kind,
+            visibility,
+            user.id,
+            invite_code,
+            now
+        ],
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("Could not create group: {e}") })),
+        )
+            .into_response();
+    }
+    let gid = db.last_insert_rowid();
+    let _ = db.execute(
+        "INSERT INTO guild_members (guild_id, user_id, role, joined_at, auto_joined)
+         VALUES (?1, ?2, 'owner', ?3, 0)",
+        params![gid, user.id, now],
+    );
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "group": GuildSummary {
+                id: gid,
+                name,
+                slug,
+                realm: realm_display,
+                ruleset: scope.ruleset,
+                flavor: scope.flavor,
+                faction: faction.to_string(),
+                kind: clean_kind.to_string(),
+                source: "manual".to_string(),
+                visibility: visibility.to_string(),
+                role: "owner".to_string(),
+                member_count: 1,
+                invite_code: Some(invite_code),
+                created_at: now,
+            }
+        })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]

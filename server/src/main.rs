@@ -1713,6 +1713,10 @@ async fn main() {
             "/api/v1/guilds",
             get(packs_auth::list_guilds).post(packs_auth::create_guild),
         )
+        .route(
+            "/api/v1/groups",
+            get(packs_auth::list_groups).post(packs_auth::create_group),
+        )
         .route("/api/v1/guilds/join", post(packs_auth::join_guild))
         .route("/api/v1/guilds/rankings", get(packs_auth::get_guild_rankings))
         .route("/api/v1/guilds/{slug}/hub", get(packs_auth::get_guild_hub))

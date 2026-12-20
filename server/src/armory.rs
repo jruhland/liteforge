@@ -874,6 +874,21 @@ pub fn upsert_armory_character(
         ],
     )?;
 
+    // Automatically create (if absent) and join the user's in-game guild as a Group
+    // keyed by canonical GameScope (ruleset on Forever, realm elsewhere).
+    if !guild_name.is_empty() && owner_user_id > 0 {
+        let scope = crate::game_scope::GameScope::from_parts(flavor, &region, "", &clean_realm);
+        let _ = crate::packs_auth::ensure_synced_guild_group(
+            db,
+            owner_user_id,
+            &scope,
+            guild_name,
+            faction,
+            source,
+            now as u64,
+        );
+    }
+
     // Upsert known profession recipes into the public Crafter Directory index
     if !ch.recipes.is_empty() {
         for (prof_name, book) in &ch.recipes {
