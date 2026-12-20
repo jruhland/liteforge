@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useAccount } from "./AccountContext";
 import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 import { ClassSpecNeedsPicker, WeeklyRaidCalendarPicker } from "./RecruitmentPickers";
 
@@ -93,20 +94,20 @@ export function GuildOpsPanel(props: {
 
   const [appSpec, setAppSpec] = useState("");
   const [appMsg, setAppMsg] = useState("");
-  const [myChars, setMyChars] = useState<
-    Array<{
-      id: number;
-      name: string;
-      realm: string;
-      flavor: string;
-      level: number;
-      className: string;
-      specName?: string;
-    }>
-  >([]);
-  const [myCharsLoaded, setMyCharsLoaded] = useState(false);
+  const {
+    isLoaded: myCharsLoaded,
+    isAuthed: bnetAuthed,
+    characters: myChars,
+  } = useAccount();
   const [selectedCharId, setSelectedCharId] = useState<string>("");
-  const [bnetAuthed, setBnetAuthed] = useState(false);
+
+  useEffect(() => {
+    if (myChars.length > 0 && !selectedCharId) {
+      const preferred = myChars.find((c) => c.flavor === props.flavor) ?? myChars[0];
+      setSelectedCharId(String(preferred.id));
+      setAppSpec([preferred.specName, preferred.className].filter(Boolean).join(" "));
+    }
+  }, [myChars, props.flavor, selectedCharId]);
 
   // Wishlist state
   const [wishItems, setWishItems] = useState<WishlistEntry[]>([]);
@@ -148,36 +149,6 @@ export function GuildOpsPanel(props: {
         const ad = (await ar.json()) as { applications?: GuildApplication[] };
         setApps(ad.applications || []);
       }
-      const cr = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/armory/my-characters`, {
-        headers: authHeaders(),
-      });
-      if (cr.status === 401) {
-        setBnetAuthed(false);
-        setMyChars([]);
-      } else if (cr.ok) {
-        const cd = (await cr.json()) as {
-          characters?: Array<{
-            id: number;
-            name: string;
-            realm: string;
-            flavor: string;
-            level: number;
-            className: string;
-            specName?: string;
-          }>;
-        };
-        const list = Array.isArray(cd.characters) ? cd.characters : [];
-        setBnetAuthed(true);
-        setMyChars(list);
-        if (list.length > 0 && !selectedCharId) {
-          const preferred = list.find((c) => c.flavor === props.flavor) ?? list[0];
-          setSelectedCharId(String(preferred.id));
-          setAppSpec(
-            [preferred.specName, preferred.className].filter(Boolean).join(" "),
-          );
-        }
-      }
-      setMyCharsLoaded(true);
     } catch {
       // Ignore unauthenticated fetch errors
     }

@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { AccountProvider } from "../../shared/AccountContext";
 import { LiteForgeErrorBoundary, LiteForgeNotFound } from "../routerError";
 import {
   createRootRouteWithContext,
@@ -229,9 +230,11 @@ export const Route = createRootRouteWithContext<{
 function RootComponent() {
   return (
     <RootDocument>
-      <LiteForgeWebsiteLayout>
-        <Outlet />
-      </LiteForgeWebsiteLayout>
+      <AccountProvider>
+        <LiteForgeWebsiteLayout>
+          <Outlet />
+        </LiteForgeWebsiteLayout>
+      </AccountProvider>
     </RootDocument>
   );
 }
