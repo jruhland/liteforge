@@ -755,40 +755,32 @@ pub async fn create_guild_loot_award(
     .take(240)
     .collect();
 
-    // Idempotent dedup for desktop Companion LootCouncil sync
-    let exists: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM guild_loot_awards
-             WHERE guild_id = ?1 AND item_id = ?2 AND item_name = ?3
-               AND awarded_to = ?4 AND awarded_at = ?5",
-            params![guild_id, item_id, clean_item_name, clean_awarded_to, awarded_at],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    if exists > 0 {
-        return (
+    let awarded_by = strip_battletag(&user.battletag);
+    match crate::db::loot_repo::insert_award_idempotent(
+        &db,
+        &crate::db::loot_repo::NewLootAward {
+            guild_id,
+            item_id,
+            item_name: &clean_item_name,
+            boss_name: &clean_boss_name,
+            awarded_to: &clean_awarded_to,
+            note: &clean_note,
+            awarded_by: &awarded_by,
+            awarded_at,
+        },
+    ) {
+        Ok(true) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Ok(false) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ok": true, "deduped": true })),
         )
-            .into_response();
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Failed recording loot award: {e}") })),
+        )
+            .into_response(),
     }
-
-    let _ = db.execute(
-        "INSERT INTO guild_loot_awards
-            (guild_id, item_id, item_name, boss_name, awarded_to, note, awarded_by, awarded_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            guild_id,
-            item_id,
-            clean_item_name,
-            clean_boss_name,
-            clean_awarded_to,
-            clean_note,
-            strip_battletag(&user.battletag),
-            awarded_at
-        ],
-    );
-    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
 // ============================================================================

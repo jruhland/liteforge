@@ -2022,12 +2022,6 @@ pub fn ensure_synced_guild_group(
     let clean_name: String = guild_name.chars().take(64).collect();
     let partition = scope.partition_key();
     let slug = format!("{}-{}", slugify(&partition), slugify(&clean_name));
-    let flavor = scope.flavor.as_str();
-    let realm_display = if scope.flavor == "forever" {
-        crate::game_scope::normalize_ruleset_label(&scope.ruleset)
-    } else {
-        scope.realm.clone()
-    };
     let faction = match raw_faction.trim().to_ascii_lowercase().as_str() {
         "alliance" => "alliance",
         "horde" => "horde",
@@ -2039,40 +2033,19 @@ pub fn ensure_synced_guild_group(
         "auto_bnet"
     };
     let invite_code = format!("lfg_{}", random_hex(8));
-
-    let _ = conn.execute(
-        "INSERT OR IGNORE INTO guilds
-            (name, slug, realm, ruleset, flavor, faction, kind, source, visibility, owner_user_id, invite_code, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'guild', ?7, 'public', ?8, ?9, ?10)",
-        params![
-            clean_name,
-            slug,
-            realm_display,
-            scope.ruleset,
-            flavor,
-            faction,
-            group_source,
+    crate::db::groups_repo::ensure_synced_guild(
+        conn,
+        &crate::db::groups_repo::SyncedGuildGroupInput {
             user_id,
-            invite_code,
-            now as i64
-        ],
-    );
-
-    let gid: i64 = conn
-        .query_row(
-            "SELECT id FROM guilds WHERE flavor = ?1 AND slug = ?2",
-            params![flavor, slug],
-            |r| r.get(0),
-        )
-        .ok()?;
-
-    let _ = conn.execute(
-        "INSERT OR IGNORE INTO guild_members (guild_id, user_id, role, joined_at, auto_joined)
-         VALUES (?1, ?2, 'member', ?3, 1)",
-        params![gid, user_id, now as i64],
-    );
-
-    Some(gid)
+            scope,
+            guild_name: &clean_name,
+            slug: &slug,
+            faction,
+            source: group_source,
+            invite_code: &invite_code,
+            now: now as i64,
+        },
+    )
 }
 
 pub fn list_user_guilds_in_db(conn: &Connection, user_id: i64) -> Vec<GuildSummary> {

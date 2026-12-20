@@ -24,6 +24,7 @@ mod addon_catalog;
 mod addon_mirror;
 mod armory;
 mod codex_db;
+mod db;
 mod discord_app;
 mod guides;
 mod guild_ops;
@@ -396,6 +397,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     guild_ops::init_guild_ops_tables(&conn)?;
     guild_raids::init_guild_raid_tables(&conn)?;
     addon_mirror::init_addon_mirror_tables(&conn)?;
+    db::migrations::run_migrations(&mut conn)?;
     Ok(conn)
 }
 

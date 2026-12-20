@@ -1,0 +1,14 @@
+//! Centralized database layer for `liteforge-market-server`.
+//!
+//! Architecture decision (lowest maintenance cost on single-machine SQLite):
+//! - Uses `rusqlite` (bundled) directly inside typed repository modules rather than
+//!   a heavy macro ORM (`diesel`) or async multi-DB ORM (`sea-orm`), preserving full
+//!   access to SQLite FTS5, WAL tuning, `ON CONFLICT`, and fast CI builds.
+//! - All schema evolution runs through `migrations::run_migrations` backed by
+//!   `schema_migrations` inside transactions (no more silent `let _ = ALTER TABLE`).
+//! - Handlers call repository functions (`groups_repo`, `loot_repo`, ...) instead of
+//!   embedding raw SQL.
+
+pub mod groups_repo;
+pub mod loot_repo;
+pub mod migrations;
