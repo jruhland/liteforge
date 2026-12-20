@@ -1539,6 +1539,10 @@ async fn main() {
             get(addon_mirror::cf_compat_get_mod),
         )
         .route(
+            "/api/v1/cf/mods/{mod_id}/project",
+            get(addon_mirror::cf_compat_get_project_page),
+        )
+        .route(
             "/api/v1/cf/fingerprints/{game_id}",
             post(addon_mirror::cf_compat_match_fingerprints),
         )

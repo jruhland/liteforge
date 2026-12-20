@@ -7,9 +7,30 @@ import {
   RefreshIcon,
   SearchIcon,
 } from "../icons";
-import { sharedClient } from "./client";
+import { resolveApiBase, sharedClient } from "./client";
 import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
 import type { WebCatalogAddon } from "./types";
+
+interface MirroredProjectPayload {
+  descriptionHtml: string;
+  screenshots: Array<{ title: string; url: string; thumbnailUrl: string }>;
+  files: Array<{
+    fileId: number;
+    displayName: string;
+    fileName: string;
+    fileDate: string;
+    mirrored: boolean;
+  }>;
+}
+
+function extractNumericCfId(addon: WebCatalogAddon): number | null {
+  if (addon.provider.toLowerCase() !== "curseforge") return null;
+  const raw = addon.externalId || addon.id;
+  const m = String(raw).match(/(\d+)/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
 
 const CATEGORIES = [
   { id: "all", label: "All Categories" },
@@ -59,6 +80,29 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
     () => props.initialAddons ?? [],
   );
   const [loading, setLoading] = useState<boolean>(!props.initialAddons);
+  const [selectedAddon, setSelectedAddon] = useState<WebCatalogAddon | null>(null);
+  const [projectLoading, setProjectLoading] = useState(false);
+  const [projectData, setProjectData] = useState<MirroredProjectPayload | null>(null);
+
+  const openMirroredProject = (addon: WebCatalogAddon) => {
+    setSelectedAddon(addon);
+    setProjectData(null);
+    const modId = extractNumericCfId(addon);
+    if (!modId) {
+      setProjectLoading(false);
+      return;
+    }
+    setProjectLoading(true);
+    void fetch(`${resolveApiBase()}/api/v1/cf/mods/${modId}/project`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: MirroredProjectPayload | null) => {
+        if (d) setProjectData(d);
+      })
+      .catch(() => {
+        // show summary fallback
+      })
+      .finally(() => setProjectLoading(false));
+  };
 
   useEffect(() => {
     if (props.initialQuery !== undefined && props.initialQuery !== "") {
@@ -175,7 +219,177 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
       </div>
 
       <div className="stage-body lf-codex-body">
-        {loading ? (
+        {selectedAddon ? (
+          <div className="lf-section-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="lf-guides-row-head" style={{ flexWrap: "wrap", gap: 8 }}>
+              <button
+                type="button"
+                className="lf-mini-btn"
+                onClick={() => {
+                  setSelectedAddon(null);
+                  setProjectData(null);
+                }}
+              >
+                ← Back to Catalog
+              </button>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {selectedAddon.installDeeplink ? (
+                  <a
+                    href={selectedAddon.installDeeplink}
+                    className="lf-mini-btn active"
+                    style={{ textDecoration: "none" }}
+                  >
+                    <DownloadIcon />
+                    <span>Install in LiteForge</span>
+                  </a>
+                ) : null}
+                {selectedAddon.websiteUrl ? (
+                  <a
+                    href={selectedAddon.websiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="lf-mini-btn"
+                    style={{ textDecoration: "none" }}
+                  >
+                    <ExternalLinkIcon />
+                    <span>Original Source</span>
+                  </a>
+                ) : null}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
+              {selectedAddon.thumbnailUrl ? (
+                <img
+                  src={selectedAddon.thumbnailUrl}
+                  alt=""
+                  style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover", background: "#181b28" }}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 10,
+                    background: "rgba(129, 140, 248, 0.14)",
+                    border: "1px solid rgba(129, 140, 248, 0.3)",
+                    display: "grid",
+                    placeItems: "center",
+                    color: "#c7d2fe",
+                  }}
+                >
+                  <PackageIcon />
+                </div>
+              )}
+              <div>
+                <h3 style={{ margin: 0 }}>{selectedAddon.name}</h3>
+                <div className="meta" style={{ marginTop: 2 }}>
+                  by <strong>{selectedAddon.author}</strong> ·{" "}
+                  {fmtDownloads(selectedAddon.downloadCount)}
+                  {selectedAddon.downloadCount > 0 ? " installs" : ""} ·{" "}
+                  {providerLabel(selectedAddon.provider)}
+                </div>
+              </div>
+            </div>
+
+            <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: "0.94rem" }}>
+              {selectedAddon.summary || "World of Warcraft addon."}
+            </p>
+
+            {selectedAddon.categories.length > 0 && (
+              <div className="lf-badge-wrap">
+                {selectedAddon.categories.map((cat) => (
+                  <span key={cat} className="meta" style={{ fontSize: 11 }}>
+                    #{cat}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {projectLoading ? (
+              <div className="empty-state" style={{ padding: "24px 0" }}>
+                <RefreshIcon />
+                <p>Pulling project page into LiteForge mirror…</p>
+              </div>
+            ) : (
+              <>
+                {projectData?.screenshots && projectData.screenshots.length > 0 && (
+                  <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4 }}>
+                    {projectData.screenshots.map((sc, i) => (
+                      <a
+                        key={`${sc.url}:${i}`}
+                        href={sc.url || sc.thumbnailUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ flexShrink: 0 }}
+                      >
+                        <img
+                          src={sc.thumbnailUrl || sc.url}
+                          alt={sc.title || selectedAddon.name}
+                          loading="lazy"
+                          style={{ height: 110, borderRadius: 8, border: "1px solid var(--border)" }}
+                        />
+                      </a>
+                    ))}
+                  </div>
+                )}
+
+                {projectData?.descriptionHtml ? (
+                  <div
+                    style={{
+                      padding: "14px 16px",
+                      borderRadius: 10,
+                      background: "rgba(15, 23, 42, 0.45)",
+                      border: "1px solid var(--border)",
+                      fontSize: "0.9rem",
+                      lineHeight: 1.6,
+                      overflowX: "auto",
+                    }}
+                    dangerouslySetInnerHTML={{ __html: projectData.descriptionHtml }}
+                  />
+                ) : null}
+
+                {projectData?.files && projectData.files.length > 0 && (
+                  <div>
+                    <h4 style={{ margin: "4px 0 8px" }}>Mirrored Files</h4>
+                    <table className="lf-data-table">
+                      <thead>
+                        <tr>
+                          <th>File</th>
+                          <th>Date</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {projectData.files.map((f) => {
+                          const modId = extractNumericCfId(selectedAddon);
+                          return (
+                            <tr key={f.fileId}>
+                              <td>
+                                {modId ? (
+                                  <a
+                                    href={`${resolveApiBase()}/api/v1/cf/mods/${modId}/files/${f.fileId}/download`}
+                                    className="lf-text-link"
+                                  >
+                                    {f.displayName || f.fileName}
+                                  </a>
+                                ) : (
+                                  f.displayName || f.fileName
+                                )}
+                              </td>
+                              <td className="meta">{f.fileDate || "—"}</td>
+                              <td className="meta">{f.mirrored ? "Cached" : "Proxy on demand"}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : loading ? (
           <div className="empty-state">
             <RefreshIcon />
             <p>Searching multi-source addon catalog...</p>
@@ -236,7 +450,14 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                         flexWrap: "wrap",
                       }}
                     >
-                      <strong style={{ fontSize: "14px" }}>{a.name}</strong>
+                      <button
+                        type="button"
+                        className="lf-text-link"
+                        style={{ padding: 0, textAlign: "left" }}
+                        onClick={() => openMirroredProject(a)}
+                      >
+                        <strong style={{ fontSize: "14px" }}>{a.name}</strong>
+                      </button>
                       <span className="lf-codex-chip">
                         {providerLabel(a.provider)}
                       </span>
@@ -309,18 +530,14 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                     )
                   )}
 
-                  {a.websiteUrl && (
-                    <a
-                      href={a.websiteUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="lf-mini-btn"
-                      style={{ textDecoration: "none" }}
-                    >
-                      <ExternalLinkIcon />
-                      <span>Project Page</span>
-                    </a>
-                  )}
+                  <button
+                    type="button"
+                    className="lf-mini-btn"
+                    onClick={() => openMirroredProject(a)}
+                  >
+                    <PackageIcon />
+                    <span>View Project</span>
+                  </button>
                 </div>
               </div>
             ))}

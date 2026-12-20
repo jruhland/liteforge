@@ -188,12 +188,48 @@ pub fn init_addon_mirror_tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_addon_files_sha
             ON addon_files (sha256);",
     )?;
-    // Safe migration for existing DBs created before content_hash existed
+    // Safe migrations for existing DBs
     let _ = conn.execute(
         "ALTER TABLE addon_index ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''",
         [],
     );
+    let _ = conn.execute(
+        "ALTER TABLE addon_index ADD COLUMN description_html TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE addon_index ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'",
+        [],
+    );
     Ok(())
+}
+
+/// Strip dangerous tags, inline event handlers, and javascript: URIs from upstream HTML descriptions.
+pub fn sanitize_project_html(raw: &str) -> String {
+    let mut s = raw.to_string();
+    for tag in ["script", "iframe", "object", "embed", "style", "form"] {
+        loop {
+            let low = s.to_ascii_lowercase();
+            let open = format!("<{tag}");
+            let close = format!("</{tag}>");
+            let Some(start) = low.find(&open) else {
+                break;
+            };
+            if let Some(end_rel) = low[start..].find(&close) {
+                s.replace_range(start..start + end_rel + close.len(), "");
+            } else if let Some(gt_rel) = low[start..].find('>') {
+                s.replace_range(start..start + gt_rel + 1, "");
+            } else {
+                s.truncate(start);
+                break;
+            }
+        }
+    }
+    s.replace("javascript:", "")
+        .replace("JAVASCRIPT:", "")
+        .replace("onerror=", "data-blocked-onerror=")
+        .replace("onload=", "data-blocked-onload=")
+        .replace("onclick=", "data-blocked-onclick=")
 }
 
 fn fnv1a_32(bytes: &[u8]) -> u32 {
@@ -664,6 +700,136 @@ pub async fn cf_compat_search(
             }
         })),
     )
+}
+
+/// GET `/api/v1/cf/mods/{mod_id}/project` — Serves the mirrored addon project page from SQLite.
+/// On cache miss (mod missing or description empty), pulls full metadata, HTML description & screenshots
+/// from CurseForge via server-side read-through proxy, sanitizes HTML, persists in `addon_index`, and returns it.
+pub async fn cf_compat_get_project_page(
+    State(state): State<Arc<AppState>>,
+    AxumPath(mod_id): AxumPath<i64>,
+) -> Response {
+    let (mut local_mod, mut desc_html, mut shots_json) = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        let _ = init_addon_mirror_tables(&db);
+        let m = query_local_cf_mod(&db, mod_id);
+        let extra: (String, String) = db
+            .query_row(
+                "SELECT description_html, screenshots_json FROM addon_index WHERE mod_id = ?1",
+                params![mod_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| (String::new(), "[]".to_string()));
+        (m, extra.0, extra.1)
+    };
+
+    // Read-through proxy whenever mod metadata OR description HTML hasn't been mirrored yet
+    if local_mod.is_none() || desc_html.trim().is_empty() {
+        if let Some(api_key) = crate::addon_catalog::resolve_cf_api_key(&state.http).await {
+            let api_base = cf_api_base();
+            // 1. Fetch full mod metadata + screenshots
+            let mod_url = format!("{}/v1/mods/{}", api_base, mod_id);
+            if let Ok(json) = cf_proxy_fetch_json(&state.http, &api_key, &mod_url).await {
+                if let Some(data_val) = json.get("data") {
+                    if let Some(input) = parse_cf_mod_to_mirror_input(data_val) {
+                        let shots: Vec<serde_json::Value> = data_val
+                            .get("screenshots")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .take(12)
+                                    .map(|sc| {
+                                        serde_json::json!({
+                                            "title": sc.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                                            "url": sc.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                                            "thumbnailUrl": sc.get("thumbnailUrl").and_then(|v| v.as_str()).unwrap_or(""),
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        shots_json = serde_json::to_string(&shots).unwrap_or_else(|_| "[]".into());
+                        let now = now_unix_secs();
+                        let db = state.db.lock().expect("db mutex poisoned");
+                        let _ = init_addon_mirror_tables(&db);
+                        let _ = upsert_mirrored_addon(&db, &input, now);
+                        let _ = db.execute(
+                            "UPDATE addon_index SET screenshots_json = ?2 WHERE mod_id = ?1",
+                            params![mod_id, shots_json],
+                        );
+                        local_mod = query_local_cf_mod(&db, mod_id);
+                    }
+                }
+            }
+
+            // 2. Fetch full project page HTML description
+            let desc_url = format!("{}/v1/mods/{}/description", api_base, mod_id);
+            if let Ok(desc_json) = cf_proxy_fetch_json(&state.http, &api_key, &desc_url).await {
+                if let Some(raw_html) = desc_json.get("data").and_then(|v| v.as_str()) {
+                    let clean_html = sanitize_project_html(raw_html);
+                    desc_html = clean_html;
+                    let db = state.db.lock().expect("db mutex poisoned");
+                    let _ = init_addon_mirror_tables(&db);
+                    let _ = db.execute(
+                        "UPDATE addon_index SET description_html = ?2 WHERE mod_id = ?1",
+                        params![mod_id, desc_html],
+                    );
+                }
+            }
+        }
+    }
+
+    let Some(m) = local_mod else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Addon project page not mirrored yet." })),
+        )
+            .into_response();
+    };
+
+    let files: Vec<serde_json::Value> = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        db.prepare(
+            "SELECT file_id, display_name, file_name, file_date, blob_rel_path
+             FROM addon_files
+             WHERE mod_id = ?1
+             ORDER BY file_id DESC
+             LIMIT 10",
+        )
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![mod_id], |r| {
+                let rel: String = r.get(4)?;
+                Ok(serde_json::json!({
+                    "fileId": r.get::<_, i64>(0)?,
+                    "displayName": r.get::<_, String>(1)?,
+                    "fileName": r.get::<_, String>(2)?,
+                    "fileDate": r.get::<_, String>(3)?,
+                    "mirrored": !rel.is_empty(),
+                }))
+            })
+            .ok()
+            .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default()
+    };
+
+    let screenshots: serde_json::Value =
+        serde_json::from_str(&shots_json).unwrap_or_else(|_| serde_json::json!([]));
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "mod": m,
+            "descriptionHtml": desc_html,
+            "screenshots": screenshots,
+            "files": files,
+        })),
+    )
+        .into_response()
 }
 
 pub async fn cf_compat_get_mod(
