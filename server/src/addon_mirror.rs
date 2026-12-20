@@ -1106,7 +1106,13 @@ pub async fn cf_compat_download_blob(
         return (StatusCode::BAD_GATEWAY, "Upstream download URL rejected (HTTPS required).").into_response();
     }
 
-    let Ok(resp) = state.http.get(dl_url).send().await else {
+    let Ok(resp) = state
+        .http
+        .get(dl_url)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+    else {
         return (StatusCode::BAD_GATEWAY, "Failed fetching upstream addon archive.").into_response();
     };
     if !resp.status().is_success() {

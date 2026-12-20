@@ -974,7 +974,7 @@ pub async fn get_news_post_detail(
         crate::db::news_repo::find_by_id_or_slug(&db, parsed_id, clean)
     };
 
-    let Some((mut summary, mut body_html)) = row_opt else {
+    let Some((summary, mut body_html)) = row_opt else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Blue post not found" })),

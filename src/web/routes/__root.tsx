@@ -682,9 +682,9 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     return [...myArmoryChars].sort(
       (a, b) =>
         Number(b.flavor === activeFlavor) - Number(a.flavor === activeFlavor) ||
-        Number(b.flavor === "forever") - Number(a.flavor === "forever") ||
         b.level - a.level ||
-        b.avgItemLevel - a.avgItemLevel,
+        b.avgItemLevel - a.avgItemLevel ||
+        a.name.localeCompare(b.name),
     );
   }, [myArmoryChars, activeFlavor]);
 
