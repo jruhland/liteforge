@@ -16,7 +16,6 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
@@ -39,6 +38,7 @@ mod news;
 mod packs_auth;
 mod security;
 mod seo;
+mod util;
 mod wago_sync;
 mod wtf_backups;
 
@@ -213,10 +213,7 @@ struct RealmMarketResponse {
 }
 
 pub(crate) fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    util::now_secs()
 }
 
 pub(crate) fn sanitize_part(s: &str, max_len: usize) -> String {

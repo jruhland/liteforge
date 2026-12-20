@@ -13,13 +13,7 @@ use crate::og_card::{render_og_card_png, OgCardSpec, OgLine};
 use crate::{now_secs, packs_auth, sanitize_part, AppState};
 
 fn strip_battletag(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some((head, tail)) = trimmed.rsplit_once('#') {
-        if !head.is_empty() && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
-            return head.to_string();
-        }
-    }
-    trimmed.to_string()
+    crate::util::strip_battletag(raw)
 }
 
 pub fn is_valid_discord_webhook(url: &str) -> bool {
@@ -601,30 +595,24 @@ pub async fn get_guild_wishlist(
         })
         .unwrap_or_default();
 
-    let awards: Vec<GuildLootAwardView> = db
-        .prepare(
-            "SELECT id, item_id, item_name, boss_name, awarded_to, note, awarded_by, awarded_at
-             FROM guild_loot_awards
-             WHERE guild_id = ?1
-             ORDER BY awarded_at DESC
-             LIMIT 100",
-        )
-        .and_then(|mut stmt| {
-            let it = stmt.query_map(params![guild_id], |r| {
-                Ok(GuildLootAwardView {
-                    id: r.get(0)?,
-                    item_id: r.get(1)?,
-                    item_name: r.get(2)?,
-                    boss_name: r.get(3)?,
-                    awarded_to: r.get(4)?,
-                    note: r.get(5)?,
-                    awarded_by: r.get(6)?,
-                    awarded_at: r.get(7)?,
-                })
-            })?;
-            Ok(it.filter_map(Result::ok).collect())
-        })
-        .unwrap_or_default();
+    let awards: Vec<GuildLootAwardView> =
+        crate::db::guild_ops_repo::list_recent_loot_awards(&db, guild_id, 100)
+            .into_iter()
+            .map(
+                |(id, item_id, item_name, boss_name, awarded_to, note, awarded_by, awarded_at)| {
+                    GuildLootAwardView {
+                        id,
+                        item_id,
+                        item_name,
+                        boss_name,
+                        awarded_to,
+                        note,
+                        awarded_by,
+                        awarded_at,
+                    }
+                },
+            )
+            .collect();
 
     (
         StatusCode::OK,

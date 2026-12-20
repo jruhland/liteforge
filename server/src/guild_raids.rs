@@ -14,13 +14,7 @@ use crate::guild_ops::is_valid_discord_webhook;
 use crate::{now_secs, packs_auth, sanitize_part, AppState};
 
 fn strip_battletag(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some((head, tail)) = trimmed.rsplit_once('#') {
-        if !head.is_empty() && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
-            return head.to_string();
-        }
-    }
-    trimmed.to_string()
+    crate::util::strip_battletag(raw)
 }
 
 pub fn normalize_loot_rule(raw: &str) -> &'static str {

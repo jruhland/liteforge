@@ -1,55 +1,9 @@
 import { useEffect, useState } from "react";
+import { useAccount } from "./AccountContext";
 import { DEFAULT_SERVER_BASE, sharedClient, webAuthHeaders } from "./client";
+import { useGuildRaidEvents, useGuildTeams, useInvalidateGuildQueries } from "./guildQueries";
 import { WeeklyRaidCalendarPicker, WOW_CLASS_SPECS } from "./RecruitmentPickers";
 import type { CodexSearchHit } from "./types";
-
-interface GuildTeam {
-  id: number;
-  name: string;
-  raidDays: string;
-  defaultLootRule: string;
-  defaultLootRuleLabel: string;
-  description: string;
-}
-
-interface RaidSignup {
-  id: number;
-  displayName: string;
-  characterName: string;
-  className: string;
-  specNote: string;
-  role: string;
-  status: string;
-  isPug: boolean;
-  srItem: string;
-  srItemId?: number;
-  note: string;
-  isMine: boolean;
-}
-
-interface RaidEvent {
-  id: number;
-  teamId: number | null;
-  teamName: string;
-  title: string;
-  instanceName: string;
-  startsAt: number;
-  maxSize: number;
-  lootRule: string;
-  lootRuleLabel: string;
-  lootNotes: string;
-  allowPugs: boolean;
-  discordSynced: boolean;
-  createdBy: string;
-  signups: RaidSignup[];
-}
-
-interface AttendanceRow {
-  characterName: string;
-  confirmed: number;
-  total: number;
-  pct: number;
-}
 
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
   return { ...webAuthHeaders(), ...(extra || {}) };
@@ -76,17 +30,20 @@ export function GuildRaidEventsPanel(props: {
   const [discordLinked, setDiscordLinked] = useState(false);
   const [discordUsername, setDiscordUsername] = useState("");
 
-  // Multi-team state
-  const [teams, setTeams] = useState<GuildTeam[]>([]);
+  // Multi-team state (shared TanStack Query cache with WebGuildHubView)
+  const { data: teams = [] } = useGuildTeams(props.guildId);
   const [selectedTeamId, setSelectedTeamId] = useState<number | null>(null);
+  const { data: raidData } = useGuildRaidEvents(props.guildId, selectedTeamId);
+  const events = raidData?.events ?? [];
+  const attendance = raidData?.attendance ?? [];
+  const invalidateGuild = useInvalidateGuildQueries(props.guildId);
+  const { characters: myChars } = useAccount();
   const [showNewTeam, setShowNewTeam] = useState(false);
   const [tName, setTName] = useState("");
   const [tDays, setTDays] = useState("");
   const [tLoot, setTLoot] = useState("ms_os");
 
   // Events & Attendance
-  const [events, setEvents] = useState<RaidEvent[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
   const [showNewEvent, setShowNewEvent] = useState(false);
   const [eTitle, setETitle] = useState("");
   const [eInst, setEInst] = useState("");
@@ -155,40 +112,15 @@ export function GuildRaidEventsPanel(props: {
   }
 
   async function loadTeams() {
-    try {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/teams`);
-      if (r.ok) {
-        const d = (await r.json()) as { teams?: GuildTeam[] };
-        setTeams(d.teams || []);
-      }
-    } catch {
-      // Ignore
-    }
+    invalidateGuild();
   }
 
-  async function loadEvents(teamFilter = selectedTeamId) {
-    try {
-      const qs = teamFilter ? `?team_id=${teamFilter}` : "";
-      const r = await fetch(
-        `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events${qs}`,
-        { headers: authHeaders() },
-      );
-      if (r.ok) {
-        const d = (await r.json()) as {
-          events?: RaidEvent[];
-          attendance?: AttendanceRow[];
-        };
-        setEvents(d.events || []);
-        setAttendance(d.attendance || []);
-      }
-    } catch {
-      // Ignore
-    }
+  async function loadEvents(_teamFilter = selectedTeamId) {
+    invalidateGuild();
   }
 
   useEffect(() => {
     void loadDiscord();
-    void loadTeams();
     void fetch(`${DEFAULT_SERVER_BASE}/api/v1/db/raid-instances?flavor=forever`)
       .then((r) => (r.ok ? r.json() : { instances: [] }))
       .then((d: { instances?: Array<{ name: string; maxPlayers: number; kind: string }> }) => {
@@ -487,7 +419,28 @@ export function GuildRaidEventsPanel(props: {
 
                 {rsvpEventId === ev.id ? (
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, padding: 10, borderRadius: 8, background: "rgba(0,0,0,0.28)" }}>
-                    <input className="lf-input" placeholder="Character name" value={rChar} onChange={(e) => setRChar(e.target.value)} />
+                    {!rIsPug && myChars.length > 0 ? (
+                      <select
+                        className="lf-input"
+                        aria-label="Select Armory character"
+                        value={rChar}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setRChar(val);
+                          const found = myChars.find((c) => c.name === val);
+                          if (found?.className) setRClass(found.className);
+                        }}
+                      >
+                        <option value="">Select character…</option>
+                        {myChars.map((c) => (
+                          <option key={c.id} value={c.name}>
+                            {c.name} ({c.level} {c.className})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input className="lf-input" placeholder="Character name" value={rChar} onChange={(e) => setRChar(e.target.value)} />
+                    )}
                     <select className="lf-input" aria-label="Class" value={rClass} onChange={(e) => setRClass(e.target.value)} style={{ width: 130 }}>
                       <option value="">Class…</option>
                       {WOW_CLASS_SPECS.map((c) => (

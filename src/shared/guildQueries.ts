@@ -62,7 +62,7 @@ export function useGuildTeams(guildId: number) {
 }
 
 export function useGuildRaidEvents(guildId: number, teamId: number | null = null) {
-  const qs = teamId ? `?teamId=${teamId}` : "";
+  const qs = teamId ? `?team_id=${teamId}` : "";
   return useQuery({
     queryKey: guildRaidEventsKey(guildId, teamId),
     queryFn: async (): Promise<{

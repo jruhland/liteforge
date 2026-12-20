@@ -144,3 +144,21 @@ export function scopeMatchesPartition(a: GameScope, b: GameScope): boolean {
 export function scopeDisplayLabel(scope: GameScope): string {
   return scope.flavor === "forever" ? rulesetLabel(scope.ruleset) : scope.realm;
 }
+
+/** Capability flags derived from flavor so views stop scattering `flavor === "forever"` checks. */
+export interface FlavorCapabilities {
+  usesRulesetPartition: boolean;
+  supportsLegacyTrees: boolean;
+  hasSurname: boolean;
+  excludesMoltenCore: boolean;
+}
+
+export function flavorCapabilities(flavor: string): FlavorCapabilities {
+  const forever = isForeverFlavor(flavor);
+  return {
+    usesRulesetPartition: forever,
+    supportsLegacyTrees: forever,
+    hasSurname: forever,
+    excludesMoltenCore: forever,
+  };
+}

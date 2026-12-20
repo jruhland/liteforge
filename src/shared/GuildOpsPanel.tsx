@@ -617,7 +617,23 @@ export function GuildOpsPanel(props: {
             <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <h4 style={{ margin: 0 }}>Pin Target Upgrade</h4>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <input className="lf-input" placeholder="Character name" value={wChar} onChange={(e) => setWChar(e.target.value)} />
+                {myChars.length > 0 ? (
+                  <select
+                    className="lf-input"
+                    aria-label="Select Armory character"
+                    value={wChar}
+                    onChange={(e) => setWChar(e.target.value)}
+                  >
+                    <option value="">Character…</option>
+                    {myChars.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name} ({c.level} {c.className})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input className="lf-input" placeholder="Character name" value={wChar} onChange={(e) => setWChar(e.target.value)} />
+                )}
                 <input className="lf-input" placeholder="Item name" value={wItem} onChange={(e) => setWItem(e.target.value)} />
                 <input className="lf-input" placeholder="Boss name (e.g. Onyxia)" value={wBoss} onChange={(e) => setWBoss(e.target.value)} />
                 <select className="lf-input" value={wPrio} onChange={(e) => setWPrio(e.target.value as "high" | "med" | "low")}>

@@ -87,3 +87,35 @@ pub fn upsert_webhook(
     )?;
     Ok(())
 }
+
+pub fn list_recent_loot_awards(
+    conn: &Connection,
+    guild_id: i64,
+    limit: i64,
+) -> Vec<(i64, i64, String, String, String, String, String, i64)> {
+    conn.prepare(
+        "SELECT id, item_id, item_name, boss_name, awarded_to, note, awarded_by, awarded_at
+         FROM guild_loot_awards
+         WHERE guild_id = ?1
+         ORDER BY awarded_at DESC
+         LIMIT ?2",
+    )
+    .ok()
+    .and_then(|mut st| {
+        st.query_map(params![guild_id, limit], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })
+        .ok()
+        .map(|it| it.flatten().collect())
+    })
+    .unwrap_or_default()
+}
