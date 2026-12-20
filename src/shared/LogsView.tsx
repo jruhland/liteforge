@@ -18,6 +18,10 @@ import {
 } from "../icons";
 import { isTauriDesktop, sharedClient } from "./client";
 import { FightReplayViewer } from "./FightReplayViewer";
+import {
+  PullComparePanel,
+  SpeedrunsLeaderboardPanel,
+} from "./LogCompareAndSpeedruns";
 import type {
   DesktopClientLoggingStatus,
   DesktopLocalCombatLogPreview,
@@ -47,6 +51,7 @@ export type FightAnalysisTab =
   | "taken"
   | "deaths"
   | "replay"
+  | "compare"
   | "buffs"
   | "casts"
   | "events"
@@ -2394,6 +2399,7 @@ export function LogsView(props: LogsViewProps) {
                             `Deaths (${fightDetail.deaths.length})`,
                           ],
                           ["replay", "Replay & Map"],
+                          ["compare", "Compare Pulls"],
                           ["buffs", "Buffs & Consumables"],
                           ["casts", "Casts & Interrupts"],
                           ["events", "Raw Events"],
@@ -2700,6 +2706,14 @@ export function LogsView(props: LogsViewProps) {
                     )}
 
                     {/* TAB: DEATHS & 12-SECOND EVENT RECAPS */}
+                    {fightTab === "compare" && (
+                      <PullComparePanel
+                        reportCode={overview.code}
+                        currentFight={fightDetail}
+                        allFights={overview.fights}
+                      />
+                    )}
+
                     {fightTab === "replay" && (
                       <FightReplayViewer
                         zoneName={overview.zoneName}
@@ -3365,7 +3379,14 @@ export function LogsView(props: LogsViewProps) {
           /* =================================================================
              MODE 2: BOSS RANKINGS LEADERBOARD
              ================================================================= */
-          <div className="lf-section-card">
+          <>
+          <SpeedrunsLeaderboardPanel
+            flavor={flavor}
+            onOpenReport={(code, fightId) => {
+              setRoute({ mode: "reports", reportCode: code, fightId: fightId ?? null });
+            }}
+          />
+          <div className="lf-section-card" style={{ marginTop: 14 }}>
             <div
               style={{
                 display: "flex",
@@ -3513,6 +3534,7 @@ export function LogsView(props: LogsViewProps) {
               </table>
             )}
           </div>
+          </>
         ) : (
           /* =================================================================
              MODE 3: CHARACTER PARSE PROFILE

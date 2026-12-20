@@ -2070,6 +2070,135 @@ pub async fn get_log_fight_detail(
     (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SpeedrunsQuery {
+    #[serde(default)]
+    pub flavor: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedrunReportRow {
+    pub rank: usize,
+    pub code: String,
+    pub title: String,
+    pub zone_name: String,
+    pub realm: String,
+    pub duration_ms: i64,
+    pub boss_kills: i64,
+    pub wipes: i64,
+    pub player_count: i64,
+    pub started_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FastestBossKillRow {
+    pub rank: usize,
+    pub boss_name: String,
+    pub zone_name: String,
+    pub realm: String,
+    pub report_code: String,
+    pub fight_id: i64,
+    pub duration_ms: i64,
+    pub raid_size: i64,
+    pub raid_dps: f64,
+    pub deaths: i64,
+    pub started_at: i64,
+}
+
+pub async fn get_log_speedruns(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SpeedrunsQuery>,
+) -> impl IntoResponse {
+    let flavor = if q.flavor.trim().is_empty() {
+        "forever".to_string()
+    } else {
+        sanitize_part(&q.flavor, 24)
+    };
+    let lim = q.limit.unwrap_or(25).clamp(1, 50) as i64;
+    let db = state.db.lock().expect("db mutex poisoned");
+
+    let mut fastest_runs: Vec<SpeedrunReportRow> = db
+        .prepare(
+            "SELECT code, title, zone_name, realm, duration_ms, boss_kills, wipes, player_count, started_at
+             FROM log_reports
+             WHERE flavor = ?1 AND visibility = 'public' AND boss_kills > 0 AND duration_ms > 0
+             ORDER BY duration_ms ASC
+             LIMIT ?2",
+        )
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![flavor, lim], |r| {
+                Ok(SpeedrunReportRow {
+                    rank: 0,
+                    code: r.get(0)?,
+                    title: r.get(1)?,
+                    zone_name: r.get(2)?,
+                    realm: r.get(3)?,
+                    duration_ms: r.get(4)?,
+                    boss_kills: r.get(5)?,
+                    wipes: r.get(6)?,
+                    player_count: r.get(7)?,
+                    started_at: r.get(8)?,
+                })
+            })
+            .ok()
+            .map(|it| it.flatten().collect())
+        })
+        .unwrap_or_default();
+    for (idx, row) in fastest_runs.iter_mut().enumerate() {
+        row.rank = idx + 1;
+    }
+
+    let mut fastest_boss_kills: Vec<FastestBossKillRow> = db
+        .prepare(
+            "SELECT f.boss_name, r.zone_name, r.realm, r.code, f.fight_id, f.duration_ms,
+                    f.raid_size, f.raid_dps, f.deaths, r.started_at
+             FROM log_fights f
+             JOIN log_reports r ON r.code = f.report_code
+             WHERE r.flavor = ?1 AND r.visibility = 'public' AND f.is_boss = 1 AND f.kill = 1 AND f.duration_ms > 0
+             ORDER BY f.duration_ms ASC
+             LIMIT ?2",
+        )
+        .ok()
+        .and_then(|mut st| {
+            st.query_map(params![flavor, lim], |r| {
+                Ok(FastestBossKillRow {
+                    rank: 0,
+                    boss_name: r.get(0)?,
+                    zone_name: r.get(1)?,
+                    realm: r.get(2)?,
+                    report_code: r.get(3)?,
+                    fight_id: r.get(4)?,
+                    duration_ms: r.get(5)?,
+                    raid_size: r.get(6)?,
+                    raid_dps: r.get(7)?,
+                    deaths: r.get(8)?,
+                    started_at: r.get(9)?,
+                })
+            })
+            .ok()
+            .map(|it| it.flatten().collect())
+        })
+        .unwrap_or_default();
+    for (idx, row) in fastest_boss_kills.iter_mut().enumerate() {
+        row.rank = idx + 1;
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "flavor": flavor,
+            "fastestRuns": fastest_runs,
+            "fastestBossKills": fastest_boss_kills,
+        })),
+    )
+        .into_response()
+}
+
 pub async fn get_log_rankings(
     State(state): State<Arc<AppState>>,
     Query(q): Query<RankingsQuery>,

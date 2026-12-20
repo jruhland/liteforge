@@ -30,3 +30,4 @@ Durable principles learned from user feedback. Check these before designing or s
 - **No web-only Auction House tools/alerts.** Keep AH utility inside the addon/desktop; use Guides for economy advice.
 - **No contributor bounty boards.** Natural Companion usage plus client data mining handles Codex coverage.
 - **Strict WoW Forever content fidelity.** No Molten Core in Forever guides/encounters; respect the 40-quest cap; route players to Mount Hyjal as early as level 57.
+- **Avoid features better handled in-game.** Skip personal alt lockout/cooldown trackers and quest/attunement checklists in favor of collaborative web/log/planning tools (pull comparisons, speedrun leaderboards, raid/dual-spec planning).

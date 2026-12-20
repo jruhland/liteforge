@@ -31,3 +31,7 @@ Track ideas here with explicit status and reasoning so we don't re-pitch the sam
   - *Why rejected:* Explicitly tossed by user. Do not re-propose.
 - **Drop-In Embeddable Tooltip Script (`liteforge-tooltips.js`)** *(from `v0.55.0` brainstorm #4)*
   - *Why rejected:* Explicitly tossed by user. Do not re-propose.
+- **Multi-Character Lockout, Rested XP & Cooldown Tracker** *(from `v0.61.0` brainstorm #2)*
+  - *Why rejected:* Better suited in-game than in our app/website.
+- **Attunement & Major Chain Progress Tracker (Completed Quests → Codex)** *(from `v0.61.0` brainstorm #5)*
+  - *Why rejected:* Better suited in-game than in our app/website.

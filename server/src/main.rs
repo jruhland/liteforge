@@ -1582,6 +1582,7 @@ async fn main() {
             get(logs_server::download_raw_combat_log),
         )
         .route("/api/v1/logs/rankings", get(logs_server::get_log_rankings))
+        .route("/api/v1/logs/speedruns", get(logs_server::get_log_speedruns))
         .route("/api/v1/logs/character", get(logs_server::get_character_logs_profile))
         .route("/auth/login", get(packs_auth::serve_bnet_login_page))
         .route("/login", get(packs_auth::serve_bnet_login_page))
