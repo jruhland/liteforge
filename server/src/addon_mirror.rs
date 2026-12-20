@@ -45,13 +45,6 @@ fn cf_api_base() -> String {
         .unwrap_or_else(|| "https://api.curseforge.com".to_string())
 }
 
-fn cf_api_key() -> Option<String> {
-    std::env::var("CURSEFORGE_API_KEY")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 fn is_allowed_upstream_url(url: &str, api_base: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("https://") {
@@ -879,7 +872,7 @@ pub async fn cf_compat_search(
     // Read-through proxy: if local index is sparse and upstream CF key is configured,
     // fetch from CurseForge server-side, index (with content_hash dedup), and re-rank.
     if data.len() < ps {
-        if let Some(api_key) = cf_api_key() {
+        if let Some(api_key) = crate::addon_catalog::resolve_cf_api_key(&state.http).await {
             let mut url = format!(
                 "{}/v1/mods/search?gameId={}&index={}&pageSize={}&sortField=2&sortOrder=desc",
                 cf_api_base(),
@@ -949,7 +942,7 @@ pub async fn cf_compat_get_mod(
     }
 
     // Read-through proxy on cache miss
-    if let Some(api_key) = cf_api_key() {
+    if let Some(api_key) = crate::addon_catalog::resolve_cf_api_key(&state.http).await {
         let url = format!("{}/v1/mods/{}", cf_api_base(), mod_id);
         if let Ok(json) = cf_proxy_fetch_json(&state.http, &api_key, &url).await {
             if let Some(data_val) = json.get("data") {
@@ -1001,7 +994,7 @@ pub async fn cf_compat_get_mods_batch(
     };
 
     if !missing.is_empty() {
-        if let Some(api_key) = cf_api_key() {
+        if let Some(api_key) = crate::addon_catalog::resolve_cf_api_key(&state.http).await {
             let url = format!("{}/v1/mods", cf_api_base());
             let body = serde_json::json!({ "modIds": missing });
             if let Ok(json) = cf_proxy_post_json(&state.http, &api_key, &url, &body).await {
@@ -1094,7 +1087,7 @@ pub async fn cf_compat_match_fingerprints(
         .filter(|fp| !matched_fps.contains(fp))
         .collect();
     if !unmatched.is_empty() {
-        if let Some(api_key) = cf_api_key() {
+        if let Some(api_key) = crate::addon_catalog::resolve_cf_api_key(&state.http).await {
             let url = format!("{}/v1/fingerprints/{}", cf_api_base(), game_id);
             let body = serde_json::json!({ "fingerprints": unmatched });
             if let Ok(json) = cf_proxy_post_json(&state.http, &api_key, &url, &body).await {
@@ -1201,7 +1194,7 @@ pub async fn cf_compat_download_blob(
     }
 
     // Read-through proxy: fetch directly from trusted upstream (CurseForge) and cache compacted blob
-    let Some(api_key) = cf_api_key() else {
+    let Some(api_key) = crate::addon_catalog::resolve_cf_api_key(&state.http).await else {
         return (StatusCode::NOT_FOUND, "Mirrored addon blob not found.").into_response();
     };
     let api_base = cf_api_base();

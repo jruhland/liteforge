@@ -265,7 +265,7 @@ struct PolyKeyResp {
     token: Option<String>,
 }
 
-async fn resolve_cf_api_key(http: &reqwest::Client) -> Option<String> {
+pub(crate) async fn resolve_cf_api_key(http: &reqwest::Client) -> Option<String> {
     if let Ok(env_key) = std::env::var("LITEFORGE_CF_API_KEY")
         .or_else(|_| std::env::var("CURSEFORGE_API_KEY"))
     {
