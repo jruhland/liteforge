@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { getFlavorInfo } from "./flavors";
 import type { WebCommunityPackSummary } from "./types";
 
-interface ClassGuideSpec {
+export interface ClassGuideSpec {
   key: string;
   specName: string;
   role: string;
@@ -13,14 +13,14 @@ interface ClassGuideSpec {
   talentTip: string;
 }
 
-interface ClassGuideEntry {
+export interface ClassGuideEntry {
   id: string;
   name: string;
   color: string;
   specs: ClassGuideSpec[];
 }
 
-const CLASS_GUIDES: ClassGuideEntry[] = [
+export const CLASS_GUIDES: ClassGuideEntry[] = [
   {
     id: "hunter",
     name: "Hunter",
@@ -346,14 +346,14 @@ const FOREVER_ROUTE_MILESTONES = [
   { range: "57–60", zones: "Mount Hyjal", note: "Enter Mount Hyjal as early as 57 for peak XP/hr & upgrades." },
 ];
 
-interface EncounterBoss {
+export interface EncounterBoss {
   name: string;
   tank: string;
   healer: string;
   dps: string;
 }
 
-interface InstanceGuide {
+export interface InstanceGuide {
   id: string;
   name: string;
   type: "dungeon" | "raid";
@@ -364,7 +364,7 @@ interface InstanceGuide {
   bosses: EncounterBoss[];
 }
 
-const INSTANCE_GUIDES: InstanceGuide[] = [
+export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "deadmines",
     name: "The Deadmines",

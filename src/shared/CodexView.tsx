@@ -12,6 +12,7 @@ import {
 import { CandlestickChart, CopperPrice } from "../marketHelpers";
 import type { OhlcCandle } from "../types";
 import { CodexCommentsSection, hashZoneEntityId } from "./CodexComments";
+import { resolveRelatedGuides, type CodexGuideMatchInput } from "./guideLinks";
 import {
   DEFAULT_SERVER_BASE,
   isTauriDesktop,
@@ -57,6 +58,40 @@ import { ZoneMinimap } from "./ZoneMinimap";
 export interface SelectedCodexEntity {
   kind: "item" | "spell" | "quest" | "npc" | "object";
   id: number;
+}
+
+function RelatedGuidesStrip(input: CodexGuideMatchInput) {
+  const links = useMemo(
+    () => resolveRelatedGuides(input),
+    [input.flavor, input.kind, input.name, input.classHint, (input.zoneNames || []).join("|"), (input.npcNames || []).join("|")],
+  );
+  if (links.length === 0) return null;
+  return (
+    <div className="lf-codex-section" style={{ marginTop: 14 }}>
+      <h3 style={{ marginBottom: 8 }}>Related Guides</h3>
+      <div className="lf-crafter-grid">
+        {links.map((g) => (
+          <a
+            key={g.id}
+            href={g.href}
+            className="lf-crafter-card"
+            style={{ textDecoration: "none" }}
+            title={g.reason}
+          >
+            <div className="lf-crafter-card-top">
+              <strong>{g.title}</strong>
+              <span className="lf-crafter-skill">
+                {g.category === "raid" ? "Raid" : g.category === "dungeon" ? "Dungeon" : "Class"}
+              </span>
+            </div>
+            <div className="lf-crafter-card-sub">
+              <span>{g.subtitle}</span>
+            </div>
+          </a>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function DropConfidenceBadge(_props: {
@@ -1188,6 +1223,17 @@ export function CodexView(props: CodexViewProps) {
                     </div>
                   )}
 
+                  <RelatedGuidesStrip
+                    flavor={itemDetail.flavor}
+                    kind="item"
+                    name={itemDetail.name}
+                    zoneNames={[
+                      ...(itemDetail.droppedBy || []).map((d) => d.zoneName || ""),
+                      ...(itemDetail.soldBy || []).map((v) => v.zoneName || ""),
+                    ]}
+                    npcNames={(itemDetail.droppedBy || []).map((d) => d.npcName || "")}
+                  />
+
                   <CodexCommentsSection
                     flavor={itemDetail.flavor}
                     kind="item"
@@ -1512,6 +1558,13 @@ export function CodexView(props: CodexViewProps) {
                       </div>
                     </div>
                   )}
+                  <RelatedGuidesStrip
+                    flavor={spellDetail.flavor}
+                    kind="spell"
+                    name={spellDetail.name}
+                    classHint={spellDetail.className}
+                  />
+
                   <CodexCommentsSection
                     flavor={spellDetail.flavor}
                     kind="spell"
@@ -1746,6 +1799,17 @@ export function CodexView(props: CodexViewProps) {
                       onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                     />
                   )}
+
+                  <RelatedGuidesStrip
+                    flavor={questDetail.flavor}
+                    kind="quest"
+                    name={questDetail.name}
+                    zoneNames={[questDetail.zoneName || ""]}
+                    npcNames={[
+                      ...(questDetail.startNpcs || []).map((n) => n.name || ""),
+                      ...(questDetail.endNpcs || []).map((n) => n.name || ""),
+                    ]}
+                  />
 
                   <CodexCommentsSection
                     flavor={questDetail.flavor}
@@ -2230,6 +2294,13 @@ export function CodexView(props: CodexViewProps) {
                     </div>
                   )}
 
+                  <RelatedGuidesStrip
+                    flavor={npcDetail.flavor}
+                    kind="npc"
+                    name={npcDetail.name}
+                    zoneNames={[npcDetail.zoneName || ""]}
+                  />
+
                   <CodexCommentsSection
                     flavor={npcDetail.flavor}
                     kind="npc"
@@ -2412,6 +2483,13 @@ export function CodexView(props: CodexViewProps) {
                       </table>
                     </div>
                   )}
+                  <RelatedGuidesStrip
+                    flavor={objectDetail.flavor}
+                    kind="object"
+                    name={objectDetail.name}
+                    zoneNames={[objectDetail.zoneName || ""]}
+                  />
+
                   <CodexCommentsSection
                     flavor={objectDetail.flavor}
                     kind="object"

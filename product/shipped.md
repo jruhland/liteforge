@@ -12,6 +12,7 @@ Concise inventory of implemented LiteForge capabilities (check here before propo
 - **Armory → Codex Ingestion** (`v0.49.4`) — Both Battle.net and Companion syncs feed equipped items into Codex.
 - **Armory Reputations, PvP Standing & Public Crafter Directory** (`v0.56.0`) — Separate disableable `LiteForgeCompanion_Armory` child addon captures factions, PvP rank/HKs/honor, and known profession recipes (`TRADE_SKILL_SHOW` / `CRAFT_SHOW`), indexed in `crafter_recipes` and searchable via `GET /api/v1/armory/crafters` inside Armory.
 - **Codex Factions** (`v0.58.0`) — `codex_factions` table automatically populated from synced character reputations, exposed via `GET /api/v1/db/factions`, and browsable under the `Factions` tab in CodexView.
+- **Metadata-Driven Codex ↔ Guides Linking** (`v0.59.0`) — `src/shared/guideLinks.ts` derives guide links directly from `CLASS_GUIDES` & `INSTANCE_GUIDES` so Codex item/spell/quest/NPC pages automatically display a `Related Guides` strip.
 
 ## Codex & World Data
 - **Passive Crowdsourced Codex Collector** (`addon/LiteForgeCompanion_Codex/Codex.lua`, perf overhaul `v0.48.1`) — Local-first SavedVariables spool, SHA-256 dedupe, auto-upload every 10 minutes under Battle.net auth. `O(1)` tracked-count trimming & throttled back-scan ticker.
