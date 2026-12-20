@@ -4,10 +4,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+use crate::db::discord_repo;
 use crate::{guild_raids, now_secs, AppState};
 
 const INTERACTION_PING: u64 = 1;
@@ -159,105 +159,79 @@ fn upsert_discord_signup(
     sr_item: Option<&str>,
 ) -> Result<String, String> {
     let db = state.db.lock().expect("db mutex poisoned");
-    let linked: Option<(i64, String)> = db
-        .query_row(
-            "SELECT l.user_id, COALESCE(u.battletag, l.discord_username)
-             FROM user_discord_links l
-             LEFT JOIN users u ON u.id = l.user_id
-             WHERE l.discord_user_id = ?1",
-            params![discord_user_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .unwrap_or(None);
+    let linked = discord_repo::find_linked_user(&db, discord_user_id)
+        .ok()
+        .flatten();
 
-    let Some((user_id, display_name)) = linked else {
+    let Some(linked_user) = linked else {
         return Err(
             "Your Discord account isn't linked to LiteForge yet. Visit **https://liteforge.gg/forever/guilds** to link Discord and sign up in one click."
                 .to_string(),
         );
     };
+    let user_id = linked_user.user_id;
+    let display_name = linked_user.display_name;
 
-    let event_exists: Option<(i64, String)> = db
-        .query_row(
-            "SELECT guild_id, title FROM guild_raid_events WHERE id = ?1",
-            params![event_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .unwrap_or(None);
-    let Some((guild_id, title)) = event_exists else {
+    let Some(ev) = discord_repo::find_raid_event(&db, event_id).ok().flatten() else {
         return Err(format!("Raid event #{event_id} was not found."));
     };
+    let guild_id = ev.guild_id;
+    let title = ev.title;
 
-    let is_member: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
-            params![guild_id, user_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let is_pug = if is_member > 0 { 0 } else { 1 };
+    let is_pug = !discord_repo::is_guild_member(&db, guild_id, user_id);
     let now = now_secs() as i64;
 
-    let existing: Option<(i64, String, String, String)> = db
-        .query_row(
-            "SELECT id, character_name, role, sr_item
-             FROM guild_raid_signups
-             WHERE event_id = ?1 AND user_id = ?2
-             LIMIT 1",
-            params![event_id, user_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .unwrap_or(None);
+    let existing = discord_repo::find_user_signup(&db, event_id, user_id)
+        .ok()
+        .flatten();
 
     let final_char: String = character_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .or_else(|| existing.as_ref().map(|e| e.1.clone()))
+        .or_else(|| existing.as_ref().map(|e| e.character_name.clone()))
         .unwrap_or_else(|| discord_username.to_string())
         .chars()
         .take(40)
         .collect();
     let final_role = role
         .map(normalize_role)
-        .or_else(|| existing.as_ref().map(|e| normalize_role(&e.2)))
+        .or_else(|| existing.as_ref().map(|e| normalize_role(&e.role)))
         .unwrap_or("dps");
     let final_sr: String = sr_item
         .map(str::trim)
         .map(String::from)
-        .or_else(|| existing.as_ref().map(|e| e.3.clone()))
+        .or_else(|| existing.as_ref().map(|e| e.sr_item.clone()))
         .unwrap_or_default()
         .chars()
         .take(120)
         .collect();
     let clean_status = normalize_status(status);
 
-    if let Some((signup_id, _, _, _)) = existing {
-        let _ = db.execute(
-            "UPDATE guild_raid_signups
-             SET character_name = ?1, role = ?2, status = ?3, sr_item = ?4, updated_at = ?5
-             WHERE id = ?6",
-            params![final_char, final_role, clean_status, final_sr, now, signup_id],
+    if let Some(ex) = existing {
+        let _ = discord_repo::update_discord_signup(
+            &db,
+            ex.id,
+            &final_char,
+            final_role,
+            clean_status,
+            &final_sr,
+            now,
         );
     } else {
-        let _ = db.execute(
-            "INSERT INTO guild_raid_signups
-                (event_id, user_id, display_name, character_name, class_name, spec_note, role, status, is_pug, sr_item, sr_item_id, note, updated_at)
-             VALUES (?1, ?2, ?3, ?4, '', '', ?5, ?6, ?7, ?8, 0, 'via Discord', ?9)",
-            params![
+        let _ = discord_repo::insert_discord_signup(
+            &db,
+            &discord_repo::NewDiscordSignup {
                 event_id,
                 user_id,
-                display_name,
-                final_char,
-                final_role,
-                clean_status,
+                display_name: &display_name,
+                character_name: &final_char,
+                role: final_role,
+                status: clean_status,
                 is_pug,
-                final_sr,
-                now
-            ],
+                sr_item: &final_sr,
+                now,
+            },
         );
     }
     drop(db);
@@ -358,47 +332,25 @@ pub async fn handle_discord_interaction(
             match cmd {
                 "raid-list" => {
                     let db = state.db.lock().expect("db mutex poisoned");
-                    let user_id: Option<i64> = db
-                        .query_row(
-                            "SELECT user_id FROM user_discord_links WHERE discord_user_id = ?1",
-                            params![discord_uid],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .unwrap_or(None);
-                    let Some(uid) = user_id else {
+                    let Some(uid) = discord_repo::find_linked_user_id(&db, &discord_uid)
+                        .ok()
+                        .flatten()
+                    else {
                         return ephemeral_msg(
                             "Link your Discord account at **https://liteforge.gg/forever/guilds** to view your guild's raids.",
                         );
                     };
                     let now = now_secs() as i64;
-                    let mut lines = Vec::new();
-                    if let Ok(mut stmt) = db.prepare(
-                        "SELECT e.id, g.name, e.title, e.starts_at, e.loot_rule
-                         FROM guild_raid_events e
-                         JOIN guilds g ON g.id = e.guild_id
-                         JOIN guild_members m ON m.guild_id = e.guild_id AND m.user_id = ?1
-                         WHERE e.starts_at >= ?2
-                         ORDER BY e.starts_at ASC
-                         LIMIT 8",
-                    ) {
-                        if let Ok(rows) = stmt.query_map(params![uid, now - 3600], |r| {
-                            Ok((
-                                r.get::<_, i64>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, i64>(3)?,
-                                r.get::<_, String>(4)?,
-                            ))
-                        }) {
-                            for row in rows.flatten() {
-                                lines.push(format!(
+                    let lines: Vec<String> =
+                        discord_repo::list_upcoming_raids_for_user(&db, uid, now - 3600, 8)
+                            .into_iter()
+                            .map(|row| {
+                                format!(
                                     "• **`#{}`** **{}** ({}) — <t:{}:F> · `{}`",
-                                    row.0, row.2, row.1, row.3, row.4
-                                ));
-                            }
-                        }
-                    }
+                                    row.event_id, row.title, row.guild_name, row.starts_at, row.loot_rule
+                                )
+                            })
+                            .collect();
                     if lines.is_empty() {
                         ephemeral_msg("No upcoming raid events found for your guilds.")
                     } else {

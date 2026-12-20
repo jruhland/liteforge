@@ -142,7 +142,7 @@ pub fn is_valid_zip_archive(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")
 }
 
-fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<CloudWtfBackupSummary> {
+pub(crate) fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<CloudWtfBackupSummary> {
     Ok(CloudWtfBackupSummary {
         id: r.get(0)?,
         flavor: r.get(1)?,
@@ -195,15 +195,7 @@ pub fn store_user_wtf_backup(
     let size_bytes = zip_bytes.len() as i64;
 
     // 1. Check SHA-256 deduplication for `(owner_user_id, flavor, sha256)`
-    let existing: Option<(String, String)> = db
-        .query_row(
-            "SELECT id, file_rel_path FROM cloud_wtf_backups
-             WHERE owner_user_id = ?1 AND flavor = ?2 AND sha256 = ?3
-             LIMIT 1",
-            params![owner_user_id, flavor, sha256],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
+    let existing = crate::db::wtf_backups_repo::find_by_sha256(db, owner_user_id, &flavor, &sha256)
         .map_err(|e| format!("DB query error: {}", e))?;
 
     if let Some((existing_id, rel_path)) = existing {
@@ -245,15 +237,7 @@ pub fn store_user_wtf_backup(
         )
         .map_err(|e| format!("Failed updating deduplicated backup: {}", e))?;
 
-        let mut summary = db
-            .query_row(
-                "SELECT id, flavor, flavor_dir, client_name, label, sha256, size_bytes,
-                        machine_name, machine_os, machine_arch, machine_id, app_version,
-                        original_ts, uploaded_at
-                 FROM cloud_wtf_backups WHERE id = ?1",
-                params![existing_id],
-                row_to_summary,
-            )
+        let mut summary = crate::db::wtf_backups_repo::find_by_id(db, &existing_id)
             .map_err(|e| format!("Failed reading updated backup: {}", e))?;
         summary.deduplicated = true;
         return Ok(summary);
@@ -262,16 +246,7 @@ pub fn store_user_wtf_backup(
     // 2. Write new `.zip` archive to `{storage_root}/{owner_user_id}/{backup_id}.zip`
     let mut backup_id = generate_backup_id();
     for _ in 0..5 {
-        let taken: bool = db
-            .query_row(
-                "SELECT 1 FROM cloud_wtf_backups WHERE id = ?1",
-                params![backup_id],
-                |_| Ok(true),
-            )
-            .optional()
-            .unwrap_or(None)
-            .unwrap_or(false);
-        if !taken {
+        if !crate::db::wtf_backups_repo::id_exists(db, &backup_id) {
             break;
         }
         backup_id = generate_backup_id();
@@ -348,37 +323,21 @@ fn prune_user_cloud_backups(
     flavor: &str,
 ) {
     // Per-flavor cap
-    if let Ok(mut st) = db.prepare(
-        "SELECT id, file_rel_path FROM cloud_wtf_backups
-         WHERE owner_user_id = ?1 AND flavor = ?2
-         ORDER BY original_ts DESC, uploaded_at DESC",
-    ) {
-        if let Ok(rows) = st.query_map(params![owner_user_id, flavor], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        }) {
-            let all: Vec<(String, String)> = rows.flatten().collect();
-            for (old_id, rel) in all.into_iter().skip(MAX_CLOUD_BACKUPS_PER_FLAVOR) {
-                let _ = fs::remove_file(storage_root.join(rel));
-                let _ = db.execute("DELETE FROM cloud_wtf_backups WHERE id = ?1", params![old_id]);
-            }
-        }
+    for (old_id, rel) in crate::db::wtf_backups_repo::list_ids_for_retention(db, owner_user_id, Some(flavor))
+        .into_iter()
+        .skip(MAX_CLOUD_BACKUPS_PER_FLAVOR)
+    {
+        let _ = fs::remove_file(storage_root.join(rel));
+        let _ = crate::db::wtf_backups_repo::delete_by_id(db, &old_id);
     }
 
     // Total per-user cap across all flavors
-    if let Ok(mut st) = db.prepare(
-        "SELECT id, file_rel_path FROM cloud_wtf_backups
-         WHERE owner_user_id = ?1
-         ORDER BY original_ts DESC, uploaded_at DESC",
-    ) {
-        if let Ok(rows) = st.query_map(params![owner_user_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        }) {
-            let all: Vec<(String, String)> = rows.flatten().collect();
-            for (old_id, rel) in all.into_iter().skip(MAX_CLOUD_BACKUPS_PER_USER) {
-                let _ = fs::remove_file(storage_root.join(rel));
-                let _ = db.execute("DELETE FROM cloud_wtf_backups WHERE id = ?1", params![old_id]);
-            }
-        }
+    for (old_id, rel) in crate::db::wtf_backups_repo::list_ids_for_retention(db, owner_user_id, None)
+        .into_iter()
+        .skip(MAX_CLOUD_BACKUPS_PER_USER)
+    {
+        let _ = fs::remove_file(storage_root.join(rel));
+        let _ = crate::db::wtf_backups_repo::delete_by_id(db, &old_id);
     }
 }
 
@@ -389,22 +348,7 @@ pub fn query_user_cloud_backups(
 ) -> Vec<CloudWtfBackupSummary> {
     let fl = sanitize_part(flavor_filter, 32);
     let all_flavors = fl.is_empty() || fl == "all";
-    db.prepare(
-        "SELECT id, flavor, flavor_dir, client_name, label, sha256, size_bytes,
-                machine_name, machine_os, machine_arch, machine_id, app_version,
-                original_ts, uploaded_at
-         FROM cloud_wtf_backups
-         WHERE owner_user_id = ?1 AND (?2 = 1 OR flavor = ?3)
-         ORDER BY original_ts DESC, uploaded_at DESC
-         LIMIT 60",
-    )
-    .ok()
-    .and_then(|mut st| {
-        st.query_map(params![owner_user_id, all_flavors as i64, fl], row_to_summary)
-            .ok()
-            .map(|rows| rows.flatten().collect())
-    })
-    .unwrap_or_default()
+    crate::db::wtf_backups_repo::list_for_user(db, owner_user_id, all_flavors, &fl)
 }
 
 pub fn delete_user_cloud_backup(
@@ -417,25 +361,14 @@ pub fn delete_user_cloud_backup(
     if clean_id.is_empty() || clean_id.len() > 40 {
         return Ok(false);
     }
-    let row: Option<String> = db
-        .query_row(
-            "SELECT file_rel_path FROM cloud_wtf_backups
-             WHERE id = ?1 AND owner_user_id = ?2",
-            params![clean_id, owner_user_id],
-            |r| r.get(0),
-        )
-        .optional()
+    let row = crate::db::wtf_backups_repo::find_rel_path_for_user(db, clean_id, owner_user_id)
         .map_err(|e| format!("DB lookup error: {}", e))?;
 
     let Some(rel_path) = row else {
         return Ok(false);
     };
     let _ = fs::remove_file(storage_root.join(rel_path));
-    let deleted = db
-        .execute(
-            "DELETE FROM cloud_wtf_backups WHERE id = ?1 AND owner_user_id = ?2",
-            params![clean_id, owner_user_id],
-        )
+    let deleted = crate::db::wtf_backups_repo::delete_for_user(db, clean_id, owner_user_id)
         .map_err(|e| format!("DB delete error: {}", e))?;
     Ok(deleted > 0)
 }

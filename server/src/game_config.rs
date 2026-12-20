@@ -4,7 +4,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -282,13 +282,7 @@ fn default_raid_planner_config(flavor: &str) -> RaidPlannerConfigPayload {
 pub fn load_raid_planner_config(conn: &Connection, flavor: &str) -> RaidPlannerConfigPayload {
     let _ = init_game_config_table(conn);
     let fl = flavor.trim().to_ascii_lowercase();
-    let stored: Option<(i64, String)> = conn
-        .query_row(
-            "SELECT version, payload_json FROM game_config WHERE flavor = ?1 AND config_key = 'raid_planner'",
-            params![fl],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
+    let stored = crate::db::game_config_repo::get_config_json(conn, &fl, "raid_planner")
         .ok()
         .flatten();
     if let Some((ver, json)) = stored {
@@ -304,10 +298,12 @@ pub fn load_raid_planner_config(conn: &Connection, flavor: &str) -> RaidPlannerC
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let _ = conn.execute(
-            "INSERT OR IGNORE INTO game_config (flavor, config_key, version, payload_json, updated_at)
-             VALUES (?1, 'raid_planner', 1, ?2, ?3)",
-            params![fl, json, now],
+        let _ = crate::db::game_config_repo::seed_config_if_missing(
+            conn,
+            &fl,
+            "raid_planner",
+            &json,
+            now,
         );
     }
     def
@@ -343,6 +339,7 @@ pub async fn get_raid_planner_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
 
     #[test]
     fn loads_and_persists_flavor_scoped_game_config_with_db_override() {

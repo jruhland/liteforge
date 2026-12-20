@@ -9,6 +9,9 @@
 //! - Handlers call repository functions (`groups_repo`, `loot_repo`, ...) instead of
 //!   embedding raw SQL.
 
+pub mod discord_repo;
+pub mod game_config_repo;
 pub mod groups_repo;
 pub mod loot_repo;
 pub mod migrations;
+pub mod wtf_backups_repo;
