@@ -88,6 +88,30 @@ fn m0003_loot_awards_dedup_index(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn m0004_ui_strings(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ui_strings (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            author_user_id INTEGER NOT NULL,
+            author_name    TEXT NOT NULL,
+            flavor         TEXT NOT NULL DEFAULT 'forever',
+            class_name     TEXT NOT NULL DEFAULT '',
+            spec_name      TEXT NOT NULL DEFAULT '',
+            kind           TEXT NOT NULL DEFAULT 'macro',
+            title          TEXT NOT NULL,
+            version        TEXT NOT NULL DEFAULT '1.0.0',
+            body_text      TEXT NOT NULL,
+            visibility     TEXT NOT NULL DEFAULT 'public',
+            group_id       INTEGER,
+            downloads      INTEGER NOT NULL DEFAULT 0,
+            created_at     INTEGER NOT NULL,
+            updated_at     INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ui_strings_lookup
+            ON ui_strings (flavor, class_name, kind, visibility);",
+    )
+}
+
 /// Ordered, immutable list of schema migrations.
 /// Append new migrations with strictly increasing `version` numbers.
 pub const MIGRATIONS: &[Migration] = &[
@@ -105,6 +129,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "loot_awards_dedup_index",
         apply: m0003_loot_awards_dedup_index,
+    },
+    Migration {
+        version: 4,
+        name: "ui_strings",
+        apply: m0004_ui_strings,
     },
 ];
 

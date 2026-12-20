@@ -23,6 +23,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 mod addon_catalog;
 mod addon_mirror;
 mod armory;
+mod character_hub;
 mod codex_db;
 mod db;
 mod discord_app;
@@ -1586,6 +1587,14 @@ async fn main() {
             post(guild_ops::create_guild_loot_award),
         )
         .route(
+            "/api/v1/guilds/{id}/ledger",
+            get(guild_ops::get_guild_ledger),
+        )
+        .route(
+            "/api/v1/guilds/{id}/attendance",
+            axum::routing::put(guild_ops::upsert_guild_attendance),
+        )
+        .route(
             "/api/v1/guilds/{id}/webhook",
             get(guild_ops::get_guild_webhook).put(guild_ops::upsert_guild_webhook),
         )
@@ -1761,6 +1770,22 @@ async fn main() {
         .route(
             "/api/v1/armory/my-characters",
             get(armory::get_my_armory_characters),
+        )
+        .route(
+            "/api/v1/armory/character/{realm}/{name}/parses",
+            get(character_hub::get_character_parses),
+        )
+        .route(
+            "/api/v1/armory/character/{realm}/{name}/loot",
+            get(character_hub::get_character_loot_and_reserves),
+        )
+        .route(
+            "/api/v1/strings",
+            get(character_hub::list_ui_strings).post(character_hub::create_ui_string),
+        )
+        .route(
+            "/api/v1/strings/{id}/copy",
+            post(character_hub::record_ui_string_copy),
         )
         .route(
             "/api/v1/armory/sync-bnet",

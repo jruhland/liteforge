@@ -111,6 +111,22 @@ pub fn init_guild_ops_tables(conn: &Connection) -> rusqlite::Result<()> {
             enabled             INTEGER NOT NULL DEFAULT 0,
             updated_at          INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS guild_attendance (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id    INTEGER NOT NULL,
+            raid_date   TEXT NOT NULL,
+            player_name TEXT NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'present',
+            source      TEXT NOT NULL DEFAULT 'manual',
+            boss_kills  INTEGER NOT NULL DEFAULT 0,
+            note        TEXT NOT NULL DEFAULT '',
+            updated_by  TEXT NOT NULL DEFAULT '',
+            updated_at  INTEGER NOT NULL,
+            UNIQUE(guild_id, raid_date, player_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_guild_attendance_guild_date
+            ON guild_attendance (guild_id, raid_date DESC, player_name ASC);
         ",
     )?;
     Ok(())
@@ -1034,6 +1050,272 @@ pub async fn test_guild_webhook(
     }
 }
 
+// ============================================================================
+// 4. Guild Loot & Attendance Ledger (Pure Factual — No Scores / Weights)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceRowView {
+    pub id: i64,
+    pub raid_date: String,
+    pub player_name: String,
+    pub status: String,
+    pub source: String,
+    pub boss_kills: i64,
+    pub note: String,
+    pub updated_by: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertAttendanceRequest {
+    pub raid_date: String,
+    pub player_name: String,
+    #[serde(default = "default_present_status")]
+    pub status: String,
+    #[serde(default)]
+    pub boss_kills: Option<i64>,
+    #[serde(default)]
+    pub note: String,
+}
+
+fn default_present_status() -> String {
+    "present".to_string()
+}
+
+fn normalize_attendance_status(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "present" => Some("present"),
+        "bench" | "benched" => Some("bench"),
+        "late" => Some("late"),
+        "absent" => Some("absent"),
+        _ => None,
+    }
+}
+
+fn is_valid_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+pub fn upsert_attendance_record(
+    conn: &Connection,
+    guild_id: i64,
+    raid_date: &str,
+    player_name: &str,
+    status: &str,
+    source: &str,
+    boss_kills: i64,
+    note: &str,
+    updated_by: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO guild_attendance (
+            guild_id, raid_date, player_name, status, source, boss_kills, note, updated_by, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(guild_id, raid_date, player_name) DO UPDATE SET
+            status = CASE
+                WHEN excluded.source = 'manual' THEN excluded.status
+                WHEN guild_attendance.source = 'manual' THEN guild_attendance.status
+                ELSE excluded.status
+            END,
+            source = CASE
+                WHEN excluded.source = 'manual' THEN 'manual'
+                ELSE guild_attendance.source
+            END,
+            boss_kills = MAX(guild_attendance.boss_kills, excluded.boss_kills),
+            note = CASE
+                WHEN excluded.source = 'manual' THEN excluded.note
+                WHEN guild_attendance.source = 'manual' THEN guild_attendance.note
+                ELSE excluded.note
+            END,
+            updated_by = CASE
+                WHEN excluded.source = 'manual' THEN excluded.updated_by
+                WHEN guild_attendance.source = 'manual' THEN guild_attendance.updated_by
+                ELSE excluded.updated_by
+            END,
+            updated_at = excluded.updated_at",
+        params![
+            guild_id,
+            raid_date,
+            player_name,
+            status,
+            source,
+            boss_kills.max(0),
+            note,
+            updated_by,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// GET `/api/v1/guilds/{id}/ledger` — Pure factual guild loot awards + attendance history.
+/// Visible to all guild members (officers and raiders) for full transparency.
+pub async fn get_guild_ledger(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<i64>,
+) -> impl IntoResponse {
+    let db = state.db.lock().expect("db mutex poisoned");
+    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Guild membership required." })),
+        )
+            .into_response();
+    }
+
+    let mut awards: Vec<serde_json::Value> = Vec::new();
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT id, item_id, item_name, boss_name, awarded_to, note, awarded_by, awarded_at
+         FROM guild_loot_awards
+         WHERE guild_id = ?1
+         ORDER BY awarded_at DESC
+         LIMIT 200",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![guild_id], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "itemId": r.get::<_, i64>(1)?,
+                "itemName": r.get::<_, String>(2)?,
+                "bossName": r.get::<_, String>(3)?,
+                "awardedTo": r.get::<_, String>(4)?,
+                "note": r.get::<_, String>(5)?,
+                "awardedBy": r.get::<_, String>(6)?,
+                "awardedAt": r.get::<_, i64>(7)?,
+            }))
+        }) {
+            awards = rows.flatten().collect();
+        }
+    }
+
+    let mut attendance: Vec<AttendanceRowView> = Vec::new();
+    let mut dates_set = std::collections::BTreeSet::new();
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT id, raid_date, player_name, status, source, boss_kills, note, updated_by, updated_at
+         FROM guild_attendance
+         WHERE guild_id = ?1
+         ORDER BY raid_date DESC, player_name ASC
+         LIMIT 400",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![guild_id], |r| {
+            Ok(AttendanceRowView {
+                id: r.get(0)?,
+                raid_date: r.get(1)?,
+                player_name: r.get(2)?,
+                status: r.get(3)?,
+                source: r.get(4)?,
+                boss_kills: r.get(5)?,
+                note: r.get(6)?,
+                updated_by: r.get(7)?,
+                updated_at: r.get(8)?,
+            })
+        }) {
+            for row in rows.flatten() {
+                dates_set.insert(row.raid_date.clone());
+                attendance.push(row);
+            }
+        }
+    }
+    let dates: Vec<String> = dates_set.into_iter().rev().collect();
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "awards": awards,
+            "attendance": attendance,
+            "dates": dates,
+            "canEdit": true,
+        })),
+    )
+        .into_response()
+}
+
+/// PUT `/api/v1/guilds/{id}/attendance` — Officer/member manual override (`present`, `bench`, `late`, `absent`).
+pub async fn upsert_guild_attendance(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<i64>,
+    Json(req): Json<UpsertAttendanceRequest>,
+) -> impl IntoResponse {
+    let raid_date = req.raid_date.trim();
+    let player_name = req.player_name.trim();
+    if !is_valid_iso_date(raid_date) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "raidDate must be YYYY-MM-DD." })),
+        )
+            .into_response();
+    }
+    if player_name.is_empty() || player_name.len() > 64 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Valid playerName is required." })),
+        )
+            .into_response();
+    }
+    let Some(status) = normalize_attendance_status(&req.status) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "status must be present, bench, late, or absent." })),
+        )
+            .into_response();
+    };
+
+    let db = state.db.lock().expect("db mutex poisoned");
+    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Guild membership required." })),
+        )
+            .into_response();
+    }
+
+    let clean_note: String = req.note.trim().chars().take(200).collect();
+    let updated_by = strip_battletag(&user.battletag);
+    let now = now_secs() as i64;
+    if let Err(e) = upsert_attendance_record(
+        &db,
+        guild_id,
+        raid_date,
+        player_name,
+        status,
+        "manual",
+        req.boss_kills.unwrap_or(0),
+        &clean_note,
+        &updated_by,
+        now,
+    ) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Failed saving attendance: {e}") })),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,5 +1339,31 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         packs_auth::init_auth_and_packs_tables(&conn).unwrap();
         init_guild_ops_tables(&conn).unwrap();
+    }
+
+    #[test]
+    fn attendance_manual_override_is_preserved_across_log_syncs() {
+        let conn = Connection::open_in_memory().unwrap();
+        packs_auth::init_auth_and_packs_tables(&conn).unwrap();
+        init_guild_ops_tables(&conn).unwrap();
+
+        // Initial automatic log entry
+        upsert_attendance_record(&conn, 1, "2026-12-20", "Raiderone", "present", "log", 4, "", "log-sync", 1000).unwrap();
+        // Officer overrides to "late" with note
+        upsert_attendance_record(&conn, 1, "2026-12-20", "Raiderone", "late", "manual", 4, "Joined after boss 2", "Officer", 1100).unwrap();
+        // Subsequent log re-sync updates boss_kills MAX but MUST preserve manual status/note
+        upsert_attendance_record(&conn, 1, "2026-12-20", "Raiderone", "present", "log", 6, "", "log-sync", 1200).unwrap();
+
+        let (status, source, kills, note): (String, String, i64, String) = conn
+            .query_row(
+                "SELECT status, source, boss_kills, note FROM guild_attendance WHERE guild_id = 1 AND player_name = 'Raiderone'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "late");
+        assert_eq!(source, "manual");
+        assert_eq!(kills, 6);
+        assert_eq!(note, "Joined after boss 2");
     }
 }

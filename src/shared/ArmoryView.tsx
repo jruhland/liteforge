@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CharacterHubTabs } from "./CharacterHubTabs";
 import {
   ARMORY_LEFT_SLOTS,
   ARMORY_RIGHT_SLOTS,
@@ -3535,6 +3536,16 @@ export function ArmoryView({
                   <ArmoryReputationsAndPvpPanel
                     pvp={charDetail.pvp}
                     reputations={charDetail.reputations}
+                  />
+
+                  <CharacterHubTabs
+                    flavor={charDetail.flavor}
+                    realmSlug={charDetail.realmSlug}
+                    characterName={charDetail.name}
+                    className={charDetail.className}
+                    onOpenCodexItem={(id) =>
+                      onNavigateCodexItem?.(charDetail.flavor, id)
+                    }
                   />
                 </>
               ) : curTab === "legacy" && showLegacy ? (

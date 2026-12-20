@@ -3,8 +3,7 @@
 Track ideas here with explicit status and reasoning so we don't re-pitch the same concepts.
 
 ## Needs Refinement
-- **Attendance-Weighted Loot Fairness Ledger (`LootCouncil` + Combat Logs)** *(from `v0.73.0` brainstorm #3)*
-  - *Status:* Keep in backlog — needs refinement with user so it stays flexible and lets guilds own their own loot philosophy rather than imposing rigid rules.
+*(None right now.)*
 
 ## Rejected / Thrown Away
 - **10-Second Wipe Breakdown / Live Post-Pull Coaching Card** *(from `v0.54.0` & `v0.72.0` brainstorms)*

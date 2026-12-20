@@ -11,6 +11,7 @@
 
 pub mod addon_mirror_repo;
 pub mod armory_repo;
+pub mod character_hub_repo;
 pub mod codex_repo;
 pub mod discord_repo;
 pub mod game_config_repo;

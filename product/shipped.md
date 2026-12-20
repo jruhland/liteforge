@@ -3,7 +3,8 @@
 Concise inventory of implemented LiteForge capabilities (check here before proposing "new" features).
 
 ## Armory & Talent / Legacy Planners
-- **Character Armory & Public Links** (`v0.43.x`–`v0.49.3`) — Synced via Battle.net and LiteForge Companion; public shareable URLs.
+- **Character Armory & Public Links** (`v0.43.x`–`v0.49.3`, passive 30m BNet refresh `v0.74.1`) — Synced via Battle.net and LiteForge Companion; public shareable URLs passively refresh stale (`>30m`) live characters from Battle.net.
+- **Armory Boss Parse Matrix, Loot & Reserves Export & UI/Macro String Hub** (`v0.75.0`) — `server/src/character_hub.rs` + `server/src/db/character_hub_repo.rs` + `src/shared/CharacterHubTabs.tsx`: adds **Boss Parses** (color-coded PB %, kills, fastest kill, PB replay link), **Loot & Reserves** (awarded loot history, active Soft Reserves, CSV/JSON export), and **UI & Macros** (class/spec-matched copyable macro/WeakAura/Plater/ElvUI/MRT strings with public + Group-gated private/paid Creator distribution).
 - **Standalone Gear & Talent Planner** (`v0.45.0`+) — Tabbed WoW-style frames (no vertical scrolling), click-order leveling sequence (`pointOrder`, `legacyOrder`), mobile first-tap-to-inspect tooltips.
 - **WoW Forever 16-pt Legacy Trees** (`v0.45.0`, exact client fix `v0.49.1`, always visible `v0.49.3`) — Verified against client build `1.60.1.71427` (`4×4` horizontal grid, left→right tiers, 6 reserved `?` Unknown placeholders, exact values).
 - **Client-Verified Class Talent Trees & Build Compare** (`v0.54.0`) — All 9 Classic classes / 27 trees / 467 nodes extracted from build `1.60.1.71427`, legal 51-pt presets, and `⇄ Compare Build…` diff overlay.

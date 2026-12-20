@@ -42,6 +42,18 @@ interface LootAward {
   awardedAt: number;
 }
 
+interface AttendanceEntry {
+  id: number;
+  raidDate: string;
+  playerName: string;
+  status: string;
+  source: string;
+  bossKills: number;
+  note: string;
+  updatedBy: string;
+  updatedAt: number;
+}
+
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
   return { ...webAuthHeaders(), ...(extra || {}) };
 }
@@ -54,7 +66,16 @@ export function GuildOpsPanel(props: {
   isMember: boolean;
   latestReportCode?: string;
 }) {
-  const [tab, setTab] = useState<"recruitment" | "wishlist" | "discord">("recruitment");
+  const [tab, setTab] = useState<"recruitment" | "wishlist" | "ledger" | "discord">("recruitment");
+  const [ledgerAwards, setLedgerAwards] = useState<LootAward[]>([]);
+  const [ledgerAttendance, setLedgerAttendance] = useState<AttendanceEntry[]>([]);
+  const [ledgerDates, setLedgerDates] = useState<string[]>([]);
+  const [ledgerDateFilter, setLedgerDateFilter] = useState("");
+  const [attDate, setAttDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [attPlayer, setAttPlayer] = useState("");
+  const [attStatus, setAttStatus] = useState<"present" | "bench" | "late" | "absent">("present");
+  const [attKills, setAttKills] = useState("0");
+  const [attNote, setAttNote] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -334,6 +355,65 @@ export function GuildOpsPanel(props: {
     setMsg("Test embed sent to Discord!");
   }
 
+  async function loadLedger() {
+    if (!props.isMember) return;
+    try {
+      const res = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/ledger`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) return;
+      const d = (await res.json()) as {
+        awards?: LootAward[];
+        attendance?: AttendanceEntry[];
+        dates?: string[];
+      };
+      setLedgerAwards(Array.isArray(d.awards) ? d.awards : []);
+      setLedgerAttendance(Array.isArray(d.attendance) ? d.attendance : []);
+      setLedgerDates(Array.isArray(d.dates) ? d.dates : []);
+    } catch {
+      // silent
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "ledger" && props.isMember) {
+      void loadLedger();
+    }
+  }, [tab, props.guildId, props.isMember]);
+
+  async function saveAttendanceOverride() {
+    setErr(null);
+    setMsg(null);
+    const res = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/attendance`, {
+      method: "PUT",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        raidDate: attDate.trim(),
+        playerName: attPlayer.trim(),
+        status: attStatus,
+        bossKills: Number(attKills) || 0,
+        note: attNote.trim(),
+      }),
+    });
+    const d = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setErr(d.error || "Failed saving attendance.");
+      return;
+    }
+    setAttPlayer("");
+    setAttNote("");
+    setMsg("Saved attendance entry.");
+    void loadLedger();
+  }
+
+  const filteredAttendance = useMemo(
+    () =>
+      ledgerDateFilter
+        ? ledgerAttendance.filter((a) => a.raidDate === ledgerDateFilter)
+        : ledgerAttendance,
+    [ledgerAttendance, ledgerDateFilter],
+  );
+
   const recapUrl = props.latestReportCode
     ? `${DEFAULT_SERVER_BASE}/api/v1/og/raid-recap/${encodeURIComponent(props.latestReportCode)}.png`
     : "";
@@ -356,6 +436,15 @@ export function GuildOpsPanel(props: {
           >
             Loot Wishlist ({wishItems.length})
           </button>
+          {props.isMember ? (
+            <button
+              type="button"
+              className={`lf-guides-class-pill ${tab === "ledger" ? "active" : ""}`}
+              onClick={() => setTab("ledger")}
+            >
+              Ledger
+            </button>
+          ) : null}
           <button
             type="button"
             className={`lf-guides-class-pill ${tab === "discord" ? "active" : ""}`}
@@ -519,6 +608,140 @@ export function GuildOpsPanel(props: {
               ))}
             </div>
           ) : null}
+        </div>
+      ) : tab === "ledger" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div className="lf-guides-row-head" style={{ flexWrap: "wrap", gap: 8 }}>
+              <h4 style={{ margin: 0 }}>Attendance Ledger ({filteredAttendance.length})</h4>
+              <select
+                className="lf-input"
+                style={{ maxWidth: 180 }}
+                value={ledgerDateFilter}
+                onChange={(e) => setLedgerDateFilter(e.target.value)}
+              >
+                <option value="">All Raid Dates</option>
+                {ledgerDates.map((dt) => (
+                  <option key={dt} value={dt}>{dt}</option>
+                ))}
+              </select>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 6 }}>
+              <input
+                type="date"
+                className="lf-input"
+                value={attDate}
+                onChange={(e) => setAttDate(e.target.value)}
+              />
+              <input
+                type="text"
+                className="lf-input"
+                placeholder="Player name"
+                value={attPlayer}
+                onChange={(e) => setAttPlayer(e.target.value)}
+              />
+              <select
+                className="lf-input"
+                value={attStatus}
+                onChange={(e) => setAttStatus(e.target.value as "present" | "bench" | "late" | "absent")}
+              >
+                <option value="present">present</option>
+                <option value="bench">bench</option>
+                <option value="late">late</option>
+                <option value="absent">absent</option>
+              </select>
+              <input
+                type="number"
+                min={0}
+                className="lf-input"
+                placeholder="Boss kills"
+                value={attKills}
+                onChange={(e) => setAttKills(e.target.value)}
+              />
+              <input
+                type="text"
+                className="lf-input"
+                placeholder="Note (optional)"
+                value={attNote}
+                onChange={(e) => setAttNote(e.target.value)}
+              />
+              <button
+                type="button"
+                className="lf-btn-primary"
+                onClick={() => void saveAttendanceOverride()}
+              >
+                Save / Override
+              </button>
+            </div>
+            {filteredAttendance.length === 0 ? (
+              <p className="meta" style={{ margin: "4px 0 0" }}>
+                No attendance records yet. Log kills or add an entry above.
+              </p>
+            ) : (
+              <table className="lf-data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Player</th>
+                    <th>Status</th>
+                    <th>Source</th>
+                    <th>Kills</th>
+                    <th>Note</th>
+                    <th>Updated By</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAttendance.map((row) => (
+                    <tr key={row.id}>
+                      <td>{row.raidDate}</td>
+                      <td><strong>{row.playerName}</strong></td>
+                      <td>{row.status}</td>
+                      <td className="meta">{row.source}</td>
+                      <td>{row.bossKills}</td>
+                      <td className="meta">{row.note || "—"}</td>
+                      <td className="meta">{row.updatedBy || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <div className="lf-armory-pvp-card">
+            <h4 style={{ margin: "0 0 8px" }}>Loot Awarded Ledger ({ledgerAwards.length})</h4>
+            {ledgerAwards.length === 0 ? (
+              <p className="meta" style={{ margin: 0 }}>
+                No loot awards recorded yet.
+              </p>
+            ) : (
+              <table className="lf-data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Item</th>
+                    <th>Boss</th>
+                    <th>Recipient</th>
+                    <th>Note</th>
+                    <th>Recorded By</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ledgerAwards.map((aw) => (
+                    <tr key={aw.id}>
+                      <td className="meta">
+                        {new Date(aw.awardedAt * 1000).toISOString().slice(0, 10)}
+                      </td>
+                      <td><strong>{aw.itemName}</strong></td>
+                      <td className="meta">{aw.bossName || "—"}</td>
+                      <td>{aw.awardedTo}</td>
+                      <td className="meta">{aw.note || "—"}</td>
+                      <td className="meta">{aw.awardedBy || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
