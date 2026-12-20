@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 import { getFlavorInfo } from "./flavors";
 import { GuildOpsPanel } from "./GuildOpsPanel";
 import { GuildRaidEventsPanel } from "./GuildRaidEventsPanel";
@@ -197,6 +198,62 @@ export function WebGuildHubView(props: {
   onOpenPacks: () => void;
 }) {
   const { guild, bosses, recentReports, sharedPacks } = props.data;
+  const [teams, setTeams] = useState<
+    Array<{ id: number; name: string; raidDays: string; defaultLootRuleLabel: string; description: string }>
+  >([]);
+  const [pastRaids, setPastRaids] = useState<
+    Array<{ id: number; teamName: string; title: string; instanceName: string; startsAt: number; lootRuleLabel: string; signupCount: number }>
+  >([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const headers = webAuthHeaders();
+    fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${guild.id}/teams`, { headers })
+      .then((r) => (r.ok ? r.json() : { teams: [] }))
+      .then((d: { teams?: Array<{ id: number; name: string; raidDays: string; defaultLootRuleLabel: string; description: string }> }) => {
+        if (!cancelled) setTeams(Array.isArray(d.teams) ? d.teams : []);
+      })
+      .catch(() => {});
+    fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${guild.id}/raid-events`, { headers })
+      .then((r) => (r.ok ? r.json() : { events: [] }))
+      .then((d: { events?: Array<{ id: number; teamName: string; title: string; instanceName: string; startsAt: number; lootRuleLabel: string; signups?: unknown[] }> }) => {
+        if (cancelled) return;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const list = (Array.isArray(d.events) ? d.events : [])
+          .filter((e) => e.startsAt < nowSec)
+          .sort((a, b) => b.startsAt - a.startsAt)
+          .slice(0, 12)
+          .map((e) => ({
+            id: e.id,
+            teamName: e.teamName || "",
+            title: e.title,
+            instanceName: e.instanceName,
+            startsAt: e.startsAt,
+            lootRuleLabel: e.lootRuleLabel,
+            signupCount: Array.isArray(e.signups) ? e.signups.length : 0,
+          }));
+        setPastRaids(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [guild.id]);
+
+  function findMatchingLog(raid: { instanceName: string; startsAt: number }) {
+    const instLow = raid.instanceName.trim().toLowerCase();
+    return recentReports.find((rep) => {
+      const zoneLow = rep.zoneName.trim().toLowerCase();
+      const closeInTime =
+        rep.startedAt > 0 && Math.abs(rep.startedAt - raid.startsAt) < 3 * 86400;
+      const zoneMatch =
+        instLow.length > 0 && (zoneLow.includes(instLow) || instLow.includes(zoneLow));
+      return zoneMatch && closeInTime;
+    }) ?? recentReports.find((rep) => {
+      const zoneLow = rep.zoneName.trim().toLowerCase();
+      return instLow.length > 0 && (zoneLow.includes(instLow) || instLow.includes(zoneLow));
+    });
+  }
   const flInfo = getFlavorInfo(guild.flavor);
 
   return (
@@ -327,6 +384,80 @@ export function WebGuildHubView(props: {
           )}
         </div>
       </div>
+      {/* Teams & Previous Raids with navigable Log links */}
+      <div className="lf-guides-detail-grid" style={{ gridTemplateColumns: "1fr 1.5fr", marginTop: 14 }}>
+        <div className="lf-section-card">
+          <h3 style={{ marginTop: 0 }}>Raid Teams ({teams.length})</h3>
+          {teams.length === 0 ? (
+            <p className="meta">No raid teams configured yet.</p>
+          ) : (
+            <div className="lf-guides-boss-list">
+              {teams.map((t) => (
+                <div key={t.id} className="lf-atlas-item-card" style={{ cursor: "default" }}>
+                  <div className="lf-guides-row-head">
+                    <strong>{t.name}</strong>
+                    <span className="lf-atlas-custom-pill">{t.defaultLootRuleLabel}</span>
+                  </div>
+                  {t.raidDays ? <span className="meta">{t.raidDays}</span> : null}
+                  {t.description ? <span className="meta">{t.description}</span> : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lf-section-card">
+          <h3 style={{ marginTop: 0 }}>Previous Raids &amp; Logs ({pastRaids.length})</h3>
+          {pastRaids.length === 0 ? (
+            <p className="meta">No past scheduled raids recorded yet.</p>
+          ) : (
+            <div className="lf-guides-boss-list">
+              {pastRaids.map((raid) => {
+                const matchedLog = findMatchingLog(raid);
+                return (
+                  <div
+                    key={raid.id}
+                    className="lf-atlas-item-card"
+                    style={{ cursor: "default", display: "flex", flexDirection: "column", gap: 4 }}
+                  >
+                    <div className="lf-guides-row-head">
+                      <strong>
+                        {raid.title}
+                        {raid.teamName ? (
+                          <span className="meta" style={{ fontWeight: 400 }}> · {raid.teamName}</span>
+                        ) : null}
+                      </strong>
+                      <span className="meta">
+                        {new Date(raid.startsAt * 1000).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <div className="lf-guides-row-head">
+                      <span className="meta">
+                        {raid.instanceName} · {raid.lootRuleLabel} · {raid.signupCount} signups
+                      </span>
+                      {matchedLog ? (
+                        <a
+                          href={`/${guild.flavor}/logs/report/${matchedLog.code}`}
+                          style={{ color: "#e5c171", textDecoration: "none", fontWeight: 600, fontSize: 12 }}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            props.onOpenReport(matchedLog.code);
+                          }}
+                        >
+                          View Log →
+                        </a>
+                      ) : (
+                        <span className="meta">No log linked</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
       <GuildRaidEventsPanel
         guildId={guild.id}
         guildName={guild.name}
