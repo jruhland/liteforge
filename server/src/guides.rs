@@ -147,18 +147,9 @@ pub fn init_guide_tables(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 fn replace_guide_backlinks(conn: &Connection, guide_id: i64, summary: &str, body_md: &str) {
-    let _ = conn.execute(
-        "DELETE FROM community_guide_backlinks WHERE guide_id = ?1",
-        params![guide_id],
-    );
     let combined = format!("{summary}\n{body_md}");
-    for (kind, entity_id) in extract_codex_backlinks(&combined) {
-        let _ = conn.execute(
-            "INSERT OR IGNORE INTO community_guide_backlinks (guide_id, kind, entity_id)
-             VALUES (?1, ?2, ?3)",
-            params![guide_id, kind, entity_id],
-        );
-    }
+    let links = extract_codex_backlinks(&combined);
+    crate::db::guides_repo::replace_backlinks(conn, guide_id, &links);
 }
 
 fn can_view_guide(
@@ -643,14 +634,9 @@ pub async fn update_guide(
             .into_response();
     };
 
-    let existing = db
-        .query_row(
-            "SELECT id, author_user_id FROM community_guides WHERE slug = ?1",
-            params![slug.trim()],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        )
-        .optional()
-        .unwrap_or(None);
+    let existing = crate::db::guides_repo::find_id_and_author_by_slug(&db, slug.trim())
+        .ok()
+        .flatten();
 
     let Some((guide_id, author_uid)) = existing else {
         return (
@@ -704,23 +690,20 @@ pub async fn update_guide(
     let class_tag = req.class_tag.trim().chars().take(32).collect::<String>();
     let summary = req.summary.trim().chars().take(280).collect::<String>();
 
-    let _ = db.execute(
-        "UPDATE community_guides
-         SET title = ?1, category = ?2, class_tag = ?3, summary = ?4, body_md = ?5,
-             visibility = ?6, guild_id = ?7, review_status = ?8, updated_at = ?9
-         WHERE id = ?10",
-        params![
+    let _ = crate::db::guides_repo::update_guide(
+        &db,
+        &crate::db::guides_repo::UpdateGuideFields {
+            guide_id,
             title,
             category,
-            class_tag,
-            summary,
-            body,
+            class_tag: &class_tag,
+            summary: &summary,
+            body_md: body,
             visibility,
             guild_id,
             review_status,
             now,
-            guide_id
-        ],
+        },
     );
     replace_guide_backlinks(&db, guide_id, &summary, body);
 
@@ -749,14 +732,9 @@ pub async fn delete_guide(
         )
             .into_response();
     };
-    let existing = db
-        .query_row(
-            "SELECT id, author_user_id FROM community_guides WHERE slug = ?1",
-            params![slug.trim()],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        )
-        .optional()
-        .unwrap_or(None);
+    let existing = crate::db::guides_repo::find_id_and_author_by_slug(&db, slug.trim())
+        .ok()
+        .flatten();
     let Some((guide_id, author_uid)) = existing else {
         return (
             StatusCode::NOT_FOUND,
@@ -771,8 +749,7 @@ pub async fn delete_guide(
         )
             .into_response();
     }
-    let _ = db.execute("DELETE FROM community_guide_backlinks WHERE guide_id = ?1", params![guide_id]);
-    let _ = db.execute("DELETE FROM community_guides WHERE id = ?1", params![guide_id]);
+    let _ = crate::db::guides_repo::delete_guide_and_backlinks(&db, guide_id);
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 

@@ -478,10 +478,7 @@ pub async fn decide_guild_application(
                 .into_response();
         }
     };
-    let _ = db.execute(
-        "UPDATE guild_applications SET status = ?1 WHERE id = ?2 AND guild_id = ?3",
-        params![next, app_id, guild_id],
-    );
+    let _ = crate::db::guild_ops_repo::set_application_status(&db, guild_id, app_id, next);
     (StatusCode::OK, Json(serde_json::json!({ "ok": true, "status": next }))).into_response()
 }
 
@@ -660,21 +657,23 @@ pub async fn upsert_guild_wishlist(
         req.boss_name.trim()
     };
     let now = now_secs() as i64;
-    let _ = db.execute(
-        "INSERT OR REPLACE INTO guild_loot_wishlist
-            (guild_id, user_id, member_name, character_name, item_id, item_name, boss_name, priority, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
+    let member_name = strip_battletag(&user.battletag);
+    let char_name: String = req.character_name.trim().chars().take(64).collect();
+    let clean_item: String = item_name.chars().take(120).collect();
+    let clean_boss: String = boss.chars().take(100).collect();
+    let _ = crate::db::guild_ops_repo::upsert_wishlist_item(
+        &db,
+        &crate::db::guild_ops_repo::UpsertWishlistItem {
             guild_id,
-            user.id,
-            strip_battletag(&user.battletag),
-            req.character_name.trim().chars().take(64).collect::<String>(),
-            req.item_id.max(0),
-            item_name.chars().take(120).collect::<String>(),
-            boss.chars().take(100).collect::<String>(),
-            prio,
-            now
-        ],
+            user_id: user.id,
+            member_name: &member_name,
+            character_name: &char_name,
+            item_id: req.item_id.max(0),
+            item_name: &clean_item,
+            boss_name: &clean_boss,
+            priority: prio,
+            now,
+        },
     );
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
@@ -693,9 +692,11 @@ pub async fn delete_guild_wishlist(
         )
             .into_response();
     };
-    let _ = db.execute(
-        "DELETE FROM guild_loot_wishlist WHERE guild_id = ?1 AND user_id = ?2 AND item_name = ?3",
-        params![guild_id, user.id, req.item_name.trim()],
+    let _ = crate::db::guild_ops_repo::delete_wishlist_item(
+        &db,
+        guild_id,
+        user.id,
+        req.item_name.trim(),
     );
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
@@ -896,22 +897,13 @@ pub async fn get_guild_webhook(
         )
             .into_response();
     }
-    let row: Option<(String, i64)> = db
-        .query_row(
-            "SELECT discord_webhook_url, enabled FROM guild_webhooks WHERE guild_id = ?1",
-            params![guild_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .unwrap_or(None);
-
-    let (url, enabled) = row.unwrap_or_default();
+    let (url, enabled) = crate::db::guild_ops_repo::get_webhook(&db, guild_id).unwrap_or_default();
     (
         StatusCode::OK,
         Json(serde_json::json!({
             "configured": !url.trim().is_empty(),
             "maskedUrl": mask_webhook(&url),
-            "enabled": enabled != 0,
+            "enabled": enabled,
         })),
     )
         .into_response()
@@ -949,14 +941,12 @@ pub async fn upsert_guild_webhook(
     }
     let clean = req.discord_webhook_url.trim();
     let now = now_secs() as i64;
-    let _ = db.execute(
-        "INSERT INTO guild_webhooks (guild_id, discord_webhook_url, enabled, updated_at)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(guild_id) DO UPDATE SET
-            discord_webhook_url = excluded.discord_webhook_url,
-            enabled = excluded.enabled,
-            updated_at = excluded.updated_at",
-        params![guild_id, clean, (req.enabled && !clean.is_empty()) as i64, now],
+    let _ = crate::db::guild_ops_repo::upsert_webhook(
+        &db,
+        guild_id,
+        clean,
+        req.enabled && !clean.is_empty(),
+        now,
     );
     (
         StatusCode::OK,

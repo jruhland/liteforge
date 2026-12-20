@@ -12,6 +12,9 @@
 pub mod discord_repo;
 pub mod game_config_repo;
 pub mod groups_repo;
+pub mod guides_repo;
+pub mod guild_ops_repo;
+pub mod guild_raids_repo;
 pub mod loot_repo;
 pub mod migrations;
 pub mod wtf_backups_repo;

@@ -2,13 +2,9 @@
 
 Track ideas here with explicit status and reasoning so we don't re-pitch the same concepts.
 
-## Needs Refinement
-- **Live Raid Log → Post-Pull Coaching & Roster Readiness** *(from `v0.54.0` brainstorm #2)*
-  - *Status:* Close, needs refinement before building.
-  - *Original pitch:* Surface a post-pull delta card during Live Logging (top 3 deaths, missing consumables/world buffs, interrupts/dispels vs. prior kill) plus a guild roster Armory readiness snapshot.
-  - *Open question:* Decide the sharpest slice (per-pull wipe/death breakdown vs. interrupts/buffs vs. guild roster readiness) so it stays high-signal and low-noise.
-
 ## Rejected / Thrown Away
+- **10-Second Wipe Breakdown / Live Post-Pull Coaching Card** *(from `v0.54.0` & `v0.72.0` brainstorms)*
+  - *Why rejected:* Explicitly trashed by user. Do not re-propose.
 - **WarcraftSims-style Full Combat Simulator**
   - *Why rejected:* Too heavy to reverse-engineer and maintain accurately across WoW Forever patches. Focus on improving existing features instead.
 - **Closed-Loop AH Crafting & Flipping Planner (Codex ↔ Market)** *(from `v0.54.0` brainstorm #3)*

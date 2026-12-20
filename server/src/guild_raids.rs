@@ -178,15 +178,9 @@ pub async fn get_discord_link_status(
         )
             .into_response();
     };
-    let row: Option<(String, String, i64)> = db
-        .query_row(
-            "SELECT discord_user_id, discord_username, linked_at
-             FROM user_discord_links WHERE user_id = ?1",
-            params![user.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .unwrap_or(None);
+    let row = crate::db::guild_raids_repo::get_discord_link(&db, user.id)
+        .ok()
+        .flatten();
 
     match row {
         Some((did, dname, linked_at)) => (
@@ -248,10 +242,12 @@ pub async fn start_discord_link(
             )
                 .into_response();
         };
-        let _ = db.execute(
-            "INSERT INTO discord_oauth_states (state, user_id, return_to, expires_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![rand_state, user.id, safe_return, now + 600],
+        let _ = crate::db::guild_raids_repo::save_discord_oauth_state(
+            &db,
+            &rand_state,
+            user.id,
+            &safe_return,
+            now + 600,
         );
     }
 
@@ -280,16 +276,7 @@ pub async fn discord_link_callback(
     let now = now_secs() as i64;
     let row = {
         let db = state.db.lock().expect("db mutex poisoned");
-        let found: Option<(i64, String, i64)> = db
-            .query_row(
-                "SELECT user_id, return_to, expires_at FROM discord_oauth_states WHERE state = ?1",
-                params![q.state.trim()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .unwrap_or(None);
-        let _ = db.execute("DELETE FROM discord_oauth_states WHERE state = ?1", params![q.state.trim()]);
-        found
+        crate::db::guild_raids_repo::consume_discord_oauth_state(&db, q.state.trim())
     };
     let Some((user_id, return_to, exp)) = row else {
         return Redirect::to("/forever/guilds?discord=invalid_state").into_response();
@@ -346,15 +333,7 @@ pub async fn discord_link_callback(
 
     {
         let db = state.db.lock().expect("db mutex poisoned");
-        let _ = db.execute(
-            "INSERT INTO user_discord_links (user_id, discord_user_id, discord_username, linked_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(user_id) DO UPDATE SET
-               discord_user_id = excluded.discord_user_id,
-               discord_username = excluded.discord_username,
-               linked_at = excluded.linked_at",
-            params![user_id, did, dname, now],
-        );
+        let _ = crate::db::guild_raids_repo::upsert_discord_link(&db, user_id, did, &dname, now);
     }
 
     Redirect::to(&format!("{return_to}?discord=linked")).into_response()
@@ -372,10 +351,7 @@ pub async fn unlink_discord(
         )
             .into_response();
     };
-    let _ = db.execute(
-        "DELETE FROM user_discord_links WHERE user_id = ?1",
-        params![user.id],
-    );
+    let _ = crate::db::guild_raids_repo::delete_discord_link(&db, user.id);
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
@@ -470,19 +446,17 @@ pub async fn create_guild_team(
     }
     let rule = normalize_loot_rule(&req.default_loot_rule);
     let now = now_secs() as i64;
-    let _ = db.execute(
-        "INSERT INTO guild_teams (guild_id, name, raid_days, default_loot_rule, description, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            guild_id,
-            name,
-            req.raid_days.trim().chars().take(80).collect::<String>(),
-            rule,
-            req.description.trim().chars().take(300).collect::<String>(),
-            now
-        ],
-    );
-    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "id": db.last_insert_rowid() }))).into_response()
+    let id = crate::db::guild_raids_repo::create_team(
+        &db,
+        guild_id,
+        name,
+        &req.raid_days.trim().chars().take(80).collect::<String>(),
+        rule,
+        &req.description.trim().chars().take(300).collect::<String>(),
+        now,
+    )
+    .unwrap_or(0);
+    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "id": id }))).into_response()
 }
 
 pub async fn delete_guild_team(
@@ -505,14 +479,7 @@ pub async fn delete_guild_team(
         )
             .into_response();
     }
-    let _ = db.execute(
-        "UPDATE guild_raid_events SET team_id = NULL WHERE guild_id = ?1 AND team_id = ?2",
-        params![guild_id, team_id],
-    );
-    let _ = db.execute(
-        "DELETE FROM guild_teams WHERE id = ?1 AND guild_id = ?2",
-        params![team_id, guild_id],
-    );
+    let _ = crate::db::guild_raids_repo::delete_team(&db, guild_id, team_id);
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
@@ -816,9 +783,10 @@ pub(crate) fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
                     if let Ok(v) = resp.json::<serde_json::Value>().await {
                         if let Some(new_id) = v.get("id").and_then(|x| x.as_str()) {
                             let db = state.db.lock().expect("db mutex poisoned");
-                            let _ = db.execute(
-                                "UPDATE guild_raid_events SET discord_message_id = ?1 WHERE id = ?2",
-                                params![new_id, event_id],
+                            let _ = crate::db::guild_raids_repo::set_event_discord_message_id(
+                                &db,
+                                event_id,
+                                new_id,
                             );
                         }
                     }
@@ -1186,9 +1154,7 @@ pub async fn delete_raid_signup(
             )
                 .into_response();
         }
-        db.execute("DELETE FROM guild_raid_signups WHERE id = ?1", params![signup_id])
-            .unwrap_or(0)
-            > 0
+        crate::db::guild_raids_repo::delete_signup(&db, signup_id).unwrap_or(0) > 0
     };
     if deleted {
         spawn_discord_event_sync(state.clone(), event_id);
