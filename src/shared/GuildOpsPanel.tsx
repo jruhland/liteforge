@@ -91,9 +91,22 @@ export function GuildOpsPanel(props: {
   const [pDesc, setPDesc] = useState("");
   const [pOpen, setPOpen] = useState(true);
 
-  const [appChar, setAppChar] = useState("");
   const [appSpec, setAppSpec] = useState("");
   const [appMsg, setAppMsg] = useState("");
+  const [myChars, setMyChars] = useState<
+    Array<{
+      id: number;
+      name: string;
+      realm: string;
+      flavor: string;
+      level: number;
+      className: string;
+      specName?: string;
+    }>
+  >([]);
+  const [myCharsLoaded, setMyCharsLoaded] = useState(false);
+  const [selectedCharId, setSelectedCharId] = useState<string>("");
+  const [bnetAuthed, setBnetAuthed] = useState(false);
 
   // Wishlist state
   const [wishItems, setWishItems] = useState<WishlistEntry[]>([]);
@@ -135,6 +148,36 @@ export function GuildOpsPanel(props: {
         const ad = (await ar.json()) as { applications?: GuildApplication[] };
         setApps(ad.applications || []);
       }
+      const cr = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/armory/my-characters`, {
+        headers: authHeaders(),
+      });
+      if (cr.status === 401) {
+        setBnetAuthed(false);
+        setMyChars([]);
+      } else if (cr.ok) {
+        const cd = (await cr.json()) as {
+          characters?: Array<{
+            id: number;
+            name: string;
+            realm: string;
+            flavor: string;
+            level: number;
+            className: string;
+            specName?: string;
+          }>;
+        };
+        const list = Array.isArray(cd.characters) ? cd.characters : [];
+        setBnetAuthed(true);
+        setMyChars(list);
+        if (list.length > 0 && !selectedCharId) {
+          const preferred = list.find((c) => c.flavor === props.flavor) ?? list[0];
+          setSelectedCharId(String(preferred.id));
+          setAppSpec(
+            [preferred.specName, preferred.className].filter(Boolean).join(" "),
+          );
+        }
+      }
+      setMyCharsLoaded(true);
     } catch {
       // Ignore unauthenticated fetch errors
     }
@@ -222,14 +265,19 @@ export function GuildOpsPanel(props: {
   async function submitApplication() {
     setErr(null);
     setMsg(null);
+    const chosen = myChars.find((c) => String(c.id) === selectedCharId);
+    if (!chosen) {
+      setErr("Connect Battle.net and select an Armory character to apply.");
+      return;
+    }
     const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/applications`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
-        characterName: appChar,
-        realm: props.realm,
-        flavor: props.flavor,
-        specNote: appSpec,
+        characterName: chosen.name,
+        realm: chosen.realm || props.realm,
+        flavor: chosen.flavor || props.flavor,
+        specNote: [chosen.specName, chosen.className].filter(Boolean).join(" ") || appSpec,
         message: appMsg,
       }),
     });
@@ -238,7 +286,6 @@ export function GuildOpsPanel(props: {
       setErr(d.error || "Sign in with Battle.net to apply.");
       return;
     }
-    setAppChar("");
     setAppSpec("");
     setAppMsg("");
     setMsg("Application submitted!");
@@ -499,19 +546,74 @@ export function GuildOpsPanel(props: {
             <p className="meta">No open recruitment post yet.</p>
           )}
 
-          {/* 1-Click Application Form */}
+          {/* 1-Click Application Form (Armory Character Selector — requires Battle.net) */}
           <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <h4 style={{ margin: 0 }}>Apply to {props.guildName}</h4>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <input className="lf-input" placeholder="Character name" value={appChar} onChange={(e) => setAppChar(e.target.value)} />
-              <input className="lf-input" placeholder="Class / Spec (e.g. Arms Warrior)" value={appSpec} onChange={(e) => setAppSpec(e.target.value)} />
-            </div>
-            <textarea className="lf-input" rows={2} placeholder="Brief note or link to your Armory / logs…" value={appMsg} onChange={(e) => setAppMsg(e.target.value)} />
-            <div>
-              <button type="button" className="lf-btn-primary" onClick={() => void submitApplication()}>
-                Submit Application
-              </button>
-            </div>
+            {!myCharsLoaded ? (
+              <div className="meta">Loading your Armory characters…</div>
+            ) : !bnetAuthed ? (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                <span className="meta">Connect Battle.net to apply with one of your Armory characters.</span>
+                <a
+                  href={`/${props.flavor}/armory`}
+                  className="lf-btn-primary"
+                  style={{ textDecoration: "none" }}
+                >
+                  Connect Battle.net
+                </a>
+              </div>
+            ) : myChars.length === 0 ? (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                <span className="meta">No synced Armory characters found yet.</span>
+                <a
+                  href={`/${props.flavor}/armory`}
+                  className="lf-btn-primary"
+                  style={{ textDecoration: "none" }}
+                >
+                  Sync Characters in Armory
+                </a>
+              </div>
+            ) : (
+              <>
+                <select
+                  className="lf-input"
+                  aria-label="Select Armory character"
+                  value={selectedCharId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedCharId(id);
+                    const c = myChars.find((x) => String(x.id) === id);
+                    if (c) {
+                      setAppSpec([c.specName, c.className].filter(Boolean).join(" "));
+                    }
+                  }}
+                >
+                  {myChars.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name} — {c.level} {[c.specName, c.className].filter(Boolean).join(" ")} ({c.realm})
+                    </option>
+                  ))}
+                </select>
+                <textarea
+                  className="lf-input"
+                  rows={2}
+                  maxLength={500}
+                  placeholder="Short blurb (experience, availability, goals)…"
+                  value={appMsg}
+                  onChange={(e) => setAppMsg(e.target.value)}
+                />
+                <div>
+                  <button
+                    type="button"
+                    className="lf-btn-primary"
+                    disabled={!selectedCharId}
+                    onClick={() => void submitApplication()}
+                  >
+                    Submit Application
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           {apps.length > 0 ? (
