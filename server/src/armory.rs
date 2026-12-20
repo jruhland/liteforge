@@ -2297,6 +2297,28 @@ pub struct CharacterFlavorQuery {
     pub flavor: String,
 }
 
+const LIVE_ARMORY_STALE_SECS: i64 = 30 * 60; // 30 minutes
+const PASSIVE_REFRESH_RETRY_SECS: i64 = 120; // 2m retry cooldown per owner
+
+fn is_live_armory_stale(synced_at: i64, now: i64) -> bool {
+    now.saturating_sub(synced_at) > LIVE_ARMORY_STALE_SECS
+}
+
+fn should_attempt_passive_refresh(owner_user_id: i64, now: i64) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static LAST_ATTEMPT: OnceLock<Mutex<HashMap<i64, i64>>> = OnceLock::new();
+    let map = LAST_ATTEMPT.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&prev) = guard.get(&owner_user_id) {
+        if now.saturating_sub(prev) < PASSIVE_REFRESH_RETRY_SECS {
+            return false;
+        }
+    }
+    guard.insert(owner_user_id, now);
+    true
+}
+
 pub async fn get_public_armory_character(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2308,8 +2330,8 @@ pub async fn get_public_armory_character(
     let pref_flavor = sanitize_part(&q.flavor, 24);
     let has_pref = !pref_flavor.is_empty() && pref_flavor != "all";
 
-    let (viewer_id, row_opt) = {
-        let db = state.db.lock().expect("db mutex poisoned");
+    let query_row = |st: &Arc<AppState>| {
+        let db = st.db.lock().expect("db mutex poisoned");
         let viewer = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
         let row = db
             .query_row(
@@ -2367,6 +2389,33 @@ pub async fn get_public_armory_character(
             .unwrap_or(None);
         (viewer, row)
     };
+
+    let (viewer_id, mut row_opt) = query_row(&state);
+
+    // Passively refresh live character from Battle.net if stale (>30m) before rendering.
+    // Saved builds/variants (`get_public_armory_build`) are never touched.
+    if let Some(ref existing) = row_opt {
+        let now = now_secs() as i64;
+        if existing.1 > 0
+            && is_live_armory_stale(existing.24, now)
+            && should_attempt_passive_refresh(existing.1, now)
+        {
+            let owner_uid = existing.1;
+            if let Ok(Ok(synced)) = tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                sync_user_characters_from_bnet(&state, owner_uid),
+            )
+            .await
+            {
+                if synced > 0 {
+                    let (_, refreshed) = query_row(&state);
+                    if refreshed.is_some() {
+                        row_opt = refreshed;
+                    }
+                }
+            }
+        }
+    }
 
     let Some(row) = row_opt else {
         return (
@@ -3354,5 +3403,14 @@ mod tests {
         assert_eq!(ranks.get("name:cruelty"), Some(&5));
         assert_eq!(ranks.get("1:2"), Some(&3));
         assert!(!ranks.contains_key("name:zero rank"));
+    }
+
+    #[test]
+    fn detects_stale_live_armory_threshold_at_30_minutes() {
+        let now = 2_000_000i64;
+        assert!(!is_live_armory_stale(now - (30 * 60 - 1), now));
+        assert!(!is_live_armory_stale(now - 30 * 60, now));
+        assert!(is_live_armory_stale(now - (30 * 60 + 1), now));
+        assert!(!is_live_armory_stale(now + 100, now));
     }
 }
