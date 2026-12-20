@@ -2391,6 +2391,7 @@ pub async fn get_guild_rankings(
     }
     (
         StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=60, stale-while-revalidate=180")],
         Json(serde_json::json!({ "flavor": flavor, "rankings": rows })),
     )
         .into_response()

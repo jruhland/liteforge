@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
+import { useMemo, useState } from "react";
 import { getFlavorInfo } from "./flavors";
+import { useGuildRaidEvents, useGuildTeams } from "./guildQueries";
 import { GuildOpsPanel } from "./GuildOpsPanel";
 import { GuildRaidEventsPanel } from "./GuildRaidEventsPanel";
 
@@ -198,47 +198,24 @@ export function WebGuildHubView(props: {
   onOpenPacks: () => void;
 }) {
   const { guild, bosses, recentReports, sharedPacks } = props.data;
-  const [teams, setTeams] = useState<
-    Array<{ id: number; name: string; raidDays: string; defaultLootRuleLabel: string; description: string }>
-  >([]);
-  const [pastRaids, setPastRaids] = useState<
-    Array<{ id: number; teamName: string; title: string; instanceName: string; startsAt: number; lootRuleLabel: string; signupCount: number }>
-  >([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const headers = webAuthHeaders();
-    fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${guild.id}/teams`, { headers })
-      .then((r) => (r.ok ? r.json() : { teams: [] }))
-      .then((d: { teams?: Array<{ id: number; name: string; raidDays: string; defaultLootRuleLabel: string; description: string }> }) => {
-        if (!cancelled) setTeams(Array.isArray(d.teams) ? d.teams : []);
-      })
-      .catch(() => {});
-    fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${guild.id}/raid-events`, { headers })
-      .then((r) => (r.ok ? r.json() : { events: [] }))
-      .then((d: { events?: Array<{ id: number; teamName: string; title: string; instanceName: string; startsAt: number; lootRuleLabel: string; signups?: unknown[] }> }) => {
-        if (cancelled) return;
-        const nowSec = Math.floor(Date.now() / 1000);
-        const list = (Array.isArray(d.events) ? d.events : [])
-          .filter((e) => e.startsAt < nowSec)
-          .sort((a, b) => b.startsAt - a.startsAt)
-          .slice(0, 12)
-          .map((e) => ({
-            id: e.id,
-            teamName: e.teamName || "",
-            title: e.title,
-            instanceName: e.instanceName,
-            startsAt: e.startsAt,
-            lootRuleLabel: e.lootRuleLabel,
-            signupCount: Array.isArray(e.signups) ? e.signups.length : 0,
-          }));
-        setPastRaids(list);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [guild.id]);
+  const { data: teams = [] } = useGuildTeams(guild.id);
+  const { data: raidEventsData } = useGuildRaidEvents(guild.id, null);
+  const pastRaids = useMemo(() => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    return (raidEventsData?.events ?? [])
+      .filter((e) => e.startsAt < nowSec)
+      .sort((a, b) => b.startsAt - a.startsAt)
+      .slice(0, 12)
+      .map((e) => ({
+        id: e.id,
+        teamName: e.teamName || "",
+        title: e.title,
+        instanceName: e.instanceName,
+        startsAt: e.startsAt,
+        lootRuleLabel: e.lootRuleLabel,
+        signupCount: Array.isArray(e.signups) ? e.signups.length : 0,
+      }));
+  }, [raidEventsData]);
 
   function findMatchingLog(raid: { instanceName: string; startsAt: number }) {
     const instLow = raid.instanceName.trim().toLowerCase();

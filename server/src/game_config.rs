@@ -571,6 +571,88 @@ pub async fn get_guides_config(
         .into_response()
 }
 
+// ============================================================================
+// Dynamic Talent Trees & Legacy Perks Config (`config_key = "talents"`)
+// Allows patching talent point caps, build strings, and node overrides in DB
+// without shipping a frontend rebuild.
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TalentsConfigPayload {
+    pub flavor: String,
+    pub version: i64,
+    pub client_build: String,
+    pub max_level: i64,
+    pub max_talent_points: i64,
+    pub first_talent_level: i64,
+    pub has_legacy_trees: bool,
+    pub max_legacy_points: i64,
+    pub node_overrides: serde_json::Value,
+}
+
+fn default_talents_config(flavor: &str) -> TalentsConfigPayload {
+    let is_forever = flavor == "forever";
+    TalentsConfigPayload {
+        flavor: flavor.to_string(),
+        version: 1,
+        client_build: if is_forever {
+            "1.60.1.71427".into()
+        } else {
+            String::new()
+        },
+        max_level: match flavor {
+            "classic" => 90,
+            "classic_anniversary" => 70,
+            "retail" => 80,
+            _ => 60,
+        },
+        max_talent_points: match flavor {
+            "classic_anniversary" => 61,
+            _ => 51,
+        },
+        first_talent_level: 10,
+        has_legacy_trees: is_forever,
+        max_legacy_points: if is_forever { 16 } else { 0 },
+        node_overrides: serde_json::json!({}),
+    }
+}
+
+pub fn load_talents_config(conn: &Connection, flavor: &str) -> TalentsConfigPayload {
+    let _ = init_game_config_table(conn);
+    let fl = crate::game_scope::normalize_flavor(flavor).to_string();
+    if let Ok(Some((ver, raw))) = crate::db::game_config_repo::get_config_json(conn, &fl, "talents")
+    {
+        if let Ok(mut parsed) = serde_json::from_str::<TalentsConfigPayload>(&raw) {
+            parsed.flavor = fl;
+            parsed.version = ver;
+            return parsed;
+        }
+    }
+    let def = default_talents_config(&fl);
+    if let Ok(payload) = serde_json::to_string(&def) {
+        let _ = crate::db::game_config_repo::seed_config_if_missing(conn, &fl, "talents", &payload, 0);
+    }
+    def
+}
+
+pub async fn get_talents_config(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GameConfigQuery>,
+) -> Response {
+    let flavor = q.flavor.as_deref().unwrap_or("forever");
+    let cfg = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        load_talents_config(&db, flavor)
+    };
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "public, max-age=300, stale-while-revalidate=600")],
+        Json(serde_json::to_value(cfg).unwrap()),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

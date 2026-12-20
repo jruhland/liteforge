@@ -5007,6 +5007,7 @@ pub async fn list_codex_factions(
 
     (
         StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
         Json(serde_json::json!({
             "flavor": flavor,
             "factions": rows,
@@ -5239,7 +5240,11 @@ pub async fn list_codex_zones(
             .cmp(&(a.quest_count + a.npc_count + a.object_count))
     });
     list.truncate(80);
-    Json(list)
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
+        Json(list),
+    )
 }
 
 pub async fn search_codex(

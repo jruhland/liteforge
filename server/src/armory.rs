@@ -2564,6 +2564,7 @@ pub async fn list_crafters(
 
     (
         StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=60, stale-while-revalidate=180")],
         Json(serde_json::json!({
             "flavor": flavor,
             "crafters": rows,

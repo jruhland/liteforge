@@ -1518,6 +1518,10 @@ async fn main() {
             get(game_config::get_guides_config),
         )
         .route(
+            "/api/v1/config/talents",
+            get(game_config::get_talents_config),
+        )
+        .route(
             "/api/v1/og/codex/{flavor}/{kind}/{id_png}",
             get(og_card::get_codex_og_card),
         )
