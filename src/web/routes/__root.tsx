@@ -132,6 +132,9 @@ function rewritePathForFlavor(pathname: string, nextSlug: string): string {
   if (section === "guides") {
     return `/${nextSlug}/guides`;
   }
+  if (section === "maps") {
+    return `/${nextSlug}/maps`;
+  }
   if (section === "packs") {
     return `/${nextSlug}/packs`;
   }
@@ -521,6 +524,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const isLogs = topSection === "logs";
   const isMarket = topSection === "market";
   const isGuides = topSection === "guides";
+  const isMaps = topSection === "maps";
   const isPacks = topSection === "packs";
   const isCodex =
     topSection === "codex" ||
@@ -766,6 +770,15 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   className={`lf-topnav-link ${isGuides ? "active" : ""}`}
                 >
                   Guides
+                </Link>
+                <Link
+                  to="/{-$flavor}/maps"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  search={{}}
+                  preload="intent"
+                  className={`lf-topnav-link ${isMaps ? "active" : ""}`}
+                >
+                  Maps
                 </Link>
                 <Link
                   to="/{-$flavor}/logs"
@@ -1146,6 +1159,15 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               className={`lf-topnav-link ${isGuides ? "active" : ""}`}
             >
               Guides
+            </Link>
+            <Link
+              to="/{-$flavor}/maps"
+              params={{ flavor: currentFlavorInfo.slug }}
+              search={{}}
+              preload="intent"
+              className={`lf-topnav-link ${isMaps ? "active" : ""}`}
+            >
+              Maps
             </Link>
             <Link
               to="/{-$flavor}/logs"

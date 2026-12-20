@@ -11534,3 +11534,135 @@ a.lf-dropdown-sync-btn {
   color: var(--gold-bright);
   border: 1px solid var(--border-gold);
 }
+
+/* Zone Maps & Rare Finder Atlas */
+.lf-atlas-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 20px 18px 40px;
+}
+
+.lf-atlas-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.lf-atlas-head h1 {
+  margin: 4px 0 4px;
+  font-size: 26px;
+}
+
+.lf-atlas-head p {
+  margin: 0;
+}
+
+.lf-atlas-grid {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .lf-atlas-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lf-atlas-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 76vh;
+}
+
+.lf-atlas-zone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.lf-atlas-zone-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.lf-atlas-zone-row:hover,
+.lf-atlas-zone-row.active {
+  border-color: var(--border-gold);
+  background: rgba(197, 155, 69, 0.12);
+}
+
+.lf-atlas-zone-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.lf-atlas-zone-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.lf-atlas-custom-pill {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+  border: 1px solid var(--border-gold);
+}
+
+.lf-atlas-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.lf-atlas-list-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.lf-atlas-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.lf-atlas-item-card:hover {
+  border-color: var(--border-gold);
+  background: rgba(197, 155, 69, 0.08);
+}
