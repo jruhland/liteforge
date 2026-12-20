@@ -7,6 +7,7 @@ Living memory for what LiteForge has **shipped**, what we've **decided**, and wh
 - [shipped.md](./shipped.md) — Features already built & released (with version tags and learnings).
 - [ideas.md](./ideas.md) — Ideas awaiting refinement, open backlog, and explicitly rejected/thrown-away concepts (with why).
 - [decisions.md](./decisions.md) — Product, UX, data, and engineering principles learned from user feedback.
+- [competitors/raiderio.md](./competitors/raiderio.md) — Competitive teardown & parity matrix for Raider.IO (`raiderio.com`).
 
 ## How to Use
 
