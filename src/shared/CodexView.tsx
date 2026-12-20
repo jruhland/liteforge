@@ -18,6 +18,7 @@ import {
   isTauriDesktop,
   loadWebAuthSession,
   sharedClient,
+  resolveApiBase,
 } from "./client";
 import {
   buildCodexPath,
@@ -219,6 +220,40 @@ export function CodexView(props: CodexViewProps) {
   const [kindFilter, setKindFilter] = useState<CodexEntityKind>(
     props.initialKind ?? "all",
   );
+  const [codexUiConfig, setCodexUiConfig] = useState<{
+    quickSearches: Array<{ label: string; q: string; kind: CodexEntityKind }>;
+    categories: Array<{ kind: CodexEntityKind; label: string; desc: string }>;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(
+      `${resolveApiBase()}/api/v1/config/codex?flavor=${encodeURIComponent(flavor)}`,
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          d: {
+            quickSearches?: Array<{ label: string; q: string; kind: CodexEntityKind }>;
+            categories?: Array<{ kind: CodexEntityKind; label: string; desc: string }>;
+          } | null,
+        ) => {
+          if (!cancelled && d) {
+            setCodexUiConfig({
+              quickSearches: Array.isArray(d.quickSearches) ? d.quickSearches : [],
+              categories: Array.isArray(d.categories) ? d.categories : [],
+            });
+          }
+        },
+      )
+      .catch(() => {
+        if (!cancelled) setCodexUiConfig(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [flavor]);
+
   const [factionsMode, setFactionsMode] = useState(false);
   const [factions, setFactions] = useState<CodexFactionEntry[]>([]);
   const [factionsLoading, setFactionsLoading] = useState(false);
@@ -813,18 +848,12 @@ export function CodexView(props: CodexViewProps) {
           </div>
         ) : null}
 
-        {!query.trim() && !zoneFilter && (
+        {!query.trim() && !zoneFilter && (codexUiConfig?.quickSearches?.length ?? 0) > 0 && (
           <div className="lf-codex-trending-row">
             <span>Popular:</span>
-            {[
-              { q: "Arcanite", kind: "item" as const },
-              { q: "Black Lotus", kind: "item" as const },
-              { q: "Thunderfury", kind: "item" as const },
-              { q: "Spell Power", kind: "item" as const },
-              { q: "Elwynn", kind: "quest" as const },
-            ].map((tag) => (
+            {codexUiConfig!.quickSearches.map((tag) => (
               <button
-                key={tag.q}
+                key={`${tag.kind}:${tag.q}`}
                 type="button"
                 className="lf-codex-trending-pill"
                 onClick={() => {
@@ -832,7 +861,7 @@ export function CodexView(props: CodexViewProps) {
                   setQuery(tag.q);
                 }}
               >
-                {tag.q}
+                {tag.label}
               </button>
             ))}
           </div>
@@ -2673,13 +2702,27 @@ export function CodexView(props: CodexViewProps) {
               }}
             >
               {(
-                [
-                  { kind: "item" as const, label: "Items", desc: "Gear, weapons, drops & quest rewards", count: stats?.itemCount ?? 0 },
-                  { kind: "quest" as const, label: "Quests", desc: "Chains, XP, objectives & rewards", count: stats?.questCount ?? 0 },
-                  { kind: "npc" as const, label: "NPCs", desc: "Bosses, rares, vendors & drop tables", count: stats?.npcCount ?? 0 },
-                  { kind: "spell" as const, label: "Spells", desc: "Abilities, ranks & crafted recipes", count: stats?.spellCount ?? 0 },
-                  { kind: "object" as const, label: "Objects", desc: "Chests, nodes & interactive spawns", count: stats?.objectCount ?? 0 },
-                ]
+                codexUiConfig?.categories?.length
+                  ? codexUiConfig.categories.map((c) => ({
+                      ...c,
+                      count:
+                        c.kind === "item"
+                          ? (stats?.itemCount ?? 0)
+                          : c.kind === "quest"
+                            ? (stats?.questCount ?? 0)
+                            : c.kind === "npc"
+                              ? (stats?.npcCount ?? 0)
+                              : c.kind === "spell"
+                                ? (stats?.spellCount ?? 0)
+                                : (stats?.objectCount ?? 0),
+                    }))
+                  : [
+                      { kind: "item" as const, label: "Items", desc: "Gear, weapons, drops & quest rewards", count: stats?.itemCount ?? 0 },
+                      { kind: "quest" as const, label: "Quests", desc: "Chains, XP, objectives & rewards", count: stats?.questCount ?? 0 },
+                      { kind: "npc" as const, label: "NPCs", desc: "Bosses, rares, vendors & drop tables", count: stats?.npcCount ?? 0 },
+                      { kind: "spell" as const, label: "Spells", desc: "Abilities, ranks & crafted recipes", count: stats?.spellCount ?? 0 },
+                      { kind: "object" as const, label: "Objects", desc: "Chests, nodes & interactive spawns", count: stats?.objectCount ?? 0 },
+                    ]
               ).map((cat) => (
                 <button
                   key={cat.kind}
@@ -2717,17 +2760,9 @@ export function CodexView(props: CodexViewProps) {
                 </span>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {[
-                  { label: "Arcanite", q: "Arcanite", kind: "item" as const },
-                  { label: "Black Lotus", q: "Black Lotus", kind: "item" as const },
-                  { label: "Thunderfury", q: "Thunderfury", kind: "item" as const },
-                  { label: "Spell Power", q: "Spell Power", kind: "item" as const },
-                  { label: "Trinket", q: "Trinket", kind: "item" as const },
-                  { label: "Mount Hyjal", q: "Hyjal", kind: "quest" as const },
-                  { label: "Riverglades", q: "Riverglades", kind: "quest" as const },
-                ].map((chip) => (
+                {(codexUiConfig?.quickSearches ?? []).map((chip) => (
                   <button
-                    key={chip.label}
+                    key={`${chip.kind}:${chip.label}`}
                     type="button"
                     className="lf-mini-btn"
                     onClick={() => {

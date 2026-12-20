@@ -336,6 +336,241 @@ pub async fn get_raid_planner_config(
         .into_response()
 }
 
+// ============================================================================
+// Flavor-Scoped Codex UI Config (`GET /api/v1/config/codex?flavor=...`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexQuickSearch {
+    pub label: String,
+    pub q: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexCategoryCard {
+    pub kind: String,
+    pub label: String,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexUiConfig {
+    pub flavor: String,
+    pub version: i64,
+    pub level_cap: u32,
+    pub quick_searches: Vec<CodexQuickSearch>,
+    pub categories: Vec<CodexCategoryCard>,
+}
+
+fn normalize_config_flavor(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "retail" | "mainline" => "retail".to_string(),
+        "classic" | "classic_era" | "era" | "tbc" | "tbc_classic" | "cataclysm" | "mop" | "mop_classic" => "classic".to_string(),
+        _ => "forever".to_string(),
+    }
+}
+
+pub fn default_codex_config(flavor: &str) -> CodexUiConfig {
+    let fl = normalize_config_flavor(flavor);
+    let categories = vec![
+        CodexCategoryCard { kind: "item".into(), label: "Items".into(), desc: "Gear, weapons, drops & quest rewards".into() },
+        CodexCategoryCard { kind: "quest".into(), label: "Quests".into(), desc: "Chains, XP, objectives & rewards".into() },
+        CodexCategoryCard { kind: "npc".into(), label: "NPCs".into(), desc: "Bosses, rares, vendors & drop tables".into() },
+        CodexCategoryCard { kind: "spell".into(), label: "Spells".into(), desc: "Abilities, ranks & crafted recipes".into() },
+        CodexCategoryCard { kind: "object".into(), label: "Objects".into(), desc: "Chests, nodes & interactive spawns".into() },
+    ];
+    let (level_cap, quick_searches) = match fl.as_str() {
+        "retail" => (
+            80,
+            vec![
+                CodexQuickSearch { label: "Trinket".into(), q: "Trinket".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Tier".into(), q: "Tier".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Enchant".into(), q: "Enchant".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Flask".into(), q: "Flask".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Mythic".into(), q: "Mythic".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Delves".into(), q: "Delve".into(), kind: "quest".into() },
+            ],
+        ),
+        "classic" => (
+            60,
+            vec![
+                CodexQuickSearch { label: "Arcanite".into(), q: "Arcanite".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Black Lotus".into(), q: "Black Lotus".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Thunderfury".into(), q: "Thunderfury".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Molten Core".into(), q: "Molten Core".into(), kind: "quest".into() },
+                CodexQuickSearch { label: "Onyxia".into(), q: "Onyxia".into(), kind: "npc".into() },
+                CodexQuickSearch { label: "Naxxramas".into(), q: "Naxxramas".into(), kind: "quest".into() },
+            ],
+        ),
+        _ => (
+            60,
+            vec![
+                CodexQuickSearch { label: "Arcanite".into(), q: "Arcanite".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Black Lotus".into(), q: "Black Lotus".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Spell Power".into(), q: "Spell Power".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Trinket".into(), q: "Trinket".into(), kind: "item".into() },
+                CodexQuickSearch { label: "Mount Hyjal".into(), q: "Hyjal".into(), kind: "quest".into() },
+                CodexQuickSearch { label: "Riverglades".into(), q: "Riverglades".into(), kind: "quest".into() },
+            ],
+        ),
+    };
+    CodexUiConfig {
+        flavor: fl,
+        version: 1,
+        level_cap,
+        quick_searches,
+        categories,
+    }
+}
+
+pub fn load_codex_config(conn: &Connection, flavor: &str) -> CodexUiConfig {
+    let fl = normalize_config_flavor(flavor);
+    let _ = init_game_config_table(conn);
+    if let Ok(Some((ver, raw))) = crate::db::game_config_repo::get_config_json(conn, &fl, "codex_ui") {
+        if let Ok(mut parsed) = serde_json::from_str::<CodexUiConfig>(&raw) {
+            parsed.flavor = fl;
+            parsed.version = ver;
+            return parsed;
+        }
+    }
+    let def = default_codex_config(&fl);
+    if let Ok(payload) = serde_json::to_string(&def) {
+        let _ = crate::db::game_config_repo::seed_config_if_missing(conn, &fl, "codex_ui", &payload, 0);
+    }
+    def
+}
+
+pub async fn get_codex_config(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GameConfigQuery>,
+) -> Response {
+    let flavor = q.flavor.as_deref().unwrap_or("forever");
+    let cfg = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        load_codex_config(&db, flavor)
+    };
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "public, max-age=300")],
+        Json(serde_json::to_value(cfg).unwrap()),
+    )
+        .into_response()
+}
+
+// ============================================================================
+// Flavor-Scoped Guides Config (`GET /api/v1/config/guides?flavor=...`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideMilestone {
+    pub range: String,
+    pub zones: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuidesConfig {
+    pub flavor: String,
+    pub version: i64,
+    pub headline: String,
+    pub tagline: String,
+    pub in_game_callout: String,
+    pub milestones_title: String,
+    pub route_milestones: Vec<GuideMilestone>,
+}
+
+pub fn default_guides_config(flavor: &str) -> GuidesConfig {
+    let fl = normalize_config_flavor(flavor);
+    match fl.as_str() {
+        "retail" => GuidesConfig {
+            flavor: fl,
+            version: 1,
+            headline: "Class Builds & Rotations".into(),
+            tagline: "Modern talent priorities, openers, core rotations, and raid/Mythic+ utility guides.".into(),
+            in_game_callout: "Use LiteForge Desktop to keep your combat logs, Armory gear, and encounter guides synced automatically across patches.".into(),
+            milestones_title: "Endgame Progression Path".into(),
+            route_milestones: vec![
+                GuideMilestone { range: "Campaign".into(), zones: "Leveling Story & Side Hubs".into(), note: "Unlock account-wide renown, flying, and endgame activities.".into() },
+                GuideMilestone { range: "Delves / Heroic".into(), zones: "Delves & Heroic Dungeons".into(), note: "Fast solo & group gearing right into the Great Vault.".into() },
+                GuideMilestone { range: "M+ / Raid".into(), zones: "Mythic+ Keys & Current Raid".into(), note: "Optimize weekly Vault slots, tier set bonuses, and crafted embellishments.".into() },
+            ],
+        },
+        "classic" => GuidesConfig {
+            flavor: fl,
+            version: 1,
+            headline: "Class Builds & Rotations".into(),
+            tagline: "Opinionated Classic specs, openers, core rotations, and train-vs-skip lists to save gold for your mount.".into(),
+            in_game_callout: "Class guides cover build & rotation only — follow your in-game questing route and dungeon brackets for step-by-step progression.".into(),
+            milestones_title: "1–60 Classic Zone Progression".into(),
+            route_milestones: vec![
+                GuideMilestone { range: "1–12".into(), zones: "Starting Zones".into(), note: "Fast class quests & weapon upgrades first.".into() },
+                GuideMilestone { range: "12–24".into(), zones: "Barrens / Westfall / Darkshore / Loch Modan".into(), note: "Keep quest hubs tightly grouped to reduce travel.".into() },
+                GuideMilestone { range: "24–38".into(), zones: "Ashenvale / Hillsbrad / Duskwood / STV I".into(), note: "Run SM Library/Armory & bank gold for your Lv 40 mount.".into() },
+                GuideMilestone { range: "38–48".into(), zones: "STV II / Badlands / Tanaris / Feralas".into(), note: "Grab Blasted Lands AH turn-ins at Lv 45+ for easy bonus XP.".into() },
+                GuideMilestone { range: "48–56".into(), zones: "Un'Goro / Searing Gorge / Felwood / WPL".into(), note: "Focus green/yellow chains and pre-raid BRD attunements.".into() },
+                GuideMilestone { range: "56–60".into(), zones: "EPL / Winterspring / LBRS / Stratholme".into(), note: "Finish Onyxia & Molten Core attunements while hitting 60.".into() },
+            ],
+        },
+        _ => GuidesConfig {
+            flavor: fl,
+            version: 1,
+            headline: "Class Builds & Rotations".into(),
+            tagline: "Opinionated specs, openers, core rotations, and train-vs-skip lists for WoW Forever. For step-by-step questing, follow our in-game path inside LiteForge Companion Guide.".into(),
+            in_game_callout: "Class guides cover build & rotation only — install LiteForge Companion Guide in LiteForge Desktop for live auto-advancing quest steps (Riverglades at 40, Blasted Lands AH turn-ins at 45, Mount Hyjal at 57).".into(),
+            milestones_title: "In-Game Path Highlights (WoW Forever)".into(),
+            route_milestones: vec![
+                GuideMilestone { range: "1–12".into(), zones: "Starting Zones".into(), note: "Fast class quests & weapon upgrades first.".into() },
+                GuideMilestone { range: "12–22".into(), zones: "Barrens / Westfall / Darkshore".into(), note: "Keep quest log lean under the 40-quest cap.".into() },
+                GuideMilestone { range: "22–34".into(), zones: "Ashenvale / Stonetalon / Duskwood / Wetlands".into(), note: "Unlock travel forms & Dalaran prep.".into() },
+                GuideMilestone { range: "34–39".into(), zones: "Desolace / Shen'dralas / STV I / Dustwallow".into(), note: "Bank mount gold & grab the Riverglades breadcrumb.".into() },
+                GuideMilestone { range: "40–45".into(), zones: "Riverglades (Straight at 40!) / Krol'dok / STV II / Tanaris I".into(), note: "Enter Riverglades immediately at 40 — top XP/hr & gold hub in WoW Forever.".into() },
+                GuideMilestone { range: "45–56".into(), zones: "Blasted Lands AH Turn-Ins / Tanaris II / Un'Goro / Azshara / Felwood".into(), note: "Buy all 5 Blasted Lands turn-in bundles on the AH for instant free XP!".into() },
+                GuideMilestone { range: "57–60".into(), zones: "Mount Hyjal".into(), note: "Enter Mount Hyjal as early as 57 for peak XP/hr & upgrades.".into() },
+            ],
+        },
+    }
+}
+
+pub fn load_guides_config(conn: &Connection, flavor: &str) -> GuidesConfig {
+    let fl = normalize_config_flavor(flavor);
+    let _ = init_game_config_table(conn);
+    if let Ok(Some((ver, raw))) = crate::db::game_config_repo::get_config_json(conn, &fl, "guides_ui") {
+        if let Ok(mut parsed) = serde_json::from_str::<GuidesConfig>(&raw) {
+            parsed.flavor = fl;
+            parsed.version = ver;
+            return parsed;
+        }
+    }
+    let def = default_guides_config(&fl);
+    if let Ok(payload) = serde_json::to_string(&def) {
+        let _ = crate::db::game_config_repo::seed_config_if_missing(conn, &fl, "guides_ui", &payload, 0);
+    }
+    def
+}
+
+pub async fn get_guides_config(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GameConfigQuery>,
+) -> Response {
+    let flavor = q.flavor.as_deref().unwrap_or("forever");
+    let cfg = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        load_guides_config(&db, flavor)
+    };
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "public, max-age=300")],
+        Json(serde_json::to_value(cfg).unwrap()),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +598,27 @@ mod tests {
         let reloaded = load_raid_planner_config(&conn, "forever");
         assert_eq!(reloaded.version, 2);
         assert_eq!(reloaded.boss_overlays[0].recommended_tanks, 5);
+    }
+
+    #[test]
+    fn codex_and_guides_configs_are_strictly_flavor_scoped() {
+        let conn = Connection::open_in_memory().unwrap();
+
+        let fc = load_codex_config(&conn, "forever");
+        let cc = load_codex_config(&conn, "classic");
+        let rc = load_codex_config(&conn, "retail");
+        assert!(fc.quick_searches.iter().any(|s| s.label == "Riverglades"));
+        assert!(!cc.quick_searches.iter().any(|s| s.label == "Riverglades"));
+        assert!(!rc.quick_searches.iter().any(|s| s.label == "Riverglades"));
+        assert!(rc.level_cap > cc.level_cap);
+
+        let fg = load_guides_config(&conn, "forever");
+        let cg = load_guides_config(&conn, "classic");
+        let rg = load_guides_config(&conn, "retail");
+        assert!(fg.route_milestones.iter().any(|m| m.zones.contains("Riverglades")));
+        assert!(!cg.route_milestones.iter().any(|m| m.zones.contains("Riverglades")));
+        assert!(!rg.route_milestones.iter().any(|m| m.zones.contains("Riverglades")));
+        assert!(!fg.in_game_callout.to_ascii_lowercase().contains("molten core"));
+        assert!(cg.route_milestones.iter().any(|m| m.note.contains("Molten Core")));
     }
 }

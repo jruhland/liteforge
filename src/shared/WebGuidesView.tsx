@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CommunityGuidesPanel } from "./CommunityGuidesPanel";
+import { resolveApiBase } from "./client";
 import { getFlavorInfo } from "./flavors";
 import type { WebCommunityPackSummary } from "./types";
 import { WebRaidPlannerView } from "./WebRaidPlannerView";
@@ -406,15 +407,15 @@ export const CLASS_GUIDES: ClassGuideEntry[] = [
   },
 ];
 
-const FOREVER_ROUTE_MILESTONES = [
-  { range: "1–12", zones: "Starting Zones", note: "Fast class quests & weapon upgrades first." },
-  { range: "12–22", zones: "Barrens / Westfall / Darkshore", note: "Keep quest log lean under the 40-quest cap." },
-  { range: "22–34", zones: "Ashenvale / Stonetalon / Duskwood / Wetlands", note: "Unlock travel forms & Dalaran prep." },
-  { range: "34–39", zones: "Desolace / Shen'dralas / STV I / Dustwallow", note: "Bank mount gold & grab the Riverglades breadcrumb." },
-  { range: "40–45", zones: "Riverglades (Straight at 40!) / Krol'dok / STV II / Tanaris I", note: "Enter Riverglades immediately at 40 — top XP/hr & gold hub in WoW Forever." },
-  { range: "45–56", zones: "Blasted Lands AH Turn-Ins / Tanaris II / Un'Goro / Azshara / Felwood", note: "Buy all 5 Blasted Lands turn-in bundles on the AH for instant free XP!" },
-  { range: "57–60", zones: "Mount Hyjal", note: "Enter Mount Hyjal as early as 57 for peak XP/hr & upgrades." },
-];
+export interface GuidesBackendConfig {
+  flavor: string;
+  version: number;
+  headline: string;
+  tagline: string;
+  inGameCallout: string;
+  milestonesTitle: string;
+  routeMilestones: Array<{ range: string; zones: string; note: string }>;
+}
 
 export interface EncounterBoss {
   name: string;
@@ -578,7 +579,25 @@ export function WebGuidesView({
   onOpenLogs,
 }: WebGuidesViewProps) {
   const flInfo = getFlavorInfo(activeFlavor);
+  const [guidesCfg, setGuidesCfg] = useState<GuidesBackendConfig | null>(null);
   const [guideTab, setGuideTab] = useState<"leveling" | "encounters" | "raid-planner" | "community">("leveling");
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(
+      `${resolveApiBase()}/api/v1/config/guides?flavor=${encodeURIComponent(activeFlavor)}`,
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: GuidesBackendConfig | null) => {
+        if (!cancelled) setGuidesCfg(d);
+      })
+      .catch(() => {
+        if (!cancelled) setGuidesCfg(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFlavor]);
   const [instanceFilter, setInstanceFilter] = useState<"all" | "dungeon" | "raid">("all");
   const [selectedInstanceId, setSelectedInstanceId] = useState("onyxia");
   const [selectedClassId, setSelectedClassId] = useState("hunter");
@@ -631,17 +650,12 @@ export function WebGuidesView({
       <section className="lf-guides-hero">
         <div>
           <span className="lf-guides-kicker">
-            {flInfo.label} · Class Builds &amp; Rotations
+            {flInfo.label} · {guidesCfg?.headline || "Class Builds & Rotations"}
           </span>
-          <h1>Class Builds &amp; Rotations</h1>
+          <h1>{guidesCfg?.headline || "Class Builds & Rotations"}</h1>
           <p className="meta">
-            Opinionated specs, openers, core rotations, and train-vs-skip lists
-            for every class. For the step-by-step 1–60 quest path (including{" "}
-            <strong>Riverglades at 40</strong>,{" "}
-            <strong>Blasted Lands AH turn-ins</strong>, and{" "}
-            <strong>Mount Hyjal at 57</strong>), follow our{" "}
-            <strong>in-game path</strong> inside the LiteForge Companion Guide
-            addon.
+            {guidesCfg?.tagline ||
+              "Opinionated specs, openers, core rotations, and train-vs-skip lists for every class."}
           </p>
         </div>
         <div className="lf-guides-hero-actions">
@@ -900,21 +914,20 @@ export function WebGuidesView({
                 ))}
               </ol>
             </div>
-            <div
-              style={{
-                marginTop: 14,
-                padding: "10px 12px",
-                borderRadius: 8,
-                background: "rgba(99, 102, 241, 0.10)",
-                border: "1px solid rgba(99, 102, 241, 0.28)",
-                fontSize: "0.86rem",
-              }}
-            >
-              <strong>Follow the in-game path:</strong> Class guides cover build
-              &amp; rotation only — install <strong>LiteForge Companion Guide</strong>{" "}
-              in LiteForge Desktop for live auto-advancing quest steps (Riverglades
-              at 40, Blasted Lands AH turn-ins at 45, Mount Hyjal at 57).
-            </div>
+            {guidesCfg?.inGameCallout && (
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  background: "rgba(99, 102, 241, 0.10)",
+                  border: "1px solid rgba(99, 102, 241, 0.28)",
+                  fontSize: "0.86rem",
+                }}
+              >
+                {guidesCfg.inGameCallout}
+              </div>
+            )}
           </div>
 
           <div className="lf-section-card">
@@ -937,10 +950,11 @@ export function WebGuidesView({
         </div>
       </section>
 
-      {/* Leveling Route Milestones */}
+      {/* Leveling Route Milestones (strictly backend-driven per game flavor) */}
+      {(guidesCfg?.routeMilestones?.length ?? 0) > 0 && (
       <section className="lf-section-card lf-guides-section">
         <div className="lf-guides-row-head">
-          <h4>In-Game Path Highlights ({flInfo.label})</h4>
+          <h4>{guidesCfg!.milestonesTitle || `Progression (${flInfo.label})`}</h4>
           {onOpenPacks && (
             <button
               type="button"
@@ -952,7 +966,7 @@ export function WebGuidesView({
           )}
         </div>
         <div className="lf-guides-milestones">
-          {FOREVER_ROUTE_MILESTONES.map((m) => (
+          {guidesCfg!.routeMilestones.map((m) => (
             <div key={m.range} className="lf-guides-milestone-card">
               <span className="lf-guides-lvl-badge">{m.range}</span>
               <strong>{m.zones}</strong>
@@ -961,6 +975,7 @@ export function WebGuidesView({
           ))}
         </div>
       </section>
+      )}
 
       {/* Community Shared Leveling Guides */}
       <section className="lf-section-card lf-guides-section">
