@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
+import { ClassSpecNeedsPicker, WeeklyRaidCalendarPicker } from "./RecruitmentPickers";
 
 interface RecruitmentPost {
   guildId: number;
@@ -468,7 +469,6 @@ export function GuildOpsPanel(props: {
                   <span style={{ fontSize: 12, color: "#9ca3af" }}>
                     {post.roleTags ? `Seeking: ${post.roleTags}` : ""}
                     {post.raidTimes ? ` · ${post.raidTimes}` : ""}
-                    {post.lootSystem ? ` · ${post.lootSystem}` : ""}
                   </span>
                 </div>
                 {props.isMember ? (
@@ -482,12 +482,9 @@ export function GuildOpsPanel(props: {
           ) : props.isMember ? (
             <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <h4 style={{ margin: 0 }}>Recruitment Post</h4>
-              <input className="lf-input" placeholder="Headline (e.g. Semi-hardcore Sun/Tue raiding)" value={pTitle} onChange={(e) => setPTitle(e.target.value)} />
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <input className="lf-input" placeholder="Roles needed (e.g. Resto Shaman, Fury)" value={pRoles} onChange={(e) => setPRoles(e.target.value)} />
-                <input className="lf-input" placeholder="Raid times" value={pTimes} onChange={(e) => setPTimes(e.target.value)} />
-                <input className="lf-input" placeholder="Loot system" value={pLoot} onChange={(e) => setPLoot(e.target.value)} />
-              </div>
+              <input className="lf-input" placeholder="Headline (e.g. Semi-hardcore progression)" value={pTitle} onChange={(e) => setPTitle(e.target.value)} />
+              <ClassSpecNeedsPicker value={pRoles} onChange={setPRoles} />
+              <WeeklyRaidCalendarPicker value={pTimes} onChange={setPTimes} />
               <textarea className="lf-input" rows={3} placeholder="Details & expectations…" value={pDesc} onChange={(e) => setPDesc(e.target.value)} />
               <label style={{ fontSize: 12, color: "#d1d5db", display: "flex", alignItems: "center", gap: 6 }}>
                 <input type="checkbox" checked={pOpen} onChange={(e) => setPOpen(e.target.checked)} />
