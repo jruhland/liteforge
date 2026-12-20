@@ -102,7 +102,7 @@ function saveWebAuthSession(sess: SharedAuthSession | null) {
   }
 }
 
-function webAuthHeaders(): Record<string, string> {
+export function webAuthHeaders(): Record<string, string> {
   const sess = loadWebAuthSession();
   return sess?.token && sess.token !== "cookie"
     ? { Authorization: `Bearer ${sess.token}` }

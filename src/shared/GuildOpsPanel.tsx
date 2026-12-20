@@ -1,0 +1,579 @@
+import { useEffect, useMemo, useState } from "react";
+import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
+
+interface RecruitmentPost {
+  guildId: number;
+  title: string;
+  roleTags: string;
+  raidTimes: string;
+  lootSystem: string;
+  description: string;
+  isOpen: boolean;
+}
+
+interface GuildApplication {
+  id: number;
+  applicantName: string;
+  characterName: string;
+  realm: string;
+  specNote: string;
+  message: string;
+  status: string;
+  createdAt: number;
+}
+
+interface WishlistEntry {
+  memberName: string;
+  characterName: string;
+  itemId: number;
+  itemName: string;
+  bossName: string;
+  priority: string;
+  isMine: boolean;
+}
+
+interface LootAward {
+  id: number;
+  itemName: string;
+  bossName: string;
+  awardedTo: string;
+  note: string;
+  awardedBy: string;
+  awardedAt: number;
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  return { ...webAuthHeaders(), ...(extra || {}) };
+}
+
+export function GuildOpsPanel(props: {
+  guildId: number;
+  guildName: string;
+  realm: string;
+  flavor: string;
+  isMember: boolean;
+  latestReportCode?: string;
+}) {
+  const [tab, setTab] = useState<"recruitment" | "wishlist" | "discord">("recruitment");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  // Recruitment state
+  const [post, setPost] = useState<RecruitmentPost | null>(null);
+  const [apps, setApps] = useState<GuildApplication[]>([]);
+  const [editingPost, setEditingPost] = useState(false);
+  const [pTitle, setPTitle] = useState("");
+  const [pRoles, setPRoles] = useState("");
+  const [pTimes, setPTimes] = useState("");
+  const [pLoot, setPLoot] = useState("");
+  const [pDesc, setPDesc] = useState("");
+  const [pOpen, setPOpen] = useState(true);
+
+  const [appChar, setAppChar] = useState("");
+  const [appSpec, setAppSpec] = useState("");
+  const [appMsg, setAppMsg] = useState("");
+
+  // Wishlist state
+  const [wishItems, setWishItems] = useState<WishlistEntry[]>([]);
+  const [awards, setAwards] = useState<LootAward[]>([]);
+  const [wChar, setWChar] = useState("");
+  const [wItem, setWItem] = useState("");
+  const [wBoss, setWBoss] = useState("");
+  const [wPrio, setWPrio] = useState<"high" | "med" | "low">("high");
+  const [aItem, setAItem] = useState("");
+  const [aBoss, setABoss] = useState("");
+  const [aTo, setATo] = useState("");
+  const [aNote, setANote] = useState("");
+
+  // Webhook state
+  const [whConfigured, setWhConfigured] = useState(false);
+  const [whMasked, setWhMasked] = useState("");
+  const [whEnabled, setWhEnabled] = useState(false);
+  const [whInput, setWhInput] = useState("");
+
+  async function loadRecruitment() {
+    try {
+      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/recruitment`);
+      if (r.ok) {
+        const d = (await r.json()) as { post?: RecruitmentPost | null };
+        setPost(d.post ?? null);
+        if (d.post) {
+          setPTitle(d.post.title || "");
+          setPRoles(d.post.roleTags || "");
+          setPTimes(d.post.raidTimes || "");
+          setPLoot(d.post.lootSystem || "");
+          setPDesc(d.post.description || "");
+          setPOpen(Boolean(d.post.isOpen));
+        }
+      }
+      const ar = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/applications`, {
+        headers: authHeaders(),
+      });
+      if (ar.ok) {
+        const ad = (await ar.json()) as { applications?: GuildApplication[] };
+        setApps(ad.applications || []);
+      }
+    } catch {
+      // Ignore unauthenticated fetch errors
+    }
+  }
+
+  async function loadWishlist() {
+    try {
+      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/wishlist`, {
+        headers: authHeaders(),
+      });
+      if (r.ok) {
+        const d = (await r.json()) as { items?: WishlistEntry[]; awards?: LootAward[] };
+        setWishItems(d.items || []);
+        setAwards(d.awards || []);
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  }
+
+  async function loadWebhook() {
+    if (!props.isMember) return;
+    try {
+      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/webhook`, {
+        headers: authHeaders(),
+      });
+      if (r.ok) {
+        const d = (await r.json()) as {
+          configured?: boolean;
+          maskedUrl?: string;
+          enabled?: boolean;
+        };
+        setWhConfigured(Boolean(d.configured));
+        setWhMasked(d.maskedUrl || "");
+        setWhEnabled(Boolean(d.enabled));
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  useEffect(() => {
+    void loadRecruitment();
+    void loadWishlist();
+    void loadWebhook();
+  }, [props.guildId, props.isMember]);
+
+  const wishByBoss = useMemo(() => {
+    const map = new Map<string, WishlistEntry[]>();
+    for (const it of wishItems) {
+      const key = it.bossName || "General";
+      const list = map.get(key) || [];
+      list.push(it);
+      map.set(key, list);
+    }
+    return Array.from(map.entries());
+  }, [wishItems]);
+
+  async function saveRecruitmentPost() {
+    setErr(null);
+    setMsg(null);
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/recruitment`, {
+      method: "PUT",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        flavor: props.flavor,
+        title: pTitle,
+        roleTags: pRoles,
+        raidTimes: pTimes,
+        lootSystem: pLoot,
+        description: pDesc,
+        isOpen: pOpen,
+      }),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Failed to save recruitment post.");
+      return;
+    }
+    setEditingPost(false);
+    setMsg("Recruitment post updated.");
+    await loadRecruitment();
+  }
+
+  async function submitApplication() {
+    setErr(null);
+    setMsg(null);
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/applications`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        characterName: appChar,
+        realm: props.realm,
+        flavor: props.flavor,
+        specNote: appSpec,
+        message: appMsg,
+      }),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Sign in with Battle.net to apply.");
+      return;
+    }
+    setAppChar("");
+    setAppSpec("");
+    setAppMsg("");
+    setMsg("Application submitted!");
+    await loadRecruitment();
+  }
+
+  async function decideApp(appId: number, action: "accept" | "decline") {
+    setErr(null);
+    await fetch(
+      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/applications/${appId}/decide`,
+      {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ action }),
+      },
+    );
+    await loadRecruitment();
+  }
+
+  async function addWishlistItem() {
+    setErr(null);
+    setMsg(null);
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/wishlist`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        characterName: wChar,
+        itemName: wItem,
+        bossName: wBoss || "General",
+        priority: wPrio,
+      }),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Join this guild to add wishlist items.");
+      return;
+    }
+    setWItem("");
+    setWBoss("");
+    setMsg("Added to wishlist.");
+    await loadWishlist();
+  }
+
+  async function removeWishlistItem(itemName: string) {
+    await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/wishlist`, {
+      method: "DELETE",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ itemName }),
+    });
+    await loadWishlist();
+  }
+
+  async function recordAward() {
+    setErr(null);
+    setMsg(null);
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/loot-awards`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        itemName: aItem,
+        bossName: aBoss,
+        awardedTo: aTo,
+        note: aNote,
+      }),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Failed to record loot award.");
+      return;
+    }
+    setAItem("");
+    setABoss("");
+    setATo("");
+    setANote("");
+    setMsg("Loot award logged.");
+    await loadWishlist();
+  }
+
+  async function saveWebhook() {
+    setErr(null);
+    setMsg(null);
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/webhook`, {
+      method: "PUT",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        discordWebhookUrl: whInput,
+        enabled: whEnabled,
+      }),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Failed to save webhook.");
+      return;
+    }
+    const d = (await r.json()) as { configured?: boolean; maskedUrl?: string; enabled?: boolean };
+    setWhConfigured(Boolean(d.configured));
+    setWhMasked(d.maskedUrl || "");
+    setWhEnabled(Boolean(d.enabled));
+    setWhInput("");
+    setMsg("Discord webhook updated.");
+  }
+
+  async function sendWebhookTest() {
+    setErr(null);
+    setMsg(null);
+    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/webhook/test`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))) as { error?: string };
+      setErr(d.error || "Webhook test failed.");
+      return;
+    }
+    setMsg("Test embed sent to Discord!");
+  }
+
+  const recapUrl = props.latestReportCode
+    ? `${DEFAULT_SERVER_BASE}/api/v1/og/raid-recap/${encodeURIComponent(props.latestReportCode)}.png`
+    : "";
+
+  return (
+    <div className="lf-section-card" style={{ marginTop: 18 }}>
+      <div className="lf-guides-row-head" style={{ marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
+        <div className="lf-guides-spec-tabs">
+          <button
+            type="button"
+            className={`lf-guides-class-pill ${tab === "recruitment" ? "active" : ""}`}
+            onClick={() => setTab("recruitment")}
+          >
+            Recruitment
+          </button>
+          <button
+            type="button"
+            className={`lf-guides-class-pill ${tab === "wishlist" ? "active" : ""}`}
+            onClick={() => setTab("wishlist")}
+          >
+            Loot Wishlist ({wishItems.length})
+          </button>
+          <button
+            type="button"
+            className={`lf-guides-class-pill ${tab === "discord" ? "active" : ""}`}
+            onClick={() => setTab("discord")}
+          >
+            Raid Recap &amp; Discord
+          </button>
+        </div>
+      </div>
+
+      {err ? <div className="lf-armory-empty" style={{ color: "#fca5a5" }}>{err}</div> : null}
+      {msg ? <div className="lf-wow-tree-empty-note" style={{ borderRadius: 6, marginBottom: 10 }}>{msg}</div> : null}
+
+      {tab === "recruitment" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {post && !editingPost ? (
+            <div className="lf-armory-pvp-card">
+              <div className="lf-guides-row-head">
+                <div>
+                  <h3 style={{ margin: 0 }}>{post.title || `${props.guildName} is Recruiting`}</h3>
+                  <span style={{ fontSize: 12, color: "#9ca3af" }}>
+                    {post.roleTags ? `Seeking: ${post.roleTags}` : ""}
+                    {post.raidTimes ? ` · ${post.raidTimes}` : ""}
+                    {post.lootSystem ? ` · ${post.lootSystem}` : ""}
+                  </span>
+                </div>
+                {props.isMember ? (
+                  <button type="button" className="lf-mini-btn" onClick={() => setEditingPost(true)}>
+                    Edit Post
+                  </button>
+                ) : null}
+              </div>
+              {post.description ? <p className="meta" style={{ marginBottom: 0 }}>{post.description}</p> : null}
+            </div>
+          ) : props.isMember ? (
+            <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <h4 style={{ margin: 0 }}>Recruitment Post</h4>
+              <input className="lf-input" placeholder="Headline (e.g. Semi-hardcore Sun/Tue raiding)" value={pTitle} onChange={(e) => setPTitle(e.target.value)} />
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input className="lf-input" placeholder="Roles needed (e.g. Resto Shaman, Fury)" value={pRoles} onChange={(e) => setPRoles(e.target.value)} />
+                <input className="lf-input" placeholder="Raid times" value={pTimes} onChange={(e) => setPTimes(e.target.value)} />
+                <input className="lf-input" placeholder="Loot system" value={pLoot} onChange={(e) => setPLoot(e.target.value)} />
+              </div>
+              <textarea className="lf-input" rows={3} placeholder="Details & expectations…" value={pDesc} onChange={(e) => setPDesc(e.target.value)} />
+              <label style={{ fontSize: 12, color: "#d1d5db", display: "flex", alignItems: "center", gap: 6 }}>
+                <input type="checkbox" checked={pOpen} onChange={(e) => setPOpen(e.target.checked)} />
+                Open for applications
+              </label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" className="lf-btn-primary" onClick={() => void saveRecruitmentPost()}>Save Post</button>
+                {post ? <button type="button" className="lf-btn-ghost" onClick={() => setEditingPost(false)}>Cancel</button> : null}
+              </div>
+            </div>
+          ) : (
+            <p className="meta">No open recruitment post yet.</p>
+          )}
+
+          {/* 1-Click Application Form */}
+          <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <h4 style={{ margin: 0 }}>Apply to {props.guildName}</h4>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input className="lf-input" placeholder="Character name" value={appChar} onChange={(e) => setAppChar(e.target.value)} />
+              <input className="lf-input" placeholder="Class / Spec (e.g. Arms Warrior)" value={appSpec} onChange={(e) => setAppSpec(e.target.value)} />
+            </div>
+            <textarea className="lf-input" rows={2} placeholder="Brief note or link to your Armory / logs…" value={appMsg} onChange={(e) => setAppMsg(e.target.value)} />
+            <div>
+              <button type="button" className="lf-btn-primary" onClick={() => void submitApplication()}>
+                Submit Application
+              </button>
+            </div>
+          </div>
+
+          {apps.length > 0 ? (
+            <div className="lf-armory-pvp-card">
+              <h4 style={{ margin: "0 0 8px" }}>Applications ({apps.length})</h4>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {apps.map((a) => (
+                  <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", borderBottom: "1px solid rgba(148,163,184,0.14)", paddingBottom: 8 }}>
+                    <div>
+                      <strong>{a.characterName}</strong>
+                      {a.specNote ? <span style={{ color: "#9ca3af" }}> · {a.specNote}</span> : null}
+                      <span className="lf-crafter-skill" style={{ marginLeft: 8 }}>{a.status}</span>
+                      {a.message ? <div className="meta">{a.message}</div> : null}
+                    </div>
+                    {props.isMember && a.status === "pending" ? (
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button type="button" className="lf-mini-btn" onClick={() => void decideApp(a.id, "accept")}>Accept</button>
+                        <button type="button" className="lf-mini-btn" onClick={() => void decideApp(a.id, "decline")}>Decline</button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : tab === "wishlist" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {props.isMember ? (
+            <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <h4 style={{ margin: 0 }}>Pin Target Upgrade</h4>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input className="lf-input" placeholder="Character name" value={wChar} onChange={(e) => setWChar(e.target.value)} />
+                <input className="lf-input" placeholder="Item name" value={wItem} onChange={(e) => setWItem(e.target.value)} />
+                <input className="lf-input" placeholder="Boss name (e.g. Onyxia)" value={wBoss} onChange={(e) => setWBoss(e.target.value)} />
+                <select className="lf-input" value={wPrio} onChange={(e) => setWPrio(e.target.value as "high" | "med" | "low")}>
+                  <option value="high">High / BiS</option>
+                  <option value="med">Medium</option>
+                  <option value="low">Low / OS</option>
+                </select>
+                <button type="button" className="lf-btn-primary" onClick={() => void addWishlistItem()}>Add</button>
+              </div>
+            </div>
+          ) : null}
+
+          {wishByBoss.length === 0 ? (
+            <p className="meta">No wishlist items pinned yet.</p>
+          ) : (
+            wishByBoss.map(([boss, list]) => (
+              <div key={boss} className="lf-armory-pvp-card">
+                <h4 style={{ margin: "0 0 8px" }}>{boss} ({list.length})</h4>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {list.map((it) => (
+                    <div key={`${it.memberName}:${it.itemName}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span>
+                        <strong>{it.itemName}</strong> · {it.characterName || it.memberName}
+                        <span className="lf-crafter-skill" style={{ marginLeft: 8 }}>{it.priority}</span>
+                      </span>
+                      {it.isMine ? (
+                        <button type="button" className="lf-mini-btn" onClick={() => void removeWishlistItem(it.itemName)}>Remove</button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+
+          {props.isMember ? (
+            <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <h4 style={{ margin: 0 }}>Log Loot Award</h4>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input className="lf-input" placeholder="Item name" value={aItem} onChange={(e) => setAItem(e.target.value)} />
+                <input className="lf-input" placeholder="Boss" value={aBoss} onChange={(e) => setABoss(e.target.value)} />
+                <input className="lf-input" placeholder="Awarded to" value={aTo} onChange={(e) => setATo(e.target.value)} />
+                <input className="lf-input" placeholder="Note (optional)" value={aNote} onChange={(e) => setANote(e.target.value)} />
+                <button type="button" className="lf-btn-primary" onClick={() => void recordAward()}>Log Award</button>
+              </div>
+            </div>
+          ) : null}
+
+          {awards.length > 0 ? (
+            <div className="lf-armory-pvp-card">
+              <h4 style={{ margin: "0 0 8px" }}>Recent Loot Awards</h4>
+              {awards.map((a) => (
+                <div key={a.id} className="meta" style={{ padding: "4px 0", borderBottom: "1px solid rgba(148,163,184,0.12)" }}>
+                  <strong>{a.itemName}</strong> → <strong>{a.awardedTo}</strong>
+                  {a.bossName ? ` (${a.bossName})` : ""}
+                  {a.note ? ` · ${a.note}` : ""}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {recapUrl ? (
+            <div className="lf-armory-pvp-card">
+              <h4 style={{ margin: "0 0 8px" }}>Latest Raid Recap Card</h4>
+              <img
+                src={recapUrl}
+                alt="Raid Recap Card"
+                style={{ width: "100%", maxWidth: 640, borderRadius: 8, border: "1px solid rgba(148,163,184,0.22)" }}
+              />
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="lf-mini-btn"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(recapUrl);
+                    setMsg("Recap card URL copied!");
+                  }}
+                >
+                  Copy Recap PNG URL
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="meta">Upload a raid log for this guild to generate a shareable Raid Recap PNG card.</p>
+          )}
+
+          {props.isMember ? (
+            <div className="lf-armory-pvp-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <h4 style={{ margin: 0 }}>Discord Webhook</h4>
+              {whConfigured ? (
+                <span className="meta">Current webhook: <code>{whMasked}</code></span>
+              ) : null}
+              <input
+                type="url"
+                className="lf-input"
+                placeholder="https://discord.com/api/webhooks/..."
+                value={whInput}
+                onChange={(e) => setWhInput(e.target.value)}
+              />
+              <label style={{ fontSize: 12, color: "#d1d5db", display: "flex", alignItems: "center", gap: 6 }}>
+                <input type="checkbox" checked={whEnabled} onChange={(e) => setWhEnabled(e.target.checked)} />
+                Enable Discord raid recap posts
+              </label>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button type="button" className="lf-btn-primary" onClick={() => void saveWebhook()}>Save Webhook</button>
+                {whConfigured ? (
+                  <button type="button" className="lf-mini-btn" onClick={() => void sendWebhookTest()}>Send Test Embed</button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}

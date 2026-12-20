@@ -40,6 +40,7 @@ Concise inventory of implemented LiteForge capabilities (check here before propo
 - **Dungeon Speedrun & Fastest-Kill Leaderboards** (`server/src/logs_server.rs`, `src/shared/LogCompareAndSpeedruns.tsx`) — `GET /api/v1/logs/speedruns` ranks fastest full clears and fastest boss kills per flavor, linking straight into each report and its Replay.
 - **Generic Raid & Dual-Spec Planner** (`src/shared/WebRaidPlannerView.tsx`, `src/shared/WebGuidesView.tsx`) — New `Raid & Dual-Spec Planner` tab in `/{flavor}/guides` to build rosters by class, primary spec & dual spec, toggle live swaps, check buff/utility/dispel coverage, and overlay official boss encounter guides.
 - **Guild Home Hub & Boss Kill Progression Rankings** (`/{flavor}/guilds`, `/{flavor}/guild/:slug`, `server/src/packs_auth.rs`) — Public kill leaderboard ranked by unique boss kills, total kills, and best clear time; guild home with boss progression matrix, recent guild combat logs, and shared packs.
+- **Guild Recruitment Board, Loot Wishlists & Raid Recap Discord Webhooks** (`v0.65.0`) — `server/src/guild_ops.rs` + `src/shared/GuildOpsPanel.tsx`: open guild recruitment posts with 1-click Battle.net applications and accept/decline controls; per-boss "Who Needs What?" loot wishlists and loot award history; pure-Rust 1200×630 Raid Recap PNG cards (`GET /api/v1/og/raid-recap/{code}.png`) and HTTPS-validated Discord webhook integration with test sends.
 - **Raid Prep & AH Consumable Cost Checker** (`v0.48.0`) — `Buffs & Consumables` tab in LogsView.
 
 ## Auction House Market
@@ -51,3 +52,4 @@ Concise inventory of implemented LiteForge capabilities (check here before propo
 - **Private Cloud WTF Backups** (`v0.44.0`) — Tied to Battle.net login, tagged with original computer info, SHA-256 deduplicated.
 - **SQLite Tuning & Guide Polling Polish** (`v0.49.5`) — `busy_timeout = 5000`, `mmap_size = 256MB`, `codex_items` `equip_loc`/`updated_at` indexes, `document.hidden` guard on 4s Guide poll.
 - **Hot-UI OTA Updates** (`BACKEND_API_VERSION = 32`).
+- **Self-Hosted Addon Mirror, Blob Storage & Hybrid FTS5 + Vector Search** (`server/src/addon_mirror.rs`) — SQLite FTS5 BM25 + 128-dim char-trigram/token cosine vector hybrid search with category/flavor filtering, SHA-256 deduplicated gzip blob storage (`{data_dir}/addon_blobs/xx/sha.bin.gz`), auth-gated ingest (`/api/v1/addon-mirror/*`), and drop-in CurseForge-compatible API routes (`/api/v1/cf/mods/search`, `/api/v1/cf/mods/{id}`, `/api/v1/cf/mods`, `/api/v1/cf/fingerprints/{game_id}`, `/api/v1/cf/mods/{id}/files/{file_id}/download`).

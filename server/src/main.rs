@@ -21,9 +21,11 @@ use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 
 mod addon_catalog;
+mod addon_mirror;
 mod armory;
 mod codex_db;
 mod guides;
+mod guild_ops;
 mod logs_server;
 mod game_config;
 mod media;
@@ -416,6 +418,8 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     news::init_news_tables(&conn)?;
     wtf_backups::init_wtf_backups_tables(&conn)?;
     guides::init_guide_tables(&conn)?;
+    guild_ops::init_guild_ops_tables(&conn)?;
+    addon_mirror::init_addon_mirror_tables(&conn)?;
     Ok(conn)
 }
 
@@ -1511,6 +1515,24 @@ async fn main() {
         .route("/api/v1/news", get(news::list_news_posts))
         .route("/api/v1/news/{id_or_slug}", get(news::get_news_post_detail))
         .route("/api/v1/addons/catalog", get(addon_catalog::search_addon_catalog))
+        // CurseForge-compatible self-hosted addon mirror + hybrid FTS5/vector search + compacted blob downloads
+        .route("/api/v1/cf/mods/search", get(addon_mirror::cf_compat_search))
+        .route(
+            "/api/v1/cf/mods",
+            post(addon_mirror::cf_compat_get_mods_batch),
+        )
+        .route(
+            "/api/v1/cf/mods/{mod_id}",
+            get(addon_mirror::cf_compat_get_mod),
+        )
+        .route(
+            "/api/v1/cf/fingerprints/{game_id}",
+            post(addon_mirror::cf_compat_match_fingerprints),
+        )
+        .route(
+            "/api/v1/cf/mods/{mod_id}/files/{file_id}/download",
+            get(addon_mirror::cf_compat_download_blob),
+        )
         .route(
             "/api/v1/upload",
             post(upload_scan).layer(DefaultBodyLimit::max(security::BATCH_INGEST_BODY_LIMIT)),
@@ -1536,6 +1558,44 @@ async fn main() {
         .route(
             "/api/v1/guides/{slug}/review",
             post(guides::review_guide),
+        )
+        .route(
+            "/api/v1/guilds/recruitment",
+            get(guild_ops::list_recruitment_posts),
+        )
+        .route(
+            "/api/v1/guilds/{id}/recruitment",
+            get(guild_ops::get_guild_recruitment).put(guild_ops::upsert_guild_recruitment),
+        )
+        .route(
+            "/api/v1/guilds/{id}/applications",
+            get(guild_ops::list_guild_applications).post(guild_ops::create_guild_application),
+        )
+        .route(
+            "/api/v1/guilds/{id}/applications/{app_id}/decide",
+            post(guild_ops::decide_guild_application),
+        )
+        .route(
+            "/api/v1/guilds/{id}/wishlist",
+            get(guild_ops::get_guild_wishlist)
+                .post(guild_ops::upsert_guild_wishlist)
+                .delete(guild_ops::delete_guild_wishlist),
+        )
+        .route(
+            "/api/v1/guilds/{id}/loot-awards",
+            post(guild_ops::create_guild_loot_award),
+        )
+        .route(
+            "/api/v1/guilds/{id}/webhook",
+            get(guild_ops::get_guild_webhook).put(guild_ops::upsert_guild_webhook),
+        )
+        .route(
+            "/api/v1/guilds/{id}/webhook/test",
+            post(guild_ops::test_guild_webhook),
+        )
+        .route(
+            "/api/v1/og/raid-recap/{code}",
+            get(guild_ops::get_raid_recap_png),
         )
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))

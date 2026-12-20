@@ -41,7 +41,8 @@ pub fn scan_addons_dir(addons_dir: &Path, flavor: WowFlavor) -> Vec<LocalAddonFo
             continue;
         }
         if let Some(toc_path) = resolve_toc_file(&path, folder_name, flavor) {
-            if let Ok(parsed) = parse_toc_file(&path, folder_name, &toc_path) {
+            if let Ok(mut parsed) = parse_toc_file(&path, folder_name, &toc_path) {
+                backfill_from_sibling_tocs(&path, &toc_path, &mut parsed);
                 addons.push(parsed);
             }
         }
@@ -49,6 +50,56 @@ pub fn scan_addons_dir(addons_dir: &Path, flavor: WowFlavor) -> Vec<LocalAddonFo
 
     addons.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
     addons
+}
+
+/// Many multi-flavor WoW addons only put `## X-Curse-Project-ID:`, `## X-WoWI-ID:`,
+/// `## X-Wago-ID:`, `## X-Part-Of:`, or `## Version:` in their base `.toc` file rather than
+/// repeating them in every flavor-specific `_Vanilla.toc` / `_Classic.toc` / `_Mainline.toc`.
+/// Backfill any missing fields from sibling `.toc` files in the same folder.
+fn backfill_from_sibling_tocs(folder: &Path, primary_toc: &Path, out: &mut LocalAddonFolder) {
+    let needs_any = out.curse_project_id.is_none()
+        || out.wowi_id.is_none()
+        || out.wago_id.is_none()
+        || out.part_of.is_none()
+        || out.version.is_empty();
+    if !needs_any {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let mut siblings: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p != primary_toc
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("toc"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    siblings.sort();
+    for sib in siblings {
+        if let Ok(s) = parse_toc_file(folder, &out.folder_name, &sib) {
+            if out.curse_project_id.is_none() {
+                out.curse_project_id = s.curse_project_id;
+            }
+            if out.wowi_id.is_none() {
+                out.wowi_id = s.wowi_id;
+            }
+            if out.wago_id.is_none() {
+                out.wago_id = s.wago_id;
+            }
+            if out.part_of.is_none() {
+                out.part_of = s.part_of;
+            }
+            if out.version.is_empty() && !s.version.is_empty() {
+                out.version = s.version;
+            }
+        }
+    }
 }
 
 /// Find the most appropriate `.toc` file for the given WoW flavor.
@@ -203,5 +254,29 @@ mod tests {
         assert_eq!(scanned[0].curse_project_id, Some(61284));
         assert_eq!(scanned[0].wowi_id.as_deref(), Some("23056"));
         assert_eq!(scanned[0].referenced_files, vec!["core.lua", "ui.xml"]);
+    }
+
+    #[test]
+    fn backfills_metadata_from_sibling_toc_files() {
+        let tmp = tempdir().unwrap();
+        let addon_dir = tmp.path().join("MyMultiAddon");
+        fs::create_dir_all(&addon_dir).unwrap();
+        // Flavor-specific TOC omits X-Curse-Project-ID and Version
+        fs::write(
+            addon_dir.join("MyMultiAddon_Vanilla.toc"),
+            "## Interface: 11505\n## Title: MyMultiAddon\n\ncore.lua\n",
+        )
+        .unwrap();
+        // Base TOC carries the CurseForge ID and Version
+        fs::write(
+            addon_dir.join("MyMultiAddon.toc"),
+            "## Interface: 110100\n## Title: MyMultiAddon\n## Version: 2.4.1\n## X-Curse-Project-ID: 987654\n\ncore.lua\n",
+        )
+        .unwrap();
+
+        let scanned = scan_addons_dir(tmp.path(), WowFlavor::ClassicEra);
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].curse_project_id, Some(987654));
+        assert_eq!(scanned[0].version, "2.4.1");
     }
 }

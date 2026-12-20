@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { getFlavorInfo } from "./flavors";
+import { GuildOpsPanel } from "./GuildOpsPanel";
 
 export interface GuildKillRankingRow {
   rank: number;
@@ -325,6 +326,14 @@ export function WebGuildHubView(props: {
           )}
         </div>
       </div>
+      <GuildOpsPanel
+        guildId={guild.id}
+        guildName={guild.name}
+        realm={guild.realm}
+        flavor={guild.flavor}
+        isMember={guild.isMember}
+        latestReportCode={recentReports[0]?.code}
+      />
     </div>
   );
 }

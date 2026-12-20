@@ -1290,6 +1290,16 @@ export function App() {
 
   useEffect(() => {
     if (activeClient) {
+      // Phase 1: show local disk addons immediately (<50ms) so fresh installs never look empty
+      void api
+        .scanInstalled(activeClient, false)
+        .then((localList) => {
+          if (activeClientRef.current?.id === activeClient.id) {
+            setInstalled((prev) => (prev.length === 0 ? localList : prev));
+          }
+        })
+        .catch(() => {});
+      // Phase 2: full remote reconciliation & CurseForge fingerprint matching
       refreshInstalled(activeClient, true);
       refreshBackups(activeClient);
       refreshHealth(activeClient);
@@ -2510,6 +2520,22 @@ export function App() {
         fileId,
         key,
       );
+      // Immediately reflect completion on this exact row so parallel updates visibly tick off in real time
+      setInstalled((prev) => {
+        const idx = prev.findIndex(
+          (a) =>
+            a.id === key ||
+            (a.provider === provider && a.externalId === externalId),
+        );
+        if (idx === -1) return prev;
+        const next = prev.slice();
+        next[idx] = {
+          ...next[idx],
+          ...view,
+          status: next[idx].pinned ? "pinned" : "up_to_date",
+        };
+        return next;
+      });
       if (!skipRefresh) {
         const ver = cleanVersionLabel(view.installedVersion);
         setStatusMsg(`Installed ${view.name}${ver ? ` (${ver})` : ""}`);
@@ -2552,6 +2578,8 @@ export function App() {
         .catch(() => {});
     }
 
+    let doneCount = 0;
+    setStatusMsg(`Updating 0/${pending.length} addons in parallel…`);
     await runWithConcurrency(pending, ADDON_UPDATE_CONCURRENCY, async (addon) => {
       await handleInstall(
         addon.provider,
@@ -2559,6 +2587,12 @@ export function App() {
         addon.latestFileId,
         addon.id,
         true,
+      );
+      doneCount += 1;
+      setStatusMsg(
+        doneCount < pending.length
+          ? `Updating addons… ${doneCount}/${pending.length} done (${addon.name} updated)`
+          : `Updated ${plural(pending.length, "addon")}`,
       );
     });
     await refreshInstalled(activeClient, true);

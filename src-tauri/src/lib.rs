@@ -239,11 +239,11 @@ async fn scan_installed_addons(
         active_tracked.push(t);
     }
 
-    // 2. For unclaimed folders, attempt CurseForge fingerprinting when checking remote
+    // 2. For unclaimed folders, attempt chunked CurseForge fingerprinting when checking remote
     let mut fp_matches_by_folder: HashMap<String, (u32, u32, String)> = HashMap::new();
     if check_remote {
         if let Some(cf) = &cf_client {
-            let mut fp_to_folder: HashMap<u32, String> = HashMap::new();
+            let mut fp_to_folders: HashMap<u32, Vec<String>> = HashMap::new();
             let mut fps: Vec<u32> = Vec::new();
 
             for f in &local_folders {
@@ -251,21 +251,25 @@ async fn scan_installed_addons(
                     continue;
                 }
                 if let Some(fp) = fingerprint::compute_folder_fingerprint(&f.path) {
-                    fp_to_folder.insert(fp, f.folder_name.clone());
-                    fps.push(fp);
+                    let list = fp_to_folders.entry(fp).or_default();
+                    if list.is_empty() {
+                        fps.push(fp);
+                    }
+                    list.push(f.folder_name.clone());
                 }
             }
 
-            if !fps.is_empty() {
-                if let Ok(res) = cf.match_fingerprints(&fps).await {
+            for chunk in fps.chunks(40) {
+                if let Ok(res) = cf.match_fingerprints(chunk).await {
                     for m in res.exact_matches {
                         for module in &m.file.modules {
-                            if let Some(folder_name) = fp_to_folder.get(&(module.fingerprint as u32))
-                            {
-                                fp_matches_by_folder.insert(
-                                    folder_name.to_ascii_lowercase(),
-                                    (m.id, m.file.id, m.file.display_name.clone()),
-                                );
+                            if let Some(folders) = fp_to_folders.get(&(module.fingerprint as u32)) {
+                                for folder_name in folders {
+                                    fp_matches_by_folder.insert(
+                                        folder_name.to_ascii_lowercase(),
+                                        (m.id, m.file.id, m.file.display_name.clone()),
+                                    );
+                                }
                                 cf_mod_ids_to_query.insert(m.id);
                             }
                         }
