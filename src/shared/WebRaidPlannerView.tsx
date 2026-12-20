@@ -51,6 +51,11 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
   const [roster, setRoster] = useState<RosterSlot[]>([]);
   const [selectedBossIdx, setSelectedBossIdx] = useState(0);
   const [nextId, setNextId] = useState(1);
+  const [groups, setGroups] = useState<RosterSlot[][]>([]);
+  const [assignments, setAssignments] = useState<
+    Record<string, { kicks: string; dispels: string; tankSwap: string; notes: string }>
+  >({});
+  const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,6 +131,99 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
   }
 
   const boss = config.bossOverlays[selectedBossIdx] ?? config.bossOverlays[0];
+  const bossKey = boss ? `${boss.instanceName}:${boss.bossName}` : "default";
+  const activeAssign = assignments[bossKey] ?? {
+    kicks: "",
+    dispels: "",
+    tankSwap: "",
+    notes: "",
+  };
+
+  const updateAssign = (
+    field: "kicks" | "dispels" | "tankSwap" | "notes",
+    value: string,
+  ) => {
+    setAssignments((prev) => ({
+      ...prev,
+      [bossKey]: {
+        ...(prev[bossKey] ?? { kicks: "", dispels: "", tankSwap: "", notes: "" }),
+        [field]: value,
+      },
+    }));
+  };
+
+  const autoBuildGroups = () => {
+    const getRole = (slot: RosterSlot) => {
+      const cls = classMap.get(slot.classId);
+      const specId = slot.useDual ? slot.dualSpec : slot.primarySpec;
+      return cls?.specs.find((s) => s.id === specId)?.role ?? "dps";
+    };
+    const tanks = roster.filter((s) => getRole(s) === "tank");
+    const healers = roster.filter((s) => getRole(s) === "healer");
+    const dps = roster.filter((s) => getRole(s) === "dps");
+    const numGroups = Math.max(1, Math.ceil(roster.length / 5));
+    const buckets: RosterSlot[][] = Array.from({ length: numGroups }, () => []);
+
+    // Spread tanks & healers evenly across groups first
+    tanks.forEach((p, i) => buckets[i % numGroups].push(p));
+    healers.forEach((p, i) => buckets[i % numGroups].push(p));
+
+    // Place remaining DPS, prioritizing groups with space and grouping similar classes/synergies
+    dps.sort((a, b) => a.classId.localeCompare(b.classId));
+    for (const p of dps) {
+      const target =
+        buckets.find((b) => b.length < 5) ?? buckets[buckets.length - 1];
+      target.push(p);
+    }
+    setGroups(buckets.filter((b) => b.length > 0));
+  };
+
+  const copyRaidSheetForDiscord = () => {
+    const lines: string[] = [];
+    if (boss) {
+      lines.push(`**${boss.bossName} (${boss.instanceName}) — Raid Sheet**`);
+      lines.push(
+        `Comp: **${activeCounts.tanks}** Tanks · **${activeCounts.healers}** Healers · **${activeCounts.dps}** DPS`,
+      );
+    } else {
+      lines.push(`**LiteForge Raid Sheet (${roster.length} players)**`);
+    }
+    const missing = config.coreCoverage.filter(
+      (cov) => !activeCounts.coverage.has(cov),
+    );
+    if (missing.length > 0) {
+      lines.push(`⚠️ Missing Utility: ${missing.join(", ")}`);
+    }
+    if (groups.length > 0) {
+      lines.push("");
+      groups.forEach((g, idx) => {
+        const names = g.map((p) => {
+          const cls = classMap.get(p.classId);
+          return `${p.name} (${cls?.name || p.classId})`;
+        });
+        lines.push(`**Group ${idx + 1}:** ${names.join(" · ")}`);
+      });
+    }
+    if (
+      activeAssign.kicks ||
+      activeAssign.dispels ||
+      activeAssign.tankSwap ||
+      activeAssign.notes
+    ) {
+      lines.push("");
+      lines.push("**Assignments:**");
+      if (activeAssign.kicks) lines.push(`• Interrupts: ${activeAssign.kicks}`);
+      if (activeAssign.dispels) lines.push(`• Dispels: ${activeAssign.dispels}`);
+      if (activeAssign.tankSwap) lines.push(`• Tank Swap: ${activeAssign.tankSwap}`);
+      if (activeAssign.notes) lines.push(`• Notes: ${activeAssign.notes}`);
+    }
+    const text = lines.join("\n");
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(text);
+    }
+    setCopiedMsg("Copied Discord raid sheet!");
+    setTimeout(() => setCopiedMsg(null), 2200);
+  };
 
   const addSlot = (classId: string) => {
     const cls = classMap.get(classId);
@@ -389,6 +487,118 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
                 </div>
               );
             })}
+          </div>
+        </div>
+      </div>
+
+      {/* Auto-Generated 5-Player Groups & Boss Assignment Sheet */}
+      <div
+        className="lf-guides-detail-grid"
+        style={{ gridTemplateColumns: "1.2fr 1fr", marginTop: 12 }}
+      >
+        <div className="lf-section-card">
+          <div className="lf-guides-row-head" style={{ marginBottom: 10 }}>
+            <h4 style={{ margin: 0 }}>5-Player Raid Groups</h4>
+            <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="lf-mini-btn active"
+                onClick={autoBuildGroups}
+              >
+                Auto-Build Groups
+              </button>
+              <button
+                type="button"
+                className="lf-mini-btn"
+                onClick={copyRaidSheetForDiscord}
+              >
+                {copiedMsg || "Copy for Discord"}
+              </button>
+            </div>
+          </div>
+          {groups.length === 0 ? (
+            <p className="meta" style={{ margin: 0 }}>
+              Click <strong>Auto-Build Groups</strong> to distribute tanks,
+              healers, and DPS into balanced 5-player parties.
+            </p>
+          ) : (
+            <div
+              className="lf-atlas-list-grid"
+              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))" }}
+            >
+              {groups.map((grp, idx) => (
+                <div key={idx} className="lf-atlas-item-card">
+                  <strong style={{ display: "block", marginBottom: 6 }}>
+                    Group {idx + 1} ({grp.length}/5)
+                  </strong>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                    {grp.map((p) => {
+                      const cls = classMap.get(p.classId);
+                      const specId = p.useDual ? p.dualSpec : p.primarySpec;
+                      const spec = cls?.specs.find((s) => s.id === specId);
+                      return (
+                        <div key={p.id} style={{ fontSize: "0.82rem" }}>
+                          <span style={{ color: cls?.color, fontWeight: 600 }}>
+                            {p.name}
+                          </span>{" "}
+                          <span className="meta">
+                            ({spec?.role || "dps"})
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lf-section-card">
+          <h4 style={{ marginTop: 0 }}>
+            Boss Assignments{boss ? ` — ${boss.bossName}` : ""}
+          </h4>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <label className="meta">
+              Interrupt / Kick Order
+              <input
+                className="lf-input"
+                style={{ width: "100%", marginTop: 3 }}
+                placeholder="e.g. Rogue1 → Warrior1 → Shaman1"
+                value={activeAssign.kicks}
+                onChange={(e) => updateAssign("kicks", e.target.value)}
+              />
+            </label>
+            <label className="meta">
+              Dispel / Decurse Duty
+              <input
+                className="lf-input"
+                style={{ width: "100%", marginTop: 3 }}
+                placeholder="e.g. Priest1 (Magic), Druid1 (Curse)"
+                value={activeAssign.dispels}
+                onChange={(e) => updateAssign("dispels", e.target.value)}
+              />
+            </label>
+            <label className="meta">
+              Tank Swap / Taunt Rotation
+              <input
+                className="lf-input"
+                style={{ width: "100%", marginTop: 3 }}
+                placeholder="e.g. Swap at 3 stacks / Phase 3"
+                value={activeAssign.tankSwap}
+                onChange={(e) => updateAssign("tankSwap", e.target.value)}
+              />
+            </label>
+            <label className="meta">
+              Extra Callouts / Cooldowns
+              <input
+                className="lf-input"
+                style={{ width: "100%", marginTop: 3 }}
+                placeholder="e.g. Raid wall on AoE pulse"
+                value={activeAssign.notes}
+                onChange={(e) => updateAssign("notes", e.target.value)}
+              />
+            </label>
           </div>
         </div>
       </div>

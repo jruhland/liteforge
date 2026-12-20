@@ -53,6 +53,7 @@ import {
   WowItemTrigger,
   WowSpellTrigger,
 } from "./WowTooltip";
+import { CodexUpgradeCard } from "./CodexUpgradeCard";
 import { ZoneMinimap } from "./ZoneMinimap";
 
 export interface SelectedCodexEntity {
@@ -931,6 +932,16 @@ export function CodexView(props: CodexViewProps) {
                     tooltipLines={itemDetail.tooltipLines}
                     isCustomForever={itemDetail.isCustomForever}
                     crowdsourced={itemDetail.crowdsourced}
+                  />
+
+                  <CodexUpgradeCard
+                    flavor={flavor}
+                    itemId={itemDetail.id}
+                    itemName={itemDetail.name}
+                    itemLevel={itemDetail.itemLevel}
+                    equipLoc={itemDetail.equipLoc}
+                    tooltipLines={itemDetail.tooltipLines}
+                    onCopyWish={(msg) => props.showToast?.(msg)}
                   />
 
                   {/* Dropped By NPCs */}
