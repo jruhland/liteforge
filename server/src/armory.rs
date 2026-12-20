@@ -2162,6 +2162,15 @@ pub async fn sync_companion_characters(
             .map(|ch| ch.equipment.as_slice())
             .collect();
         ingest_armory_equipment_to_codex(&mut codex, &flavor, &refs, &authed.battletag, now);
+        let rep_names: Vec<String> = req
+            .characters
+            .iter()
+            .take(40)
+            .flat_map(|ch| ch.reputations.iter().map(|r| r.name.clone()))
+            .collect();
+        if !rep_names.is_empty() {
+            codex_db::ingest_factions(&mut codex, &flavor, &rep_names, now);
+        }
         for ch in req.characters.iter_mut().take(40) {
             hydrate_equipment_from_codex(&codex, &flavor, &mut ch.equipment);
         }

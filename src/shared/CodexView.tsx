@@ -25,6 +25,7 @@ import {
 } from "./flavors";
 import type {
   CodexEntityKind,
+  CodexFactionEntry,
   CodexItemDetail,
   CodexNpcDetail,
   CodexObjectDetail,
@@ -143,6 +144,29 @@ export function CodexView(props: CodexViewProps) {
   const [kindFilter, setKindFilter] = useState<CodexEntityKind>(
     props.initialKind ?? "all",
   );
+  const [factionsMode, setFactionsMode] = useState(false);
+  const [factions, setFactions] = useState<CodexFactionEntry[]>([]);
+  const [factionsLoading, setFactionsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!factionsMode) return;
+    let cancelled = false;
+    setFactionsLoading(true);
+    sharedClient
+      .listCodexFactions({ flavor, q: query, limit: 150 })
+      .then((res) => {
+        if (!cancelled) setFactions(res.factions || []);
+      })
+      .catch(() => {
+        if (!cancelled) setFactions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setFactionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [factionsMode, flavor, query]);
 
   useEffect(() => {
     if (props.initialKind) {
@@ -661,8 +685,9 @@ export function CodexView(props: CodexViewProps) {
               <button
                 type="button"
                 key={k}
-                className={kindFilter === k ? "active" : ""}
+                className={!factionsMode && kindFilter === k ? "active" : ""}
                 onClick={() => {
+                  setFactionsMode(false);
                   setKindFilter(k);
                   if ((k === "item" || k === "spell") && zoneFilter) {
                     setZoneFilter("");
@@ -673,8 +698,45 @@ export function CodexView(props: CodexViewProps) {
                 {lbl}
               </button>
             ))}
+            <button
+              type="button"
+              className={factionsMode ? "active" : ""}
+              onClick={() => {
+                setFactionsMode(true);
+                if (selected) selectEntity(null);
+              }}
+            >
+              Factions
+            </button>
           </div>
         </div>
+
+        {factionsMode ? (
+          <div style={{ padding: "12px 0" }}>
+            {factionsLoading ? (
+              <div className="lf-armory-empty">Loading factions…</div>
+            ) : factions.length === 0 ? (
+              <div className="lf-armory-empty">
+                No factions recorded yet for this edition. Sync a character with{" "}
+                <strong>LiteForgeCompanion_Armory</strong> enabled to populate
+                reputations automatically.
+              </div>
+            ) : (
+              <div className="lf-crafter-grid">
+                {factions.map((f) => (
+                  <div key={f.slug} className="lf-crafter-card" style={{ cursor: "default" }}>
+                    <div className="lf-crafter-card-top">
+                      <strong>{f.name}</strong>
+                      <span className="lf-crafter-skill">
+                        {f.sampleCount.toLocaleString()} seen
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
 
         {!query.trim() && !zoneFilter && (
           <div className="lf-codex-trending-row">

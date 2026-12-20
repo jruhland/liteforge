@@ -1499,6 +1499,18 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_codex_recipe_reagents_item
             ON codex_recipe_reagents (flavor, item_id);
+
+        CREATE TABLE IF NOT EXISTS codex_factions (
+            flavor       TEXT NOT NULL,
+            faction_slug TEXT NOT NULL,
+            name         TEXT NOT NULL,
+            name_lower   TEXT NOT NULL,
+            sample_count INTEGER NOT NULL DEFAULT 1,
+            updated_at   INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (flavor, faction_slug)
+        );
+        CREATE INDEX IF NOT EXISTS idx_codex_factions_name
+            ON codex_factions (flavor, name_lower);
         ",
     )?;
     // Safe migrations for existing Codex databases
@@ -4686,6 +4698,114 @@ pub fn query_spell_detail(
 // ============================================================================
 // Axum HTTP Handlers
 // ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexFactionEntry {
+    pub slug: String,
+    pub name: String,
+    pub sample_count: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListFactionsQuery {
+    #[serde(default)]
+    pub flavor: String,
+    #[serde(default)]
+    pub q: String,
+    #[serde(default = "default_factions_limit")]
+    pub limit: i64,
+}
+
+fn default_factions_limit() -> i64 {
+    120
+}
+
+fn faction_slug(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_dash = false;
+    for ch in name.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub fn ingest_factions(conn: &mut Connection, flavor: &str, names: &[String], now: i64) {
+    for raw in names {
+        let name = raw.trim();
+        if name.is_empty() || name.len() > 80 {
+            continue;
+        }
+        let slug = faction_slug(name);
+        if slug.is_empty() {
+            continue;
+        }
+        let _ = conn.execute(
+            "INSERT INTO codex_factions (flavor, faction_slug, name, name_lower, sample_count, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)
+             ON CONFLICT(flavor, faction_slug) DO UPDATE SET
+               name = excluded.name,
+               sample_count = codex_factions.sample_count + 1,
+               updated_at = excluded.updated_at",
+            params![flavor, slug, name, name.to_lowercase(), now],
+        );
+    }
+}
+
+pub async fn list_codex_factions(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ListFactionsQuery>,
+) -> impl IntoResponse {
+    let flavor = if q.flavor.trim().is_empty() || q.flavor == "all" {
+        "forever".to_string()
+    } else {
+        sanitize_part(&q.flavor, 24)
+    };
+    let search = q.q.trim().to_lowercase();
+    let pattern = format!("%{search}%");
+    let limit = q.limit.clamp(1, 300);
+
+    let rows: Vec<CodexFactionEntry> = {
+        let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
+        codex
+            .prepare(
+                "SELECT faction_slug, name, sample_count, updated_at
+                 FROM codex_factions
+                 WHERE flavor = ?1
+                   AND (?2 = '' OR name_lower LIKE ?3)
+                 ORDER BY sample_count DESC, name_lower ASC
+                 LIMIT ?4",
+            )
+            .and_then(|mut stmt| {
+                let it = stmt.query_map(params![flavor, search, pattern, limit], |r| {
+                    Ok(CodexFactionEntry {
+                        slug: r.get(0)?,
+                        name: r.get(1)?,
+                        sample_count: r.get(2)?,
+                        updated_at: r.get(3)?,
+                    })
+                })?;
+                Ok(it.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default()
+    };
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "flavor": flavor,
+            "factions": rows,
+        })),
+    )
+        .into_response()
+}
 
 pub async fn get_codex_stats(
     State(state): State<Arc<AppState>>,

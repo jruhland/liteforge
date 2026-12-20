@@ -4,6 +4,7 @@ import type {
   ArmoryBuildSummary,
   ArmoryCharacterDetail,
   ArmoryCharacterSummary,
+  CodexFactionEntry,
   CrafterDirectoryEntry,
   ArmoryMyCharactersResponse,
   CodexComment,
@@ -1048,6 +1049,21 @@ export const sharedClient = {
       throw new Error(errMsg);
     }
     return (await resp.json()) as ArmoryBnetSyncResponse;
+  },
+
+  listCodexFactions(params?: {
+    flavor?: string;
+    q?: string;
+    limit?: number;
+  }): Promise<{ flavor: string; factions: CodexFactionEntry[] }> {
+    const qs = new URLSearchParams();
+    if (params?.flavor) qs.set("flavor", params.flavor);
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return getJson<{ flavor: string; factions: CodexFactionEntry[] }>(
+      `/api/v1/db/factions${suffix}`,
+    );
   },
 
   listCrafters(params?: {

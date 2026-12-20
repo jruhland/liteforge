@@ -1041,6 +1041,13 @@ export interface ArmoryCharacterSummary {
   syncedAt: number;
 }
 
+export interface CodexFactionEntry {
+  slug: string;
+  name: string;
+  sampleCount: number;
+  updatedAt: number;
+}
+
 export interface ArmoryReputation {
   name: string;
   standingId: number;
