@@ -2,7 +2,7 @@
 ## Title: |cFFD4A853LiteForge|r Companion [|cFFF5C542Loot Council|r]
 ## Notes: Lightweight, fast in-game Loot Council with live raid voting, priority sorting, 1-click awards, and LiteForge Desktop sync.
 ## Author: LiteForge
-## Version: 0.76.0
+## Version: 0.77.0
 ## Dependencies: LiteForgeCompanion
 ## Group: LiteForgeCompanion
 ## X-Part-Of: LiteForgeCompanion

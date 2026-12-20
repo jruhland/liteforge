@@ -53,6 +53,7 @@ import {
   WowItemTrigger,
   WowSpellTrigger,
 } from "./WowTooltip";
+import { CodexItemSourcesCard } from "./CodexItemSourcesCard";
 import { CodexUpgradeCard } from "./CodexUpgradeCard";
 import { ZoneMinimap } from "./ZoneMinimap";
 
@@ -837,10 +838,11 @@ export function CodexView(props: CodexViewProps) {
           </div>
         )}
 
-        {/* Zone Quick-Filter Strip */}
+        {/* Zone Quick-Filter Strip — only where zones matter (Quests / NPCs / Objects) */}
         {featuredZones.length > 0 &&
-          kindFilter !== "item" &&
-          kindFilter !== "spell" && (
+          (kindFilter === "quest" ||
+            kindFilter === "npc" ||
+            kindFilter === "object") && (
           <div className="lf-zone-pills-row">
             <span className="lf-zone-pills-label">Zones:</span>
             <button
@@ -942,6 +944,11 @@ export function CodexView(props: CodexViewProps) {
                     equipLoc={itemDetail.equipLoc}
                     tooltipLines={itemDetail.tooltipLines}
                     onCopyWish={(msg) => props.showToast?.(msg)}
+                  />
+
+                  <CodexItemSourcesCard
+                    item={itemDetail}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                   />
 
                   {/* Dropped By NPCs */}
@@ -2655,6 +2662,84 @@ export function CodexView(props: CodexViewProps) {
               multi-pin NPC &amp; node spawn maps, and real drop rates as
               players explore!
             </p>
+          </div>
+        ) : !query.trim() && !zoneFilter && kindFilter === "all" && !factionsMode ? (
+          <div className="lf-codex-results-wrap" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                gap: 10,
+              }}
+            >
+              {(
+                [
+                  { kind: "item" as const, label: "Items", desc: "Gear, weapons, drops & quest rewards", count: stats?.itemCount ?? 0 },
+                  { kind: "quest" as const, label: "Quests", desc: "Chains, XP, objectives & rewards", count: stats?.questCount ?? 0 },
+                  { kind: "npc" as const, label: "NPCs", desc: "Bosses, rares, vendors & drop tables", count: stats?.npcCount ?? 0 },
+                  { kind: "spell" as const, label: "Spells", desc: "Abilities, ranks & crafted recipes", count: stats?.spellCount ?? 0 },
+                  { kind: "object" as const, label: "Objects", desc: "Chests, nodes & interactive spawns", count: stats?.objectCount ?? 0 },
+                ]
+              ).map((cat) => (
+                <button
+                  key={cat.kind}
+                  type="button"
+                  className="lf-section-card"
+                  style={{
+                    textAlign: "left",
+                    cursor: "pointer",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                    margin: 0,
+                  }}
+                  onClick={() => {
+                    setKindFilter(cat.kind);
+                    setZoneFilter("");
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", width: "100%" }}>
+                    <strong style={{ fontSize: "1.02rem" }}>{cat.label}</strong>
+                    {cat.count > 0 && (
+                      <span className="meta">{cat.count.toLocaleString()}</span>
+                    )}
+                  </div>
+                  <span className="meta" style={{ fontSize: "0.82rem" }}>{cat.desc}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="lf-section-card" style={{ margin: 0 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <strong style={{ fontSize: "0.92rem" }}>Quick Searches</strong>
+                <span className="meta" style={{ fontSize: "0.8rem" }}>
+                  Tip: search by name, numeric ID, or prefix (<code>item:</code>, <code>quest:</code>, <code>npc:</code>, <code>spell:</code>)
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {[
+                  { label: "Arcanite", q: "Arcanite", kind: "item" as const },
+                  { label: "Black Lotus", q: "Black Lotus", kind: "item" as const },
+                  { label: "Thunderfury", q: "Thunderfury", kind: "item" as const },
+                  { label: "Spell Power", q: "Spell Power", kind: "item" as const },
+                  { label: "Trinket", q: "Trinket", kind: "item" as const },
+                  { label: "Mount Hyjal", q: "Hyjal", kind: "quest" as const },
+                  { label: "Riverglades", q: "Riverglades", kind: "quest" as const },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    className="lf-mini-btn"
+                    onClick={() => {
+                      setKindFilter(chip.kind);
+                      setQuery(chip.q);
+                    }}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         ) : (
           <div className="lf-codex-results-wrap">

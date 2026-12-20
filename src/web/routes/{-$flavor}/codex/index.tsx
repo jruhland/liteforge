@@ -8,20 +8,50 @@ import {
 import { loadCodexIndexData } from "../../../codexLoader";
 import { useWebShell } from "../../../shellContext";
 
+export interface CodexSearchParams {
+  q?: string;
+  kind?: string;
+  quality?: string;
+  slot?: string;
+  minLvl?: number;
+  maxLvl?: number;
+  zone?: string;
+  sort?: string;
+}
+
 export const Route = createFileRoute("/{-$flavor}/codex/")({
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { q?: string; kind?: string } => ({
-    ...(typeof search.q === "string" && search.q.trim()
-      ? { q: search.q.trim() }
-      : {}),
-    ...(typeof search.kind === "string" &&
-    ["item", "quest", "npc", "spell", "object", "all"].includes(
-      search.kind.trim().toLowerCase(),
-    )
-      ? { kind: search.kind.trim().toLowerCase() }
-      : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): CodexSearchParams => {
+    const num = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+    };
+    return {
+      ...(typeof search.q === "string" && search.q.trim()
+        ? { q: search.q.trim() }
+        : {}),
+      ...(typeof search.kind === "string" &&
+      ["item", "quest", "npc", "spell", "object", "all"].includes(
+        search.kind.trim().toLowerCase(),
+      )
+        ? { kind: search.kind.trim().toLowerCase() }
+        : {}),
+      ...(typeof search.quality === "string" && search.quality.trim()
+        ? { quality: search.quality.trim() }
+        : {}),
+      ...(typeof search.slot === "string" && search.slot.trim()
+        ? { slot: search.slot.trim().toUpperCase() }
+        : {}),
+      ...(num(search.minLvl) ? { minLvl: num(search.minLvl) } : {}),
+      ...(num(search.maxLvl) ? { maxLvl: num(search.maxLvl) } : {}),
+      ...(typeof search.zone === "string" && search.zone.trim()
+        ? { zone: search.zone.trim() }
+        : {}),
+      ...(typeof search.sort === "string" &&
+      ["name", "ilvl", "lvl"].includes(search.sort.trim().toLowerCase())
+        ? { sort: search.sort.trim().toLowerCase() }
+        : {}),
+    };
+  },
   loaderDeps: ({ search }) => ({
     q: search.q ?? "",
     kind: search.kind ?? "all",
