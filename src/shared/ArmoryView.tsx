@@ -90,6 +90,10 @@ export interface ArmoryViewProps {
   initialBuild?: ArmoryBuildDetail | null;
   buildCode?: string;
   initialPlannerSeed?: PlannerDraftSeed | null;
+  initialPlannerClass?: string;
+  initialSheetTab?: ArmorySheetTab;
+  onPlannerClassChange?: (className: string) => void;
+  onSheetTabChange?: (tab: ArmorySheetTab) => void;
   authUser?: SharedAuthUser | null;
   hasBnetProfileScope?: boolean;
   onRequestSignIn?: () => void;
@@ -504,7 +508,7 @@ function ArmoryStatsSheet({
 // Authentic WoW Tabbed Talent & Legacy Frame (With Arrows, Mobile Tap-Inspect & Leveling Order)
 // ============================================================================
 
-type ArmorySheetTab = "equipment" | "talents" | "legacy" | "upgrades";
+export type ArmorySheetTab = "equipment" | "talents" | "legacy" | "upgrades";
 
 function WowSheetTabBar({
   activeTab,
@@ -2871,6 +2875,10 @@ export function ArmoryView({
   initialBuild = null,
   buildCode,
   initialPlannerSeed = null,
+  initialPlannerClass,
+  initialSheetTab,
+  onPlannerClassChange,
+  onSheetTabChange,
   authUser = null,
   hasBnetProfileScope,
   onRequestSignIn,
@@ -2920,6 +2928,17 @@ export function ArmoryView({
   const availClasses = useMemo(() => classesForFlavor(flavor), [flavor]);
   const availRaces = useMemo(() => racesForFlavor(flavor), [flavor]);
 
+  const resolveClassName = (raw?: string | null): string | null => {
+    if (!raw) return null;
+    const low = raw.trim().toLowerCase();
+    const match = availClasses.find((c) => c.name.toLowerCase() === low);
+    return match ? match.name : null;
+  };
+  const resolvedInitialClass =
+    resolveClassName(initialPlannerClass) ||
+    resolveClassName(initialPlannerSeed?.className) ||
+    "Warrior";
+
   const [planCode, setPlanCode] = useState<string | null>(
     initialPlannerSeed?.code ?? null,
   );
@@ -2927,9 +2946,7 @@ export function ArmoryView({
     initialPlannerSeed?.title || "Custom Gear & Talent Build",
   );
   const [planNotes, setPlanNotes] = useState(initialPlannerSeed?.notes || "");
-  const [planClass, setPlanClass] = useState(
-    initialPlannerSeed?.className || "Warrior",
-  );
+  const [planClass, setPlanClass] = useState(resolvedInitialClass);
   const [planRace, setPlanRace] = useState(
     initialPlannerSeed?.race || availRaces[0]?.name || "Human",
   );
@@ -2941,14 +2958,17 @@ export function ArmoryView({
   );
   const [planTalents, setPlanTalents] = useState<ArmoryTalentsPayload>(() =>
     initialPlannerSeed?.talents
-      ? normalizeTalentsForClass(
-          initialPlannerSeed.className || "Warrior",
-          initialPlannerSeed.talents,
-        )
-      : buildEmptyTalentsForClass(initialPlannerSeed?.className || "Warrior"),
+      ? normalizeTalentsForClass(resolvedInitialClass, initialPlannerSeed.talents)
+      : buildEmptyTalentsForClass(resolvedInitialClass),
   );
   const [activePickerSlot, setActivePickerSlot] = useState<number | null>(null);
-  const [sheetTab, setSheetTab] = useState<ArmorySheetTab>("equipment");
+  const [sheetTab, setSheetTabState] = useState<ArmorySheetTab>(
+    initialSheetTab || "equipment",
+  );
+  const setSheetTab = (next: ArmorySheetTab) => {
+    setSheetTabState(next);
+    onSheetTabChange?.(next);
+  };
   const [savingBuild, setSavingBuild] = useState(false);
   const [savedShareUrl, setSavedShareUrl] = useState<string | null>(null);
   const [saveErr, setSaveErr] = useState<string | null>(null);
@@ -2978,6 +2998,29 @@ export function ArmoryView({
       setSheetTab("talents");
     }
   }, [mode, flavor, sheetTab]);
+
+  // Sync planner class when URL ?class= param changes
+  useEffect(() => {
+    if (mode !== "planner") return;
+    const next = resolveClassName(initialPlannerClass);
+    if (next && next !== planClass) {
+      setPlanClass(next);
+      setPlanTalents((prev) => ({
+        ...buildEmptyTalentsForClass(next),
+        legacyTrees: prev.legacyTrees ?? buildEmptyLegacyTrees(),
+        legacySummary: prev.legacySummary ?? "0 / 0 / 0",
+        legacyOrder: prev.legacyOrder ?? [],
+      }));
+    }
+  }, [mode, initialPlannerClass, availClasses]);
+
+  // Sync sheet tab when URL ?tab= param changes
+  useEffect(() => {
+    if (mode !== "planner" || !initialSheetTab) return;
+    if (initialSheetTab !== sheetTab) {
+      setSheetTabState(initialSheetTab);
+    }
+  }, [mode, initialSheetTab]);
 
   // Re-seed planner whenever `initialPlannerSeed` changes (e.g. "Clone to Planner" clicked)
   useEffect(() => {
@@ -4089,6 +4132,7 @@ export function ArmoryView({
                   onClick={() => {
                     if (c.name !== planClass) {
                       setPlanClass(c.name);
+                      onPlannerClassChange?.(c.name);
                       setPlanTalents((prev) => ({
                         ...buildEmptyTalentsForClass(c.name),
                         legacyTrees: prev.legacyTrees ?? buildEmptyLegacyTrees(),

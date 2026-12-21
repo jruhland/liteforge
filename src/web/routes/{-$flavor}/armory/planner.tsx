@@ -1,5 +1,5 @@
 import { createFileRoute, notFound, useNavigate } from "@tanstack/react-router";
-import { ArmoryView } from "../../../../shared/ArmoryView";
+import { ArmoryView, type ArmorySheetTab } from "../../../../shared/ArmoryView";
 import { sharedClient } from "../../../../shared/client";
 import {
   flavorToSlug,
@@ -8,7 +8,29 @@ import {
 } from "../../../../shared/flavors";
 import { useWebShell } from "../../../shellContext";
 
+interface PlannerSearchParams {
+  class?: string;
+  tab?: ArmorySheetTab;
+}
+
+const VALID_TABS = new Set<ArmorySheetTab>(["equipment", "talents", "legacy", "upgrades"]);
+
 export const Route = createFileRoute("/{-$flavor}/armory/planner")({
+  validateSearch: (search: Record<string, unknown>): PlannerSearchParams => {
+    const rawClass =
+      typeof search.class === "string" && search.class.trim()
+        ? search.class.trim().toLowerCase()
+        : undefined;
+    const rawTab =
+      typeof search.tab === "string" &&
+      VALID_TABS.has(search.tab as ArmorySheetTab)
+        ? (search.tab as ArmorySheetTab)
+        : undefined;
+    return {
+      ...(rawClass ? { class: rawClass } : {}),
+      ...(rawTab ? { tab: rawTab } : {}),
+    };
+  },
   loader: ({ params }) => {
     const flavor = resolveRouteFlavor(params.flavor);
     if (!flavor) throw notFound();
@@ -33,6 +55,7 @@ export const Route = createFileRoute("/{-$flavor}/armory/planner")({
 function ArmoryPlannerRouteComponent() {
   const { flavor } = Route.useLoaderData();
   const params = Route.useParams();
+  const search = Route.useSearch();
   const navigate = useNavigate();
   const {
     activeFlavor,
@@ -54,6 +77,30 @@ function ArmoryPlannerRouteComponent() {
       flavor={effectiveFlavor}
       mode="planner"
       initialPlannerSeed={plannerSeed}
+      initialPlannerClass={search.class}
+      initialSheetTab={search.tab}
+      onPlannerClassChange={(nextClass) => {
+        void navigate({
+          to: "/{-$flavor}/armory/planner",
+          params: { flavor: flavorToSlug(effectiveFlavor) },
+          search: {
+            ...search,
+            class: nextClass.toLowerCase(),
+          },
+          replace: true,
+        });
+      }}
+      onSheetTabChange={(nextTab) => {
+        void navigate({
+          to: "/{-$flavor}/armory/planner",
+          params: { flavor: flavorToSlug(effectiveFlavor) },
+          search: {
+            ...search,
+            tab: nextTab === "equipment" ? undefined : nextTab,
+          },
+          replace: true,
+        });
+      }}
       authUser={webSession?.user ?? null}
       onRequestSignIn={() => {
         if (typeof window !== "undefined") window.location.href = loginUrl;
@@ -63,6 +110,7 @@ function ArmoryPlannerRouteComponent() {
         void navigate({
           to: "/{-$flavor}/armory/planner",
           params: { flavor: flavorToSlug(nextFl) },
+          search,
         });
       }}
       onNavigateHub={(fl) => {

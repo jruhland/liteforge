@@ -76,24 +76,55 @@ function fetchOrPrefetchProject(modId: number): Promise<MirroredProjectPayload |
 export interface WebAddonCatalogViewProps {
   initialFlavor?: string;
   initialQuery?: string;
+  initialCategory?: string;
+  initialSort?: string;
+  initialView?: "grid" | "list";
   initialAddons?: WebCatalogAddon[];
+  onFiltersChange?: (next: {
+    q?: string;
+    category?: string;
+    sort?: string;
+    view?: "grid" | "list";
+  }) => void;
   onOpenAppPage?: () => void;
   showToast?: (msg: string, isErr?: boolean) => void;
 }
 
 export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
   const flavor = normalizeGameFlavor(props.initialFlavor || "forever");
-  const [category, setCategory] = useState<string>("all");
-  const [sort, setSort] = useState<string>("popular");
+  const [category, setCategory] = useState<string>(props.initialCategory || "all");
+  const [sort, setSort] = useState<string>(props.initialSort || "popular");
   const [viewMode, setViewMode] = useState<"grid" | "list">(() => {
+    if (props.initialView === "list" || props.initialView === "grid") {
+      return props.initialView;
+    }
     if (typeof window === "undefined") return "grid";
     const saved = window.localStorage.getItem("lf_addons_view_mode");
     return saved === "list" ? "list" : "grid";
   });
   const [query, setQuery] = useState<string>(props.initialQuery || "");
 
+  const pushFilters = (patch: Partial<{
+    q: string;
+    category: string;
+    sort: string;
+    view: "grid" | "list";
+  }>) => {
+    const nextQ = patch.q ?? query;
+    const nextCat = patch.category ?? category;
+    const nextSort = patch.sort ?? sort;
+    const nextView = patch.view ?? viewMode;
+    props.onFiltersChange?.({
+      q: nextQ.trim() || undefined,
+      category: nextCat !== "all" ? nextCat : undefined,
+      sort: nextSort !== "popular" ? nextSort : undefined,
+      view: nextView !== "grid" ? nextView : undefined,
+    });
+  };
+
   const updateViewMode = (mode: "grid" | "list") => {
     setViewMode(mode);
+    pushFilters({ view: mode });
     try {
       window.localStorage.setItem("lf_addons_view_mode", mode);
     } catch {
@@ -234,7 +265,11 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
             <select
               className="lf-select"
               value={sort}
-              onChange={(e) => setSort(e.currentTarget.value)}
+              onChange={(e) => {
+                const next = e.currentTarget.value;
+                setSort(next);
+                pushFilters({ sort: next });
+              }}
             >
               <option value="popular">Most Popular</option>
               <option value="updated">Recently Updated</option>
@@ -249,13 +284,20 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
               type="text"
               placeholder="Search addons (e.g. Questie, Auctionator, Details, Plater, Bagnon, BigWigs)..."
               value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
+              onChange={(e) => {
+                const next = e.currentTarget.value;
+                setQuery(next);
+                pushFilters({ q: next });
+              }}
             />
             {query && (
               <button
                 type="button"
                 className="clear-btn"
-                onClick={() => setQuery("")}
+                onClick={() => {
+                  setQuery("");
+                  pushFilters({ q: "" });
+                }}
               >
                 ×
               </button>
@@ -276,7 +318,10 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
               key={c.id}
               type="button"
               className={`lf-zone-pill ${category === c.id ? "active" : ""}`}
-              onClick={() => setCategory(c.id)}
+              onClick={() => {
+                setCategory(c.id);
+                pushFilters({ category: c.id });
+              }}
             >
               <span>{c.label}</span>
             </button>
