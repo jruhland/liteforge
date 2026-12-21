@@ -2790,211 +2790,379 @@ pub fn query_codex_search_with_slot(
     let include_item_tooltips = !want_all_kinds;
     let slot_clause = slot_sql_filter(slot_filter);
 
+    let prefix_end = format!("{}\u{10ffff}", q_lower);
     let mut hits: Vec<(i32, CodexSearchHit)> = Vec::new();
 
-    // 1. Items (name + tooltip stat/effect full-text search + optional Armory equipment slot filter!)
+    // 1. Items (index-first prefix range scan on (flavor, name_lower), PK lookup for exact ID)
     if (want_all_kinds || kind == "item" || slot_filter.is_some()) && clean_zone.is_empty() {
-        let sql = if q_lower.is_empty() {
-            format!(
-                "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                 FROM codex_items
-                 WHERE (?1 = 1 OR flavor = ?2){}
-                 ORDER BY quality DESC, item_level DESC, sample_count DESC, updated_at DESC
-                 LIMIT ?3",
-                slot_clause
-            )
-        } else {
-            format!(
-                "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                 FROM codex_items
-                 WHERE (?1 = 1 OR flavor = ?2){}
-                   AND (item_id = ?4 OR name_lower LIKE ?5 OR tooltip_lower LIKE ?5 OR LOWER(subtype_label) LIKE ?5)
-                 ORDER BY
-                    CASE
-                        WHEN item_id = ?4 THEN 0
-                        WHEN name_lower = ?6 THEN 1
-                        WHEN name_lower LIKE ?7 THEN 2
-                        WHEN name_lower LIKE ?5 THEN 3
-                        ELSE 4
-                    END,
-                    quality DESC,
-                    item_level DESC
-                 LIMIT ?3",
-                slot_clause
-            )
-        };
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
-                let fl: String = r.get(0)?;
-                let id: i64 = r.get(1)?;
-                let name: String = r.get(2)?;
-                let quality: i64 = r.get(3)?;
-                let ilvl: i64 = r.get(4)?;
-                let rlvl: i64 = r.get(5)?;
-                let t_lbl: String = r.get(6)?;
-                let st_lbl: String = r.get(7)?;
-                let icon: String = r.get(8)?;
-                let equip_loc: String = r.get(9)?;
-                let tt_json: String = r.get(10)?;
-                let crowd: i64 = r.get(11)?;
-                let subtitle = if !st_lbl.is_empty() && st_lbl != t_lbl {
-                    format!("{} · {}", t_lbl, st_lbl)
-                } else if !t_lbl.is_empty() {
-                    t_lbl
-                } else {
-                    "Item".to_string()
-                };
-                let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(&q_lower)
-                {
-                    extract_matched_tooltip_line(&tt_json, &q_lower)
-                } else {
-                    None
-                };
-                let tooltip_lines = if include_item_tooltips {
-                    serde_json::from_str::<Vec<String>>(&tt_json).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                Ok(CodexSearchHit {
-                    is_custom_forever: fl == "forever" && id >= 50_000,
-                    flavor: fl,
-                    kind: "item".to_string(),
-                    id,
-                    name,
-                    subtitle,
-                    zone: String::new(),
-                    level: ilvl,
-                    req_level: rlvl,
-                    quality,
-                    faction: String::new(),
-                    icon: normalize_wow_icon_slug(&icon),
-                    equip_loc,
-                    tooltip_lines,
-                    matched_line,
-                    market_copper: None,
-                    crowdsourced: crowd != 0,
-                })
-            };
-            let rows = if q_lower.is_empty() {
-                stmt.query_map(params![all_flavors as i64, flavor, per_kind_lim as i64], map_fn)
+        let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
+            let fl: String = r.get(0)?;
+            let id: i64 = r.get(1)?;
+            let name: String = r.get(2)?;
+            let quality: i64 = r.get(3)?;
+            let ilvl: i64 = r.get(4)?;
+            let rlvl: i64 = r.get(5)?;
+            let t_lbl: String = r.get(6)?;
+            let st_lbl: String = r.get(7)?;
+            let icon: String = r.get(8)?;
+            let equip_loc: String = r.get(9)?;
+            let tt_json: String = r.get(10)?;
+            let crowd: i64 = r.get(11)?;
+            let subtitle = if !st_lbl.is_empty() && st_lbl != t_lbl {
+                format!("{} · {}", t_lbl, st_lbl)
+            } else if !t_lbl.is_empty() {
+                t_lbl
             } else {
-                stmt.query_map(
-                    params![
-                        all_flavors as i64,
-                        flavor,
-                        per_kind_lim as i64,
-                        exact_id.unwrap_or(-1),
-                        like_pat,
-                        q_lower,
-                        prefix_pat
-                    ],
-                    map_fn,
+                "Item".to_string()
+            };
+            let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(&q_lower) {
+                extract_matched_tooltip_line(&tt_json, &q_lower)
+            } else {
+                None
+            };
+            let tooltip_lines = if include_item_tooltips {
+                serde_json::from_str::<Vec<String>>(&tt_json).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            Ok(CodexSearchHit {
+                is_custom_forever: fl == "forever" && id >= 50_000,
+                flavor: fl,
+                kind: "item".to_string(),
+                id,
+                name,
+                subtitle,
+                zone: String::new(),
+                level: ilvl,
+                req_level: rlvl,
+                quality,
+                faction: String::new(),
+                icon: normalize_wow_icon_slug(&icon),
+                equip_loc,
+                tooltip_lines,
+                matched_line,
+                market_copper: None,
+                crowdsourced: crowd != 0,
+            })
+        };
+
+        let mut item_hits_added = 0usize;
+        let mut seen_item_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+
+        if q_lower.is_empty() {
+            let sql = if all_flavors {
+                format!(
+                    "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                     FROM codex_items
+                     WHERE 1 = 1{}
+                     ORDER BY quality DESC, item_level DESC, sample_count DESC, updated_at DESC
+                     LIMIT ?1",
+                    slot_clause
+                )
+            } else {
+                format!(
+                    "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                     FROM codex_items
+                     WHERE flavor = ?1{}
+                     ORDER BY quality DESC, item_level DESC, sample_count DESC, updated_at DESC
+                     LIMIT ?2",
+                    slot_clause
                 )
             };
-            if let Ok(iter) = rows {
-                for h in iter.flatten() {
-                    let score = compute_hit_rank(&h, &q_lower, exact_id);
-                    hits.push((score, h));
+            if let Ok(mut stmt) = conn.prepare_cached(&sql) {
+                let rows = if all_flavors {
+                    stmt.query_map(params![per_kind_lim as i64], map_fn)
+                } else {
+                    stmt.query_map(params![flavor, per_kind_lim as i64], map_fn)
+                };
+                if let Ok(iter) = rows {
+                    for h in iter.flatten() {
+                        let score = compute_hit_rank(&h, &q_lower, exact_id);
+                        hits.push((score, h));
+                    }
+                }
+            }
+        } else {
+            // Fast path A: exact primary-key lookup
+            if let Some(eid) = exact_id {
+                let pk_sql = if all_flavors {
+                    format!(
+                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                         FROM codex_items WHERE item_id = ?1{} LIMIT 4",
+                        slot_clause
+                    )
+                } else {
+                    format!(
+                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                         FROM codex_items WHERE flavor = ?1 AND item_id = ?2{} LIMIT 1",
+                        slot_clause
+                    )
+                };
+                if let Ok(mut stmt) = conn.prepare_cached(&pk_sql) {
+                    let rows = if all_flavors {
+                        stmt.query_map(params![eid], map_fn)
+                    } else {
+                        stmt.query_map(params![flavor, eid], map_fn)
+                    };
+                    if let Ok(iter) = rows {
+                        for h in iter.flatten() {
+                            if seen_item_ids.insert(h.id) {
+                                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                                hits.push((score, h));
+                                item_hits_added += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fast path B: B-tree range scan on idx_codex_items_name (flavor, name_lower)
+            if !all_flavors && item_hits_added < per_kind_lim {
+                let pref_sql = format!(
+                    "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                     FROM codex_items
+                     WHERE flavor = ?1 AND name_lower >= ?2 AND name_lower < ?3{}
+                     LIMIT ?4",
+                    slot_clause
+                );
+                if let Ok(mut stmt) = conn.prepare_cached(&pref_sql) {
+                    if let Ok(iter) = stmt.query_map(
+                        params![flavor, q_lower, prefix_end, per_kind_lim as i64],
+                        map_fn,
+                    ) {
+                        for h in iter.flatten() {
+                            if seen_item_ids.insert(h.id) {
+                                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                                hits.push((score, h));
+                                item_hits_added += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback C: substring match on name_lower ONLY (never scans giant tooltip_lower blobs)
+            if item_hits_added < per_kind_lim && q_lower.len() >= 2 {
+                let need = (per_kind_lim - item_hits_added) as i64;
+                let sub_sql = if all_flavors {
+                    format!(
+                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                         FROM codex_items
+                         WHERE name_lower LIKE ?1{}
+                         LIMIT ?2",
+                        slot_clause
+                    )
+                } else {
+                    format!(
+                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                         FROM codex_items
+                         WHERE flavor = ?1 AND name_lower LIKE ?2{}
+                         LIMIT ?3",
+                        slot_clause
+                    )
+                };
+                if let Ok(mut stmt) = conn.prepare_cached(&sub_sql) {
+                    let rows = if all_flavors {
+                        stmt.query_map(params![like_pat, need], map_fn)
+                    } else {
+                        stmt.query_map(params![flavor, like_pat, need], map_fn)
+                    };
+                    if let Ok(iter) = rows {
+                        for h in iter.flatten() {
+                            if seen_item_ids.insert(h.id) {
+                                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                                hits.push((score, h));
+                                item_hits_added += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback D: tooltip stat/effect search ONLY when name search returned 0 hits
+            // on an explicit item search (keeps normal name searches ~500x faster).
+            if item_hits_added == 0 && !want_all_kinds && q_lower.len() >= 3 {
+                let tt_sql = if all_flavors {
+                    format!(
+                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                         FROM codex_items
+                         WHERE tooltip_lower LIKE ?1{}
+                         LIMIT ?2",
+                        slot_clause
+                    )
+                } else {
+                    format!(
+                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
+                         FROM codex_items
+                         WHERE flavor = ?1 AND tooltip_lower LIKE ?2{}
+                         LIMIT ?3",
+                        slot_clause
+                    )
+                };
+                if let Ok(mut stmt) = conn.prepare_cached(&tt_sql) {
+                    let rows = if all_flavors {
+                        stmt.query_map(params![like_pat, per_kind_lim as i64], map_fn)
+                    } else {
+                        stmt.query_map(params![flavor, like_pat, per_kind_lim as i64], map_fn)
+                    };
+                    if let Ok(iter) = rows {
+                        for h in iter.flatten() {
+                            if seen_item_ids.insert(h.id) {
+                                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                                hits.push((score, h));
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    // 2. Spells & Abilities (name + tooltip search!)
+    // 2. Spells & Abilities (index-first prefix scan on (flavor, name_lower), PK for exact ID)
     if (want_all_kinds || kind == "spell") && clean_zone.is_empty() {
-        let sql = if q_lower.is_empty() {
-            "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-             FROM codex_spells
-             WHERE (?1 = 1 OR flavor = ?2)
-             ORDER BY req_level DESC, sample_count DESC, spell_id DESC
-             LIMIT ?3"
-        } else {
-            "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-             FROM codex_spells
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (spell_id = ?4 OR name_lower LIKE ?5 OR tooltip_lower LIKE ?5 OR LOWER(class_name) LIKE ?5)
-             ORDER BY
-                CASE
-                    WHEN spell_id = ?4 THEN 0
-                    WHEN name_lower = ?6 THEN 1
-                    WHEN name_lower LIKE ?7 THEN 2
-                    WHEN name_lower LIKE ?5 THEN 3
-                    ELSE 4
-                END,
-                req_level DESC
-             LIMIT ?3"
-        };
-        if let Ok(mut stmt) = conn.prepare(sql) {
-            let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
-                let fl: String = r.get(0)?;
-                let id: i64 = r.get(1)?;
-                let name: String = r.get(2)?;
-                let rank_text: String = r.get(3)?;
-                let school: String = r.get(4)?;
-                let icon: String = r.get(5)?;
-                let rlvl: i64 = r.get(6)?;
-                let cls_name: String = r.get(7)?;
-                let tt_json: String = r.get(8)?;
-                let mut parts = Vec::new();
-                if !cls_name.is_empty() {
-                    parts.push(cls_name);
-                }
-                if !rank_text.is_empty() {
-                    parts.push(rank_text);
-                } else if !school.is_empty() {
-                    parts.push(school);
-                }
-                let subtitle = if parts.is_empty() {
-                    "Spell".to_string()
-                } else {
-                    format!("Spell · {}", parts.join(" · "))
-                };
-                let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(&q_lower)
-                {
-                    extract_matched_tooltip_line(&tt_json, &q_lower)
-                } else {
-                    None
-                };
-                Ok(CodexSearchHit {
-                    is_custom_forever: fl == "forever" && id >= 50_000,
-                    flavor: fl,
-                    kind: "spell".to_string(),
-                    id,
-                    name,
-                    subtitle,
-                    zone: String::new(),
-                    level: rlvl,
-                    req_level: rlvl,
-                    quality: 3,
-                    faction: String::new(),
-                    icon: normalize_wow_icon_slug(&icon),
-                    equip_loc: String::new(),
-                    tooltip_lines: Vec::new(),
-                    matched_line,
-                    market_copper: None,
-                    crowdsourced: true,
-                })
-            };
-            let rows = if q_lower.is_empty() {
-                stmt.query_map(params![all_flavors as i64, flavor, per_kind_lim as i64], map_fn)
+        let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
+            let fl: String = r.get(0)?;
+            let id: i64 = r.get(1)?;
+            let name: String = r.get(2)?;
+            let rank_text: String = r.get(3)?;
+            let school: String = r.get(4)?;
+            let icon: String = r.get(5)?;
+            let rlvl: i64 = r.get(6)?;
+            let cls_name: String = r.get(7)?;
+            let tt_json: String = r.get(8)?;
+            let mut parts = Vec::new();
+            if !cls_name.is_empty() {
+                parts.push(cls_name);
+            }
+            if !rank_text.is_empty() {
+                parts.push(rank_text);
+            } else if !school.is_empty() {
+                parts.push(school);
+            }
+            let subtitle = if parts.is_empty() {
+                "Spell".to_string()
             } else {
-                stmt.query_map(
-                    params![
-                        all_flavors as i64,
-                        flavor,
-                        per_kind_lim as i64,
-                        exact_id.unwrap_or(-1),
-                        like_pat,
-                        q_lower,
-                        prefix_pat
-                    ],
-                    map_fn,
-                )
+                format!("Spell · {}", parts.join(" · "))
             };
-            if let Ok(iter) = rows {
-                for h in iter.flatten() {
-                    let score = compute_hit_rank(&h, &q_lower, exact_id);
-                    hits.push((score, h));
+            let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(&q_lower) {
+                extract_matched_tooltip_line(&tt_json, &q_lower)
+            } else {
+                None
+            };
+            Ok(CodexSearchHit {
+                is_custom_forever: fl == "forever" && id >= 50_000,
+                flavor: fl,
+                kind: "spell".to_string(),
+                id,
+                name,
+                subtitle,
+                zone: String::new(),
+                level: rlvl,
+                req_level: rlvl,
+                quality: 3,
+                faction: String::new(),
+                icon: normalize_wow_icon_slug(&icon),
+                equip_loc: String::new(),
+                tooltip_lines: Vec::new(),
+                matched_line,
+                market_copper: None,
+                crowdsourced: true,
+            })
+        };
+        let mut spell_hits_added = 0usize;
+        let mut seen_spell_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+
+        if q_lower.is_empty() {
+            let sql = if all_flavors {
+                "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
+                 FROM codex_spells ORDER BY req_level DESC, sample_count DESC, spell_id DESC LIMIT ?1"
+            } else {
+                "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
+                 FROM codex_spells WHERE flavor = ?1 ORDER BY req_level DESC, sample_count DESC, spell_id DESC LIMIT ?2"
+            };
+            if let Ok(mut stmt) = conn.prepare_cached(sql) {
+                let rows = if all_flavors {
+                    stmt.query_map(params![per_kind_lim as i64], map_fn)
+                } else {
+                    stmt.query_map(params![flavor, per_kind_lim as i64], map_fn)
+                };
+                if let Ok(iter) = rows {
+                    for h in iter.flatten() {
+                        let score = compute_hit_rank(&h, &q_lower, exact_id);
+                        hits.push((score, h));
+                    }
+                }
+            }
+        } else {
+            if let Some(eid) = exact_id {
+                let pk_sql = if all_flavors {
+                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
+                     FROM codex_spells WHERE spell_id = ?1 LIMIT 4"
+                } else {
+                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
+                     FROM codex_spells WHERE flavor = ?1 AND spell_id = ?2 LIMIT 1"
+                };
+                if let Ok(mut stmt) = conn.prepare_cached(pk_sql) {
+                    let rows = if all_flavors {
+                        stmt.query_map(params![eid], map_fn)
+                    } else {
+                        stmt.query_map(params![flavor, eid], map_fn)
+                    };
+                    if let Ok(iter) = rows {
+                        for h in iter.flatten() {
+                            if seen_spell_ids.insert(h.id) {
+                                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                                hits.push((score, h));
+                                spell_hits_added += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if !all_flavors && spell_hits_added < per_kind_lim {
+                if let Ok(mut stmt) = conn.prepare_cached(
+                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
+                     FROM codex_spells
+                     WHERE flavor = ?1 AND name_lower >= ?2 AND name_lower < ?3
+                     LIMIT ?4",
+                ) {
+                    if let Ok(iter) = stmt.query_map(
+                        params![flavor, q_lower, prefix_end, per_kind_lim as i64],
+                        map_fn,
+                    ) {
+                        for h in iter.flatten() {
+                            if seen_spell_ids.insert(h.id) {
+                                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                                hits.push((score, h));
+                                spell_hits_added += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if spell_hits_added < per_kind_lim && q_lower.len() >= 2 {
+                let need = (per_kind_lim - spell_hits_added) as i64;
+                let sub_sql = if all_flavors {
+                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
+                     FROM codex_spells WHERE name_lower LIKE ?1 LIMIT ?2"
+                } else {
+                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
+                     FROM codex_spells WHERE flavor = ?1 AND name_lower LIKE ?2 LIMIT ?3"
+                };
+                if let Ok(mut stmt) = conn.prepare_cached(sub_sql) {
+                    let rows = if all_flavors {
+                        stmt.query_map(params![like_pat, need], map_fn)
+                    } else {
+                        stmt.query_map(params![flavor, like_pat, need], map_fn)
+                    };
+                    if let Ok(iter) = rows {
+                        for h in iter.flatten() {
+                            if seen_spell_ids.insert(h.id) {
+                                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                                hits.push((score, h));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3014,14 +3182,13 @@ pub fn query_codex_search_with_slot(
              FROM codex_quests
              WHERE (?1 = 1 OR flavor = ?2)
                AND (?8 = '' OR LOWER(zone_name) = LOWER(?8))
-               AND (quest_id = ?4 OR name_lower LIKE ?5 OR LOWER(zone_name) LIKE ?5 OR LOWER(objectives) LIKE ?5 OR LOWER(description) LIKE ?5)
+               AND (quest_id = ?4 OR name_lower LIKE ?5 OR LOWER(zone_name) LIKE ?5)
              ORDER BY
                 CASE
                     WHEN quest_id = ?4 THEN 0
                     WHEN name_lower = ?6 THEN 1
                     WHEN name_lower LIKE ?7 THEN 2
-                    WHEN name_lower LIKE ?5 THEN 3
-                    ELSE 4
+                    ELSE 3
                 END,
                 quest_level DESC
              LIMIT ?3"
@@ -5519,34 +5686,32 @@ pub async fn search_codex(
     let limit = q.limit.unwrap_or(48).clamp(1, 100);
     let is_browse = q.q.trim().is_empty();
     let cache_key = format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         flavor,
         kind,
         q.zone.trim().to_ascii_lowercase(),
         q.slot.map(|s| s.to_string()).unwrap_or_default(),
-        limit
+        limit,
+        q.q.trim().to_ascii_lowercase()
     );
 
-    static BROWSE_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<String, (std::time::Instant, CodexSearchResponse)>>,
-    > = std::sync::OnceLock::new();
-    let cache = BROWSE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    static SEARCH_CACHE: std::sync::OnceLock<crate::ttl_cache::TtlCache<CodexSearchResponse>> =
+        std::sync::OnceLock::new();
+    let cache = SEARCH_CACHE.get_or_init(|| {
+        crate::ttl_cache::TtlCache::new(256, std::time::Duration::from_secs(120))
+    });
 
-    if is_browse {
-        if let Ok(guard) = cache.lock() {
-            if let Some((at, cached)) = guard.get(&cache_key) {
-                if at.elapsed() < std::time::Duration::from_secs(60) {
-                    return (
-                        StatusCode::OK,
-                        [(
-                            axum::http::header::CACHE_CONTROL,
-                            "public, max-age=60, stale-while-revalidate=180",
-                        )],
-                        Json(cached.clone()),
-                    );
-                }
-            }
-        }
+    if let Some(cached) = cache.get(&cache_key) {
+        let hdr = if is_browse {
+            "public, max-age=60, stale-while-revalidate=180"
+        } else {
+            "public, max-age=60, stale-while-revalidate=120"
+        };
+        return (
+            StatusCode::OK,
+            [(axum::http::header::CACHE_CONTROL, hdr)],
+            Json(cached),
+        );
     }
 
     let st = Arc::clone(&state);
@@ -5590,19 +5755,12 @@ pub async fn search_codex(
         results,
     };
 
-    if is_browse {
-        if let Ok(mut guard) = cache.lock() {
-            if guard.len() > 64 {
-                guard.clear();
-            }
-            guard.insert(cache_key, (std::time::Instant::now(), resp.clone()));
-        }
-    }
+    cache.insert(cache_key, resp.clone());
 
     let cache_hdr = if is_browse {
         "public, max-age=60, stale-while-revalidate=180"
     } else {
-        "public, max-age=15, stale-while-revalidate=45"
+        "public, max-age=60, stale-while-revalidate=120"
     };
 
     (
