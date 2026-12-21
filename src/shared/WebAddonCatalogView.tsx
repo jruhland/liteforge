@@ -50,6 +50,29 @@ function fmtDownloads(n: number): string {
   return n > 0 ? String(n) : "Open Source";
 }
 
+const projectPromiseCache = new Map<number, Promise<MirroredProjectPayload | null>>();
+const projectValueCache = new Map<number, MirroredProjectPayload>();
+
+function fetchOrPrefetchProject(modId: number): Promise<MirroredProjectPayload | null> {
+  const cached = projectValueCache.get(modId);
+  if (cached) return Promise.resolve(cached);
+  const existing = projectPromiseCache.get(modId);
+  if (existing) return existing;
+  const p = fetch(`${resolveApiBase()}/api/v1/cf/mods/${modId}/project`)
+    .then((r) => (r.ok ? (r.json() as Promise<MirroredProjectPayload>) : null))
+    .then((d) => {
+      if (d) projectValueCache.set(modId, d);
+      else projectPromiseCache.delete(modId);
+      return d;
+    })
+    .catch(() => {
+      projectPromiseCache.delete(modId);
+      return null;
+    });
+  projectPromiseCache.set(modId, p);
+  return p;
+}
+
 export interface WebAddonCatalogViewProps {
   initialFlavor?: string;
   initialQuery?: string;
@@ -85,25 +108,45 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
   const [projectLoading, setProjectLoading] = useState(false);
   const [projectData, setProjectData] = useState<MirroredProjectPayload | null>(null);
 
+  const prefetchMirroredProject = (addon: WebCatalogAddon) => {
+    const modId = extractNumericCfId(addon);
+    if (!modId) return;
+    void fetchOrPrefetchProject(modId);
+  };
+
   const openMirroredProject = (addon: WebCatalogAddon) => {
     setSelectedAddon(addon);
-    setProjectData(null);
     const modId = extractNumericCfId(addon);
     if (!modId) {
+      setProjectData(null);
       setProjectLoading(false);
       return;
     }
+    const cached = projectValueCache.get(modId);
+    if (cached) {
+      setProjectData(cached);
+      setProjectLoading(false);
+      return;
+    }
+    setProjectData(null);
     setProjectLoading(true);
-    void fetch(`${resolveApiBase()}/api/v1/cf/mods/${modId}/project`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: MirroredProjectPayload | null) => {
+    void fetchOrPrefetchProject(modId)
+      .then((d) => {
         if (d) setProjectData(d);
-      })
-      .catch(() => {
-        // show summary fallback
       })
       .finally(() => setProjectLoading(false));
   };
+
+  // Warm the top visible addons in the background so opening them is instant
+  useEffect(() => {
+    if (addons.length === 0 || selectedAddon) return;
+    const t = window.setTimeout(() => {
+      for (const a of addons.slice(0, 6)) {
+        prefetchMirroredProject(a);
+      }
+    }, 150);
+    return () => window.clearTimeout(t);
+  }, [addons, selectedAddon]);
 
   useEffect(() => {
     if (props.initialQuery !== undefined && props.initialQuery !== "") {
@@ -428,6 +471,9 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                 role="button"
                 tabIndex={0}
                 className="lf-section-card lf-addon-card-clickable lf-addon-list-row"
+                onMouseEnter={() => prefetchMirroredProject(a)}
+                onFocus={() => prefetchMirroredProject(a)}
+                onTouchStart={() => prefetchMirroredProject(a)}
                 onClick={() => openMirroredProject(a)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
@@ -540,6 +586,9 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                 role="button"
                 tabIndex={0}
                 className="lf-section-card lf-web-pack-card lf-addon-card-clickable"
+                onMouseEnter={() => prefetchMirroredProject(a)}
+                onFocus={() => prefetchMirroredProject(a)}
+                onTouchStart={() => prefetchMirroredProject(a)}
                 onClick={() => openMirroredProject(a)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
