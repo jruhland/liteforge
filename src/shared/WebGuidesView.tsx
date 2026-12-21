@@ -653,19 +653,28 @@ export function WebGuidesView({
     });
   };
 
+  const flavorInstances = useMemo(
+    () =>
+      activeFlavor === "forever"
+        ? INSTANCE_GUIDES.filter(
+            (inst) => inst.id !== "zg" && inst.id !== "bwl" && inst.id !== "naxx",
+          )
+        : INSTANCE_GUIDES,
+    [activeFlavor],
+  );
   const filteredInstances = useMemo(
     () =>
-      INSTANCE_GUIDES.filter(
+      flavorInstances.filter(
         (inst) => instanceFilter === "all" || inst.type === instanceFilter,
       ),
-    [instanceFilter],
+    [flavorInstances, instanceFilter],
   );
   const activeInstance = useMemo(
     () =>
       filteredInstances.find((i) => i.id === selectedInstanceId) ??
       filteredInstances[0] ??
-      INSTANCE_GUIDES[0],
-    [filteredInstances, selectedInstanceId],
+      flavorInstances[0],
+    [filteredInstances, selectedInstanceId, flavorInstances],
   );
 
   const activeClass = useMemo(
@@ -758,7 +767,7 @@ export function WebGuidesView({
             pushState({ tab: "encounters" });
           }}
         >
-          Dungeons &amp; Raids ({INSTANCE_GUIDES.length})
+          Dungeons &amp; Raids ({flavorInstances.length})
         </button>
         <a
           href={`/${activeFlavor}/raid-planner`}

@@ -35,3 +35,7 @@ Durable principles learned from user feedback. Check these before designing or s
 - **Version observed Codex items with patch tags.** Store immutable revisions in `codex_item_revisions` whenever an observed item's stats, quality, vendor price, name, or tooltip lines change so patch history is preserved automatically.
 - **Never accept client-uploaded addon binaries.** Addon mirroring must happen exclusively via server-side read-through proxy from trusted upstreams (CurseForge/GitHub/WoWI), deduplicated by `content_hash` and blob SHA-256 — never trust user-uploaded `.zip` files.
 - **Guilds are auto-synced Groups keyed by `GameScope`.** Never require players to manually create an in-game guild — Battle.net and Companion Armory syncs automatically upsert and auto-join `kind = 'guild'` groups using canonical `GameScope` (`ruleset` on Forever, `realm` elsewhere). Manual groups are `custom` or `creator` groups (not called "guilds"), and creator groups underpin LiteForge's ad-free monetization model by supporting private/paid addon and pack distribution via `community_packs.guild_id` + `visibility`.
+
+## WoW Forever Raid Content Fidelity
+- **Allowed raids on `flavor == "forever"`:** **Onyxia's Lair**, **Barrow Deeps**, and **Hyjal Summit** only.
+- **Strictly excluded from `forever`:** Molten Core, Zul'Gurub, Ruins/Temple of Ahn'Qiraj, Blackwing Lair, and Naxxramas. Never add these to Forever raid lists, Raid Planner overlays, or guides.

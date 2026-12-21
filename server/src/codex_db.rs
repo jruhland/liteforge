@@ -5338,7 +5338,8 @@ pub struct CodexRaidInstance {
 }
 
 /// Returns active raid & endgame instances scoped by flavor (with player counts).
-/// Excludes Molten Core on WoW Forever per strict content fidelity rules.
+/// WoW Forever strictly exposes only Onyxia's Lair, Barrow Deeps, and Hyjal Summit
+/// (excludes Molten Core, Zul'Gurub, Ahn'Qiraj, Blackwing Lair, and Naxxramas).
 pub async fn list_codex_raid_instances(
     State(state): State<Arc<AppState>>,
     Query(q): Query<CodexFlavorQuery>,
@@ -5346,24 +5347,23 @@ pub async fn list_codex_raid_instances(
     let flavor = sanitize_part(&q.flavor, 24);
     let is_forever = flavor == "forever";
 
-    let mut instances: Vec<CodexRaidInstance> = vec![
-        CodexRaidInstance { name: "Onyxia's Lair".into(), max_players: 40, kind: "raid".into() },
-        CodexRaidInstance { name: "Zul'Gurub".into(), max_players: 20, kind: "raid".into() },
-        CodexRaidInstance { name: "Ruins of Ahn'Qiraj".into(), max_players: 20, kind: "raid".into() },
-        CodexRaidInstance { name: "Blackwing Lair".into(), max_players: 40, kind: "raid".into() },
-        CodexRaidInstance { name: "Temple of Ahn'Qiraj".into(), max_players: 40, kind: "raid".into() },
-        CodexRaidInstance { name: "Naxxramas".into(), max_players: 40, kind: "raid".into() },
-    ];
-    if !is_forever {
-        instances.insert(
-            0,
-            CodexRaidInstance {
-                name: "Molten Core".into(),
-                max_players: 40,
-                kind: "raid".into(),
-            },
-        );
-    }
+    let mut instances: Vec<CodexRaidInstance> = if is_forever {
+        vec![
+            CodexRaidInstance { name: "Onyxia's Lair".into(), max_players: 40, kind: "raid".into() },
+            CodexRaidInstance { name: "Barrow Deeps".into(), max_players: 20, kind: "raid".into() },
+            CodexRaidInstance { name: "Hyjal Summit".into(), max_players: 40, kind: "raid".into() },
+        ]
+    } else {
+        vec![
+            CodexRaidInstance { name: "Molten Core".into(), max_players: 40, kind: "raid".into() },
+            CodexRaidInstance { name: "Onyxia's Lair".into(), max_players: 40, kind: "raid".into() },
+            CodexRaidInstance { name: "Zul'Gurub".into(), max_players: 20, kind: "raid".into() },
+            CodexRaidInstance { name: "Ruins of Ahn'Qiraj".into(), max_players: 20, kind: "raid".into() },
+            CodexRaidInstance { name: "Blackwing Lair".into(), max_players: 40, kind: "raid".into() },
+            CodexRaidInstance { name: "Temple of Ahn'Qiraj".into(), max_players: 40, kind: "raid".into() },
+            CodexRaidInstance { name: "Naxxramas".into(), max_players: 40, kind: "raid".into() },
+        ]
+    };
 
     // Merge any observed raid-like zones discovered in Codex NPCs so newly mined Forever raids appear automatically
     let db = state.codex_db.lock().expect("codex_db mutex poisoned");
@@ -5378,7 +5378,15 @@ pub async fn list_codex_raid_instances(
         if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, String>(0)) {
             for z in rows.flatten() {
                 let low = z.to_ascii_lowercase();
-                if is_forever && low.contains("molten core") {
+                if is_forever
+                    && (low.contains("molten core")
+                        || low.contains("zul'gurub")
+                        || low.contains("zulgurub")
+                        || low.contains("naxxramas")
+                        || low.contains("blackwing lair")
+                        || low.contains("ahn'qiraj")
+                        || low.contains("ahnqiraj"))
+                {
                     continue;
                 }
                 if known.insert(low) {

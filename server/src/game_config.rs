@@ -204,58 +204,93 @@ fn default_raid_planner_config(flavor: &str) -> RaidPlannerConfigPayload {
     .map(String::from)
     .collect();
 
-    let boss_overlays = vec![
-        BossOverlayConfig {
-            instance_name: "Onyxia's Lair".into(),
-            boss_name: "Onyxia".into(),
-            tank: "Phase 1: face North wall; Phase 3: Fear Ward or Stance Dance on Fear.".into(),
-            healer: "Keep MT topped through Flame Breath; spot-heal whelp tanks.".into(),
-            dps: "Throttle threat in P1/P3; AoE whelps cleanly in P2.".into(),
-            recommended_tanks: 2,
-            recommended_healers: 4,
-            swap_hint: "Have 1 Warrior or Druid ready to dual-spec OT for whelps / Phase 3 adds.".into(),
-        },
-        BossOverlayConfig {
-            instance_name: "Zul'Gurub".into(),
-            boss_name: "Hakkar the Soulflayer".into(),
-            tank: "Clean tank swaps on Mind Control.".into(),
-            healer: "Heavy raid healing during Blood Siphon.".into(),
-            dps: "Catch Corrupted Blood poison just before Siphon to deny heal.".into(),
-            recommended_tanks: 2,
-            recommended_healers: 4,
-            swap_hint: "Swap extra healers into DPS if your raid survives Siphon easily.".into(),
-        },
-        BossOverlayConfig {
-            instance_name: "Blackwing Lair".into(),
-            boss_name: "Vaelastrasz the Corrupt".into(),
-            tank: "High-TPS tanking; swap before Burning Adrenaline kills MT.".into(),
-            healer: "Pre-heal tanks and raid-wide Fire Nova ticks.".into(),
-            dps: "Wait 2–3s for threat then push; run out with Burning Adrenaline.".into(),
-            recommended_tanks: 3,
-            recommended_healers: 5,
-            swap_hint: "Bring a third tank via Dual Spec so Burning Adrenaline swaps stay seamless.".into(),
-        },
-        BossOverlayConfig {
-            instance_name: "Naxxramas".into(),
-            boss_name: "Patchwerk".into(),
-            tank: "MT + 2–3 Hateful Strike soakers kept topped above 75% HP.".into(),
-            healer: "Spam big heals nonstop on Hateful Strike tanks.".into(),
-            dps: "Pure DPS race — bring full consumables.".into(),
-            recommended_tanks: 4,
-            recommended_healers: 8,
-            swap_hint: "Swap Fury/Arms Warriors & Feral Cats to Tank Dual Spec for Hateful Strike soaking.".into(),
-        },
-        BossOverlayConfig {
-            instance_name: "Naxxramas".into(),
-            boss_name: "Kel'Thuzad".into(),
-            tank: "Separate adds in P1; interrupt Frostbolt in P2.".into(),
-            healer: "Spread 10+ yards to prevent Frost Blast chains.".into(),
-            dps: "Dedicated kick rotation on Frostbolt; dodge Void Zones.".into(),
-            recommended_tanks: 3,
-            recommended_healers: 8,
-            swap_hint: "Ensure at least 4 reliable interrupts (Warriors/Rogues/Shamans/Mages) stay active.".into(),
-        },
-    ];
+    let boss_overlays = if flavor == "forever" {
+        vec![
+            BossOverlayConfig {
+                instance_name: "Onyxia's Lair".into(),
+                boss_name: "Onyxia".into(),
+                tank: "Phase 1: face North wall; Phase 3: Fear Ward or Stance Dance on Fear.".into(),
+                healer: "Keep MT topped through Flame Breath; spot-heal whelp tanks.".into(),
+                dps: "Throttle threat in P1/P3; AoE whelps cleanly in P2.".into(),
+                recommended_tanks: 2,
+                recommended_healers: 4,
+                swap_hint: "Have 1 Warrior or Druid ready to dual-spec OT for whelps / Phase 3 adds.".into(),
+            },
+            BossOverlayConfig {
+                instance_name: "Barrow Deeps".into(),
+                boss_name: "Barrow Deeps Encounter".into(),
+                tank: "Coordinate add pickups and facing away from the raid.".into(),
+                healer: "Balance tank healing with periodic raid-wide magic/poison dispels.".into(),
+                dps: "Prioritize interrupts and swap cleanly to spawned adds.".into(),
+                recommended_tanks: 2,
+                recommended_healers: 4,
+                swap_hint: "Keep a flexible DPS/OT dual-spec ready for multi-target pulls.".into(),
+            },
+            BossOverlayConfig {
+                instance_name: "Hyjal Summit".into(),
+                boss_name: "Hyjal Summit Encounter".into(),
+                tank: "Hold wave spawns cleanly and coordinate boss taunts.".into(),
+                healer: "Assign tank healers and conserve mana between waves.".into(),
+                dps: "Burst priority targets and cleave trash waves efficiently.".into(),
+                recommended_tanks: 3,
+                recommended_healers: 6,
+                swap_hint: "Have extra Warriors/Druids/Paladins ready to dual-spec for wave tanking or healing.".into(),
+            },
+        ]
+    } else {
+        vec![
+            BossOverlayConfig {
+                instance_name: "Onyxia's Lair".into(),
+                boss_name: "Onyxia".into(),
+                tank: "Phase 1: face North wall; Phase 3: Fear Ward or Stance Dance on Fear.".into(),
+                healer: "Keep MT topped through Flame Breath; spot-heal whelp tanks.".into(),
+                dps: "Throttle threat in P1/P3; AoE whelps cleanly in P2.".into(),
+                recommended_tanks: 2,
+                recommended_healers: 4,
+                swap_hint: "Have 1 Warrior or Druid ready to dual-spec OT for whelps / Phase 3 adds.".into(),
+            },
+            BossOverlayConfig {
+                instance_name: "Zul'Gurub".into(),
+                boss_name: "Hakkar the Soulflayer".into(),
+                tank: "Clean tank swaps on Mind Control.".into(),
+                healer: "Heavy raid healing during Blood Siphon.".into(),
+                dps: "Catch Corrupted Blood poison just before Siphon to deny heal.".into(),
+                recommended_tanks: 2,
+                recommended_healers: 4,
+                swap_hint: "Swap extra healers into DPS if your raid survives Siphon easily.".into(),
+            },
+            BossOverlayConfig {
+                instance_name: "Blackwing Lair".into(),
+                boss_name: "Vaelastrasz the Corrupt".into(),
+                tank: "High-TPS tanking; swap before Burning Adrenaline kills MT.".into(),
+                healer: "Pre-heal tanks and raid-wide Fire Nova ticks.".into(),
+                dps: "Wait 2–3s for threat then push; run out with Burning Adrenaline.".into(),
+                recommended_tanks: 3,
+                recommended_healers: 5,
+                swap_hint: "Bring a third tank via Dual Spec so Burning Adrenaline swaps stay seamless.".into(),
+            },
+            BossOverlayConfig {
+                instance_name: "Naxxramas".into(),
+                boss_name: "Patchwerk".into(),
+                tank: "MT + 2–3 Hateful Strike soakers kept topped above 75% HP.".into(),
+                healer: "Spam big heals nonstop on Hateful Strike tanks.".into(),
+                dps: "Pure DPS race — bring full consumables.".into(),
+                recommended_tanks: 4,
+                recommended_healers: 8,
+                swap_hint: "Swap Fury/Arms Warriors & Feral Cats to Tank Dual Spec for Hateful Strike soaking.".into(),
+            },
+            BossOverlayConfig {
+                instance_name: "Naxxramas".into(),
+                boss_name: "Kel'Thuzad".into(),
+                tank: "Separate adds in P1; interrupt Frostbolt in P2.".into(),
+                healer: "Spread 10+ yards to prevent Frost Blast chains.".into(),
+                dps: "Dedicated kick rotation on Frostbolt; dodge Void Zones.".into(),
+                recommended_tanks: 3,
+                recommended_healers: 8,
+                swap_hint: "Ensure at least 4 reliable interrupts (Warriors/Rogues/Shamans/Mages) stay active.".into(),
+            },
+        ]
+    };
 
     let initial_roster = vec![
         RaidRosterSlotConfig { id: 1, name: "MT".into(), class_id: "warrior".into(), primary_spec: "prot".into(), dual_spec: "fury".into(), use_dual: false },
@@ -702,5 +737,19 @@ mod tests {
         assert!(!rg.route_milestones.iter().any(|m| m.zones.contains("Riverglades")));
         assert!(!fg.in_game_callout.to_ascii_lowercase().contains("molten core"));
         assert!(cg.route_milestones.iter().any(|m| m.note.contains("Molten Core")));
+
+        let fr = default_raid_planner_config("forever");
+        let names: Vec<String> = fr
+            .boss_overlays
+            .iter()
+            .map(|b| b.instance_name.to_ascii_lowercase())
+            .collect();
+        assert!(names.iter().any(|n| n.contains("onyxia")));
+        assert!(names.iter().any(|n| n.contains("barrow deeps")));
+        assert!(names.iter().any(|n| n.contains("hyjal summit")));
+        assert!(!names.iter().any(|n| n.contains("zul'gurub")));
+        assert!(!names.iter().any(|n| n.contains("molten core")));
+        assert!(!names.iter().any(|n| n.contains("blackwing lair")));
+        assert!(!names.iter().any(|n| n.contains("naxxramas")));
     }
 }
