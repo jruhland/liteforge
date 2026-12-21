@@ -14,22 +14,17 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
+use deadpool_postgres::{Config, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use tokio_postgres::{Client, NoTls};
+use tokio::sync::OnceCell;
+use tokio_postgres::NoTls;
 
 use crate::AppState;
 
-const PG_POOL_SIZE: usize = 2;
+const DEFAULT_PG_POOL_SIZE: usize = 3;
 const BATCH_SIZE: usize = 200;
 
-static PG_POOL: std::sync::OnceLock<RwLock<Vec<Arc<Client>>>> = std::sync::OnceLock::new();
-static PG_RR: AtomicUsize = AtomicUsize::new(0);
-
-fn pg_pool_slot() -> &'static RwLock<Vec<Arc<Client>>> {
-    PG_POOL.get_or_init(|| RwLock::new(Vec::new()))
-}
+static PG_POOL: OnceCell<Pool> = OnceCell::const_new();
 
 pub fn database_url() -> Option<String> {
     std::env::var("DATABASE_URL")
@@ -38,13 +33,29 @@ pub fn database_url() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub async fn get_client() -> Option<Arc<Client>> {
-    let guard = pg_pool_slot().read().await;
-    if guard.is_empty() {
-        return None;
-    }
-    let idx = PG_RR.fetch_add(1, Ordering::Relaxed) % guard.len();
-    Some(Arc::clone(&guard[idx]))
+fn build_pool(url: &str) -> Result<Pool, String> {
+    let max_size = std::env::var("LITEFORGE_PG_POOL_SIZE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1 && n <= 32)
+        .unwrap_or(DEFAULT_PG_POOL_SIZE);
+    let mut cfg = Config::new();
+    cfg.url = Some(url.to_string());
+    cfg.pool = Some(deadpool_postgres::PoolConfig::new(max_size));
+    cfg.manager = Some(ManagerConfig {
+        recycling_method: RecyclingMethod::Fast,
+    });
+    cfg.create_pool(Some(Runtime::Tokio1), NoTls)
+        .map_err(|e| format!("deadpool create_pool failed: {e}"))
+}
+
+pub async fn get_client() -> Option<deadpool_postgres::Object> {
+    PG_POOL.get()?.get().await.ok()
+}
+
+pub fn pool_status() -> Option<(usize, usize)> {
+    let st = PG_POOL.get()?.status();
+    Some((st.size, st.max_size))
 }
 
 pub fn spawn_pg_connector(state: Arc<AppState>) {
@@ -52,30 +63,26 @@ pub fn spawn_pg_connector(state: Arc<AppState>) {
         return;
     };
     tokio::spawn(async move {
-        let mut clients: Vec<Arc<Client>> = Vec::with_capacity(PG_POOL_SIZE);
-        for i in 0..PG_POOL_SIZE {
-            match tokio_postgres::connect(&url, NoTls).await {
-                Ok((client, connection)) => {
-                    let client = Arc::new(client);
-                    clients.push(Arc::clone(&client));
-                    tokio::spawn(async move {
-                        if let Err(e) = connection.await {
-                            eprintln!("[pg] pool conn #{i} closed: {e}");
-                        }
-                    });
-                }
-                Err(e) => {
-                    eprintln!("[pg] WARN: failed to open pool conn #{i}: {e}");
-                }
+        let pool = match build_pool(&url) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[pg] WARN: {e}");
+                return;
             }
-        }
-        if clients.is_empty() {
-            return;
-        }
-        let primary = Arc::clone(&clients[0]);
-        let pool_len = clients.len();
-        *pg_pool_slot().write().await = clients;
-        eprintln!("[pg] Connected to Managed Postgres (pool size: {pool_len})");
+        };
+        // Verify connectivity before publishing the pool.
+        let primary = match pool.get().await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[pg] WARN: initial Postgres checkout failed: {e}");
+                return;
+            }
+        };
+        let _ = PG_POOL.set(pool);
+        eprintln!(
+            "[pg] Connected to Managed Postgres via deadpool-postgres (max_size: {})",
+            pool_status().map(|(_, m)| m).unwrap_or(DEFAULT_PG_POOL_SIZE)
+        );
 
         if let Err(e) = backfill_all_codex_to_pg(&state, &primary).await {
             eprintln!("[pg] WARN backfill stopped: {e}");
@@ -87,7 +94,7 @@ fn pg_count_sql(tbl: &str) -> String {
     format!("SELECT COUNT(*)::BIGINT FROM {tbl}")
 }
 
-async fn pg_table_count(client: &Client, tbl: &str) -> i64 {
+async fn pg_table_count(client: &tokio_postgres::Client, tbl: &str) -> i64 {
     client
         .query_one(&pg_count_sql(tbl), &[])
         .await
@@ -95,7 +102,7 @@ async fn pg_table_count(client: &Client, tbl: &str) -> i64 {
         .unwrap_or(0)
 }
 
-async fn backfill_all_codex_to_pg(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+async fn backfill_all_codex_to_pg(state: &Arc<AppState>, client: &tokio_postgres::Client) -> Result<(), String> {
     backfill_areas(state, client).await?;
     backfill_quests(state, client).await?;
     backfill_npcs(state, client).await?;
@@ -105,7 +112,7 @@ async fn backfill_all_codex_to_pg(state: &Arc<AppState>, client: &Client) -> Res
     Ok(())
 }
 
-async fn backfill_areas(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+async fn backfill_areas(state: &Arc<AppState>, client: &tokio_postgres::Client) -> Result<(), String> {
     let pg_cnt = pg_table_count(client, "codex_areas").await;
     let st = Arc::clone(state);
     let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
@@ -183,7 +190,7 @@ async fn backfill_areas(state: &Arc<AppState>, client: &Client) -> Result<(), St
     Ok(())
 }
 
-async fn backfill_quests(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+async fn backfill_quests(state: &Arc<AppState>, client: &tokio_postgres::Client) -> Result<(), String> {
     let pg_cnt = pg_table_count(client, "codex_quests").await;
     let st = Arc::clone(state);
     let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
@@ -257,7 +264,7 @@ async fn backfill_quests(state: &Arc<AppState>, client: &Client) -> Result<(), S
     Ok(())
 }
 
-async fn backfill_npcs(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+async fn backfill_npcs(state: &Arc<AppState>, client: &tokio_postgres::Client) -> Result<(), String> {
     let pg_cnt = pg_table_count(client, "codex_npcs").await;
     let st = Arc::clone(state);
     let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
@@ -331,7 +338,7 @@ async fn backfill_npcs(state: &Arc<AppState>, client: &Client) -> Result<(), Str
     Ok(())
 }
 
-async fn backfill_objects(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+async fn backfill_objects(state: &Arc<AppState>, client: &tokio_postgres::Client) -> Result<(), String> {
     let pg_cnt = pg_table_count(client, "codex_objects").await;
     let st = Arc::clone(state);
     let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
@@ -400,7 +407,7 @@ async fn backfill_objects(state: &Arc<AppState>, client: &Client) -> Result<(), 
     Ok(())
 }
 
-async fn backfill_items(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+async fn backfill_items(state: &Arc<AppState>, client: &tokio_postgres::Client) -> Result<(), String> {
     let pg_cnt = pg_table_count(client, "codex_items").await;
     let st = Arc::clone(state);
     let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
@@ -480,7 +487,7 @@ async fn backfill_items(state: &Arc<AppState>, client: &Client) -> Result<(), St
     Ok(())
 }
 
-async fn backfill_spells(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+async fn backfill_spells(state: &Arc<AppState>, client: &tokio_postgres::Client) -> Result<(), String> {
     let pg_cnt = pg_table_count(client, "codex_spells").await;
     let st = Arc::clone(state);
     let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
@@ -591,7 +598,7 @@ pub async fn get_pg_status(State(state): State<Arc<AppState>>) -> impl IntoRespo
     let tigris_configured = crate::object_store::ObjectStoreConfig::from_env().is_some();
     let client_opt = get_client().await;
     let connected = client_opt.is_some();
-    let pool_size = pg_pool_slot().read().await.len();
+    let (pool_size, pool_max) = pool_status().unwrap_or((0, 0));
 
     let mut pg_counts = serde_json::json!({});
     if let Some(client) = client_opt {
@@ -634,6 +641,7 @@ pub async fn get_pg_status(State(state): State<Arc<AppState>>) -> impl IntoRespo
             "postgresConfigured": configured,
             "postgresConnected": connected,
             "postgresPoolSize": pool_size,
+            "postgresPoolMax": pool_max,
             "tigrisConfigured": tigris_configured,
             "postgres": pg_counts,
             "sqlite": sqlite_counts,
