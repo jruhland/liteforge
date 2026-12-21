@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "./AccountContext";
+import { CharacterPicker } from "./CharacterPicker";
 import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 import { ClassSpecNeedsPicker, WeeklyRaidCalendarPicker } from "./RecruitmentPickers";
 
@@ -546,25 +547,29 @@ export function GuildOpsPanel(props: {
               </div>
             ) : (
               <>
-                <select
-                  className="lf-input"
-                  aria-label="Select Armory character"
+                <CharacterPicker
+                  ariaLabel="Select Armory character"
+                  minWidth={280}
                   value={selectedCharId}
-                  onChange={(e) => {
-                    const id = e.target.value;
+                  onChange={(id) => {
                     setSelectedCharId(id);
                     const c = myChars.find((x) => String(x.id) === id);
                     if (c) {
                       setAppSpec([c.specName, c.className].filter(Boolean).join(" "));
                     }
                   }}
-                >
-                  {myChars.map((c) => (
-                    <option key={c.id} value={String(c.id)}>
-                      {c.name} — {c.level} {[c.specName, c.className].filter(Boolean).join(" ")} ({c.realm})
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Select Armory character…"
+                  options={myChars.map((c) => ({
+                    value: String(c.id),
+                    name: c.name,
+                    realm: c.realm,
+                    level: c.level,
+                    className: c.className,
+                    specName: c.specName,
+                    avgItemLevel: c.avgItemLevel,
+                    avatarUrl: c.avatarUrl,
+                  }))}
+                />
                 <textarea
                   className="lf-input"
                   rows={2}
@@ -618,19 +623,23 @@ export function GuildOpsPanel(props: {
               <h4 style={{ margin: 0 }}>Pin Target Upgrade</h4>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {myChars.length > 0 ? (
-                  <select
-                    className="lf-input"
-                    aria-label="Select Armory character"
+                  <CharacterPicker
+                    ariaLabel="Select Armory character"
+                    minWidth={240}
                     value={wChar}
-                    onChange={(e) => setWChar(e.target.value)}
-                  >
-                    <option value="">Character…</option>
-                    {myChars.map((c) => (
-                      <option key={c.id} value={c.name}>
-                        {c.name} ({c.level} {c.className})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setWChar(val)}
+                    placeholder="Character…"
+                    options={myChars.map((c) => ({
+                      value: c.name,
+                      name: c.name,
+                      realm: c.realm,
+                      level: c.level,
+                      className: c.className,
+                      specName: c.specName,
+                      avgItemLevel: c.avgItemLevel,
+                      avatarUrl: c.avatarUrl,
+                    }))}
+                  />
                 ) : (
                   <input className="lf-input" placeholder="Character name" value={wChar} onChange={(e) => setWChar(e.target.value)} />
                 )}

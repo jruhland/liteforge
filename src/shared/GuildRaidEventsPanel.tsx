@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAccount } from "./AccountContext";
+import { CharacterPicker } from "./CharacterPicker";
 import { DEFAULT_SERVER_BASE, sharedClient, webAuthHeaders } from "./client";
 import { useGuildRaidEvents, useGuildTeams, useInvalidateGuildQueries } from "./guildQueries";
 import { WeeklyRaidCalendarPicker, WOW_CLASS_SPECS } from "./RecruitmentPickers";
@@ -421,24 +422,27 @@ export function GuildRaidEventsPanel(props: {
                 {rsvpEventId === ev.id ? (
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, padding: 10, borderRadius: 8, background: "rgba(0,0,0,0.28)" }}>
                     {!rIsPug && myChars.length > 0 ? (
-                      <select
-                        className="lf-input"
-                        aria-label="Select Armory character"
+                      <CharacterPicker
+                        ariaLabel="Select Armory character"
+                        minWidth={240}
                         value={rChar}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        onChange={(val) => {
                           setRChar(val);
                           const found = myChars.find((c) => c.name === val);
                           if (found?.className) setRClass(found.className);
                         }}
-                      >
-                        <option value="">Select character…</option>
-                        {myChars.map((c) => (
-                          <option key={c.id} value={c.name}>
-                            {c.name} ({c.level} {c.className})
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="Select character…"
+                        options={myChars.map((c) => ({
+                          value: c.name,
+                          name: c.name,
+                          realm: c.realm,
+                          level: c.level,
+                          className: c.className,
+                          specName: c.specName,
+                          avgItemLevel: c.avgItemLevel,
+                          avatarUrl: c.avatarUrl,
+                        }))}
+                      />
                     ) : (
                       <input className="lf-input" placeholder="Character name" value={rChar} onChange={(e) => setRChar(e.target.value)} />
                     )}

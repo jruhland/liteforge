@@ -2578,7 +2578,7 @@ pub async fn get_guild_hub(
     let mut seen_roster = std::collections::HashSet::<String>::new();
     let mut roster: Vec<serde_json::Value> = Vec::new();
     if let Ok(mut st) = db.prepare(
-        "SELECT name, realm, realm_slug, level, class_name, spec_name, avg_item_level
+        "SELECT name, realm, realm_slug, level, class_name, spec_name, avg_item_level, COALESCE(avatar_url, '')
          FROM armory_characters
          WHERE flavor = ?1 AND LOWER(guild_name) = LOWER(?2)
          ORDER BY level DESC, avg_item_level DESC, name ASC
@@ -2593,9 +2593,10 @@ pub async fn get_guild_hub(
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, i64>(6)?,
+                r.get::<_, String>(7)?,
             ))
         }) {
-            for (cname, crealm, rslug, lvl, cls, spec, ilvl) in rows.flatten() {
+            for (cname, crealm, rslug, lvl, cls, spec, ilvl, avatar_url) in rows.flatten() {
                 let key = format!("{}:{}", crealm.to_ascii_lowercase(), cname.to_ascii_lowercase());
                 if seen_roster.insert(key) {
                     roster.push(serde_json::json!({
@@ -2606,6 +2607,7 @@ pub async fn get_guild_hub(
                         "className": cls,
                         "specName": spec,
                         "avgItemLevel": ilvl,
+                        "avatarUrl": avatar_url,
                         "kills": 0,
                         "hasArmory": true,
                     }));

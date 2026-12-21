@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { CharacterPicker } from "./CharacterPicker";
 import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 import { INSTANCE_GUIDES } from "./WebGuidesView";
 
@@ -159,21 +160,20 @@ export function RaidAssignmentsPanel({
               </option>
             ))}
           </select>
-          <select
-            className="lf-input"
-            aria-label="Assign confirmed player"
+          <CharacterPicker
+            ariaLabel="Assign confirmed player"
+            minWidth={220}
             value={assignedChar}
-            onChange={(e) => setAssignedChar(e.target.value)}
-          >
-            <option value="">
-              {confirmedRoster.length === 0 ? "No confirmed signups" : "Select player…"}
-            </option>
-            {confirmedRoster.map((s) => (
-              <option key={s.characterName} value={s.characterName}>
-                {s.characterName} ({s.className || s.role})
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setAssignedChar(val)}
+            placeholder={confirmedRoster.length === 0 ? "No confirmed signups" : "Select player…"}
+            disabled={confirmedRoster.length === 0}
+            options={confirmedRoster.map((s) => ({
+              value: s.characterName,
+              name: s.characterName,
+              className: s.className,
+              role: s.role,
+            }))}
+          />
           <input
             className="lf-input"
             placeholder="Note (e.g. Skull)"

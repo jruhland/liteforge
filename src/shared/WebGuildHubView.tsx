@@ -1,20 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "./AccountContext";
+import { CharacterAvatar, CharacterPicker, classColor } from "./CharacterPicker";
 import { resolveApiBase, webAuthHeaders } from "./client";
 import { CreatorGroupsPanel } from "./CreatorGroupsPanel";
 import { flavorToSlug, getFlavorInfo } from "./flavors";
 import { useGuildRaidEvents, useGuildTeams } from "./guildQueries";
 import { GuildOpsPanel } from "./GuildOpsPanel";
 import { GuildRaidEventsPanel } from "./GuildRaidEventsPanel";
-import { parseRoleTags, WOW_CLASS_SPECS } from "./RecruitmentPickers";
-
-function classColor(className?: string): string {
-  if (!className) return "#e5e7eb";
-  const found = WOW_CLASS_SPECS.find(
-    (c) => c.name.toLowerCase() === className.trim().toLowerCase(),
-  );
-  return found?.color ?? "#e5e7eb";
-}
+import { parseRoleTags } from "./RecruitmentPickers";
 
 function slugifyRealm(realm: string): string {
   return realm
@@ -71,6 +64,7 @@ export interface GuildHubPayload {
     className: string;
     specName: string;
     avgItemLevel: number;
+    avatarUrl?: string;
     kills: number;
     hasArmory: boolean;
   }>;
@@ -151,6 +145,7 @@ export function WebGuildRankingsView(props: {
       specName: string;
       level: number;
       avgItemLevel: number;
+      avatarUrl?: string;
       hasArmory: boolean;
       isMine: boolean;
       role: string;
@@ -403,26 +398,31 @@ export function WebGuildRankingsView(props: {
               </a>
             </div>
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 6 }}>
-              <select
-                className="lf-input"
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <CharacterPicker
+                ariaLabel="Select synced Armory character"
+                minWidth={280}
                 value={selectedCharId}
-                onChange={(e) => setSelectedCharId(e.target.value)}
-                aria-label="Select synced Armory character"
-              >
-                {flavorChars.map((c) => (
-                  <option key={c.id} value={String(c.id)}>
-                    {c.name} — {c.realm} (Lv {c.level} {c.specName ? `${c.specName} ` : ""}{c.className})
-                  </option>
-                ))}
-              </select>
-              <select className="lf-input" value={lfgRole} onChange={(e) => setLfgRole(e.target.value as "tank" | "healer" | "dps")}>
+                onChange={(val) => setSelectedCharId(val)}
+                placeholder="Choose character…"
+                options={flavorChars.map((c) => ({
+                  value: String(c.id),
+                  name: c.name,
+                  realm: c.realm,
+                  level: c.level,
+                  className: c.className,
+                  specName: c.specName,
+                  avgItemLevel: c.avgItemLevel,
+                  avatarUrl: c.avatarUrl,
+                }))}
+              />
+              <select className="lf-input" style={{ width: 110 }} value={lfgRole} onChange={(e) => setLfgRole(e.target.value as "tank" | "healer" | "dps")}>
                 <option value="tank">Tank</option>
                 <option value="healer">Healer</option>
                 <option value="dps">DPS</option>
               </select>
-              <input className="lf-input" placeholder="Raid days / times" value={lfgAvail} onChange={(e) => setLfgAvail(e.target.value)} />
-              <input className="lf-input" placeholder="Short note" value={lfgNote} onChange={(e) => setLfgNote(e.target.value)} />
+              <input className="lf-input" style={{ flex: "1 1 150px" }} placeholder="Raid days / times" value={lfgAvail} onChange={(e) => setLfgAvail(e.target.value)} />
+              <input className="lf-input" style={{ flex: "1 1 180px" }} placeholder="Short note" value={lfgNote} onChange={(e) => setLfgNote(e.target.value)} />
               <button type="button" className="lf-btn-primary" onClick={() => void postLfg()}>
                 List Character
               </button>
@@ -455,19 +455,30 @@ export function WebGuildRankingsView(props: {
                         <a
                           href={armoryHref}
                           style={{
-                            color: classColor(p.className),
-                            fontWeight: 700,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 10,
                             textDecoration: "none",
                           }}
                         >
-                          {p.characterName}
+                          <CharacterAvatar
+                            name={p.characterName}
+                            className={p.className}
+                            avatarUrl={p.avatarUrl}
+                            size={30}
+                          />
+                          <span>
+                            <strong style={{ color: classColor(p.className), display: "block" }}>
+                              {p.characterName}
+                            </strong>
+                            <span className="meta" style={{ fontSize: "0.75rem" }}>
+                              {p.level > 0 ? `Lv ${p.level} ` : ""}
+                              {p.specName ? `${p.specName} ` : ""}
+                              {p.className}
+                              {p.avgItemLevel > 0 ? ` · ${p.avgItemLevel} ilvl` : ""}
+                            </span>
+                          </span>
                         </a>
-                        <div className="meta" style={{ fontSize: "0.75rem" }}>
-                          {p.level > 0 ? `Lv ${p.level} ` : ""}
-                          {p.specName ? `${p.specName} ` : ""}
-                          {p.className}
-                          {p.avgItemLevel > 0 ? ` · ${p.avgItemLevel} ilvl` : ""}
-                        </div>
                       </td>
                       <td className="meta">{p.realm}</td>
                       <td style={{ textTransform: "uppercase" }}>{p.role}</td>
@@ -683,21 +694,29 @@ export function WebGuildHubView(props: {
                   key={`${m.realm}-${m.name}`}
                   href={href}
                   className="lf-atlas-item-card"
-                  style={{ textDecoration: "none", display: "flex", flexDirection: "column", gap: 3 }}
+                  style={{ textDecoration: "none", display: "flex", alignItems: "center", gap: 10 }}
                 >
-                  <div className="lf-guides-row-head">
-                    <strong style={{ color: classColor(m.className) }}>{m.name}</strong>
-                    {m.hasArmory && m.avgItemLevel > 0 ? (
-                      <span className="meta">{m.avgItemLevel} ilvl</span>
-                    ) : m.kills > 0 ? (
-                      <span className="meta">{m.kills} kills</span>
-                    ) : null}
+                  <CharacterAvatar
+                    name={m.name}
+                    className={m.className}
+                    avatarUrl={m.avatarUrl}
+                    size={34}
+                  />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
+                    <div className="lf-guides-row-head">
+                      <strong style={{ color: classColor(m.className) }}>{m.name}</strong>
+                      {m.hasArmory && m.avgItemLevel > 0 ? (
+                        <span className="meta">{m.avgItemLevel} ilvl</span>
+                      ) : m.kills > 0 ? (
+                        <span className="meta">{m.kills} kills</span>
+                      ) : null}
+                    </div>
+                    <span className="meta" style={{ fontSize: "0.76rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {m.level > 0 ? `Lv ${m.level} ` : ""}
+                      {m.specName ? `${m.specName} ` : ""}
+                      {m.className || "Adventurer"} · {m.realm}
+                    </span>
                   </div>
-                  <span className="meta" style={{ fontSize: "0.78rem" }}>
-                    {m.level > 0 ? `Lv ${m.level} ` : ""}
-                    {m.specName ? `${m.specName} ` : ""}
-                    {m.className || "Adventurer"} · {m.realm}
-                  </span>
                 </a>
               );
             })}

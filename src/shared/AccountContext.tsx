@@ -6,10 +6,16 @@ export interface AccountArmoryCharacter {
   id: number;
   name: string;
   realm: string;
+  realmSlug?: string;
   flavor: string;
   level: number;
+  race?: string;
   className: string;
+  faction?: string;
+  guildName?: string;
   specName?: string;
+  avgItemLevel?: number;
+  avatarUrl?: string;
 }
 
 export interface AccountContextValue {

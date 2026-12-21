@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "./AccountContext";
+import { CharacterPicker } from "./CharacterPicker";
 import { DEFAULT_SERVER_BASE, sharedClient, webAuthHeaders } from "./client";
 import type { CodexSearchHit } from "./types";
 
@@ -273,19 +274,23 @@ export function PublicRaidFinderView({
                       </a>
                     ) : (
                       <>
-                        <select
-                          className="lf-input"
-                          aria-label="Select Armory character"
+                        <CharacterPicker
+                          ariaLabel="Select Armory character"
+                          minWidth={250}
                           value={rChar}
-                          onChange={(e) => setRChar(e.target.value)}
-                        >
-                          <option value="">Select character…</option>
-                          {myChars.map((c) => (
-                            <option key={c.id} value={c.name}>
-                              {c.name} ({c.level} {c.className})
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(val) => setRChar(val)}
+                          placeholder="Select character…"
+                          options={myChars.map((c) => ({
+                            value: c.name,
+                            name: c.name,
+                            realm: c.realm,
+                            level: c.level,
+                            className: c.className,
+                            specName: c.specName,
+                            avgItemLevel: c.avgItemLevel,
+                            avatarUrl: c.avatarUrl,
+                          }))}
+                        />
                         <select
                           className="lf-input"
                           aria-label="Select role"

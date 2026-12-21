@@ -69,6 +69,7 @@ pub struct LfgPostView {
     pub spec_name: String,
     pub level: i64,
     pub avg_item_level: i64,
+    pub avatar_url: String,
     pub role: String,
     pub availability: String,
     pub note: String,
@@ -113,6 +114,7 @@ pub async fn list_lfg_posts(
                 COALESCE(a.level, 0),
                 COALESCE(a.avg_item_level, 0),
                 COALESCE(a.realm_slug, ''),
+                COALESCE(a.avatar_url, ''),
                 CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END,
                 l.role, l.availability, l.note, l.updated_at
          FROM guild_lfg_posts l
@@ -143,12 +145,13 @@ pub async fn list_lfg_posts(
                 spec_name: r.get(6)?,
                 level: r.get(7)?,
                 avg_item_level: r.get(8)?,
-                has_armory: r.get::<_, i64>(10)? != 0,
-                role: r.get(11)?,
-                availability: r.get(12)?,
-                note: r.get(13)?,
+                avatar_url: r.get(10)?,
+                has_armory: r.get::<_, i64>(11)? != 0,
+                role: r.get(12)?,
+                availability: r.get(13)?,
+                note: r.get(14)?,
                 is_mine: viewer_uid.map(|v| v == uid).unwrap_or(false),
-                updated_at: r.get(14)?,
+                updated_at: r.get(15)?,
             })
         }) {
             for p in rows.flatten() {
