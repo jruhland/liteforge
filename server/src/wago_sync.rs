@@ -20,7 +20,7 @@ use crate::{codex_db, now_secs, AppState};
 
 const POLL_INTERVAL_SECS: u64 = 6 * 60 * 60; // 6 hours
 const INITIAL_DELAY_SECS: u64 = 60;
-const CHUNK_SIZE: usize = 1_000;
+const CHUNK_SIZE: usize = 500;
 /// Bump when adding new DB2 tables so existing builds re-enrich automatically.
 const WAGO_SCHEMA_VERSION: i64 = 2;
 
@@ -442,8 +442,9 @@ where
         .await
         .unwrap_or(0);
         total += n;
-        // Release the write lock and yield between chunks so reads/writes stay snappy.
-        tokio::task::yield_now().await;
+        // Release the write lock and sleep briefly between chunks so HTTP requests and
+        // /health probes always get CPU headroom on single-vCPU shared VMs.
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     }
     total
 }

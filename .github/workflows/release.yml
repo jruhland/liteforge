@@ -10,7 +10,32 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create single draft release before parallel matrix builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+          if [ -z "$TAG" ]; then
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          VER="${TAG#v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; reusing it."
+          else
+            gh release create "$TAG" \
+              --draft \
+              --title "LiteForge v${VER}" \
+              --notes $'### Downloads\n- **macOS (Apple Silicon)**: `LiteForge_*_aarch64.dmg`\n- **macOS (Intel)**: `LiteForge_*_x64.dmg`\n- **Windows**: `LiteForge_*_x64-setup.exe` or `.msi`\n- **Linux (Ubuntu/Debian APT)**: `sudo apt install ./LiteForge_*_amd64.deb` (or portable `.AppImage`)'
+          fi
+
   publish-tauri:
+    needs: prepare-release
     strategy:
       fail-fast: false
       matrix:
