@@ -776,11 +776,16 @@ export function WebGuildHubView(props: {
           ) : (
             <div className="lf-guides-boss-list">
               {recentReports.map((r) => (
-                <button
+                <a
                   key={r.code}
-                  type="button"
+                  href={`/${flSlug}/logs/report/${encodeURIComponent(r.code)}`}
                   className="lf-atlas-item-card"
-                  onClick={() => props.onOpenReport(r.code)}
+                  style={{ textDecoration: "none", display: "block" }}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    props.onOpenReport(r.code);
+                  }}
                 >
                   <div className="lf-guides-row-head">
                     <strong>{r.title}</strong>
@@ -789,7 +794,7 @@ export function WebGuildHubView(props: {
                   <span className="meta">
                     {r.zoneName} · {r.bossKills} kills · {r.wipes} wipes
                   </span>
-                </button>
+                </a>
               ))}
             </div>
           )}

@@ -42,6 +42,7 @@ import {
 } from "../../shared/flavors";
 import { CloudWtfBackupsModal } from "../../shared/CloudWtfBackupsModal";
 import { GuildsModal } from "../../shared/GuildsModal";
+import { CommandPalette } from "../CommandPalette";
 import type { PlannerDraftSeed } from "../../shared/ArmoryView";
 import type {
   ArmoryCharacterSummary,
@@ -295,6 +296,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [guildsOpen, setGuildsOpen] = useState(false);
   const [wtfBackupsOpen, setWtfBackupsOpen] = useState(false);
+  const [cmdkOpen, setCmdkOpen] = useState(false);
   const flavorMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const omniRef = useRef<HTMLDivElement>(null);
@@ -942,6 +944,25 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                className="lf-desktop-only lf-mini-btn"
+                onClick={() => setCmdkOpen(true)}
+                aria-label="Open command menu (Cmd+K / Ctrl+K)"
+                title="Open command menu (Cmd+K / Ctrl+K)"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "6px 10px",
+                  fontSize: "0.78rem",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                <SearchIcon />
+                <kbd style={{ fontFamily: "inherit", opacity: 0.8 }}>⌘K</kbd>
+              </button>
 
               <button
                 type="button"
@@ -1801,6 +1822,17 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
           authUser={webSession?.user ?? null}
           loginUrl={loginUrl}
           showToast={showToast}
+        />
+        <CommandPalette
+          open={cmdkOpen}
+          onOpenChange={setCmdkOpen}
+          activeFlavor={activeFlavor}
+          onNavigatePath={(path) => {
+            void navigate({ to: path });
+          }}
+          onSelectFlavor={handleSelectFlavor}
+          onOpenGuildsModal={() => setGuildsOpen(true)}
+          onOpenWtfBackups={() => setWtfBackupsOpen(true)}
         />
       </div>
     </WebShellContext.Provider>

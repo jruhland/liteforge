@@ -2857,77 +2857,123 @@ export function CodexView(props: CodexViewProps) {
                 </tr>
               </thead>
               <tbody>
-                {results.map((hit) => (
-                  <tr
-                    key={`${hit.kind}:${hit.id}`}
-                    className="clickable"
-                    onClick={() =>
-                      selectEntity({ kind: hit.kind, id: hit.id })
+                {results.map((hit) => {
+                  const href = buildCodexPath(hit.flavor || flavor, {
+                    kind: hit.kind,
+                    id: hit.id,
+                  });
+                  const handleAnchorClick = (
+                    e: React.MouseEvent<HTMLAnchorElement>,
+                  ) => {
+                    if (
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.shiftKey ||
+                      e.altKey ||
+                      e.button !== 0
+                    ) {
+                      return;
                     }
-                  >
-                    <td>
-                      <span className={`lf-kind-tag ${hit.kind}`}>
-                        {hit.kind.toUpperCase()}
-                      </span>
-                    </td>
-                    <td>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "7px",
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        {hit.kind === "item" ? (
-                          <WowItemTrigger
-                            itemId={hit.id}
-                            flavor={hit.flavor || flavor}
-                            showIcon
-                            iconSize={26}
-                            seed={{
-                              name: hit.name,
-                              quality: hit.quality,
-                              icon: hit.icon,
-                              itemLevel: hit.level,
-                              reqLevel: hit.reqLevel,
-                              typeLabel: hit.subtitle,
-                              marketCopper: hit.marketCopper,
-                            }}
-                          >
-                            <strong style={{ color: qualityHex(hit.quality) }}>
-                              {hit.name}
-                            </strong>
-                          </WowItemTrigger>
-                        ) : hit.kind === "spell" ? (
-                          <WowSpellTrigger
-                            spellId={hit.id}
-                            flavor={hit.flavor || flavor}
-                            showIcon
-                            iconSize={26}
-                            seedName={hit.name}
-                            seedIcon={hit.icon}
-                          >
-                            <strong style={{ color: "#7ccdff" }}>
-                              {hit.name}
-                            </strong>
-                          </WowSpellTrigger>
-                        ) : (
-                          <strong style={{ color: "#eef2f9" }}>
-                            {hit.name}
-                          </strong>
-                        )}
-                        <span className="meta">#{hit.id}</span>
-                        {hit.isCustomForever && <ForeverCustomBadge />}
-                        {hit.crowdsourced && <CrowdsourcedBadge />}
-                        <FactionBadge faction={hit.faction} />
-                      </div>
-                      {hit.matchedLine && (
+                    e.preventDefault();
+                    selectEntity({ kind: hit.kind, id: hit.id });
+                  };
+                  return (
+                    <tr
+                      key={`${hit.kind}:${hit.id}`}
+                      className="clickable"
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement | null;
+                        if (target?.closest("a, button")) return;
+                        selectEntity({ kind: hit.kind, id: hit.id });
+                      }}
+                    >
+                      <td>
+                        <span className={`lf-kind-tag ${hit.kind}`}>
+                          {hit.kind.toUpperCase()}
+                        </span>
+                      </td>
+                      <td>
                         <div
-                          className="meta"
                           style={{
-                            marginTop: "3px",
-                            color: "#5eead4",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "7px",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          {hit.kind === "item" ? (
+                            <WowItemTrigger
+                              itemId={hit.id}
+                              flavor={hit.flavor || flavor}
+                              showIcon
+                              iconSize={26}
+                              seed={{
+                                name: hit.name,
+                                quality: hit.quality,
+                                icon: hit.icon,
+                                itemLevel: hit.level,
+                                reqLevel: hit.reqLevel,
+                                typeLabel: hit.subtitle,
+                                marketCopper: hit.marketCopper,
+                              }}
+                            >
+                              <a
+                                href={href}
+                                onClick={handleAnchorClick}
+                                style={{
+                                  color: qualityHex(hit.quality),
+                                  fontWeight: 700,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                {hit.name}
+                              </a>
+                            </WowItemTrigger>
+                          ) : hit.kind === "spell" ? (
+                            <WowSpellTrigger
+                              spellId={hit.id}
+                              flavor={hit.flavor || flavor}
+                              showIcon
+                              iconSize={26}
+                              seedName={hit.name}
+                              seedIcon={hit.icon}
+                            >
+                              <a
+                                href={href}
+                                onClick={handleAnchorClick}
+                                style={{
+                                  color: "#7ccdff",
+                                  fontWeight: 700,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                {hit.name}
+                              </a>
+                            </WowSpellTrigger>
+                          ) : (
+                            <a
+                              href={href}
+                              onClick={handleAnchorClick}
+                              style={{
+                                color: "#eef2f9",
+                                fontWeight: 700,
+                                textDecoration: "none",
+                              }}
+                            >
+                              {hit.name}
+                            </a>
+                          )}
+                          <span className="meta">#{hit.id}</span>
+                          {hit.isCustomForever && <ForeverCustomBadge />}
+                          {hit.crowdsourced && <CrowdsourcedBadge />}
+                          <FactionBadge faction={hit.faction} />
+                        </div>
+                        {hit.matchedLine && (
+                          <div
+                            className="meta"
+                            style={{
+                              marginTop: "3px",
+                              color: "#5eead4",
                             fontSize: "12px",
                           }}
                         >
@@ -2987,7 +3033,8 @@ export function CodexView(props: CodexViewProps) {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
 

@@ -1,0 +1,390 @@
+import { Command } from "cmdk";
+import { useEffect, useState } from "react";
+import { SearchIcon } from "../icons";
+import { sharedClient } from "../shared/client";
+import { buildCodexPath, flavorToSlug, GAME_FLAVORS, getFlavorInfo } from "../shared/flavors";
+import type { CodexSearchHit } from "../shared/types";
+import { qualityHex } from "../shared/ui";
+import { WowIcon } from "../shared/WowTooltip";
+
+interface PalettePage {
+  id: string;
+  label: string;
+  description: string;
+  keywords: string;
+  path: (flSlug: string) => string;
+}
+
+const PALETTE_PAGES: PalettePage[] = [
+  { id: "news", label: "Blue Tracker / News", description: "Official Blizzard posts & patch updates", keywords: "home news blue posts patches", path: (f) => `/${f}` },
+  { id: "codex", label: "Codex Database", description: "Search items, quests, NPCs, spells & objects", keywords: "db wowhead database items quests npcs spells", path: (f) => `/${f}/codex` },
+  { id: "market", label: "Auction House Market", description: "Live realm price trends & OHLC charts", keywords: "ah gold prices auction economy", path: (f) => `/${f}/market` },
+  { id: "guilds", label: "Guild Rankings & LFG", description: "Progression leaderboard, public rosters & players LFG", keywords: "guild rankings roster lfg recruitment", path: (f) => `/${f}/guilds` },
+  { id: "raids", label: "Public Raid Finder", description: "Browse open PUG raids & soft-reserve signups", keywords: "pug raid finder sr signup calendar", path: (f) => `/${f}/raids` },
+  { id: "logs", label: "Combat Logs & Rankings", description: "Uploaded raid parses, boss replays & speedruns", keywords: "wcl parses dps hps replays", path: (f) => `/${f}/logs` },
+  { id: "armory", label: "Character Armory", description: "Synced gear, talents, boss kills & builds", keywords: "armory gear talents character", path: (f) => `/${f}/armory` },
+  { id: "planner", label: "Raid Planner", description: "Build 5-player groups, dual specs & boss overlays", keywords: "comp roster planner groups", path: (f) => `/${f}/armory/planner` },
+  { id: "guides", label: "Class & Leveling Guides", description: "Specs, rotations & dungeon/raid guides", keywords: "guides builds rotation leveling", path: (f) => `/${f}/guides` },
+  { id: "maps", label: "World & Dungeon Maps", description: "Interactive zone atlas & multi-floor maps", keywords: "atlas minimap zones dungeons", path: (f) => `/${f}/maps` },
+  { id: "addons", label: "Addon Directory", description: "Mirrored addon index & project pages", keywords: "addons curseforge plugins", path: (f) => `/${f}/addons` },
+  { id: "packs", label: "Leveling & Addon Packs", description: "Community-shared routes & addon stacks", keywords: "packs stacks share", path: (f) => `/${f}/packs` },
+];
+
+export function CommandPalette(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  activeFlavor: string;
+  onNavigatePath: (path: string) => void;
+  onSelectFlavor: (flavorId: string) => void;
+  onOpenGuildsModal?: () => void;
+  onOpenWtfBackups?: () => void;
+}) {
+  const { open, onOpenChange, activeFlavor } = props;
+  const [search, setSearch] = useState("");
+  const [hits, setHits] = useState<CodexSearchHit[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const flInfo = getFlavorInfo(activeFlavor);
+  const flSlug = flavorToSlug(activeFlavor);
+
+  // Global Cmd+K / Ctrl+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        onOpenChange(!open);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onOpenChange]);
+
+  // Reset search when closed
+  useEffect(() => {
+    if (!open) {
+      setSearch("");
+      setHits([]);
+      setLoading(false);
+    }
+  }, [open]);
+
+  // Debounced live Codex search
+  useEffect(() => {
+    const q = search.trim();
+    if (!open || q.length < 2) {
+      setHits([]);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    const t = setTimeout(() => {
+      void sharedClient
+        .searchCodex({
+          flavor: activeFlavor,
+          q,
+          kind: "all",
+          limit: 8,
+        })
+        .then((res) => {
+          if (!cancelled) setHits(res.results ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [open, search, activeFlavor]);
+
+  if (!open) return null;
+
+  const go = (path: string) => {
+    onOpenChange(false);
+    props.onNavigatePath(path);
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      onClick={() => onOpenChange(false)}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 200,
+        background: "rgba(5, 8, 16, 0.72)",
+        backdropFilter: "blur(6px)",
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        padding: "12vh 16px 24px",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: "100%",
+          maxWidth: 620,
+          borderRadius: 14,
+          overflow: "hidden",
+          background: "#0b1020",
+          border: "1px solid rgba(212, 168, 83, 0.35)",
+          boxShadow: "0 24px 64px rgba(0, 0, 0, 0.65)",
+        }}
+      >
+        <Command label="LiteForge Command Menu" shouldFilter={true}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "12px 14px",
+              borderBottom: "1px solid rgba(148, 163, 184, 0.16)",
+            }}
+          >
+            <SearchIcon />
+            <Command.Input
+              autoFocus
+              value={search}
+              onValueChange={setSearch}
+              placeholder={`Search ${flInfo.shortLabel} Codex, jump to a page, or switch game…`}
+              style={{
+                flex: 1,
+                background: "transparent",
+                border: "none",
+                outline: "none",
+                color: "#f1f5f9",
+                fontSize: "0.95rem",
+              }}
+            />
+            <kbd
+              style={{
+                fontSize: "0.7rem",
+                padding: "2px 6px",
+                borderRadius: 4,
+                border: "1px solid rgba(148, 163, 184, 0.25)",
+                color: "#94a3b8",
+              }}
+            >
+              Esc
+            </kbd>
+          </div>
+
+          <Command.List
+            style={{
+              maxHeight: "56vh",
+              overflowY: "auto",
+              padding: 8,
+            }}
+          >
+            <Command.Empty
+              style={{
+                padding: "20px 12px",
+                textAlign: "center",
+                color: "#94a3b8",
+                fontSize: "0.86rem",
+              }}
+            >
+              {loading ? "Searching Codex…" : "No matching pages or Codex entries."}
+            </Command.Empty>
+
+            {hits.length > 0 ? (
+              <Command.Group
+                heading={`${flInfo.shortLabel} Codex Results`}
+                style={{ marginBottom: 8 }}
+              >
+                {hits.map((hit) => {
+                  const href = buildCodexPath(hit.flavor || activeFlavor, { kind: hit.kind, id: hit.id });
+                  return (
+                    <Command.Item
+                      key={`${hit.kind}:${hit.id}`}
+                      value={`${hit.name} ${hit.kind} ${hit.id} ${hit.zone || ""} ${search}`}
+                      onSelect={() => go(href)}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        padding: "8px 10px",
+                        borderRadius: 8,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+                        {hit.kind === "item" || hit.kind === "spell" ? (
+                          <WowIcon
+                            icon={hit.icon}
+                            quality={hit.quality}
+                            isSpell={hit.kind === "spell"}
+                            size={24}
+                          />
+                        ) : (
+                          <span className={`lf-kind-tag ${hit.kind}`}>
+                            {hit.kind.toUpperCase()}
+                          </span>
+                        )}
+                        <span style={{ minWidth: 0 }}>
+                          <span
+                            style={{
+                              display: "block",
+                              fontWeight: 600,
+                              fontSize: "0.88rem",
+                              color:
+                                hit.kind === "item"
+                                  ? qualityHex(hit.quality)
+                                  : hit.kind === "spell"
+                                    ? "#7ccdff"
+                                    : "#f1f5f9",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {hit.name}
+                          </span>
+                          <span className="meta" style={{ fontSize: "0.74rem" }}>
+                            {hit.subtitle || hit.kind}
+                            {hit.zone ? ` · ${hit.zone}` : ""}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="meta" style={{ fontSize: "0.72rem", flexShrink: 0 }}>
+                        #{hit.id}
+                      </span>
+                    </Command.Item>
+                  );
+                })}
+              </Command.Group>
+            ) : null}
+
+            {search.trim().length >= 2 ? (
+              <Command.Group heading="Search Codex" style={{ marginBottom: 8 }}>
+                <Command.Item
+                  value={`search full codex ${search}`}
+                  onSelect={() =>
+                    go(`/${flSlug}/codex?q=${encodeURIComponent(search.trim())}`)
+                  }
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ fontSize: "0.88rem", color: "#e5c171", fontWeight: 600 }}>
+                    Search all {flInfo.shortLabel} Codex for “{search.trim()}”
+                  </span>
+                  <span className="meta" style={{ fontSize: "0.74rem" }}>Enter →</span>
+                </Command.Item>
+              </Command.Group>
+            ) : null}
+
+            <Command.Group heading="Pages" style={{ marginBottom: 8 }}>
+              {PALETTE_PAGES.map((p) => (
+                <Command.Item
+                  key={p.id}
+                  value={`${p.label} ${p.description} ${p.keywords}`}
+                  onSelect={() => go(p.path(flSlug))}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ fontWeight: 600, fontSize: "0.88rem", color: "#f1f5f9" }}>
+                    {p.label}
+                  </span>
+                  <span className="meta" style={{ fontSize: "0.74rem", textAlign: "right" }}>
+                    {p.description}
+                  </span>
+                </Command.Item>
+              ))}
+            </Command.Group>
+
+            <Command.Group heading="Switch Game Edition" style={{ marginBottom: 8 }}>
+              {GAME_FLAVORS.map((f) => (
+                <Command.Item
+                  key={f.id}
+                  value={`switch game edition flavor ${f.label} ${f.shortLabel} ${f.id}`}
+                  onSelect={() => {
+                    onOpenChange(false);
+                    props.onSelectFlavor(f.id);
+                  }}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "7px 10px",
+                    borderRadius: 8,
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ fontSize: "0.86rem", color: f.id === activeFlavor ? "#e5c171" : "#cbd5e1", fontWeight: f.id === activeFlavor ? 700 : 500 }}>
+                    {f.label}
+                  </span>
+                  {f.id === activeFlavor ? (
+                    <span style={{ fontSize: "0.72rem", color: "#e5c171" }}>Active</span>
+                  ) : null}
+                </Command.Item>
+              ))}
+            </Command.Group>
+
+            {(props.onOpenGuildsModal || props.onOpenWtfBackups) ? (
+              <Command.Group heading="Account & Tools">
+                {props.onOpenGuildsModal ? (
+                  <Command.Item
+                    value="my guilds invite share private"
+                    onSelect={() => {
+                      onOpenChange(false);
+                      props.onOpenGuildsModal?.();
+                    }}
+                    style={{
+                      padding: "7px 10px",
+                      borderRadius: 8,
+                      cursor: "pointer",
+                      fontSize: "0.86rem",
+                      color: "#cbd5e1",
+                    }}
+                  >
+                    Manage My Guilds &amp; Invite Codes
+                  </Command.Item>
+                ) : null}
+                {props.onOpenWtfBackups ? (
+                  <Command.Item
+                    value="wtf backups cloud settings macros"
+                    onSelect={() => {
+                      onOpenChange(false);
+                      props.onOpenWtfBackups?.();
+                    }}
+                    style={{
+                      padding: "7px 10px",
+                      borderRadius: 8,
+                      cursor: "pointer",
+                      fontSize: "0.86rem",
+                      color: "#cbd5e1",
+                    }}
+                  >
+                    Cloud WTF Backups
+                  </Command.Item>
+                ) : null}
+              </Command.Group>
+            ) : null}
+          </Command.List>
+        </Command>
+      </div>
+    </div>
+  );
+}

@@ -2,7 +2,7 @@
 ## Title: |cFFD4A853LiteForge|r Companion [|cFF60A5FAArmory & Crafters|r]
 ## Notes: Passively captures character reputations, PvP rank/honor, and known profession recipes for the LiteForge Armory & public Crafter Directory.
 ## Author: LiteForge
-## Version: 0.82.7
+## Version: 0.83.0
 ## Dependencies: LiteForgeCompanion
 ## Group: LiteForgeCompanion
 ## X-Part-Of: LiteForgeCompanion

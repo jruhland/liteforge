@@ -1,7 +1,7 @@
 {
   "name": "liteforge",
   "private": true,
-  "version": "0.82.7",
+  "version": "0.83.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -26,6 +26,7 @@
     "@tauri-apps/plugin-opener": "^2.2.6",
     "@tauri-apps/plugin-process": "^2.2.0",
     "@tauri-apps/plugin-updater": "^2.5.0",
+    "cmdk": "^1.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

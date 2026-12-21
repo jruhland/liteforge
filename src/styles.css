@@ -11873,3 +11873,22 @@ a.lf-dropdown-sync-btn {
   border-color: var(--border-gold);
   background: rgba(197, 155, 69, 0.08);
 }
+
+/* cmdk Command Palette */
+[cmdk-group-heading] {
+  padding: 6px 10px 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+[cmdk-item] {
+  transition: background-color 80ms ease;
+}
+
+[cmdk-item][data-selected="true"],
+[cmdk-item]:hover {
+  background: rgba(212, 168, 83, 0.16);
+}
