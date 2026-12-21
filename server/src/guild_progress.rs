@@ -63,17 +63,36 @@ pub struct LfgPostView {
     pub id: i64,
     pub flavor: String,
     pub realm: String,
+    pub realm_slug: String,
     pub character_name: String,
     pub class_name: String,
     pub spec_name: String,
+    pub level: i64,
+    pub avg_item_level: i64,
     pub role: String,
     pub availability: String,
     pub note: String,
+    pub has_armory: bool,
+    pub is_mine: bool,
     pub updated_at: i64,
+}
+
+fn slugify_realm(realm: &str) -> String {
+    realm
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 pub async fn list_lfg_posts(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<FlavorRoleQuery>,
 ) -> impl IntoResponse {
     let flavor = if q.flavor.trim().is_empty() {
@@ -84,27 +103,52 @@ pub async fn list_lfg_posts(
     let role_filter = q.role.trim().to_ascii_lowercase();
 
     let db = state.db.lock().expect("db mutex poisoned");
+    let viewer_uid = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
     let _ = init_guild_progress_tables(&db);
     let mut posts: Vec<LfgPostView> = Vec::new();
     if let Ok(mut stmt) = db.prepare(
-        "SELECT id, flavor, realm, character_name, class_name, spec_name, role, availability, note, updated_at
-         FROM guild_lfg_posts
-         WHERE flavor = ?1
-         ORDER BY updated_at DESC
+        "SELECT l.id, l.user_id, l.flavor, l.realm, l.character_name,
+                COALESCE(NULLIF(a.class_name, ''), l.class_name),
+                COALESCE(NULLIF(a.spec_name, ''), l.spec_name),
+                COALESCE(a.level, 0),
+                COALESCE(a.avg_item_level, 0),
+                COALESCE(a.realm_slug, ''),
+                CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END,
+                l.role, l.availability, l.note, l.updated_at
+         FROM guild_lfg_posts l
+         LEFT JOIN armory_characters a
+           ON a.flavor = l.flavor
+          AND LOWER(a.name) = LOWER(l.character_name)
+          AND LOWER(a.realm) = LOWER(l.realm)
+         WHERE l.flavor = ?1
+         ORDER BY l.updated_at DESC
          LIMIT 120",
     ) {
         if let Ok(rows) = stmt.query_map(params![flavor], |r| {
+            let uid: i64 = r.get(1)?;
+            let realm: String = r.get(3)?;
+            let db_slug: String = r.get(9)?;
+            let realm_slug = if db_slug.is_empty() {
+                slugify_realm(&realm)
+            } else {
+                db_slug
+            };
             Ok(LfgPostView {
                 id: r.get(0)?,
-                flavor: r.get(1)?,
-                realm: r.get(2)?,
-                character_name: r.get(3)?,
-                class_name: r.get(4)?,
-                spec_name: r.get(5)?,
-                role: r.get(6)?,
-                availability: r.get(7)?,
-                note: r.get(8)?,
-                updated_at: r.get(9)?,
+                flavor: r.get(2)?,
+                realm,
+                realm_slug,
+                character_name: r.get(4)?,
+                class_name: r.get(5)?,
+                spec_name: r.get(6)?,
+                level: r.get(7)?,
+                avg_item_level: r.get(8)?,
+                has_armory: r.get::<_, i64>(10)? != 0,
+                role: r.get(11)?,
+                availability: r.get(12)?,
+                note: r.get(13)?,
+                is_mine: viewer_uid.map(|v| v == uid).unwrap_or(false),
+                updated_at: r.get(14)?,
             })
         }) {
             for p in rows.flatten() {
@@ -115,9 +159,14 @@ pub async fn list_lfg_posts(
         }
     }
 
+    let cache_ctrl = if viewer_uid.is_some() {
+        "private, max-age=0"
+    } else {
+        "public, max-age=60"
+    };
     (
         StatusCode::OK,
-        [(header::CACHE_CONTROL, "public, max-age=60")],
+        [(header::CACHE_CONTROL, cache_ctrl)],
         Json(serde_json::json!({ "posts": posts })),
     )
         .into_response()
@@ -183,6 +232,26 @@ pub async fn upsert_lfg_post(
             .into_response();
     };
     let _ = init_guild_progress_tables(&db);
+    // Authoritatively resolve character details from the user's synced Armory profile when available
+    let synced: Option<(String, String, String, String)> = db
+        .query_row(
+            "SELECT realm, name, class_name, spec_name
+             FROM armory_characters
+             WHERE owner_user_id = ?1 AND flavor = ?2 AND LOWER(realm) = LOWER(?3) AND LOWER(name) = LOWER(?4)
+             LIMIT 1",
+            params![user.id, flavor, realm, char_name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok();
+    let (resolved_realm, resolved_name, resolved_class, resolved_spec) = match synced {
+        Some((r, n, c, s)) => (r, n, c, s),
+        None => (
+            realm.to_string(),
+            char_name.to_string(),
+            req.class_name.trim().to_string(),
+            req.spec_name.trim().to_string(),
+        ),
+    };
     if let Err(e) = db.execute(
         "INSERT INTO guild_lfg_posts (
             user_id, flavor, realm, character_name, class_name, spec_name, role, availability, note, updated_at
@@ -197,10 +266,10 @@ pub async fn upsert_lfg_post(
         params![
             user.id,
             flavor,
-            realm,
-            char_name,
-            req.class_name.trim(),
-            req.spec_name.trim(),
+            resolved_realm,
+            resolved_name,
+            resolved_class,
+            resolved_spec,
             role,
             clean_avail,
             clean_note,

@@ -1,10 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
+import { useAccount } from "./AccountContext";
 import { resolveApiBase, webAuthHeaders } from "./client";
 import { CreatorGroupsPanel } from "./CreatorGroupsPanel";
-import { getFlavorInfo } from "./flavors";
+import { flavorToSlug, getFlavorInfo } from "./flavors";
 import { useGuildRaidEvents, useGuildTeams } from "./guildQueries";
 import { GuildOpsPanel } from "./GuildOpsPanel";
 import { GuildRaidEventsPanel } from "./GuildRaidEventsPanel";
+import { parseRoleTags, WOW_CLASS_SPECS } from "./RecruitmentPickers";
+
+function classColor(className?: string): string {
+  if (!className) return "#e5e7eb";
+  const found = WOW_CLASS_SPECS.find(
+    (c) => c.name.toLowerCase() === className.trim().toLowerCase(),
+  );
+  return found?.color ?? "#e5e7eb";
+}
+
+function slugifyRealm(realm: string): string {
+  return realm
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
 
 export interface GuildKillRankingRow {
   rank: number;
@@ -36,6 +54,26 @@ export interface GuildHubPayload {
     uniqueBossesKilled: number;
     totalBossKills: number;
   };
+  recruitment?: {
+    title: string;
+    roleTags: string;
+    raidTimes: string;
+    lootSystem: string;
+    description: string;
+    isOpen: boolean;
+    updatedAt: number;
+  } | null;
+  roster?: Array<{
+    name: string;
+    realm: string;
+    realmSlug: string;
+    level: number;
+    className: string;
+    specName: string;
+    avgItemLevel: number;
+    kills: number;
+    hasArmory: boolean;
+  }>;
   bosses: Array<{
     bossName: string;
     zoneName: string;
@@ -79,6 +117,15 @@ export function WebGuildRankingsView(props: {
   onSelectGuild: (slug: string) => void;
 }) {
   const flInfo = getFlavorInfo(props.flavor);
+  const flSlug = flavorToSlug(props.flavor);
+  const { isAuthed, isLoaded, characters } = useAccount();
+  const flavorChars = useMemo(
+    () =>
+      characters.filter(
+        (c) => (c.flavor || "").toLowerCase() === props.flavor.toLowerCase(),
+      ),
+    [characters, props.flavor],
+  );
   const [query, setQuery] = useState("");
   const [factionFilter, setFactionFilter] = useState<"all" | "alliance" | "horde">("all");
   const [realmFilter, setRealmFilter] = useState("all");
@@ -99,20 +146,30 @@ export function WebGuildRankingsView(props: {
       id: number;
       characterName: string;
       realm: string;
+      realmSlug: string;
       className: string;
       specName: string;
+      level: number;
+      avgItemLevel: number;
+      hasArmory: boolean;
+      isMine: boolean;
       role: string;
       availability: string;
       note: string;
     }>
   >([]);
   const [lfgRoleFilter, setLfgRoleFilter] = useState<"all" | "tank" | "healer" | "dps">("all");
-  const [lfgChar, setLfgChar] = useState("");
-  const [lfgRealm, setLfgRealm] = useState("");
+  const [selectedCharId, setSelectedCharId] = useState<string>("");
   const [lfgRole, setLfgRole] = useState<"tank" | "healer" | "dps">("dps");
   const [lfgAvail, setLfgAvail] = useState("");
   const [lfgNote, setLfgNote] = useState("");
   const [lfgMsg, setLfgMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedCharId && flavorChars.length > 0) {
+      setSelectedCharId(String(flavorChars[0].id));
+    }
+  }, [flavorChars, selectedCharId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,6 +187,7 @@ export function WebGuildRankingsView(props: {
   const loadLfg = () => {
     void fetch(
       `${resolveApiBase()}/api/v1/lfg?flavor=${encodeURIComponent(props.flavor)}&role=${encodeURIComponent(lfgRoleFilter)}`,
+      { headers: webAuthHeaders(), credentials: "include" },
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { posts?: typeof lfgPosts } | null) => {
@@ -144,13 +202,21 @@ export function WebGuildRankingsView(props: {
 
   const postLfg = async () => {
     setLfgMsg(null);
+    const chosen = flavorChars.find((c) => String(c.id) === selectedCharId);
+    if (!chosen) {
+      setLfgMsg(`Select one of your synced ${flInfo.label} Armory characters first.`);
+      return;
+    }
     const res = await fetch(`${resolveApiBase()}/api/v1/lfg`, {
       method: "POST",
       headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
+      credentials: "include",
       body: JSON.stringify({
         flavor: props.flavor,
-        characterName: lfgChar.trim(),
-        realm: lfgRealm.trim(),
+        characterName: chosen.name,
+        realm: chosen.realm,
+        className: chosen.className,
+        specName: chosen.specName ?? "",
         role: lfgRole,
         availability: lfgAvail.trim(),
         note: lfgNote.trim(),
@@ -161,10 +227,27 @@ export function WebGuildRankingsView(props: {
       setLfgMsg(d.error || "Sign in with Battle.net to list your character.");
       return;
     }
-    setLfgChar("");
     setLfgNote("");
-    setLfgMsg("Listed your character as Looking for Guild!");
+    setLfgMsg(`Listed ${chosen.name} (${chosen.realm}) as Looking for Guild!`);
     loadLfg();
+  };
+
+  const removeLfg = async (realm: string, characterName: string) => {
+    setLfgMsg(null);
+    const res = await fetch(`${resolveApiBase()}/api/v1/lfg`, {
+      method: "DELETE",
+      headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({
+        flavor: props.flavor,
+        realm,
+        characterName,
+      }),
+    });
+    if (res.ok) {
+      setLfgMsg(`Removed ${characterName} from LFG.`);
+      loadLfg();
+    }
   };
 
   const uniqueRealms = useMemo(
@@ -272,14 +355,18 @@ export function WebGuildRankingsView(props: {
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {liveRaids.map((lr) => (
-              <button
+              <a
                 key={lr.reportCode}
-                type="button"
+                href={`/${flSlug}/guild/${encodeURIComponent(lr.guildSlug)}`}
                 className="lf-mini-btn"
-                onClick={() => props.onSelectGuild(lr.guildSlug)}
+                style={{ textDecoration: "none" }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  props.onSelectGuild(lr.guildSlug);
+                }}
               >
                 <strong>{lr.guildName}</strong> · {lr.zoneName} ({lr.bossKills} kills / {lr.wipes} wipes)
-              </button>
+              </a>
             ))}
           </div>
         </div>
@@ -303,20 +390,44 @@ export function WebGuildRankingsView(props: {
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 6 }}>
-            <input className="lf-input" placeholder="Character name" value={lfgChar} onChange={(e) => setLfgChar(e.target.value)} />
-            <input className="lf-input" placeholder="Realm / Ruleset" value={lfgRealm} onChange={(e) => setLfgRealm(e.target.value)} />
-            <select className="lf-input" value={lfgRole} onChange={(e) => setLfgRole(e.target.value as "tank" | "healer" | "dps")}>
-              <option value="tank">Tank</option>
-              <option value="healer">Healer</option>
-              <option value="dps">DPS</option>
-            </select>
-            <input className="lf-input" placeholder="Raid days / times" value={lfgAvail} onChange={(e) => setLfgAvail(e.target.value)} />
-            <input className="lf-input" placeholder="Short note" value={lfgNote} onChange={(e) => setLfgNote(e.target.value)} />
-            <button type="button" className="lf-btn-primary" onClick={() => void postLfg()}>
-              Post as LFG
-            </button>
-          </div>
+          {isLoaded && !isAuthed ? (
+            <div className="meta">
+              Sign in with Battle.net and sync your characters on the{" "}
+              <a href={`/${flSlug}/armory`} className="lf-text-link">Armory</a> to list a character as LFG.
+            </div>
+          ) : flavorChars.length === 0 ? (
+            <div className="meta">
+              No synced {flInfo.label} characters found on your account yet.{" "}
+              <a href={`/${flSlug}/armory`} className="lf-text-link">
+                Sync your Armory characters →
+              </a>
+            </div>
+          ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 6 }}>
+              <select
+                className="lf-input"
+                value={selectedCharId}
+                onChange={(e) => setSelectedCharId(e.target.value)}
+                aria-label="Select synced Armory character"
+              >
+                {flavorChars.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name} — {c.realm} (Lv {c.level} {c.specName ? `${c.specName} ` : ""}{c.className})
+                  </option>
+                ))}
+              </select>
+              <select className="lf-input" value={lfgRole} onChange={(e) => setLfgRole(e.target.value as "tank" | "healer" | "dps")}>
+                <option value="tank">Tank</option>
+                <option value="healer">Healer</option>
+                <option value="dps">DPS</option>
+              </select>
+              <input className="lf-input" placeholder="Raid days / times" value={lfgAvail} onChange={(e) => setLfgAvail(e.target.value)} />
+              <input className="lf-input" placeholder="Short note" value={lfgNote} onChange={(e) => setLfgNote(e.target.value)} />
+              <button type="button" className="lf-btn-primary" onClick={() => void postLfg()}>
+                List Character
+              </button>
+            </div>
+          )}
           {lfgMsg ? <div className="meta">{lfgMsg}</div> : null}
 
           {lfgPosts.length === 0 ? (
@@ -332,18 +443,54 @@ export function WebGuildRankingsView(props: {
                   <th>Role</th>
                   <th>Availability</th>
                   <th>Note</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
-                {lfgPosts.map((p) => (
-                  <tr key={p.id}>
-                    <td><strong>{p.characterName}</strong></td>
-                    <td className="meta">{p.realm}</td>
-                    <td style={{ textTransform: "uppercase" }}>{p.role}</td>
-                    <td className="meta">{p.availability || "—"}</td>
-                    <td className="meta">{p.note || "—"}</td>
-                  </tr>
-                ))}
+                {lfgPosts.map((p) => {
+                  const armoryHref = `/${flSlug}/armory/character/${encodeURIComponent(p.realmSlug || slugifyRealm(p.realm))}/${encodeURIComponent(p.characterName)}`;
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        <a
+                          href={armoryHref}
+                          style={{
+                            color: classColor(p.className),
+                            fontWeight: 700,
+                            textDecoration: "none",
+                          }}
+                        >
+                          {p.characterName}
+                        </a>
+                        <div className="meta" style={{ fontSize: "0.75rem" }}>
+                          {p.level > 0 ? `Lv ${p.level} ` : ""}
+                          {p.specName ? `${p.specName} ` : ""}
+                          {p.className}
+                          {p.avgItemLevel > 0 ? ` · ${p.avgItemLevel} ilvl` : ""}
+                        </div>
+                      </td>
+                      <td className="meta">{p.realm}</td>
+                      <td style={{ textTransform: "uppercase" }}>{p.role}</td>
+                      <td className="meta">{p.availability || "—"}</td>
+                      <td className="meta">{p.note || "—"}</td>
+                      <td style={{ textAlign: "right" }}>
+                        {p.isMine ? (
+                          <button
+                            type="button"
+                            className="lf-mini-btn"
+                            onClick={() => void removeLfg(p.realm, p.characterName)}
+                          >
+                            Remove
+                          </button>
+                        ) : (
+                          <a href={armoryHref} className="lf-text-link" style={{ fontSize: "0.8rem" }}>
+                            Armory →
+                          </a>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -376,14 +523,17 @@ export function WebGuildRankingsView(props: {
                     <strong>#{g.rank}</strong>
                   </td>
                   <td>
-                    <button
-                      type="button"
+                    <a
+                      href={`/${flSlug}/guild/${encodeURIComponent(g.slug)}`}
                       className="lf-text-link"
-                      style={{ fontWeight: 700 }}
-                      onClick={() => props.onSelectGuild(g.slug)}
+                      style={{ fontWeight: 700, textDecoration: "none" }}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        props.onSelectGuild(g.slug);
+                      }}
                     >
                       {g.name}
-                    </button>
+                    </a>
                   </td>
                   <td className="meta">{g.realm}</td>
                   <td className="meta" style={{ textTransform: "capitalize" }}>
@@ -414,7 +564,9 @@ export function WebGuildHubView(props: {
   onOpenReport: (code: string, fightId?: number) => void;
   onOpenPacks: () => void;
 }) {
-  const { guild, bosses, recentReports, sharedPacks } = props.data;
+  const { guild, recruitment, roster = [], bosses, recentReports, sharedPacks } = props.data;
+  const flSlug = flavorToSlug(guild.flavor);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const { data: teams = [] } = useGuildTeams(guild.id);
   const { data: raidEventsData } = useGuildRaidEvents(guild.id, null);
   const pastRaids = useMemo(() => {
@@ -469,9 +621,88 @@ export function WebGuildHubView(props: {
           <p className="meta">
             <strong>{guild.uniqueBossesKilled}</strong> unique bosses killed ·{" "}
             <strong>{guild.totalBossKills}</strong> total kills ·{" "}
-            <strong>{guild.memberCount}</strong> members
+            <strong>{roster.length || guild.memberCount}</strong> roster members
           </p>
         </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+          <button
+            type="button"
+            className="lf-mini-btn"
+            onClick={() => {
+              const url =
+                typeof window !== "undefined"
+                  ? `${window.location.origin}/${flSlug}/guild/${encodeURIComponent(guild.slug)}`
+                  : `/${flSlug}/guild/${encodeURIComponent(guild.slug)}`;
+              void navigator.clipboard?.writeText(url);
+              setCopiedUrl(true);
+              setTimeout(() => setCopiedUrl(false), 2000);
+            }}
+          >
+            {copiedUrl ? "Copied Link!" : "Share Profile"}
+          </button>
+        </div>
+      </div>
+
+      {recruitment && recruitment.isOpen ? (
+        <div className="lf-section-card" style={{ marginBottom: 12 }}>
+          <div className="lf-guides-row-head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+            <h3 style={{ margin: 0 }}>
+              {recruitment.title || `${guild.name} is Recruiting`}
+            </h3>
+            <span className="lf-atlas-custom-pill">Recruiting</span>
+          </div>
+          <div className="meta" style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 6 }}>
+            {recruitment.raidTimes ? <span>Schedule: <strong>{recruitment.raidTimes}</strong></span> : null}
+            {recruitment.lootSystem ? <span>Loot: <strong>{recruitment.lootSystem}</strong></span> : null}
+          </div>
+          {recruitment.roleTags ? (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: recruitment.description ? 8 : 0 }}>
+              {parseRoleTags(recruitment.roleTags).map((tag) => (
+                <span key={tag} className="lf-codex-chip">{tag}</span>
+              ))}
+            </div>
+          ) : null}
+          {recruitment.description ? (
+            <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>{recruitment.description}</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="lf-section-card" style={{ marginBottom: 12 }}>
+        <h3 style={{ marginTop: 0 }}>Public Roster ({roster.length})</h3>
+        {roster.length === 0 ? (
+          <p className="meta" style={{ margin: 0 }}>
+            No public guild characters synced or logged yet. Members can sync their Battle.net Armory or upload a guild combat log to appear here.
+          </p>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 8 }}>
+            {roster.map((m) => {
+              const href = `/${flSlug}/armory/character/${encodeURIComponent(m.realmSlug || slugifyRealm(m.realm))}/${encodeURIComponent(m.name)}`;
+              return (
+                <a
+                  key={`${m.realm}-${m.name}`}
+                  href={href}
+                  className="lf-atlas-item-card"
+                  style={{ textDecoration: "none", display: "flex", flexDirection: "column", gap: 3 }}
+                >
+                  <div className="lf-guides-row-head">
+                    <strong style={{ color: classColor(m.className) }}>{m.name}</strong>
+                    {m.hasArmory && m.avgItemLevel > 0 ? (
+                      <span className="meta">{m.avgItemLevel} ilvl</span>
+                    ) : m.kills > 0 ? (
+                      <span className="meta">{m.kills} kills</span>
+                    ) : null}
+                  </div>
+                  <span className="meta" style={{ fontSize: "0.78rem" }}>
+                    {m.level > 0 ? `Lv ${m.level} ` : ""}
+                    {m.specName ? `${m.specName} ` : ""}
+                    {m.className || "Adventurer"} · {m.realm}
+                  </span>
+                </a>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="lf-section-card">

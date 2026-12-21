@@ -2552,6 +2552,114 @@ pub async fn get_guild_hub(
     let unique_bosses_killed = bosses.iter().filter(|b| b.kills > 0).count();
     let total_boss_kills: i64 = bosses.iter().map(|b| b.kills).sum();
 
+    let recruitment: Option<serde_json::Value> = db
+        .query_row(
+            "SELECT title, role_tags, raid_times, loot_system, description, is_open, updated_at
+             FROM guild_recruitment_posts
+             WHERE guild_id = ?1
+             LIMIT 1",
+            params![gid],
+            |r| {
+                Ok(serde_json::json!({
+                    "title": r.get::<_, String>(0)?,
+                    "roleTags": r.get::<_, String>(1)?,
+                    "raidTimes": r.get::<_, String>(2)?,
+                    "lootSystem": r.get::<_, String>(3)?,
+                    "description": r.get::<_, String>(4)?,
+                    "isOpen": r.get::<_, i64>(5)? != 0,
+                    "updatedAt": r.get::<_, i64>(6)?,
+                }))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+
+    let mut seen_roster = std::collections::HashSet::<String>::new();
+    let mut roster: Vec<serde_json::Value> = Vec::new();
+    if let Ok(mut st) = db.prepare(
+        "SELECT name, realm, realm_slug, level, class_name, spec_name, avg_item_level
+         FROM armory_characters
+         WHERE flavor = ?1 AND LOWER(guild_name) = LOWER(?2)
+         ORDER BY level DESC, avg_item_level DESC, name ASC
+         LIMIT 120",
+    ) {
+        if let Ok(rows) = st.query_map(params![gflavor, gname], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        }) {
+            for (cname, crealm, rslug, lvl, cls, spec, ilvl) in rows.flatten() {
+                let key = format!("{}:{}", crealm.to_ascii_lowercase(), cname.to_ascii_lowercase());
+                if seen_roster.insert(key) {
+                    roster.push(serde_json::json!({
+                        "name": cname,
+                        "realm": crealm,
+                        "realmSlug": rslug,
+                        "level": lvl,
+                        "className": cls,
+                        "specName": spec,
+                        "avgItemLevel": ilvl,
+                        "kills": 0,
+                        "hasArmory": true,
+                    }));
+                }
+            }
+        }
+    }
+    if let Ok(mut st) = db.prepare(
+        "SELECT rk.char_name, rk.realm, rk.class_name, rk.spec_name, COUNT(*)
+         FROM log_rankings rk
+         JOIN log_reports r ON r.code = rk.report_code
+         WHERE r.guild_id = ?1
+         GROUP BY rk.char_lower, rk.realm
+         ORDER BY COUNT(*) DESC, rk.char_name ASC
+         LIMIT 120",
+    ) {
+        if let Ok(rows) = st.query_map(params![gid], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        }) {
+            for (cname, crealm, cls, spec, kills) in rows.flatten() {
+                let key = format!("{}:{}", crealm.to_ascii_lowercase(), cname.to_ascii_lowercase());
+                if seen_roster.insert(key) {
+                    let rslug = crealm
+                        .trim()
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                        .collect::<String>()
+                        .split('-')
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("-");
+                    roster.push(serde_json::json!({
+                        "name": cname,
+                        "realm": crealm,
+                        "realmSlug": rslug,
+                        "level": 0,
+                        "className": cls,
+                        "specName": spec,
+                        "avgItemLevel": 0,
+                        "kills": kills,
+                        "hasArmory": false,
+                    }));
+                }
+            }
+        }
+    }
+
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -2568,6 +2676,8 @@ pub async fn get_guild_hub(
                 "uniqueBossesKilled": unique_bosses_killed,
                 "totalBossKills": total_boss_kills,
             },
+            "recruitment": recruitment,
+            "roster": roster,
             "bosses": bosses,
             "recentReports": recent_reports,
             "sharedPacks": shared_packs,

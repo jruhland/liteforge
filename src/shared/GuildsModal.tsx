@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { CheckIcon, CopyIcon, ShieldIcon, TrashIcon, UserIcon } from "../icons";
 import { sharedClient } from "./client";
-import { GAME_FLAVORS, getFlavorInfo } from "./flavors";
+import { flavorToSlug, GAME_FLAVORS, getFlavorInfo } from "./flavors";
 import type { LiteForgeGuild, SharedAuthUser } from "./types";
 
 export interface GuildsModalProps {
@@ -213,7 +213,15 @@ export function GuildsModal(props: GuildsModalProps) {
                           {g.memberCount === 1 ? "member" : "members"}
                         </div>
                       </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <a
+                          href={`/${flavorToSlug(g.flavor)}/guild/${encodeURIComponent(g.slug)}`}
+                          className="lf-mini-btn"
+                          style={{ textDecoration: "none" }}
+                          title="Open guild public profile"
+                        >
+                          Public Profile →
+                        </a>
                         {g.inviteCode && (
                           <button
                             type="button"
