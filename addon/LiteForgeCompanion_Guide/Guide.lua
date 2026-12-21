@@ -2288,26 +2288,8 @@ local function createGuideHUD()
     f.upNextRows[i] = uRow
   end
 
-  -- Throttled coordinate distance + arrival auto-progress ticker (1 Hz / 1.5s, low CPU)
-  local elapsedAcc = 0
-  local arrivalAcc = 0
-  f:SetScript("OnUpdate", function(_, elapsed)
-    local dt = elapsed or 0
-    elapsedAcc = elapsedAcc + dt
-    arrivalAcc = arrivalAcc + dt
-    if elapsedAcc >= 1.00 then
-      elapsedAcc = 0
-      if activePrimaryLoc and f.locBtn:IsShown() then
-        f.locFs:SetText(formatLiveDirection(activePrimaryLoc))
-      end
-    end
-    if arrivalAcc >= 1.50 then
-      arrivalAcc = 0
-      if viewedCharKey == nil then
-        pcall(checkActiveStepWorldAutoProgress, nil)
-      end
-    end
-  end)
+  -- Pure event-driven updates (no permanent OnUpdate polling loop).
+  -- Distance & arrival re-check on login, zone change, quest events, level-up, trainer, merchant, taxi, and Sync.
 
   hudFrame = f
   return f
