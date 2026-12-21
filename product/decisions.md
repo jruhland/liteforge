@@ -19,7 +19,7 @@ Durable principles learned from user feedback. Check these before designing or s
 - **WoW-authentic tabbed frames.** Avoid endless scrolling in Character/Talent/Legacy frames; support mobile first-tap-to-inspect (never spend a talent point on the first tap on touch devices).
 
 ## Performance & Maintenance
-- **Low addon CPU budget.** Avoid `O(N)` full-table scans on writes, avoid per-item timer closure spam, and throttle background scans gently.
+- **Low addon CPU budget (near-0 idle overhead, no busy loops).** Avoid permanent `OnUpdate` polling loops or continuous tickers unless strictly unavoidable — prefer pure WoW events (`PLAYER_ENTERING_WORLD`, `ZONE_CHANGED*`, `QUEST_*`, `PLAYER_LEVEL_UP`, etc.) and self-clearing one-shot handlers (`SetScript("OnUpdate", nil)`). Also avoid `O(N)` full-table scans on writes and per-item timer closure spam.
 - **Pause non-essential desktop polling when hidden** (`document.hidden`).
 - **Keep `BACKEND_API_VERSION` unchanged** whenever Rust IPC contracts stay backwards-compatible so changes ship instantly via Hot-UI OTA.
 - **Avoid heavy reverse-engineering maintenance burdens** (e.g., full combat sims).
