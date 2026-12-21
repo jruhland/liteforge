@@ -285,15 +285,26 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
         let now = now_secs() as i64;
         let mut items_synced = 0i64;
         if let Some(csv) = fetch_db2_csv(&state.http, "ItemSparse", &product, &latest_build).await {
-            let mut db = state.codex_db.lock().expect("codex_db mutex poisoned");
-            items_synced =
-                reconcile_item_sparse_csv(&mut db, &flavor, &latest_build, &csv, now).unwrap_or(0);
+            let st = Arc::clone(state);
+            let fl = flavor.clone();
+            let bld = latest_build.clone();
+            items_synced = tokio::task::spawn_blocking(move || {
+                let mut db = st.codex_db.lock().expect("codex_db mutex poisoned");
+                reconcile_item_sparse_csv(&mut db, &fl, &bld, &csv, now).unwrap_or(0)
+            })
+            .await
+            .unwrap_or(0);
         }
         let mut spells_synced = 0i64;
         if let Some(csv) = fetch_db2_csv(&state.http, "SpellName", &product, &latest_build).await {
-            let mut db = state.codex_db.lock().expect("codex_db mutex poisoned");
-            spells_synced =
-                reconcile_spell_name_csv(&mut db, &flavor, &csv, now).unwrap_or(0);
+            let st = Arc::clone(state);
+            let fl = flavor.clone();
+            spells_synced = tokio::task::spawn_blocking(move || {
+                let mut db = st.codex_db.lock().expect("codex_db mutex poisoned");
+                reconcile_spell_name_csv(&mut db, &fl, &csv, now).unwrap_or(0)
+            })
+            .await
+            .unwrap_or(0);
         }
 
         if items_synced > 0 || spells_synced > 0 {
@@ -317,11 +328,13 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
 }
 
 pub fn spawn_background_wago_poller(state: Arc<AppState>) {
-    // Allow explicit opt-out via LITEFORGE_WAGO_SYNC=0
-    if std::env::var("LITEFORGE_WAGO_SYNC")
-        .map(|v| v.trim() == "0" || v.eq_ignore_ascii_case("false"))
-        .unwrap_or(false)
-    {
+    // Full DB2 CSV ingestion (ItemSparse/SpellName across Classic + Retail) is very
+    // CPU/RAM intensive on small VMs and can starve SQLite locks for minutes.
+    // Require explicit opt-in via LITEFORGE_WAGO_SYNC=1.
+    let enabled = std::env::var("LITEFORGE_WAGO_SYNC")
+        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if !enabled {
         return;
     }
     tokio::spawn(async move {

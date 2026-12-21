@@ -564,7 +564,28 @@ fn upsert_payload(
     Ok((accepted, today))
 }
 
-async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+#[derive(Debug, Default, Deserialize)]
+struct HealthQuery {
+    #[serde(default)]
+    stats: Option<String>,
+}
+
+async fn health(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HealthQuery>,
+) -> impl IntoResponse {
+    let want_stats = matches!(
+        q.stats.as_deref().map(str::trim),
+        Some("1") | Some("true") | Some("full")
+    );
+    if !want_stats {
+        // Keep liveness probes strictly lock-free and O(1) so Fly.io never marks
+        // the machine unhealthy during write transactions or heavy queries.
+        return Json(serde_json::json!({
+            "ok": true,
+            "status": "ok",
+        }));
+    }
     let counts = {
         let db = state.db.lock().unwrap();
         db::market_repo::load_health_counts(&db)
@@ -573,34 +594,21 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         let codex_db = state.codex_db.lock().unwrap();
         db::market_repo::load_codex_health_counts(&codex_db)
     };
-    let candles = counts.candles;
-    let news_posts = counts.news_posts;
-    let realms = counts.realms;
-    let packs = counts.packs;
-    let users = counts.users;
-    let reports = counts.reports;
-    let boss_kills = counts.boss_kills;
-    let codex_items = codex_counts.items;
-    let codex_quests = codex_counts.quests;
-    let codex_npcs = codex_counts.npcs;
-    let codex_objects = codex_counts.objects;
-    let codex_spells = codex_counts.spells;
-    let codex_comments = codex_counts.comments;
     Json(serde_json::json!({
         "ok": true,
-        "newsPosts": news_posts,
-        "candles": candles,
-        "realms": realms,
-        "packs": packs,
-        "users": users,
-        "reports": reports,
-        "bossKills": boss_kills,
-        "codexItems": codex_items,
-        "codexQuests": codex_quests,
-        "codexNpcs": codex_npcs,
-        "codexObjects": codex_objects,
-        "codexSpells": codex_spells,
-        "codexComments": codex_comments,
+        "newsPosts": counts.news_posts,
+        "candles": counts.candles,
+        "realms": counts.realms,
+        "packs": counts.packs,
+        "users": counts.users,
+        "reports": counts.reports,
+        "bossKills": counts.boss_kills,
+        "codexItems": codex_counts.items,
+        "codexQuests": codex_counts.quests,
+        "codexNpcs": codex_counts.npcs,
+        "codexObjects": codex_counts.objects,
+        "codexSpells": codex_counts.spells,
+        "codexComments": codex_counts.comments,
     }))
 }
 
