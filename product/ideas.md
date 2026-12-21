@@ -46,3 +46,7 @@ Track ideas here with explicit status and reasoning so we don't re-pitch the sam
   - *Why rejected:* Better suited in-game than in our app/website.
 - **Attunement & Major Chain Progress Tracker (Completed Quests → Codex)** *(from `v0.61.0` brainstorm #5)*
   - *Why rejected:* Better suited in-game than in our app/website.
+- **Floating Directional Waypoint Arrow in Companion Guide** *(from `v0.90.2` Guide brainstorm #3)*
+  - *Why rejected:* Explicitly banned by user ("that shit is for nubs"). Do not re-propose or re-add any directional arrow UI.
+- **Gear-Menu / Collapsed Header Redesign for Companion Guide** *(from `v0.90.2` Guide brainstorm #1)*
+  - *Why rejected:* Explicitly banned by user. Keep direct controls accessible.

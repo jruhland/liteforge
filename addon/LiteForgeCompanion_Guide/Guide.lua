@@ -1238,16 +1238,34 @@ local function checkActiveStepWorldAutoProgress(triggerEvent)
       and string.find(lowerTxt, "flight path", 1, true) ~= nil
     then
       if triggerEvent == "TAXIMAP_OPENED" then
-        progress[activeStep.id] = "done"
-        advancedThisPass = true
+        local zoneOk = true
+        if type(activeStep.locs) == "table" and #activeStep.locs > 0 and lowerZone ~= "" then
+          local anyZone = false
+          for i = 1, #activeStep.locs do
+            local loc = activeStep.locs[i]
+            if matchesAudience(loc.aud, settings) and loc.z and loc.z ~= "" then
+              anyZone = true
+              if string.lower(tostring(loc.z)) == lowerZone then
+                zoneOk = true
+                break
+              end
+              zoneOk = false
+            end
+          end
+          if not anyZone then zoneOk = true end
+        end
+        if zoneOk then
+          progress[activeStep.id] = "done"
+          advancedThisPass = true
+        end
       end
 
-    -- 5. Class Training step (auto-skips gold-trap 'skip-visit' levels; auto-completes on trainer close)
+    -- 5. Class Training step (auto-skips gold-trap 'skip-visit' & outleveled tiers; auto-completes on trainer close)
     elseif activeStep.cat == "train" then
       local reqTrain = parseTrainLevelRequirement(activeStep)
       local effSpec = normalizeSpecForClass(settings.class, settings.spec)
       local trInfo = reqTrain and getSpecTrainingForLevel(settings.class, effSpec, reqTrain) or nil
-      if reqTrain and playerLevel >= reqTrain and trInfo and trInfo.p == "skip-visit" then
+      if reqTrain and ((playerLevel >= reqTrain and trInfo and trInfo.p == "skip-visit") or playerLevel >= reqTrain + 2) then
         progress[activeStep.id] = "skipped"
         advancedThisPass = true
       elseif (not reqTrain or playerLevel >= reqTrain)
@@ -1772,8 +1790,6 @@ local function makeFlatButton(parent, label, width, height, accent)
   return btn
 end
 
-local ARROWS = { "↑", "↖", "←", "↙", "↓", "↘", "→", "↗" }
-
 local function formatLiveDirection(loc)
   if type(loc) ~= "table" then return "" end
   local base = tostring(loc.n or "Location") .. " — " .. tostring(loc.z or "")
@@ -1797,22 +1813,12 @@ local function formatLiveDirection(loc)
         local px, py = pos:GetXY()
         if type(px) == "number" and type(py) == "number" and (px > 0 or py > 0) then
           local dx = loc.x - (px * 100)
-          local dy = (py * 100) - loc.y -- North is positive
+          local dy = (py * 100) - loc.y
           local dist = math.sqrt(dx * dx + dy * dy)
-          local arrow = ""
-          if GetPlayerFacing then
-            local facing = GetPlayerFacing()
-            if type(facing) == "number" then
-              local worldAngle = atan2(-dx, dy)
-              local rel = (worldAngle - facing) % (2 * math.pi)
-              local sector = math.floor((rel + (math.pi / 8)) / (math.pi / 4)) % 8
-              arrow = ARROWS[sector + 1] .. " "
-            end
-          end
           if dist < 1.2 then
             return "|cFF42C77A● Here|r · " .. base
           else
-            return string.format("|cFFD4A853%s%.1f|r · %s", arrow, dist, base)
+            return string.format("|cFFD4A853%.1f|r · %s", dist, base)
           end
         end
       end
@@ -2256,9 +2262,9 @@ local function createGuideHUD()
   skipActB:SetPoint("RIGHT", 0, 0)
   f.skipBtn = skipActB
 
-  -- Upcoming Preview ("UP NEXT")
+  -- Upcoming Step List (clickable to jump directly to any step)
   f.upNextRows = {}
-  for i = 1, 2 do
+  for i = 1, 4 do
     local uRow = makeBorderedBox(body, 0.08, 0.09, 0.13, 0.92, 0.18, 0.20, 0.28, 0.7)
     uRow:SetHeight(24)
     uRow:SetPoint("LEFT", 0, 0)
@@ -2267,9 +2273,14 @@ local function createGuideHUD()
     uCheck:SetPoint("RIGHT", -4, 0)
     uRow.checkBtn = uCheck
 
-    local uFs = uRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local uJump = CreateFrame("Button", nil, uRow)
+    uJump:SetPoint("TOPLEFT", 0, 0)
+    uJump:SetPoint("BOTTOMRIGHT", uCheck, "LEFT", -2, 0)
+    uRow.jumpBtn = uJump
+
+    local uFs = uJump:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     uFs:SetPoint("LEFT", 6, 0)
-    uFs:SetPoint("RIGHT", uCheck, "LEFT", -4, 0)
+    uFs:SetPoint("RIGHT", -4, 0)
     uFs:SetJustifyH("LEFT")
     uFs:SetWordWrap(false)
     uFs:SetTextColor(0.75, 0.78, 0.86)
@@ -2277,20 +2288,20 @@ local function createGuideHUD()
     f.upNextRows[i] = uRow
   end
 
-  -- Live Waypoint Directional Arrow + Travel Arrival Auto-Progress Ticker (5 Hz only when visible)
+  -- Throttled coordinate distance + arrival auto-progress ticker (1 Hz / 1.5s, low CPU)
   local elapsedAcc = 0
   local arrivalAcc = 0
   f:SetScript("OnUpdate", function(_, elapsed)
     local dt = elapsed or 0
     elapsedAcc = elapsedAcc + dt
     arrivalAcc = arrivalAcc + dt
-    if elapsedAcc >= 0.20 then
+    if elapsedAcc >= 1.00 then
       elapsedAcc = 0
       if activePrimaryLoc and f.locBtn:IsShown() then
         f.locFs:SetText(formatLiveDirection(activePrimaryLoc))
       end
     end
-    if arrivalAcc >= 0.65 then
+    if arrivalAcc >= 1.50 then
       arrivalAcc = 0
       if viewedCharKey == nil then
         pcall(checkActiveStepWorldAutoProgress, nil)
@@ -2333,7 +2344,7 @@ refreshGuideHUD = function()
     f.progFs:SetText("Sync in LiteForge app")
     f.barFill:SetWidth(1)
     f.charBar:Hide(); f.cDrawer:Hide(); f.rDrawer:Hide(); f.bDrawer:Hide(); f.dDrawer:Hide()
-    for i = 1, 2 do f.upNextRows[i]:Hide() end
+    for i = 1, 4 do f.upNextRows[i]:Hide() end
     f.card:Show()
     f.card:ClearAllPoints()
     f.card:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, 0)
@@ -2572,7 +2583,7 @@ refreshGuideHUD = function()
 
   if not ready then
     f.card:Hide()
-    for i = 1, 2 do f.upNextRows[i]:Hide() end
+    for i = 1, 4 do f.upNextRows[i]:Hide() end
     f:SetHeight(38 + math.abs(yCursor) + 8)
     return
   end
@@ -2594,7 +2605,7 @@ refreshGuideHUD = function()
     f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.catchUpBtn:Hide(); f.actRow:Hide()
     local ch = (f.mainFs:GetStringHeight() or 28) + 26
     f.card:SetHeight(ch)
-    for i = 1, 2 do f.upNextRows[i]:Hide() end
+    for i = 1, 4 do f.upNextRows[i]:Hide() end
     f:SetHeight(38 + math.abs(yCursor) + ch + 10)
     return
   end
@@ -2768,8 +2779,8 @@ refreshGuideHUD = function()
   f.card:SetHeight(cardHeight)
   yCursor = yCursor - cardHeight - 5
 
-  -- Upcoming 2 Steps Preview
-  for i = 1, 2 do
+  -- Upcoming 4 Steps (click any step to jump straight there)
+  for i = 1, 4 do
     local uRow = f.upNextRows[i]
     local nextStep = pendingList[i + 1]
     if nextStep then
@@ -2784,6 +2795,25 @@ refreshGuideHUD = function()
         stepNumById[nextStep.id] or 0,
         resolveStepText(nextStep, settings)
       ))
+      uRow.jumpBtn:SetScript("OnClick", function()
+        local targetRec = getViewedCharacterRecord()
+        if not targetRec then return end
+        pushGuideUndo(targetRec)
+        targetRec.guide.progress = targetRec.guide.progress or {}
+        for j = 1, i do
+          local prevStep = pendingList[j]
+          if prevStep then
+            targetRec.guide.progress[prevStep.id] = "skipped"
+          end
+        end
+        targetRec.guide.updatedAt = time()
+        if refreshGuideHUD then pcall(refreshGuideHUD) end
+      end)
+      attachTooltip(
+        uRow.jumpBtn,
+        "Jump to Step #" .. tostring(stepNumById[nextStep.id] or 0),
+        "Click to skip ahead to this step. Click Undo on the active card to restore."
+      )
       uRow.checkBtn:SetScript("OnClick", function() setGuideStepManual(nextStep.id, "done") end)
       uRow:Show()
       yCursor = yCursor - 27
