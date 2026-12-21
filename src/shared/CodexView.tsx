@@ -1795,10 +1795,90 @@ export function CodexView(props: CodexViewProps) {
                       )}
                     </div>
 
-                    {questDetail.objectives && (
+                    {(questDetail.objectives ||
+                      (questDetail.objectiveLinks?.length ?? 0) > 0) && (
                       <div className="lf-quest-text-block">
                         <h4>Objectives</h4>
-                        <p>{questDetail.objectives}</p>
+                        {questDetail.objectives ? <p>{questDetail.objectives}</p> : null}
+                        {(questDetail.objectiveLinks?.length ?? 0) > 0 && (
+                          <div
+                            style={{
+                              display: "flex",
+                              flexWrap: "wrap",
+                              gap: 8,
+                              marginTop: 8,
+                            }}
+                          >
+                            {questDetail.objectiveLinks!.map((lnk) => {
+                              const href = buildCodexPath(flavor, {
+                                kind: lnk.kind,
+                                id: lnk.id,
+                              });
+                              const onNav = (
+                                e: React.MouseEvent<HTMLAnchorElement>,
+                              ) => {
+                                if (
+                                  e.metaKey ||
+                                  e.ctrlKey ||
+                                  e.shiftKey ||
+                                  e.altKey ||
+                                  e.button !== 0
+                                ) {
+                                  return;
+                                }
+                                e.preventDefault();
+                                selectEntity({ kind: lnk.kind, id: lnk.id });
+                              };
+                              return (
+                                <a
+                                  key={`${lnk.kind}:${lnk.id}`}
+                                  href={href}
+                                  onClick={onNav}
+                                  className="lf-mini-btn"
+                                  style={{
+                                    textDecoration: "none",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                  }}
+                                >
+                                  {lnk.kind === "item" ? (
+                                    <WowItemTrigger
+                                      itemId={lnk.id}
+                                      flavor={flavor}
+                                      showIcon
+                                      iconSize={18}
+                                      seed={{
+                                        name: lnk.name,
+                                        quality: lnk.quality ?? 1,
+                                        icon: lnk.icon,
+                                      }}
+                                    >
+                                      <strong
+                                        style={{
+                                          color: qualityHex(lnk.quality ?? 1),
+                                        }}
+                                      >
+                                        {lnk.count ? `${lnk.count}× ` : ""}
+                                        {lnk.name}
+                                      </strong>
+                                    </WowItemTrigger>
+                                  ) : (
+                                    <>
+                                      <span className={`lf-kind-tag ${lnk.kind}`}>
+                                        {lnk.kind.toUpperCase()}
+                                      </span>
+                                      <strong>
+                                        {lnk.count ? `${lnk.count}× ` : ""}
+                                        {lnk.name}
+                                      </strong>
+                                    </>
+                                  )}
+                                </a>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
 

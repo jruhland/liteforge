@@ -338,6 +338,15 @@ export interface CodexItemDetail {
   comments?: CodexComment[];
 }
 
+export interface CodexObjectiveLink {
+  kind: "item" | "npc" | "object" | "quest" | "spell";
+  id: number;
+  name: string;
+  count?: number;
+  icon?: string;
+  quality?: number;
+}
+
 export interface CodexQuestDetail {
   flavor: string;
   id: number;
@@ -364,6 +373,7 @@ export interface CodexQuestDetail {
   chain?: CodexQuestChainStep[];
   chainTotalXp?: number;
   chainTotalCopper?: number;
+  objectiveLinks?: CodexObjectiveLink[];
   rewardItems: CodexItemRef[];
   choiceItems: CodexItemRef[];
   comments?: CodexComment[];

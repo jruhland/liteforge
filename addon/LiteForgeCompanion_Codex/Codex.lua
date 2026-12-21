@@ -1241,6 +1241,49 @@ local function scanCodexMerchant()
   end
 end
 
+local function recordCodexWorldObjectUnit(unit)
+  if not UnitGUID or not UnitExists then return nil end
+  local okE, exists = pcall(UnitExists, unit)
+  if not okE or not exists then return nil end
+  local guid = UnitGUID(unit)
+  local oid = parseObjectIdFromGuid(guid)
+  if not oid then return nil end
+  local cx = ensureCodexStore()
+  local oKey = tostring(oid)
+  local oWasNew = (cx.objects[oKey] == nil)
+  local oEntry = cx.objects[oKey] or { id = oid, name = "", opens = 0, drops = {}, ts = (time and time()) or 0 }
+  local uName = UnitName and UnitName(unit)
+  if type(uName) == "string" and uName ~= "" and uName ~= "Unknown" then
+    oEntry.name = uName
+  elseif (not oEntry.name or oEntry.name == "") and lastHoveredWorldObjectName then
+    oEntry.name = lastHoveredWorldObjectName
+  end
+  local curZone, _, px, py = getPlayerMapCoords()
+  if type(curZone) == "string" and curZone ~= "" then
+    oEntry.zone = curZone
+    recordSpawnPin(oEntry, curZone, px, py)
+  end
+  oEntry.ts = (time and time()) or 0
+  cx.objects[oKey] = oEntry
+  trimCodexMap(cx.objects, MAX_CODEX_OBJECTS, oWasNew)
+  return oid, oEntry.name
+end
+
+local function resolveQuestSourceEntity()
+  for _, unit in ipairs({ "questnpc", "npc", "target" }) do
+    local nid = recordCodexNpcUnit(unit)
+    if nid then
+      local nName = (UnitName and UnitName(unit)) or ""
+      return "npc", nid, (type(nName) == "string" and nName) or ""
+    end
+    local oid, oName = recordCodexWorldObjectUnit(unit)
+    if oid then
+      return "object", oid, (type(oName) == "string" and oName) or ""
+    end
+  end
+  return nil, nil, ""
+end
+
 local function scanCodexOpenQuest(isCompleteStage)
   if not GetQuestID then return end
   local okQ, qid = pcall(GetQuestID)
@@ -1257,14 +1300,21 @@ local function scanCodexOpenQuest(isCompleteStage)
   if type(curZone) == "string" and curZone ~= "" and (not qEntry.zone or qEntry.zone == "") then
     qEntry.zone = curZone
   end
-  local npcId = recordCodexNpcUnit("npc") or recordCodexNpcUnit("target")
-  local npcName = (UnitName and (UnitName("npc") or UnitName("target"))) or ""
+  local srcKind, srcId, srcName = resolveQuestSourceEntity()
   if isCompleteStage then
-    if npcId then qEntry.endNpcId = npcId end
-    if npcName ~= "" then qEntry.endNpc = npcName end
+    if srcKind == "npc" and srcId then
+      qEntry.endNpcId = srcId
+      if srcName ~= "" then qEntry.endNpc = srcName end
+    elseif srcKind == "object" and srcId then
+      qEntry.endObjectId = srcId
+    end
   else
-    if npcId then qEntry.startNpcId = npcId end
-    if npcName ~= "" then qEntry.startNpc = npcName end
+    if srcKind == "npc" and srcId then
+      qEntry.startNpcId = srcId
+      if srcName ~= "" then qEntry.startNpc = srcName end
+    elseif srcKind == "object" and srcId then
+      qEntry.startObjectId = srcId
+    end
     if px and py then
       qEntry.x = math.floor(px * 10 + 0.5) / 10
       qEntry.y = math.floor(py * 10 + 0.5) / 10
@@ -1503,8 +1553,32 @@ local function scanCodexPassivePlayerState()
     end
   end
 
-  -- 3. Known Player Spellbook spells (budgeted up to 36 uncached spells per sweep)
-  if GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemInfo then
+  -- 3. Known Player Spellbook spells (supports both modern C_SpellBook and Classic GetNumSpellTabs)
+  if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines and C_SpellBook.GetSpellBookSkillLineInfo and C_SpellBook.GetSpellBookItemInfo then
+    local playerClass = (UnitClass and UnitClass("player")) or ""
+    local spellBudget = 36
+    local okLines, numLines = pcall(C_SpellBook.GetNumSpellBookSkillLines)
+    local bank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+    for t = 1, math.min(8, okLines and tonumber(numLines) or 0) do
+      if spellBudget <= 0 then break end
+      local okInfo, lineInfo = pcall(C_SpellBook.GetSpellBookSkillLineInfo, t)
+      if okInfo and type(lineInfo) == "table" then
+        local offset = tonumber(lineInfo.itemIndexOffset) or 0
+        local count = tonumber(lineInfo.numSpellBookItems) or 0
+        for s = offset + 1, offset + count do
+          if spellBudget <= 0 then break end
+          local okI, itemInfo = pcall(C_SpellBook.GetSpellBookItemInfo, s, bank)
+          if okI and type(itemInfo) == "table" and tonumber(itemInfo.spellID) and tonumber(itemInfo.spellID) > 0 then
+            local spellId = math.floor(tonumber(itemInfo.spellID))
+            if not cx.spells[tostring(spellId)] then
+              recordCodexSpellById(spellId, playerClass, itemInfo.subName)
+              spellBudget = spellBudget - 1
+            end
+          end
+        end
+      end
+    end
+  elseif GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemInfo then
     local playerClass = (UnitClass and UnitClass("player")) or ""
     local spellBudget = 36
     local okTabs, numTabs = pcall(GetNumSpellTabs)
@@ -1636,10 +1710,18 @@ for _, ev in ipairs({
   "LOOT_READY",
   "LOOT_OPENED",
   "QUEST_DETAIL",
+  "QUEST_PROGRESS",
   "QUEST_COMPLETE",
+  "QUEST_ACCEPTED",
   "QUEST_TURNED_IN",
+  "QUEST_GREETING",
+  "GOSSIP_SHOW",
+  "TRAINER_SHOW",
+  "TAXIMAP_OPENED",
+  "MAIL_SHOW",
   "PLAYER_TARGET_CHANGED",
   "UPDATE_MOUSEOVER_UNIT",
+  "NAME_PLATE_UNIT_ADDED",
   "AUCTION_HOUSE_SHOW",
   "AUCTION_HOUSE_CLOSED",
   "AUCTION_ITEM_LIST_UPDATE",
@@ -1654,7 +1736,7 @@ for _, ev in ipairs({
   pcall(function() codexFrame:RegisterEvent(ev) end)
 end
 
-codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
+codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
   if not LFC.isModuleActive("codex") then return end
   if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
     refreshCachedClientMeta()
@@ -1662,7 +1744,17 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
   elseif event == "ZONE_CHANGED_NEW_AREA" then
     pcall(scanCurrentZoneMapArt)
   elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" then
+    if event == "BANKFRAME_OPENED" then
+      pcall(recordCodexNpcUnit, "npc")
+    end
     scheduleCodexPassiveSweep(3.0)
+  elseif event == "GOSSIP_SHOW"
+    or event == "QUEST_GREETING"
+    or event == "TRAINER_SHOW"
+    or event == "TAXIMAP_OPENED"
+    or event == "MAIL_SHOW"
+  then
+    pcall(recordCodexNpcUnit, "npc")
   elseif event == "MERCHANT_SHOW" then
     pcall(scanCodexMerchant)
   elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
@@ -1671,16 +1763,65 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     pcall(scanCodexTradeSkill)
   elseif event == "QUEST_DETAIL" then
     pcall(scanCodexOpenQuest, false)
-  elseif event == "QUEST_COMPLETE" then
+  elseif event == "QUEST_PROGRESS" or event == "QUEST_COMPLETE" then
     pcall(scanCodexOpenQuest, true)
+  elseif event == "QUEST_ACCEPTED" then
+    local qid = (type(arg2) == "number" and arg2 > 0) and arg2 or ((type(arg1) == "number" and arg1 > 0) and arg1 or nil)
+    if qid then
+      local cx = ensureCodexStore()
+      local qk = tostring(qid)
+      local qEntry = cx.quests[qk] or { id = qid }
+      local srcKind, srcId, srcName = resolveQuestSourceEntity()
+      if srcKind == "npc" and srcId then
+        qEntry.startNpcId = srcId
+        if srcName ~= "" then qEntry.startNpc = srcName end
+      elseif srcKind == "object" and srcId then
+        qEntry.startObjectId = srcId
+      end
+      local curZone, _, px, py = getPlayerMapCoords()
+      if type(curZone) == "string" and curZone ~= "" and (not qEntry.zone or qEntry.zone == "") then
+        qEntry.zone = curZone
+      end
+      if px and py and (not qEntry.x or qEntry.x == 0) then
+        qEntry.x = math.floor(px * 10 + 0.5) / 10
+        qEntry.y = math.floor(py * 10 + 0.5) / 10
+      end
+      local qWasNew = (cx.quests[qk] == nil)
+      qEntry.ts = (time and time()) or 0
+      cx.quests[qk] = qEntry
+      cx.updatedAt = qEntry.ts
+      trimCodexMap(cx.quests, MAX_CODEX_QUESTS, qWasNew)
+      enqueueQuestForBackscan(qid)
+    end
   elseif event == "QUEST_TURNED_IN" then
-    if type(arg1) == "number" and arg1 > 0 then
-      enqueueQuestForBackscan(arg1)
+    local qid = tonumber(arg1)
+    if qid and qid > 0 then
+      local cx = ensureCodexStore()
+      local qk = tostring(qid)
+      local qEntry = cx.quests[qk] or { id = qid }
+      local srcKind, srcId, srcName = resolveQuestSourceEntity()
+      if srcKind == "npc" and srcId then
+        qEntry.endNpcId = srcId
+        if srcName ~= "" then qEntry.endNpc = srcName end
+      elseif srcKind == "object" and srcId then
+        qEntry.endObjectId = srcId
+      end
+      local xpReward = tonumber(arg2)
+      local moneyReward = tonumber(arg3)
+      if xpReward and xpReward > 0 then qEntry.xp = math.floor(xpReward) end
+      if moneyReward and moneyReward > 0 then qEntry.money = math.floor(moneyReward) end
+      local qWasNew = (cx.quests[qk] == nil)
+      qEntry.ts = (time and time()) or 0
+      cx.quests[qk] = qEntry
+      cx.updatedAt = qEntry.ts
+      trimCodexMap(cx.quests, MAX_CODEX_QUESTS, qWasNew)
+      enqueueQuestForBackscan(qid)
     end
     if C_Timer and C_Timer.After then
       C_Timer.After(2.0, function() pcall(harvestCharacterCompletedQuests) end)
     end
   elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
+    pcall(recordCodexNpcUnit, "npc")
     pcall(harvestAuctionHouseDatabases)
   elseif event == "AUCTION_ITEM_LIST_UPDATE"
     or event == "REPLICATE_ITEM_LIST_UPDATE"
@@ -1712,13 +1853,15 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         end
       end
     end
-  elseif event == "PLAYER_TARGET_CHANGED" or event == "UPDATE_MOUSEOVER_UNIT" then
-    if not isPlayerInCombat() then
-      local now = (GetTime and GetTime()) or 0
-      if event == "PLAYER_TARGET_CHANGED" or (now - lastUnitScanAt) >= 1.2 then
-        lastUnitScanAt = now
-        pcall(recordCodexNpcUnit, event == "PLAYER_TARGET_CHANGED" and "target" or "mouseover")
-      end
+  elseif event == "PLAYER_TARGET_CHANGED" or event == "UPDATE_MOUSEOVER_UNIT" or event == "NAME_PLATE_UNIT_ADDED" then
+    local now = (GetTime and GetTime()) or 0
+    if event == "PLAYER_TARGET_CHANGED" then
+      pcall(recordCodexNpcUnit, "target")
+    elseif event == "NAME_PLATE_UNIT_ADDED" and type(arg1) == "string" then
+      pcall(recordCodexNpcUnit, arg1)
+    elseif (now - lastUnitScanAt) >= 0.35 then
+      lastUnitScanAt = now
+      pcall(recordCodexNpcUnit, "mouseover")
     end
   end
 end)

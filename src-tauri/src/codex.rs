@@ -210,6 +210,10 @@ struct OutgoingIngestQuest {
     start_npc_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     end_npc_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_object_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_object_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reward_items: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -779,6 +783,12 @@ fn merge_into_spooled_batch(
                 }
                 if q.end_npc_id.is_some() {
                     prev.end_npc_id = q.end_npc_id;
+                }
+                if q.start_object_id.is_some() {
+                    prev.start_object_id = q.start_object_id;
+                }
+                if q.end_object_id.is_some() {
+                    prev.end_object_id = q.end_object_id;
                 }
                 if !q.reward_items.is_empty() {
                     prev.reward_items = q.reward_items;
@@ -1540,6 +1550,8 @@ pub async fn sync_client_codex(
                     money_copper: val_i64(obj.get("money")),
                     start_npc_id: val_i64(obj.get("startNpcId")),
                     end_npc_id: val_i64(obj.get("endNpcId")),
+                    start_object_id: val_i64(obj.get("startObjectId")),
+                    end_object_id: val_i64(obj.get("endObjectId")),
                     reward_items: val_i64_vec(obj.get("rewards")),
                     choice_items: val_i64_vec(obj.get("choices")),
                 };

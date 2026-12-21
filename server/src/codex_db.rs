@@ -502,6 +502,20 @@ pub struct CodexItemDetail {
     pub comments: Vec<CodexComment>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexObjectiveLink {
+    pub kind: String,
+    pub id: i64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(default)]
+    pub quality: i64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexQuestDetail {
@@ -533,6 +547,8 @@ pub struct CodexQuestDetail {
     pub chain_total_xp: i64,
     #[serde(default)]
     pub chain_total_copper: i64,
+    #[serde(default)]
+    pub objective_links: Vec<CodexObjectiveLink>,
     pub reward_items: Vec<CodexItemRef>,
     pub choice_items: Vec<CodexItemRef>,
     pub comments: Vec<CodexComment>,
@@ -4330,6 +4346,188 @@ pub fn query_item_detail(
     })
 }
 
+fn parse_requirement_candidate(raw: &str) -> Option<(Option<i64>, String)> {
+    let mut s = raw
+        .trim()
+        .trim_start_matches('-')
+        .trim_start_matches('•')
+        .trim_start_matches('*')
+        .trim();
+    if s.len() < 3 {
+        return None;
+    }
+
+    let mut count: Option<i64> = None;
+
+    // Leading "0/5 Stratholme Holy Water" or "5/5 ..."
+    if let Some((ratio, rest)) = s.split_once(' ') {
+        if let Some((_, tot_s)) = ratio.split_once('/') {
+            if let Ok(tot) = tot_s.parse::<i64>() {
+                if tot > 0 {
+                    count = Some(tot);
+                    s = rest.trim();
+                }
+            }
+        }
+    }
+
+    // Leading "5 x Stratholme Holy Water" or "5x Stratholme Holy Water"
+    if count.is_none() {
+        let bytes = s.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > 0 {
+            if let Ok(num) = s[..i].parse::<i64>() {
+                let tail = s[i..].trim_start();
+                if let Some(after_x) = tail.strip_prefix('x').or_else(|| tail.strip_prefix('X')) {
+                    if num > 0 && after_x.starts_with(char::is_whitespace) {
+                        count = Some(num);
+                        s = after_x.trim();
+                    }
+                }
+            }
+        }
+    }
+
+    // Trailing ": 0/5" or " slain"
+    if let Some((left, right)) = s.rsplit_once(':') {
+        let r_trim = right.trim();
+        if let Some((_, tot_s)) = r_trim.split_once('/') {
+            if let Ok(tot) = tot_s.trim().parse::<i64>() {
+                if tot > 0 {
+                    count = count.or(Some(tot));
+                    s = left.trim();
+                }
+            }
+        }
+    }
+    if let Some(stripped) = s.strip_suffix(" slain").or_else(|| s.strip_suffix(" killed")) {
+        s = stripped.trim();
+    }
+
+    if s.len() < 3 || s.len() > 80 {
+        return None;
+    }
+    Some((count, s.to_string()))
+}
+
+fn resolve_quest_objective_links(
+    conn: &Connection,
+    flavor: &str,
+    objectives: &str,
+    description: &str,
+) -> Vec<CodexObjectiveLink> {
+    let mut raw_lines: Vec<&str> = Vec::new();
+    for part in objectives.split(['•', '\n', ';']) {
+        let t = part.trim();
+        if !t.is_empty() {
+            raw_lines.push(t);
+        }
+    }
+    let mut in_req = false;
+    for line in description.lines() {
+        let t = line.trim();
+        let low = t.to_ascii_lowercase();
+        if low.starts_with("requirements:") {
+            in_req = true;
+            continue;
+        }
+        if in_req && t.is_empty() {
+            in_req = false;
+            continue;
+        }
+        if in_req || t.starts_with("- ") {
+            raw_lines.push(t);
+        }
+    }
+
+    let mut seen: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+    let mut out: Vec<CodexObjectiveLink> = Vec::new();
+    for line in raw_lines {
+        let Some((count, name)) = parse_requirement_candidate(line) else {
+            continue;
+        };
+        let low = name.to_ascii_lowercase();
+        // 1. Exact item match (preferred — carries icon + quality)
+        let item_match: Option<(i64, String, String, i64)> = conn
+            .query_row(
+                "SELECT item_id, name, COALESCE(icon, ''), quality
+                 FROM codex_items
+                 WHERE flavor = ?1 AND name_lower = ?2
+                 ORDER BY crowdsourced DESC, item_level DESC
+                 LIMIT 1",
+                params![flavor, low],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .ok();
+        if let Some((id, real_name, icon, quality)) = item_match {
+            if seen.insert(("item".to_string(), id)) {
+                out.push(CodexObjectiveLink {
+                    kind: "item".to_string(),
+                    id,
+                    name: real_name,
+                    count,
+                    icon,
+                    quality,
+                });
+            }
+            continue;
+        }
+        // 2. Exact NPC match
+        let npc_match: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT npc_id, name
+                 FROM codex_npcs
+                 WHERE flavor = ?1 AND name_lower = ?2
+                 ORDER BY sample_count DESC
+                 LIMIT 1",
+                params![flavor, low],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        if let Some((id, real_name)) = npc_match {
+            if seen.insert(("npc".to_string(), id)) {
+                out.push(CodexObjectiveLink {
+                    kind: "npc".to_string(),
+                    id,
+                    name: real_name,
+                    count,
+                    icon: String::new(),
+                    quality: 0,
+                });
+            }
+            continue;
+        }
+        // 3. Exact GameObject match
+        let obj_match: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT object_id, name
+                 FROM codex_objects
+                 WHERE flavor = ?1 AND name_lower = ?2
+                 ORDER BY sample_count DESC
+                 LIMIT 1",
+                params![flavor, low],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        if let Some((id, real_name)) = obj_match {
+            if seen.insert(("object".to_string(), id)) {
+                out.push(CodexObjectiveLink {
+                    kind: "object".to_string(),
+                    id,
+                    name: real_name,
+                    count,
+                    icon: String::new(),
+                    quality: 0,
+                });
+            }
+        }
+    }
+    out
+}
+
 pub fn query_quest_detail(
     conn: &Connection,
     flavor: &str,
@@ -4404,6 +4602,7 @@ pub fn query_quest_detail(
         None
     };
     let (chain, chain_total_xp, chain_total_copper) = build_quest_chain(conn, flavor, quest_id);
+    let objective_links = resolve_quest_objective_links(conn, flavor, &row.8, &row.9);
     let comments = query_entity_comments(conn, flavor, "quest", quest_id);
 
     Some(CodexQuestDetail {
@@ -4448,6 +4647,7 @@ pub fn query_quest_detail(
         chain,
         chain_total_xp,
         chain_total_copper,
+        objective_links,
         reward_items: reward_ids
             .into_iter()
             .filter_map(|id| load_item_ref(conn, flavor, id))
