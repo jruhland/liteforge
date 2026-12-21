@@ -1222,7 +1222,10 @@ local function scanCodexMerchant()
   if not npcId or not nEntry then
     npcId, _, nEntry = recordCodexNpcUnit("target")
   end
-  local num = math.min(120, tonumber(GetMerchantNumItems()) or 0)
+  local cx = ensureCodexStore()
+  local ts = (time and time()) or 0
+  local updatedAny = false
+  local num = math.min(200, tonumber(GetMerchantNumItems()) or 0)
   for i = 1, num do
     local link = GetMerchantItemLink and GetMerchantItemLink(i)
     local itemId, full = nil, false
@@ -1231,13 +1234,24 @@ local function scanCodexMerchant()
       if itemId and not full then enqueueItemForBackscan(itemId) end
     end
     if itemId and nEntry and GetMerchantItemInfo then
-      local okI, _, _, price, quantity, _, _, extendedCost = pcall(GetMerchantItemInfo, i)
-      if okI and type(price) == "number" and price > 0 and not extendedCost then
+      local okI, _, _, price, quantity = pcall(GetMerchantItemInfo, i)
+      if okI then
         if type(nEntry.vendor) ~= "table" then nEntry.vendor = {} end
-        local unitPrice = (type(quantity) == "number" and quantity > 1) and math.floor(price / quantity + 0.5) or price
-        nEntry.vendor[tostring(itemId)] = unitPrice
+        local rawPrice = (type(price) == "number" and price > 0) and price or 0
+        local unitPrice = (rawPrice > 0 and type(quantity) == "number" and quantity > 1)
+          and math.floor(rawPrice / quantity + 0.5)
+          or rawPrice
+        local key = tostring(itemId)
+        if nEntry.vendor[key] == nil or (unitPrice > 0 and nEntry.vendor[key] ~= unitPrice) then
+          nEntry.vendor[key] = unitPrice
+          updatedAny = true
+        end
       end
     end
+  end
+  if updatedAny and nEntry then
+    nEntry.ts = ts
+    cx.updatedAt = ts
   end
 end
 
@@ -1449,6 +1463,20 @@ local function scanCodexPassivePlayerState()
   lastPassiveSweepAt = now
 
   pcall(scanCurrentZoneMapArt)
+
+  -- 0. Sweep all currently visible nameplates so towns/dungeons index every NPC in view immediately
+  if C_NamePlate and C_NamePlate.GetNamePlates then
+    local okNp, plates = pcall(C_NamePlate.GetNamePlates)
+    if okNp and type(plates) == "table" then
+      for i = 1, math.min(#plates, 80) do
+        local plate = plates[i]
+        local unit = plate and plate.namePlateUnitToken
+        if type(unit) == "string" and unit ~= "" then
+          pcall(recordCodexNpcUnit, unit)
+        end
+      end
+    end
+  end
 
   -- 1. Equipped items, bags & bank (queues any uncached items seamlessly)
   local itemBudget = 48
@@ -1707,6 +1735,7 @@ for _, ev in ipairs({
   "BAG_UPDATE_DELAYED",
   "BANKFRAME_OPENED",
   "MERCHANT_SHOW",
+  "MERCHANT_UPDATE",
   "LOOT_READY",
   "LOOT_OPENED",
   "QUEST_DETAIL",
@@ -1743,6 +1772,20 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     scheduleCodexPassiveSweep(3.5)
   elseif event == "ZONE_CHANGED_NEW_AREA" then
     pcall(scanCurrentZoneMapArt)
+
+  -- 0. Sweep all currently visible nameplates so towns/dungeons index every NPC in view immediately
+  if C_NamePlate and C_NamePlate.GetNamePlates then
+    local okNp, plates = pcall(C_NamePlate.GetNamePlates)
+    if okNp and type(plates) == "table" then
+      for i = 1, math.min(#plates, 80) do
+        local plate = plates[i]
+        local unit = plate and plate.namePlateUnitToken
+        if type(unit) == "string" and unit ~= "" then
+          pcall(recordCodexNpcUnit, unit)
+        end
+      end
+    end
+  end
   elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" then
     if event == "BANKFRAME_OPENED" then
       pcall(recordCodexNpcUnit, "npc")
@@ -1755,7 +1798,7 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     or event == "MAIL_SHOW"
   then
     pcall(recordCodexNpcUnit, "npc")
-  elseif event == "MERCHANT_SHOW" then
+  elseif event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
     pcall(scanCodexMerchant)
   elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
     pcall(scanCodexLoot)
