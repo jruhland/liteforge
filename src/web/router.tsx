@@ -8,6 +8,26 @@ import {
 } from "./routerError";
 import { routeTree } from "./routeTree.gen";
 
+function LiteForgePending() {
+  return (
+    <div className="lf-news-page" aria-busy="true" aria-live="polite">
+      <div
+        className="lf-section-card"
+        style={{
+          padding: "22px 26px",
+          marginTop: "20px",
+          color: "var(--web-ink-secondary)",
+          display: "flex",
+          alignItems: "center",
+          gap: "12px",
+        }}
+      >
+        <span style={{ fontSize: "0.92rem" }}>Loading…</span>
+      </div>
+    </div>
+  );
+}
+
 export function getRouter() {
   installStaleChunkListener();
 
@@ -15,6 +35,7 @@ export function getRouter() {
     defaultOptions: {
       queries: {
         staleTime: 30_000,
+        retry: 1,
       },
     },
   });
@@ -29,6 +50,7 @@ export function getRouter() {
     defaultPreloadDelay: 50,
     defaultPreloadStaleTime: 0,
     defaultPendingMs: 250,
+    defaultPendingComponent: LiteForgePending,
     defaultErrorComponent: LiteForgeErrorBoundary,
     defaultNotFoundComponent: LiteForgeNotFound,
     scrollRestoration: true,

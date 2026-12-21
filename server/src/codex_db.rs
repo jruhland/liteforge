@@ -7549,62 +7549,100 @@ fn collect_unhydrated_market_and_codex_items(
 
 /// Supervised background worker that bridges Market <-> Codex so every Auction House item
 /// and drop reference gets hydrated with full name, quality, WoW icon slug, stats, and tooltip lines.
+///
+/// Runs all SQLite scans/writes inside `spawn_blocking` with a cached queue and gentle pacing
+/// so it never starves HTTP request handlers or pegs small single-vCPU instances.
 pub fn spawn_market_codex_bridge_worker(state: Arc<AppState>) {
+    if std::env::var("LITEFORGE_CODEX_BRIDGE")
+        .map(|v| v.trim() == "0" || v.eq_ignore_ascii_case("false"))
+        .unwrap_or(false)
+    {
+        return;
+    }
     tokio::spawn(async move {
         let mut failed_cache: std::collections::HashSet<(String, i64)> =
             std::collections::HashSet::new();
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let mut pending_queue: std::collections::VecDeque<(String, i64)> =
+            std::collections::VecDeque::new();
+        let mut last_scan_at = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(600))
+            .unwrap_or_else(std::time::Instant::now);
+
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
 
         loop {
-            let candidates = {
-                let market_db = state.db.lock().expect("market db mutex poisoned");
-                let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-                collect_unhydrated_market_and_codex_items(&market_db, &codex_db, &failed_cache, 64)
-            };
+            let wake_requested = BRIDGE_WAKE_FLAG.swap(false, Ordering::Relaxed);
+            if pending_queue.is_empty()
+                && (wake_requested || last_scan_at.elapsed() >= std::time::Duration::from_secs(600))
+            {
+                let st = Arc::clone(&state);
+                let failed_snapshot = failed_cache.clone();
+                let scanned = tokio::task::spawn_blocking(move || {
+                    let market_db = st.db.lock().expect("market db mutex poisoned");
+                    let codex_db = st.codex_db.lock().expect("codex_db mutex poisoned");
+                    collect_unhydrated_market_and_codex_items(
+                        &market_db,
+                        &codex_db,
+                        &failed_snapshot,
+                        128,
+                    )
+                })
+                .await
+                .unwrap_or_default();
+                last_scan_at = std::time::Instant::now();
+                pending_queue.extend(scanned);
+            }
 
-            if candidates.is_empty() {
-                BRIDGE_WAKE_FLAG.store(false, Ordering::Relaxed);
+            if pending_queue.is_empty() {
                 for _ in 0..30 {
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    if BRIDGE_WAKE_FLAG.swap(false, Ordering::Relaxed) {
+                    if BRIDGE_WAKE_FLAG.load(Ordering::Relaxed) {
                         break;
                     }
                 }
                 continue;
             }
 
-            // Process up to 16 concurrent tooltip hydrations per sub-batch without holding DB locks
-            for chunk in candidates.chunks(16) {
-                let mut set = tokio::task::JoinSet::new();
-                for (fl, iid) in chunk.iter().cloned() {
-                    let http = state.http.clone();
-                    set.spawn(async move {
-                        let res = fetch_upstream_item_tooltip(&http, &fl, iid).await;
-                        (fl, iid, res)
-                    });
+            let mut chunk: Vec<(String, i64)> = Vec::with_capacity(4);
+            for _ in 0..4 {
+                if let Some(item) = pending_queue.pop_front() {
+                    chunk.push(item);
                 }
+            }
 
-                let mut by_flavor: HashMap<String, Vec<HydratedTooltipItem>> = HashMap::new();
-                while let Some(joined) = set.join_next().await {
-                    if let Ok((fl, iid, maybe_item)) = joined {
-                        if let Some(parsed) = maybe_item {
-                            by_flavor.entry(fl).or_default().push(parsed);
-                        } else if failed_cache.len() < 25_000 {
-                            failed_cache.insert((fl, iid));
-                        }
+            let mut set = tokio::task::JoinSet::new();
+            for (fl, iid) in chunk {
+                let http = state.http.clone();
+                set.spawn(async move {
+                    let res = fetch_upstream_item_tooltip(&http, &fl, iid).await;
+                    (fl, iid, res)
+                });
+            }
+
+            let mut by_flavor: HashMap<String, Vec<HydratedTooltipItem>> = HashMap::new();
+            while let Some(joined) = set.join_next().await {
+                if let Ok((fl, iid, maybe_item)) = joined {
+                    if let Some(parsed) = maybe_item {
+                        by_flavor.entry(fl).or_default().push(parsed);
+                    } else if failed_cache.len() < 25_000 {
+                        failed_cache.insert((fl, iid));
                     }
                 }
+            }
 
-                if !by_flavor.is_empty() {
-                    let now = now_secs() as i64;
-                    let mut codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+            if !by_flavor.is_empty() {
+                let st = Arc::clone(&state);
+                let now = now_secs() as i64;
+                let _ = tokio::task::spawn_blocking(move || {
+                    let mut codex_db = st.codex_db.lock().expect("codex_db mutex poisoned");
                     for (fl, items) in &by_flavor {
                         upsert_hydrated_items_batch(&mut codex_db, fl, items, now);
                     }
-                }
-
-                tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+                })
+                .await;
             }
+
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         }
     });
 }
