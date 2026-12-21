@@ -5200,14 +5200,23 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  flex-shrink: 0;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--text-muted, #9ca3af);
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+.lf-view-toggle-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .lf-view-toggle-btn:hover {
