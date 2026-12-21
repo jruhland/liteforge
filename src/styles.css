@@ -598,6 +598,25 @@ input[type="password"] {
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
+select,
+.lfg-select,
+.lf-select,
+.lf-wow-preset-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+}
+
+select:hover,
+.lf-select:hover {
+  border-color: var(--border-strong);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23e5e7eb' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+}
+
 select:focus,
 input:focus {
   border-color: #6366f1;
@@ -3137,11 +3156,11 @@ textarea:focus {
 }
 
 .lfg-select {
-  background: #0b0b0e;
+  background-color: #0b0b0e;
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 7px;
-  padding: 6px 10px;
+  padding: 6px 32px 6px 10px;
   font-size: 12.5px;
   min-width: 220px;
   outline: none;
@@ -4607,11 +4626,11 @@ textarea:focus {
 }
 
 .lf-select {
-  background: #11131a;
+  background-color: #11131a;
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 7px 11px;
+  padding: 7px 32px 7px 11px;
   font-size: 12.5px;
   cursor: pointer;
   max-width: 100%;
@@ -5140,6 +5159,73 @@ textarea:focus {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 12px;
+}
+
+.lf-addon-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lf-addon-card-clickable {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.lf-addon-card-clickable:hover,
+.lf-addon-card-clickable:focus-visible {
+  border-color: rgba(212, 168, 83, 0.5);
+  background: rgba(24, 28, 40, 0.92);
+  outline: none;
+}
+
+.lf-addon-list-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+}
+
+.lf-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #11131a;
+  padding: 2px;
+  gap: 2px;
+}
+
+.lf-view-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted, #9ca3af);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.lf-view-toggle-btn:hover {
+  color: var(--text);
+}
+
+.lf-view-toggle-btn.active {
+  background: rgba(212, 168, 83, 0.18);
+  color: #fde68a;
+}
+
+.lf-clickable-row {
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.lf-clickable-row:hover {
+  background: rgba(212, 168, 83, 0.08);
 }
 
 .lf-web-pack-card {
@@ -10374,6 +10460,14 @@ a.lf-dropdown-sync-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.lf-wow-preset-select {
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%23d4a853' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"), linear-gradient(180deg, #232634 0%, #151722 100%);
+  background-repeat: no-repeat, no-repeat;
+  background-position: right 8px center, 0 0;
+  background-size: 13px 13px, 100% 100%;
 }
 
 .lf-wow-preset-select:hover,

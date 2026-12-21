@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   DownloadIcon,
-  ExternalLinkIcon,
   GridIcon,
+  ListIcon,
   PackageIcon,
   RefreshIcon,
   SearchIcon,
@@ -50,19 +50,6 @@ function fmtDownloads(n: number): string {
   return n > 0 ? String(n) : "Open Source";
 }
 
-function providerLabel(p: string): string {
-  switch (p.toLowerCase()) {
-    case "curseforge":
-      return "CurseForge";
-    case "github":
-      return "GitHub";
-    case "tukui":
-      return "TukUI";
-    default:
-      return p;
-  }
-}
-
 export interface WebAddonCatalogViewProps {
   initialFlavor?: string;
   initialQuery?: string;
@@ -75,7 +62,21 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
   const flavor = normalizeGameFlavor(props.initialFlavor || "forever");
   const [category, setCategory] = useState<string>("all");
   const [sort, setSort] = useState<string>("popular");
+  const [viewMode, setViewMode] = useState<"grid" | "list">(() => {
+    if (typeof window === "undefined") return "grid";
+    const saved = window.localStorage.getItem("lf_addons_view_mode");
+    return saved === "list" ? "list" : "grid";
+  });
   const [query, setQuery] = useState<string>(props.initialQuery || "");
+
+  const updateViewMode = (mode: "grid" | "list") => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem("lf_addons_view_mode", mode);
+    } catch {
+      // Ignore storage errors
+    }
+  };
   const [addons, setAddons] = useState<WebCatalogAddon[]>(
     () => props.initialAddons ?? [],
   );
@@ -160,11 +161,33 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
               </span>
             </h2>
             <p className="stage-sub">
-              Indexed releases across CurseForge, GitHub, and TukUI/ElvUI for{" "}
+              Indexed addons and cached releases for{" "}
               {getFlavorInfo(flavor).label}.
             </p>
           </div>
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <div className="lf-view-toggle" role="group" aria-label="View mode">
+              <button
+                type="button"
+                className={`lf-view-toggle-btn ${viewMode === "grid" ? "active" : ""}`}
+                onClick={() => updateViewMode("grid")}
+                title="Grid view"
+                aria-label="Grid view"
+                aria-pressed={viewMode === "grid"}
+              >
+                <GridIcon />
+              </button>
+              <button
+                type="button"
+                className={`lf-view-toggle-btn ${viewMode === "list" ? "active" : ""}`}
+                onClick={() => updateViewMode("list")}
+                title="List view"
+                aria-label="List view"
+                aria-pressed={viewMode === "list"}
+              >
+                <ListIcon />
+              </button>
+            </div>
             <select
               className="lf-select"
               value={sort}
@@ -242,19 +265,18 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                     <DownloadIcon />
                     <span>Install in LiteForge</span>
                   </a>
-                ) : null}
-                {selectedAddon.websiteUrl ? (
-                  <a
-                    href={selectedAddon.websiteUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="lf-mini-btn"
-                    style={{ textDecoration: "none" }}
-                  >
-                    <ExternalLinkIcon />
-                    <span>Original Source</span>
-                  </a>
-                ) : null}
+                ) : (
+                  props.onOpenAppPage && (
+                    <button
+                      type="button"
+                      className="lf-mini-btn active"
+                      onClick={() => props.onOpenAppPage?.()}
+                    >
+                      <DownloadIcon />
+                      <span>Install in LiteForge</span>
+                    </button>
+                  )
+                )}
               </div>
             </div>
 
@@ -286,8 +308,7 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                 <div className="meta" style={{ marginTop: 2 }}>
                   by <strong>{selectedAddon.author}</strong> ·{" "}
                   {fmtDownloads(selectedAddon.downloadCount)}
-                  {selectedAddon.downloadCount > 0 ? " installs" : ""} ·{" "}
-                  {providerLabel(selectedAddon.provider)}
+                  {selectedAddon.downloadCount > 0 ? " installs" : ""}
                 </div>
               </div>
             </div>
@@ -399,10 +420,134 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
             <PackageIcon />
             <p>No addons matched your search for this WoW flavor.</p>
           </div>
+        ) : viewMode === "list" ? (
+          <div className="lf-addon-list">
+            {addons.map((a) => (
+              <div
+                key={a.id}
+                role="button"
+                tabIndex={0}
+                className="lf-section-card lf-addon-card-clickable lf-addon-list-row"
+                onClick={() => openMirroredProject(a)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openMirroredProject(a);
+                  }
+                }}
+              >
+                {a.thumbnailUrl ? (
+                  <img
+                    src={a.thumbnailUrl}
+                    alt=""
+                    loading="lazy"
+                    style={{
+                      width: "40px",
+                      height: "40px",
+                      borderRadius: "8px",
+                      objectFit: "cover",
+                      flexShrink: 0,
+                      background: "#181b28",
+                    }}
+                  />
+                ) : (
+                  <div
+                    style={{
+                      width: "40px",
+                      height: "40px",
+                      borderRadius: "8px",
+                      background: "rgba(129, 140, 248, 0.14)",
+                      border: "1px solid rgba(129, 140, 248, 0.3)",
+                      display: "grid",
+                      placeItems: "center",
+                      flexShrink: 0,
+                      color: "#c7d2fe",
+                    }}
+                  >
+                    <PackageIcon />
+                  </div>
+                )}
+
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: "14px", color: "var(--text)" }}>{a.name}</strong>
+                    <span className="meta">
+                      by <strong>{a.author}</strong> · {fmtDownloads(a.downloadCount)}
+                      {a.downloadCount > 0 ? " installs" : ""}
+                    </span>
+                  </div>
+                  <p
+                    style={{
+                      margin: "3px 0 0",
+                      fontSize: "12.5px",
+                      lineHeight: 1.4,
+                      color: "var(--text-secondary)",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {a.summary || "World of Warcraft addon."}
+                  </p>
+                </div>
+
+                <div
+                  style={{ flexShrink: 0 }}
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  {a.installDeeplink ? (
+                    <a
+                      href={a.installDeeplink}
+                      className="lf-mini-btn"
+                      style={{
+                        textDecoration: "none",
+                        background: "rgba(245, 158, 11, 0.16)",
+                        borderColor: "rgba(245, 158, 11, 0.4)",
+                        color: "#fde68a",
+                      }}
+                      title="Opens in LiteForge Desktop to install directly into your WoW AddOns folder"
+                    >
+                      <DownloadIcon />
+                      <span>Install in LiteForge</span>
+                    </a>
+                  ) : (
+                    props.onOpenAppPage && (
+                      <button
+                        type="button"
+                        className="lf-mini-btn"
+                        style={{
+                          background: "rgba(245, 158, 11, 0.16)",
+                          borderColor: "rgba(245, 158, 11, 0.4)",
+                          color: "#fde68a",
+                        }}
+                        onClick={() => props.onOpenAppPage?.()}
+                      >
+                        <DownloadIcon />
+                        <span>Install in LiteForge</span>
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         ) : (
           <div className="lf-pack-cards-grid">
             {addons.map((a) => (
-              <div key={a.id} className="lf-section-card lf-web-pack-card">
+              <div
+                key={a.id}
+                role="button"
+                tabIndex={0}
+                className="lf-section-card lf-web-pack-card lf-addon-card-clickable"
+                onClick={() => openMirroredProject(a)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openMirroredProject(a);
+                  }
+                }}
+              >
                 <div
                   style={{
                     display: "flex",
@@ -442,26 +587,9 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                     </div>
                   )}
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="lf-text-link"
-                        style={{ padding: 0, textAlign: "left" }}
-                        onClick={() => openMirroredProject(a)}
-                      >
-                        <strong style={{ fontSize: "14px" }}>{a.name}</strong>
-                      </button>
-                      <span className="lf-codex-chip">
-                        {providerLabel(a.provider)}
-                      </span>
-                    </div>
+                    <strong style={{ fontSize: "14px", color: "var(--text)" }}>
+                      {a.name}
+                    </strong>
                     <div className="meta" style={{ marginTop: "2px" }}>
                       by <strong>{a.author}</strong> •{" "}
                       {fmtDownloads(a.downloadCount)}
@@ -501,6 +629,8 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                     marginTop: "auto",
                     flexWrap: "wrap",
                   }}
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
                 >
                   {a.installDeeplink ? (
                     <a
@@ -522,22 +652,18 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                       <button
                         type="button"
                         className="lf-mini-btn"
+                        style={{
+                          background: "rgba(245, 158, 11, 0.16)",
+                          borderColor: "rgba(245, 158, 11, 0.4)",
+                          color: "#fde68a",
+                        }}
                         onClick={() => props.onOpenAppPage?.()}
                       >
                         <DownloadIcon />
-                        <span>Install via Desktop App</span>
+                        <span>Install in LiteForge</span>
                       </button>
                     )
                   )}
-
-                  <button
-                    type="button"
-                    className="lf-mini-btn"
-                    onClick={() => openMirroredProject(a)}
-                  >
-                    <PackageIcon />
-                    <span>View Project</span>
-                  </button>
                 </div>
               </div>
             ))}

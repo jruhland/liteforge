@@ -742,7 +742,13 @@ export function WebGuildHubView(props: {
             </thead>
             <tbody>
               {bosses.map((b) => (
-                <tr key={`${b.zoneName}-${b.bossName}`}>
+                <tr
+                  key={`${b.zoneName}-${b.bossName}`}
+                  className="lf-clickable-row"
+                  onClick={() =>
+                    props.onOpenReport(b.latestReportCode, b.latestFightId)
+                  }
+                >
                   <td>
                     <strong>{b.bossName}</strong>
                   </td>
@@ -750,16 +756,8 @@ export function WebGuildHubView(props: {
                   <td>{b.kills}</td>
                   <td className="meta">{b.wipes}</td>
                   <td className="meta">{fmtDur(b.bestDurationMs)}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="lf-text-link"
-                      onClick={() =>
-                        props.onOpenReport(b.latestReportCode, b.latestFightId)
-                      }
-                    >
-                      View Pull →
-                    </button>
+                  <td className="meta" style={{ color: "#e5c171", fontWeight: 600 }}>
+                    View Pull →
                   </td>
                 </tr>
               ))}
@@ -866,8 +864,30 @@ export function WebGuildHubView(props: {
                 return (
                   <div
                     key={raid.id}
-                    className="lf-atlas-item-card"
-                    style={{ cursor: "default", display: "flex", flexDirection: "column", gap: 4 }}
+                    className={`lf-atlas-item-card${matchedLog ? " lf-addon-card-clickable" : ""}`}
+                    role={matchedLog ? "button" : undefined}
+                    tabIndex={matchedLog ? 0 : undefined}
+                    onClick={
+                      matchedLog
+                        ? () => props.onOpenReport(matchedLog.code)
+                        : undefined
+                    }
+                    onKeyDown={
+                      matchedLog
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              props.onOpenReport(matchedLog.code);
+                            }
+                          }
+                        : undefined
+                    }
+                    style={{
+                      cursor: matchedLog ? "pointer" : "default",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                    }}
                   >
                     <div className="lf-guides-row-head">
                       <strong>
@@ -885,16 +905,9 @@ export function WebGuildHubView(props: {
                         {raid.instanceName} · {raid.lootRuleLabel} · {raid.signupCount} signups
                       </span>
                       {matchedLog ? (
-                        <a
-                          href={`/${guild.flavor}/logs/report/${matchedLog.code}`}
-                          style={{ color: "#e5c171", textDecoration: "none", fontWeight: 600, fontSize: 12 }}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            props.onOpenReport(matchedLog.code);
-                          }}
-                        >
+                        <span style={{ color: "#e5c171", fontWeight: 600, fontSize: 12 }}>
                           View Log →
-                        </a>
+                        </span>
                       ) : (
                         <span className="meta">No log linked</span>
                       )}

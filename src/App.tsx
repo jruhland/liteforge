@@ -8841,18 +8841,6 @@ export function App() {
             </div>
 
             <div className="modal-footer">
-              {(detailData?.websiteUrl ?? detailTarget.websiteUrl) && (
-                <button
-                  className="ghost"
-                  onClick={() =>
-                    api.openExternal(
-                      (detailData?.websiteUrl ?? detailTarget.websiteUrl)!,
-                    )
-                  }
-                >
-                  View Project Page
-                </button>
-              )}
               <div className="spacer" />
               <button
                 onClick={() => {
