@@ -1,5 +1,18 @@
 # LiteForge Agent Guidelines
 
+## Continuous Skill Maintenance & Quality Loop
+
+Agents working in LiteForge are **always responsible for maintaining and improving `.agents/skills/`** to raise output quality and prevent repeat mistakes:
+
+- **Reflect after every single turn:** Ask yourself whether what you just fixed, designed, or discovered could be improved, generalized into a shared component/helper, or made repeatable for future turns.
+- **Update skills immediately when you learn a durable rule or fix a recurring mistake:**
+  - `.agents/skills/liteforge-ui/SKILL.md` — Design system, dark theme tokens, `src/shared/components` library, real `<a>` / `<Link>` a11y rules, non-blocking `useQuery` patterns, and `Cmd+K` palette maintenance.
+  - `.agents/skills/liteforge-product/SKILL.md` — How to read, interpret, and update `product/README.md`, `product/decisions.md` (decision matrix), `product/ideas.md` (rejected/needs-refinement tracker), `product/shipped.md`, and `product/competitors/*.md` (competitive matrix).
+- **Name code after the product domain, never after competitors or checklists** (e.g., `guild_progress.rs`, never `raiderio_parity.rs`).
+- **Keep skills concise, accurate, and grounded in actual repo paths** — delete stale guidance as the codebase evolves.
+
+---
+
 ## Mandatory Release Policy
 
 Whenever you make changes to LiteForge, **always commit, push, and publish a new release** as part of completing the task (unless the user explicitly asks you not to release yet).
@@ -28,7 +41,7 @@ Every release bump **must** update all 5 version locations together:
 2. `src-tauri/tauri.conf.json` — `"version": "X.Y.Z"`
 3. `src-tauri/Cargo.toml` — `version = "X.Y.Z"`
 4. `src-tauri/Cargo.lock` — `version = "X.Y.Z"` under `[[package]] name = "liteforge"`
-5. `addon/LiteForgeCompanion*/LiteForgeCompanion*.toc` — `## Version: X.Y.Z` (Core + `Cooldowns`, `Guide`, and `Codex` child addons)
+5. `addon/LiteForgeCompanion*/LiteForgeCompanion*.toc` — `## Version: X.Y.Z` (Core + `Armory`, `Codex`, `Cooldowns`, `Guide`, and `LootCouncil` child addons)
 
 ### Hot-UI OTA Compatibility (`BACKEND_API_VERSION`)
 
