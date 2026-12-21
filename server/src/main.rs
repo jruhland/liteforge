@@ -25,6 +25,7 @@ mod armory;
 mod character_hub;
 mod codex_db;
 mod db;
+mod db_pool;
 mod discord_app;
 mod guides;
 mod guild_ops;
@@ -57,6 +58,8 @@ pub(crate) struct CachedWebAsset {
 pub(crate) struct AppState {
     pub(crate) db: Mutex<Connection>,
     pub(crate) codex_db: Mutex<Connection>,
+    pub(crate) db_readers: db_pool::SqliteReadPool,
+    pub(crate) codex_readers: db_pool::SqliteReadPool,
     pub(crate) backups_dir: PathBuf,
     pub(crate) wtf_backups_dir: PathBuf,
     pub(crate) codex_batches_dir: PathBuf,
@@ -1535,6 +1538,8 @@ async fn main() {
     let mut conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
     let codex_conn = codex_db::init_codex_db(&codex_db_path, Some(&mut conn))
         .expect("failed to initialize persistent SQLite Codex storage");
+    let db_readers = db_pool::SqliteReadPool::open(&db_path, 3, 4000);
+    let codex_readers = db_pool::SqliteReadPool::open(&codex_db_path, 4, 4000);
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("LiteForgeServer/0.37")
@@ -1543,6 +1548,8 @@ async fn main() {
     let state = Arc::new(AppState {
         db: Mutex::new(conn),
         codex_db: Mutex::new(codex_conn),
+        db_readers,
+        codex_readers,
         backups_dir,
         wtf_backups_dir,
         codex_batches_dir,
@@ -2306,6 +2313,8 @@ mod tests {
         let state = Arc::new(AppState {
             db: Mutex::new(db),
             codex_db: Mutex::new(cdb),
+            db_readers: db_pool::SqliteReadPool::empty(),
+            codex_readers: db_pool::SqliteReadPool::empty(),
             backups_dir: backups_dir.clone(),
             wtf_backups_dir: wtf_backups_dir.clone(),
             codex_batches_dir: codex_batches_dir.clone(),

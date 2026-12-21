@@ -9,7 +9,7 @@ primary_region = "sjc"
   LITEFORGE_DATA_DIR = "/data"
   LITEFORGE_ENFORCE_HTTPS = "1"
   LITEFORGE_SSR_SCRIPT = "/app/ssr-server.mjs"
-  LITEFORGE_WAGO_SYNC = "0"
+  LITEFORGE_WAGO_SYNC = "1"
 
 [mounts]
   source = "market_data"

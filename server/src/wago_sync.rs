@@ -1,13 +1,14 @@
 //! Automated server-side `wago.tools` DB2 sync worker.
 //!
 //! Periodically polls `https://wago.tools/api/builds/{product}/latest` (every 6 hours),
-//! skips unchanged builds using `wago_sync_state`, and reconciles `ItemSparse` +
-//! `SpellName` CSV tables into `codex_items` / `codex_spells` while recording
-//! patch-tagged diffs in `codex_item_revisions`.
+//! skips unchanged builds matching `WAGO_SCHEMA_VERSION` using `wago_sync_state`, and
+//! reconciles `ItemSparse`, `Item`, `SpellName`, `SpellMisc`, and `SpellLevels` CSV
+//! tables into `codex_items` / `codex_spells` in small chunked transactions (releasing
+//! the SQLite write lock between chunks so HTTP requests and reads never stall).
 //!
 //! - Zero desktop app bloat or end-user game-file access.
-//! - Zero manual patch-day chores for solo maintenance.
-//! - Preserves crowdsourced Companion fields (drop rates, spawn coords, tooltips, icons).
+//! - Zero manual patch-day chores.
+//! - Preserves crowdsourced Companion fields (drop rates, spawn coords, tooltips, text icons).
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -18,7 +19,10 @@ use std::sync::Arc;
 use crate::{codex_db, now_secs, AppState};
 
 const POLL_INTERVAL_SECS: u64 = 6 * 60 * 60; // 6 hours
-const INITIAL_DELAY_SECS: u64 = 45;
+const INITIAL_DELAY_SECS: u64 = 60;
+const CHUNK_SIZE: usize = 1_000;
+/// Bump when adding new DB2 tables so existing builds re-enrich automatically.
+const WAGO_SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,19 +33,37 @@ pub struct WagoSyncStateRow {
     pub items_synced: i64,
     pub spells_synced: i64,
     pub synced_at: i64,
+    pub schema_version: i64,
 }
 
 pub fn init_wago_sync_table(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS wago_sync_state (
-            product       TEXT PRIMARY KEY,
-            flavor        TEXT NOT NULL,
-            last_build    TEXT NOT NULL DEFAULT '',
-            items_synced  INTEGER NOT NULL DEFAULT 0,
-            spells_synced INTEGER NOT NULL DEFAULT 0,
-            synced_at     INTEGER NOT NULL DEFAULT 0
+            product        TEXT PRIMARY KEY,
+            flavor         TEXT NOT NULL,
+            last_build     TEXT NOT NULL DEFAULT '',
+            items_synced   INTEGER NOT NULL DEFAULT 0,
+            spells_synced  INTEGER NOT NULL DEFAULT 0,
+            synced_at      INTEGER NOT NULL DEFAULT 0,
+            schema_version INTEGER NOT NULL DEFAULT 1
         );",
-    )
+    )?;
+    // Backwards-compatible migration for existing DBs created before schema_version existed.
+    let _ = conn.execute(
+        "ALTER TABLE wago_sync_state ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1",
+        [],
+    );
+    Ok(())
+}
+
+pub fn is_wago_sync_enabled() -> bool {
+    match std::env::var("LITEFORGE_WAGO_SYNC") {
+        Ok(v) => {
+            let trimmed = v.trim();
+            !(trimmed == "0" || trimmed.eq_ignore_ascii_case("false"))
+        }
+        Err(_) => true,
+    }
 }
 
 fn configured_products() -> Vec<(String, String)> {
@@ -112,6 +134,7 @@ fn col_i64(fields: &[String], idx: &HashMap<String, usize>, name: &str) -> i64 {
 
 /// Reconciles a `wago.tools` `ItemSparse` CSV into `codex_items`, preserving crowdsourced
 /// fields and recording patch-tagged revisions whenever core stats/names change.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn reconcile_item_sparse_csv(
     conn: &mut Connection,
     flavor: &str,
@@ -127,26 +150,26 @@ pub fn reconcile_item_sparse_csv(
     if !idx.contains_key("id") || !idx.contains_key("display_lang") {
         return Ok(0);
     }
+    let rows: Vec<&str> = lines.filter(|l| !l.trim().is_empty()).collect();
+    let mut synced = 0i64;
+    for chunk in rows.chunks(CHUNK_SIZE) {
+        synced += reconcile_item_sparse_chunk(conn, flavor, build_tag, &idx, chunk, now)?;
+    }
+    Ok(synced)
+}
 
+fn reconcile_item_sparse_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    build_tag: &str,
+    idx: &HashMap<String, usize>,
+    chunk: &[&str],
+    now: i64,
+) -> rusqlite::Result<i64> {
     let tx = conn.transaction()?;
     let mut synced = 0i64;
-    for line in lines {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let fields = parse_csv_line(line);
-        let item_id = col_i64(&fields, &idx, "id");
-        let name = col_str(&fields, &idx, "display_lang");
-        if item_id <= 0 || name.is_empty() {
-            continue;
-        }
-        let name_lower = name.to_ascii_lowercase();
-        let quality = col_i64(&fields, &idx, "overallqualityid").clamp(0, 8);
-        let item_level = col_i64(&fields, &idx, "itemlevel").max(0);
-        let req_level = col_i64(&fields, &idx, "requiredlevel").max(0);
-        let sell_copper = col_i64(&fields, &idx, "sellprice").max(0);
-
-        tx.execute(
+    {
+        let mut stmt = tx.prepare_cached(
             "INSERT INTO codex_items (
                 flavor, item_id, name, name_lower, quality, item_level, req_level,
                 sell_copper, crowdsourced, sample_count, updated_at
@@ -159,7 +182,20 @@ pub fn reconcile_item_sparse_csv(
                 req_level = CASE WHEN excluded.req_level > 0 THEN excluded.req_level ELSE codex_items.req_level END,
                 sell_copper = CASE WHEN excluded.sell_copper > 0 THEN excluded.sell_copper ELSE codex_items.sell_copper END,
                 updated_at = excluded.updated_at",
-            params![
+        )?;
+        for line in chunk {
+            let fields = parse_csv_line(line);
+            let item_id = col_i64(&fields, idx, "id");
+            let name = col_str(&fields, idx, "display_lang");
+            if item_id <= 0 || name.is_empty() {
+                continue;
+            }
+            let name_lower = name.to_ascii_lowercase();
+            let quality = col_i64(&fields, idx, "overallqualityid").clamp(0, 8);
+            let item_level = col_i64(&fields, idx, "itemlevel").max(0);
+            let req_level = col_i64(&fields, idx, "requiredlevel").max(0);
+            let sell_copper = col_i64(&fields, idx, "sellprice").max(0);
+            stmt.execute(params![
                 flavor,
                 item_id,
                 name,
@@ -169,16 +205,60 @@ pub fn reconcile_item_sparse_csv(
                 req_level,
                 sell_copper,
                 now
-            ],
-        )?;
-        codex_db::record_item_revision_if_changed(&tx, flavor, item_id, Some(build_tag), now);
-        synced += 1;
+            ])?;
+            codex_db::record_item_revision_if_changed(&tx, flavor, item_id, Some(build_tag), now);
+            synced += 1;
+        }
     }
     tx.commit()?;
     Ok(synced)
 }
 
+/// Enriches existing `codex_items` with `IconFileDataID`, `ClassID`, and `SubclassID`
+/// from the `wago.tools` `Item` DB2 CSV without overwriting crowdsourced icons/metadata.
+fn reconcile_item_meta_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    chunk: &[&str],
+) -> rusqlite::Result<i64> {
+    let tx = conn.transaction()?;
+    let mut updated = 0i64;
+    {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE codex_items
+             SET icon = CASE WHEN icon = '' AND ?3 != '' THEN ?3 ELSE icon END,
+                 item_class = CASE WHEN item_class = 0 AND ?4 > 0 THEN ?4 ELSE item_class END,
+                 item_subclass = CASE WHEN item_subclass = 0 AND ?5 > 0 THEN ?5 ELSE item_subclass END
+             WHERE flavor = ?1 AND item_id = ?2
+               AND ((icon = '' AND ?3 != '') OR (item_class = 0 AND ?4 > 0) OR (item_subclass = 0 AND ?5 > 0))",
+        )?;
+        for line in chunk {
+            let fields = parse_csv_line(line);
+            let item_id = col_i64(&fields, idx, "id");
+            if item_id <= 0 {
+                continue;
+            }
+            let icon_fdid = col_i64(&fields, idx, "iconfiledataid");
+            let icon_str = if icon_fdid > 0 {
+                icon_fdid.to_string()
+            } else {
+                String::new()
+            };
+            let class_id = col_i64(&fields, idx, "classid").max(0);
+            let subclass_id = col_i64(&fields, idx, "subclassid").max(0);
+            if icon_str.is_empty() && class_id == 0 && subclass_id == 0 {
+                continue;
+            }
+            updated += stmt.execute(params![flavor, item_id, icon_str, class_id, subclass_id])? as i64;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
 /// Reconciles a `wago.tools` `SpellName` CSV into `codex_spells`, preserving rich fields.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn reconcile_spell_name_csv(
     conn: &mut Connection,
     flavor: &str,
@@ -193,21 +273,25 @@ pub fn reconcile_spell_name_csv(
     if !idx.contains_key("id") || !idx.contains_key("name_lang") {
         return Ok(0);
     }
+    let rows: Vec<&str> = lines.filter(|l| !l.trim().is_empty()).collect();
+    let mut synced = 0i64;
+    for chunk in rows.chunks(CHUNK_SIZE) {
+        synced += reconcile_spell_name_chunk(conn, flavor, &idx, chunk, now)?;
+    }
+    Ok(synced)
+}
 
+fn reconcile_spell_name_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    chunk: &[&str],
+    now: i64,
+) -> rusqlite::Result<i64> {
     let tx = conn.transaction()?;
     let mut synced = 0i64;
-    for line in lines {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let fields = parse_csv_line(line);
-        let spell_id = col_i64(&fields, &idx, "id");
-        let name = col_str(&fields, &idx, "name_lang");
-        if spell_id <= 0 || name.is_empty() {
-            continue;
-        }
-        let name_lower = name.to_ascii_lowercase();
-        tx.execute(
+    {
+        let mut stmt = tx.prepare_cached(
             "INSERT INTO codex_spells (
                 flavor, spell_id, name, name_lower, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -215,12 +299,153 @@ pub fn reconcile_spell_name_csv(
                 name = excluded.name,
                 name_lower = excluded.name_lower,
                 updated_at = excluded.updated_at",
-            params![flavor, spell_id, name, name_lower, now],
         )?;
-        synced += 1;
+        for line in chunk {
+            let fields = parse_csv_line(line);
+            let spell_id = col_i64(&fields, idx, "id");
+            let name = col_str(&fields, idx, "name_lang");
+            if spell_id <= 0 || name.is_empty() {
+                continue;
+            }
+            let name_lower = name.to_ascii_lowercase();
+            stmt.execute(params![flavor, spell_id, name, name_lower, now])?;
+            synced += 1;
+        }
     }
     tx.commit()?;
     Ok(synced)
+}
+
+/// Enriches existing `codex_spells` with `SpellIconFileDataID` from `SpellMisc` DB2 CSV.
+fn reconcile_spell_misc_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    chunk: &[&str],
+) -> rusqlite::Result<i64> {
+    let tx = conn.transaction()?;
+    let mut updated = 0i64;
+    {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE codex_spells
+             SET icon = ?3
+             WHERE flavor = ?1 AND spell_id = ?2 AND icon = ''",
+        )?;
+        for line in chunk {
+            let fields = parse_csv_line(line);
+            let spell_id = col_i64(&fields, idx, "spellid");
+            let icon_fdid = col_i64(&fields, idx, "spelliconfiledataid");
+            if spell_id <= 0 || icon_fdid <= 0 {
+                continue;
+            }
+            let icon_str = icon_fdid.to_string();
+            updated += stmt.execute(params![flavor, spell_id, icon_str])? as i64;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
+/// Enriches existing `codex_spells` with `req_level` from `SpellLevels` DB2 CSV.
+fn reconcile_spell_levels_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    chunk: &[&str],
+) -> rusqlite::Result<i64> {
+    let tx = conn.transaction()?;
+    let mut updated = 0i64;
+    {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE codex_spells
+             SET req_level = ?3
+             WHERE flavor = ?1 AND spell_id = ?2 AND req_level = 0",
+        )?;
+        for line in chunk {
+            let fields = parse_csv_line(line);
+            let spell_id = col_i64(&fields, idx, "spellid");
+            let base_lvl = col_i64(&fields, idx, "baselevel");
+            let spell_lvl = col_i64(&fields, idx, "spelllevel");
+            let req = if base_lvl > 0 { base_lvl } else { spell_lvl };
+            if spell_id <= 0 || req <= 0 {
+                continue;
+            }
+            updated += stmt.execute(params![flavor, spell_id, req])? as i64;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
+async fn run_chunked_csv<F>(
+    state: &Arc<AppState>,
+    csv: String,
+    required_cols: &[&str],
+    apply_chunk: F,
+) -> i64
+where
+    F: Fn(&mut Connection, &HashMap<String, usize>, &[&str]) -> rusqlite::Result<i64>
+        + Send
+        + Sync
+        + 'static,
+{
+    let csv = Arc::new(csv);
+    let apply_chunk = Arc::new(apply_chunk);
+
+    // Parse header and collect line byte ranges without cloning every line.
+    let mut header_end = match csv.find('\n') {
+        Some(pos) => pos,
+        None => return 0,
+    };
+    let header_line = csv[..header_end].trim_end_matches('\r');
+    let idx = Arc::new(header_index(&parse_csv_line(header_line)));
+    if required_cols.iter().any(|c| !idx.contains_key(*c)) {
+        return 0;
+    }
+
+    let mut offsets: Vec<(usize, usize)> = Vec::new();
+    let bytes = csv.as_bytes();
+    header_end += 1;
+    let mut start = header_end;
+    while start < bytes.len() {
+        let end = bytes[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|rel| start + rel)
+            .unwrap_or(bytes.len());
+        let trimmed_end = if end > start && bytes[end - 1] == b'\r' {
+            end - 1
+        } else {
+            end
+        };
+        if trimmed_end > start {
+            offsets.push((start, trimmed_end));
+        }
+        start = end + 1;
+    }
+
+    let mut total = 0i64;
+    for chunk_offsets in offsets.chunks(CHUNK_SIZE) {
+        let st = Arc::clone(state);
+        let csv_c = Arc::clone(&csv);
+        let idx_c = Arc::clone(&idx);
+        let fn_c = Arc::clone(&apply_chunk);
+        let range_vec: Vec<(usize, usize)> = chunk_offsets.to_vec();
+        let n = tokio::task::spawn_blocking(move || {
+            let chunk_lines: Vec<&str> = range_vec
+                .iter()
+                .filter_map(|&(s, e)| csv_c.get(s..e))
+                .collect();
+            let mut db = st.codex_db.lock().expect("codex_db mutex poisoned");
+            fn_c(&mut db, &idx_c, &chunk_lines).unwrap_or(0)
+        })
+        .await
+        .unwrap_or(0);
+        total += n;
+        // Release the write lock and yield between chunks so reads/writes stay snappy.
+        tokio::task::yield_now().await;
+    }
+    total
 }
 
 async fn fetch_latest_build(http: &reqwest::Client, product: &str) -> Option<String> {
@@ -266,75 +491,113 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
         let Some(latest_build) = fetch_latest_build(&state.http, &product).await else {
             continue;
         };
-        let last_build: Option<String> = {
+        let (last_build, last_schema): (Option<String>, i64) = {
             let db = state.codex_db.lock().expect("codex_db mutex poisoned");
             let _ = init_wago_sync_table(&db);
             db.query_row(
-                "SELECT last_build FROM wago_sync_state WHERE product = ?1",
+                "SELECT last_build, schema_version FROM wago_sync_state WHERE product = ?1",
                 params![product],
-                |r| r.get(0),
+                |r| Ok((Some(r.get::<_, String>(0)?), r.get::<_, i64>(1).unwrap_or(1))),
             )
             .optional()
             .ok()
             .flatten()
+            .unwrap_or((None, 0))
         };
-        if last_build.as_deref() == Some(latest_build.as_str()) {
+        if last_build.as_deref() == Some(latest_build.as_str())
+            && last_schema >= WAGO_SCHEMA_VERSION
+        {
             continue;
         }
 
         let now = now_secs() as i64;
         let mut items_synced = 0i64;
         if let Some(csv) = fetch_db2_csv(&state.http, "ItemSparse", &product, &latest_build).await {
-            let st = Arc::clone(state);
             let fl = flavor.clone();
             let bld = latest_build.clone();
-            items_synced = tokio::task::spawn_blocking(move || {
-                let mut db = st.codex_db.lock().expect("codex_db mutex poisoned");
-                reconcile_item_sparse_csv(&mut db, &fl, &bld, &csv, now).unwrap_or(0)
-            })
-            .await
-            .unwrap_or(0);
+            items_synced = run_chunked_csv(
+                state,
+                csv,
+                &["id", "display_lang"],
+                move |db, idx, chunk| reconcile_item_sparse_chunk(db, &fl, &bld, idx, chunk, now),
+            )
+            .await;
         }
+        let mut item_meta_updated = 0i64;
+        if let Some(csv) = fetch_db2_csv(&state.http, "Item", &product, &latest_build).await {
+            let fl = flavor.clone();
+            item_meta_updated =
+                run_chunked_csv(state, csv, &["id"], move |db, idx, chunk| {
+                    reconcile_item_meta_chunk(db, &fl, idx, chunk)
+                })
+                .await;
+        }
+
         let mut spells_synced = 0i64;
         if let Some(csv) = fetch_db2_csv(&state.http, "SpellName", &product, &latest_build).await {
-            let st = Arc::clone(state);
             let fl = flavor.clone();
-            spells_synced = tokio::task::spawn_blocking(move || {
-                let mut db = st.codex_db.lock().expect("codex_db mutex poisoned");
-                reconcile_spell_name_csv(&mut db, &fl, &csv, now).unwrap_or(0)
-            })
-            .await
-            .unwrap_or(0);
+            spells_synced =
+                run_chunked_csv(state, csv, &["id", "name_lang"], move |db, idx, chunk| {
+                    reconcile_spell_name_chunk(db, &fl, idx, chunk, now)
+                })
+                .await;
+        }
+        let mut spell_icons_updated = 0i64;
+        if let Some(csv) = fetch_db2_csv(&state.http, "SpellMisc", &product, &latest_build).await {
+            let fl = flavor.clone();
+            spell_icons_updated = run_chunked_csv(
+                state,
+                csv,
+                &["spellid", "spelliconfiledataid"],
+                move |db, idx, chunk| reconcile_spell_misc_chunk(db, &fl, idx, chunk),
+            )
+            .await;
+        }
+        let mut spell_levels_updated = 0i64;
+        if let Some(csv) = fetch_db2_csv(&state.http, "SpellLevels", &product, &latest_build).await
+        {
+            let fl = flavor.clone();
+            spell_levels_updated =
+                run_chunked_csv(state, csv, &["spellid"], move |db, idx, chunk| {
+                    reconcile_spell_levels_chunk(db, &fl, idx, chunk)
+                })
+                .await;
         }
 
         if items_synced > 0 || spells_synced > 0 {
             let db = state.codex_db.lock().expect("codex_db mutex poisoned");
             let _ = db.execute(
-                "INSERT INTO wago_sync_state (product, flavor, last_build, items_synced, spells_synced, synced_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO wago_sync_state (product, flavor, last_build, items_synced, spells_synced, synced_at, schema_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(product) DO UPDATE SET
                     flavor = excluded.flavor,
                     last_build = excluded.last_build,
                     items_synced = excluded.items_synced,
                     spells_synced = excluded.spells_synced,
-                    synced_at = excluded.synced_at",
-                params![product, flavor, latest_build, items_synced, spells_synced, now],
+                    synced_at = excluded.synced_at,
+                    schema_version = excluded.schema_version",
+                params![
+                    product,
+                    flavor,
+                    latest_build,
+                    items_synced,
+                    spells_synced,
+                    now,
+                    WAGO_SCHEMA_VERSION
+                ],
             );
             eprintln!(
-                "[wago-sync] {product} ({flavor}) build {latest_build}: {items_synced} items, {spells_synced} spells reconciled"
+                "[wago-sync] {product} ({flavor}) build {latest_build} (v{WAGO_SCHEMA_VERSION}): \
+                 {items_synced} items (+{item_meta_updated} meta), \
+                 {spells_synced} spells (+{spell_icons_updated} icons, +{spell_levels_updated} levels)"
             );
         }
     }
 }
 
 pub fn spawn_background_wago_poller(state: Arc<AppState>) {
-    // Full DB2 CSV ingestion (ItemSparse/SpellName across Classic + Retail) is very
-    // CPU/RAM intensive on small VMs and can starve SQLite locks for minutes.
-    // Require explicit opt-in via LITEFORGE_WAGO_SYNC=1.
-    let enabled = std::env::var("LITEFORGE_WAGO_SYNC")
-        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    if !enabled {
+    if !is_wago_sync_enabled() {
+        eprintln!("[wago-sync] disabled via LITEFORGE_WAGO_SYNC");
         return;
     }
     tokio::spawn(async move {
@@ -347,30 +610,58 @@ pub fn spawn_background_wago_poller(state: Arc<AppState>) {
 }
 
 pub async fn get_wago_sync_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let _ = init_wago_sync_table(&db);
-    let rows: Vec<WagoSyncStateRow> = db
-        .prepare(
-            "SELECT product, flavor, last_build, items_synced, spells_synced, synced_at
-             FROM wago_sync_state ORDER BY product ASC",
-        )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map([], |r| {
-                Ok(WagoSyncStateRow {
-                    product: r.get(0)?,
-                    flavor: r.get(1)?,
-                    last_build: r.get(2)?,
-                    items_synced: r.get(3)?,
-                    spells_synced: r.get(4)?,
-                    synced_at: r.get(5)?,
-                })
-            })
+    let st = Arc::clone(&state);
+    let rows: Vec<WagoSyncStateRow> = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |db| {
+            db.prepare(
+                "SELECT product, flavor, last_build, items_synced, spells_synced, synced_at,
+                        COALESCE(schema_version, 1)
+                 FROM wago_sync_state ORDER BY product ASC",
+            )
             .ok()
-            .map(|it| it.flatten().collect())
+            .and_then(|mut st| {
+                st.query_map([], |r| {
+                    Ok(WagoSyncStateRow {
+                        product: r.get(0)?,
+                        flavor: r.get(1)?,
+                        last_build: r.get(2)?,
+                        items_synced: r.get(3)?,
+                        spells_synced: r.get(4)?,
+                        synced_at: r.get(5)?,
+                        schema_version: r.get(6)?,
+                    })
+                })
+                .ok()
+                .map(|it| it.flatten().collect())
+            })
+            .unwrap_or_default()
         })
-        .unwrap_or_default();
-    (StatusCode::OK, Json(serde_json::json!({ "products": rows })))
+    })
+    .await
+    .unwrap_or_default();
+
+    let configured: Vec<String> = configured_products()
+        .into_iter()
+        .map(|(p, f)| format!("{p}:{f}"))
+        .collect();
+    let missing_forever = std::env::var("LITEFORGE_WAGO_FOREVER_PRODUCT")
+        .map(|v| v.trim().is_empty())
+        .unwrap_or(true);
+
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=30, stale-while-revalidate=60",
+        )],
+        Json(serde_json::json!({
+            "enabled": is_wago_sync_enabled(),
+            "schemaVersion": WAGO_SCHEMA_VERSION,
+            "configuredProducts": configured,
+            "missingForeverProduct": missing_forever,
+            "products": rows,
+        })),
+    )
 }
 
 #[cfg(test)]
@@ -429,5 +720,76 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rev_count_2, 2);
+    }
+
+    #[test]
+    fn enriches_item_meta_and_spell_misc_without_overwriting_existing() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        codex_db::init_codex_tables(&mut conn).unwrap();
+
+        let items_csv = "ID,Display_lang,OverallQualityID,ItemLevel,RequiredLevel,SellPrice\n\
+                         19019,Thunderfury,5,80,60,250000\n";
+        reconcile_item_sparse_csv(&mut conn, "classic_era", "1.15.9", items_csv, 1000).unwrap();
+
+        let item_idx = header_index(&parse_csv_line("ID,IconFileDataID,ClassID,SubclassID"));
+        let n_meta = reconcile_item_meta_chunk(
+            &mut conn,
+            "classic_era",
+            &item_idx,
+            &["19019,135349,2,7"],
+        )
+        .unwrap();
+        assert_eq!(n_meta, 1);
+
+        let (icon, cls, sub): (String, i64, i64) = conn
+            .query_row(
+                "SELECT icon, item_class, item_subclass FROM codex_items WHERE flavor='classic_era' AND item_id=19019",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(icon, "135349");
+        assert_eq!(cls, 2);
+        assert_eq!(sub, 7);
+
+        // Existing non-empty icon must not be overwritten
+        let n_meta_2 = reconcile_item_meta_chunk(
+            &mut conn,
+            "classic_era",
+            &item_idx,
+            &["19019,999999,2,7"],
+        )
+        .unwrap();
+        assert_eq!(n_meta_2, 0);
+
+        let spells_csv = "ID,Name_lang\n25780,Righteous Fury\n";
+        reconcile_spell_name_csv(&mut conn, "classic_era", spells_csv, 1000).unwrap();
+        let misc_idx = header_index(&parse_csv_line("ID,SpellID,SpellIconFileDataID"));
+        let n_misc = reconcile_spell_misc_chunk(
+            &mut conn,
+            "classic_era",
+            &misc_idx,
+            &["1,25780,135962"],
+        )
+        .unwrap();
+        assert_eq!(n_misc, 1);
+        let lvl_idx = header_index(&parse_csv_line("ID,SpellID,BaseLevel,SpellLevel"));
+        let n_lvl = reconcile_spell_levels_chunk(
+            &mut conn,
+            "classic_era",
+            &lvl_idx,
+            &["1,25780,16,16"],
+        )
+        .unwrap();
+        assert_eq!(n_lvl, 1);
+        let (sp_icon, sp_req): (String, i64) = conn
+            .query_row(
+                "SELECT icon, req_level FROM codex_spells WHERE flavor='classic_era' AND spell_id=25780",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sp_icon, "135962");
+        assert_eq!(sp_req, 16);
     }
 }

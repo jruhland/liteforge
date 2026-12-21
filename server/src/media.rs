@@ -639,11 +639,11 @@ fn media_cache_root(state: &AppState) -> std::path::PathBuf {
         .join("media_cache")
 }
 
-fn png_response(bytes: Vec<u8>) -> Response {
+fn image_response(content_type: &'static str, bytes: Vec<u8>) -> Response {
     (
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, "image/png"),
+            (header::CONTENT_TYPE, content_type),
             (
                 header::CACHE_CONTROL,
                 "public, max-age=604800, stale-while-revalidate=2592000",
@@ -652,6 +652,14 @@ fn png_response(bytes: Vec<u8>) -> Response {
         bytes,
     )
         .into_response()
+}
+
+fn png_response(bytes: Vec<u8>) -> Response {
+    image_response("image/png", bytes)
+}
+
+fn jpg_response(bytes: Vec<u8>) -> Response {
+    image_response("image/jpeg", bytes)
 }
 
 // ============================================================================
@@ -697,7 +705,8 @@ pub async fn get_codex_icon(
         }
     }
 
-    // Case 2: Safe alphanumeric icon slug (e.g. "inv_sword_04") -> Blizzard official render S3 CDN
+    // Case 2: Safe alphanumeric icon slug (e.g. "inv_sword_04") -> cache locally on disk
+    // so subsequent requests never pay a 308 redirect + external CDN hop.
     let slug: String = trimmed
         .to_ascii_lowercase()
         .chars()
@@ -706,11 +715,35 @@ pub async fn get_codex_icon(
     if slug.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    Redirect::permanent(&format!(
+    let jpg_path = icons_dir.join(format!("{}.jpg", slug));
+    if let Ok(cached) = fs::read(&jpg_path) {
+        return jpg_response(cached);
+    }
+    let upstream = format!(
         "https://render.worldofwarcraft.com/us/icons/56/{}.jpg",
         slug
-    ))
-    .into_response()
+    );
+    if let Ok(resp) = state
+        .http
+        .get(&upstream)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(bytes) = resp.bytes().await {
+                if !bytes.is_empty() && bytes.len() <= 256 * 1024 {
+                    let _ = fs::create_dir_all(&icons_dir);
+                    let tmp_path = icons_dir.join(format!("{}.jpg.tmp", slug));
+                    if fs::write(&tmp_path, &bytes).is_ok() {
+                        let _ = fs::rename(&tmp_path, &jpg_path);
+                    }
+                    return jpg_response(bytes.to_vec());
+                }
+            }
+        }
+    }
+    Redirect::permanent(&upstream).into_response()
 }
 
 #[derive(Debug, Deserialize)]

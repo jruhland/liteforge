@@ -5556,18 +5556,22 @@ pub async fn search_codex(
     let zone = q.zone.clone();
     let slot = q.slot.clone();
     let results = tokio::task::spawn_blocking(move || {
-        let mut results = {
-            let db = st.codex_db.lock().expect("codex_db mutex poisoned");
-            query_codex_search_with_slot(&db, &fl, &query_text, &kind_owned, &zone, slot, limit)
-        };
+        let mut results = st
+            .codex_readers
+            .with_conn_blocking(&st.codex_db, |db| {
+                query_codex_search_with_slot(db, &fl, &query_text, &kind_owned, &zone, slot, limit)
+            });
         let item_ids: Vec<i64> = results
             .iter()
             .filter(|h| h.kind == "item")
             .map(|h| h.id)
             .collect();
         if !item_ids.is_empty() {
-            let market_db = st.db.lock().expect("market db mutex poisoned");
-            let price_map = lookup_latest_market_prices(&market_db, &fl, &item_ids);
+            let price_map = st
+                .db_readers
+                .with_conn_blocking(&st.db, |market_db| {
+                    lookup_latest_market_prices(market_db, &fl, &item_ids)
+                });
             for h in results.iter_mut() {
                 if h.kind == "item" {
                     h.market_copper = price_map.get(&h.id).copied();
@@ -5632,6 +5636,14 @@ pub async fn get_codex_zone_overview(
     (StatusCode::OK, Json(serde_json::to_value(overview).unwrap())).into_response()
 }
 
+fn codex_detail_cache_header(has_viewer: bool) -> &'static str {
+    if has_viewer {
+        "private, no-cache"
+    } else {
+        "public, max-age=300, stale-while-revalidate=600"
+    }
+}
+
 pub async fn get_codex_item(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -5639,33 +5651,86 @@ pub async fn get_codex_item(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let viewer_uid = {
-        let market_db = state.db.lock().expect("market db mutex poisoned");
-        packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id)
-    };
-    {
-        let market_db = state.db.lock().expect("market db mutex poisoned");
-        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        if let Some(mut detail) = query_item_detail(&codex_db, Some(&market_db), &flavor, item_id) {
-            if !detail.icon.is_empty() || detail.crowdsourced || (flavor == "forever" && item_id >= 50_000) {
-                populate_viewer_votes(&codex_db, &mut detail.comments, viewer_uid);
-                return (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response();
-            }
+    let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
+        || headers.contains_key(axum::http::header::COOKIE);
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let hdrs = headers.clone();
+    let (viewer_uid, existing) = tokio::task::spawn_blocking(move || {
+        let viewer_uid = if has_auth {
+            st.db_readers.with_conn_blocking(&st.db, |market_db| {
+                packs_auth::authenticate_headers(market_db, &hdrs).map(|u| u.id)
+            })
+        } else {
+            None
+        };
+        let detail = st.codex_readers.with_conn_blocking(&st.codex_db, |codex_db| {
+            st.db_readers.with_conn_blocking(&st.db, |market_db| {
+                let mut d = query_item_detail(codex_db, Some(market_db), &fl, item_id)?;
+                if viewer_uid.is_some() {
+                    populate_viewer_votes(codex_db, &mut d.comments, viewer_uid);
+                }
+                Some(d)
+            })
+        });
+        (viewer_uid, detail)
+    })
+    .await
+    .unwrap_or((None, None));
+
+    if let Some(detail) = existing {
+        // Never block hover/page requests on external hydration when we already have a row.
+        // Refresh missing icons in the background so subsequent requests benefit.
+        if detail.icon.is_empty() && !detail.crowdsourced && !(flavor == "forever" && item_id >= 50_000) {
+            let st_bg = Arc::clone(&state);
+            let fl_bg = flavor.clone();
+            tokio::spawn(async move {
+                let _ = hydrate_single_item_into_codex(&st_bg, &fl_bg, item_id).await;
+            });
         }
+        return (
+            StatusCode::OK,
+            [(
+                axum::http::header::CACHE_CONTROL,
+                codex_detail_cache_header(viewer_uid.is_some()),
+            )],
+            Json(serde_json::to_value(detail).unwrap()),
+        )
+            .into_response();
     }
 
-    // Lazy on-demand hydration when an item has not yet been swept into codex_items
+    // Only await on-demand hydration when the item is completely absent from codex_items.
     let _ = hydrate_single_item_into_codex(&state, &flavor, item_id).await;
 
-    let market_db = state.db.lock().expect("market db mutex poisoned");
-    let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    match query_item_detail(&codex_db, Some(&market_db), &flavor, item_id) {
-        Some(mut detail) => {
-            populate_viewer_votes(&codex_db, &mut detail.comments, viewer_uid);
-            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
-        }
+    let st2 = Arc::clone(&state);
+    let fl2 = flavor.clone();
+    let hydrated = tokio::task::spawn_blocking(move || {
+        st2.codex_readers.with_conn_blocking(&st2.codex_db, |codex_db| {
+            st2.db_readers.with_conn_blocking(&st2.db, |market_db| {
+                let mut d = query_item_detail(codex_db, Some(market_db), &fl2, item_id)?;
+                if viewer_uid.is_some() {
+                    populate_viewer_votes(codex_db, &mut d.comments, viewer_uid);
+                }
+                Some(d)
+            })
+        })
+    })
+    .await
+    .unwrap_or(None);
+
+    match hydrated {
+        Some(detail) => (
+            StatusCode::OK,
+            [(
+                axum::http::header::CACHE_CONTROL,
+                codex_detail_cache_header(viewer_uid.is_some()),
+            )],
+            Json(serde_json::to_value(detail).unwrap()),
+        )
+            .into_response(),
         None => (
             StatusCode::NOT_FOUND,
+            [(axum::http::header::CACHE_CONTROL, "public, max-age=60")],
             Json(serde_json::json!({ "error": format!("Item #{} not yet discovered in {} Codex", item_id, flavor) })),
         )
             .into_response(),
@@ -5679,18 +5744,43 @@ pub async fn get_codex_quest(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let viewer_uid = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
-    };
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    match query_quest_detail(&db, &flavor, quest_id) {
-        Some(mut detail) => {
-            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
-            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
-        }
+    let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
+        || headers.contains_key(axum::http::header::COOKIE);
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let hdrs = headers.clone();
+    let (viewer_uid, detail_opt) = tokio::task::spawn_blocking(move || {
+        let viewer_uid = if has_auth {
+            st.db_readers.with_conn_blocking(&st.db, |auth_db| {
+                packs_auth::authenticate_headers(auth_db, &hdrs).map(|u| u.id)
+            })
+        } else {
+            None
+        };
+        let d_opt = st.codex_readers.with_conn_blocking(&st.codex_db, |db| {
+            let mut d = query_quest_detail(db, &fl, quest_id)?;
+            if viewer_uid.is_some() {
+                populate_viewer_votes(db, &mut d.comments, viewer_uid);
+            }
+            Some(d)
+        });
+        (viewer_uid, d_opt)
+    })
+    .await
+    .unwrap_or((None, None));
+    match detail_opt {
+        Some(detail) => (
+            StatusCode::OK,
+            [(
+                axum::http::header::CACHE_CONTROL,
+                codex_detail_cache_header(viewer_uid.is_some()),
+            )],
+            Json(serde_json::to_value(detail).unwrap()),
+        )
+            .into_response(),
         None => (
             StatusCode::NOT_FOUND,
+            [(axum::http::header::CACHE_CONTROL, "public, max-age=60")],
             Json(serde_json::json!({ "error": format!("Quest #{} not yet discovered in {} Codex", quest_id, flavor) })),
         )
             .into_response(),
@@ -5704,21 +5794,42 @@ pub async fn get_codex_npc(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let (viewer_uid, market_prices, detail_opt) = {
-        let market_db = state.db.lock().expect("market db mutex poisoned");
-        let viewer = packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id);
-        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        let mut d_opt = query_npc_detail(&codex_db, &flavor, npc_id);
-        let mut ids: Vec<i64> = Vec::new();
-        if let Some(ref mut d) = d_opt {
-            populate_viewer_votes(&codex_db, &mut d.comments, viewer);
-            ids.extend(d.loot.iter().map(|l| l.item_id));
-            ids.extend(d.vendor_items.iter().map(|v| v.item_id));
-        }
-        let prices = lookup_latest_market_prices(&market_db, &flavor, &ids);
+    let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
+        || headers.contains_key(axum::http::header::COOKIE);
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let hdrs = headers.clone();
+    let (viewer_uid, market_prices, detail_opt) = tokio::task::spawn_blocking(move || {
+        let viewer = if has_auth {
+            st.db_readers.with_conn_blocking(&st.db, |market_db| {
+                packs_auth::authenticate_headers(market_db, &hdrs).map(|u| u.id)
+            })
+        } else {
+            None
+        };
+        let (d_opt, ids) = st.codex_readers.with_conn_blocking(&st.codex_db, |codex_db| {
+            let mut d_opt = query_npc_detail(codex_db, &fl, npc_id);
+            let mut ids: Vec<i64> = Vec::new();
+            if let Some(ref mut d) = d_opt {
+                if viewer.is_some() {
+                    populate_viewer_votes(codex_db, &mut d.comments, viewer);
+                }
+                ids.extend(d.loot.iter().map(|l| l.item_id));
+                ids.extend(d.vendor_items.iter().map(|v| v.item_id));
+            }
+            (d_opt, ids)
+        });
+        let prices = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            st.db_readers.with_conn_blocking(&st.db, |market_db| {
+                lookup_latest_market_prices(market_db, &fl, &ids)
+            })
+        };
         (viewer, prices, d_opt)
-    };
-    let _ = viewer_uid;
+    })
+    .await
+    .unwrap_or((None, HashMap::new(), None));
     match detail_opt {
         Some(mut detail) => {
             let mut ev_sum = 0.0_f64;
@@ -5741,10 +5852,19 @@ pub async fn get_codex_npc(
             for v in detail.vendor_items.iter_mut() {
                 v.market_copper = market_prices.get(&v.item_id).copied();
             }
-            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+            (
+                StatusCode::OK,
+                [(
+                    axum::http::header::CACHE_CONTROL,
+                    codex_detail_cache_header(viewer_uid.is_some()),
+                )],
+                Json(serde_json::to_value(detail).unwrap()),
+            )
+                .into_response()
         }
         None => (
             StatusCode::NOT_FOUND,
+            [(axum::http::header::CACHE_CONTROL, "public, max-age=60")],
             Json(serde_json::json!({ "error": format!("NPC #{} not yet discovered in {} Codex", npc_id, flavor) })),
         )
             .into_response(),
@@ -5758,14 +5878,43 @@ pub async fn get_codex_object(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let market_db = state.db.lock().expect("market db mutex poisoned");
-    let viewer_uid = packs_auth::authenticate_headers(&market_db, &headers).map(|u| u.id);
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    match query_object_detail(&db, &flavor, object_id) {
+    let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
+        || headers.contains_key(axum::http::header::COOKIE);
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let hdrs = headers.clone();
+    let (viewer_uid, prices, detail_opt) = tokio::task::spawn_blocking(move || {
+        let viewer = if has_auth {
+            st.db_readers.with_conn_blocking(&st.db, |market_db| {
+                packs_auth::authenticate_headers(market_db, &hdrs).map(|u| u.id)
+            })
+        } else {
+            None
+        };
+        let (d_opt, ids) = st.codex_readers.with_conn_blocking(&st.codex_db, |db| {
+            let mut d_opt = query_object_detail(db, &fl, object_id);
+            let mut ids: Vec<i64> = Vec::new();
+            if let Some(ref mut d) = d_opt {
+                if viewer.is_some() {
+                    populate_viewer_votes(db, &mut d.comments, viewer);
+                }
+                ids.extend(d.loot.iter().map(|l| l.item_id));
+            }
+            (d_opt, ids)
+        });
+        let prices = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            st.db_readers.with_conn_blocking(&st.db, |market_db| {
+                lookup_latest_market_prices(market_db, &fl, &ids)
+            })
+        };
+        (viewer, prices, d_opt)
+    })
+    .await
+    .unwrap_or((None, HashMap::new(), None));
+    match detail_opt {
         Some(mut detail) => {
-            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
-            let ids: Vec<i64> = detail.loot.iter().map(|l| l.item_id).collect();
-            let prices = lookup_latest_market_prices(&market_db, &flavor, &ids);
             let mut ev_sum = 0.0_f64;
             for l in detail.loot.iter_mut() {
                 l.market_copper = prices.get(&l.item_id).copied();
@@ -5783,10 +5932,19 @@ pub async fn get_codex_object(
             } else {
                 None
             };
-            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+            (
+                StatusCode::OK,
+                [(
+                    axum::http::header::CACHE_CONTROL,
+                    codex_detail_cache_header(viewer_uid.is_some()),
+                )],
+                Json(serde_json::to_value(detail).unwrap()),
+            )
+                .into_response()
         }
         None => (
             StatusCode::NOT_FOUND,
+            [(axum::http::header::CACHE_CONTROL, "public, max-age=60")],
             Json(serde_json::json!({ "error": format!("Object #{} not yet discovered in {} Codex", object_id, flavor) })),
         )
             .into_response(),
@@ -5800,30 +5958,79 @@ pub async fn get_codex_spell(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let viewer_uid = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
-    };
-    {
-        let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        if let Some(mut detail) = query_spell_detail(&db, &flavor, spell_id) {
-            if !detail.icon.is_empty() || (flavor == "forever" && spell_id >= 50_000) {
-                populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
-                return (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response();
+    let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
+        || headers.contains_key(axum::http::header::COOKIE);
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let hdrs = headers.clone();
+    let (viewer_uid, existing) = tokio::task::spawn_blocking(move || {
+        let viewer = if has_auth {
+            st.db_readers.with_conn_blocking(&st.db, |auth_db| {
+                packs_auth::authenticate_headers(auth_db, &hdrs).map(|u| u.id)
+            })
+        } else {
+            None
+        };
+        let d_opt = st.codex_readers.with_conn_blocking(&st.codex_db, |db| {
+            let mut d = query_spell_detail(db, &fl, spell_id)?;
+            if viewer.is_some() {
+                populate_viewer_votes(db, &mut d.comments, viewer);
             }
+            Some(d)
+        });
+        (viewer, d_opt)
+    })
+    .await
+    .unwrap_or((None, None));
+
+    if let Some(detail) = existing {
+        if detail.icon.is_empty() && !(flavor == "forever" && spell_id >= 50_000) {
+            let st_bg = Arc::clone(&state);
+            let fl_bg = flavor.clone();
+            tokio::spawn(async move {
+                let _ = hydrate_single_spell_into_codex(&st_bg, &fl_bg, spell_id).await;
+            });
         }
+        return (
+            StatusCode::OK,
+            [(
+                axum::http::header::CACHE_CONTROL,
+                codex_detail_cache_header(viewer_uid.is_some()),
+            )],
+            Json(serde_json::to_value(detail).unwrap()),
+        )
+            .into_response();
     }
 
     let _ = hydrate_single_spell_into_codex(&state, &flavor, spell_id).await;
 
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    match query_spell_detail(&db, &flavor, spell_id) {
-        Some(mut detail) => {
-            populate_viewer_votes(&db, &mut detail.comments, viewer_uid);
-            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
-        }
+    let st2 = Arc::clone(&state);
+    let fl2 = flavor.clone();
+    let hydrated = tokio::task::spawn_blocking(move || {
+        st2.codex_readers.with_conn_blocking(&st2.codex_db, |db| {
+            let mut d = query_spell_detail(db, &fl2, spell_id)?;
+            if viewer_uid.is_some() {
+                populate_viewer_votes(db, &mut d.comments, viewer_uid);
+            }
+            Some(d)
+        })
+    })
+    .await
+    .unwrap_or(None);
+
+    match hydrated {
+        Some(detail) => (
+            StatusCode::OK,
+            [(
+                axum::http::header::CACHE_CONTROL,
+                codex_detail_cache_header(viewer_uid.is_some()),
+            )],
+            Json(serde_json::to_value(detail).unwrap()),
+        )
+            .into_response(),
         None => (
             StatusCode::NOT_FOUND,
+            [(axum::http::header::CACHE_CONTROL, "public, max-age=60")],
             Json(serde_json::json!({ "error": format!("Spell #{} not yet discovered in {} Codex", spell_id, flavor) })),
         )
             .into_response(),
@@ -6372,44 +6579,67 @@ pub async fn get_codex_items_brief(
         .take(400)
         .collect();
 
-    let mut out: HashMap<String, CodexItemBrief> = HashMap::new();
+    let out: HashMap<String, CodexItemBrief> = HashMap::new();
     if parsed_ids.is_empty() {
-        return Json(serde_json::json!({ "flavor": flavor, "items": out }));
+        return (
+            StatusCode::OK,
+            [(
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=300, stale-while-revalidate=600",
+            )],
+            Json(serde_json::json!({ "flavor": flavor, "items": out })),
+        );
     }
 
-    let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-    if let Ok(mut stmt) = codex.prepare(
-        "SELECT item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, crowdsourced
-         FROM codex_items
-         WHERE flavor = ?1 AND item_id = ?2",
-    ) {
-        for id in parsed_ids {
-            if let Ok(Some(brief)) = stmt
-                .query_row(params![flavor, id], |r| {
-                    let raw_icon: String = r.get(7)?;
-                    Ok(CodexItemBrief {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        quality: r.get(2)?,
-                        item_level: r.get(3)?,
-                        req_level: r.get(4)?,
-                        type_label: r.get(5)?,
-                        subtype_label: r.get(6)?,
-                        icon: normalize_wow_icon_slug(&raw_icon),
-                        crowdsourced: r.get::<_, i64>(8).unwrap_or(0) != 0,
-                    })
-                })
-                .optional()
-            {
-                out.insert(id.to_string(), brief);
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let mut map: HashMap<String, CodexItemBrief> = HashMap::new();
+        st.codex_readers.with_conn_blocking(&st.codex_db, |codex| {
+            if let Ok(mut stmt) = codex.prepare_cached(
+                "SELECT item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, crowdsourced
+                 FROM codex_items
+                 WHERE flavor = ?1 AND item_id = ?2",
+            ) {
+                for id in parsed_ids {
+                    if let Ok(Some(brief)) = stmt
+                        .query_row(params![fl, id], |r| {
+                            let raw_icon: String = r.get(7)?;
+                            Ok(CodexItemBrief {
+                                id: r.get(0)?,
+                                name: r.get(1)?,
+                                quality: r.get(2)?,
+                                item_level: r.get(3)?,
+                                req_level: r.get(4)?,
+                                type_label: r.get(5)?,
+                                subtype_label: r.get(6)?,
+                                icon: normalize_wow_icon_slug(&raw_icon),
+                                crowdsourced: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                            })
+                        })
+                        .optional()
+                    {
+                        map.insert(id.to_string(), brief);
+                    }
+                }
             }
-        }
-    }
+        });
+        map
+    })
+    .await
+    .unwrap_or_default();
 
-    Json(serde_json::json!({
-        "flavor": flavor,
-        "items": out,
-    }))
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=300, stale-while-revalidate=600",
+        )],
+        Json(serde_json::json!({
+            "flavor": flavor,
+            "items": out,
+        })),
+    )
 }
 
 /// Normalizes WoW icon texture paths (`Interface\Icons\INV_Sword_39`, `inv_sword_39.blp`, etc.)
