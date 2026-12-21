@@ -1111,9 +1111,9 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
     end
   end
 
-  -- Automatic level-aware catch-up (active at Lv 3+): keeps the route aligned automatically
-  -- without requiring a manual "Catch Up" button (flight paths, class quests & active log quests stay preserved).
-  if playerLevel >= 3 then
+  -- Automatic level-aware catch-up (active at Lv 6+ so early Lv 1-5 training isn't skipped prematurely):
+  -- keeps the route aligned automatically without a manual "Catch Up" button (flight paths, class quests & active log quests stay preserved).
+  if playerLevel >= 6 then
     local activeStep = nil
     for i = 1, #route do
       if not getStepStatus(progress, route[i]) then
@@ -1265,7 +1265,7 @@ local function checkActiveStepWorldAutoProgress(triggerEvent)
       local reqTrain = parseTrainLevelRequirement(activeStep)
       local effSpec = normalizeSpecForClass(settings.class, settings.spec)
       local trInfo = reqTrain and getSpecTrainingForLevel(settings.class, effSpec, reqTrain) or nil
-      if reqTrain and ((playerLevel >= reqTrain and trInfo and trInfo.p == "skip-visit") or playerLevel >= reqTrain + 2) then
+      if reqTrain and ((playerLevel >= reqTrain and trInfo and trInfo.p == "skip-visit") or (playerLevel >= 12 and playerLevel >= reqTrain + 2)) then
         progress[activeStep.id] = "skipped"
         advancedThisPass = true
       elseif (not reqTrain or playerLevel >= reqTrain)
@@ -2360,9 +2360,9 @@ refreshGuideHUD = function()
     if trLvl and trLvl > 0 and recLvlCheck < trLvl then
       return true, trLvl
     end
-    -- Never recommend a quest/pickup step that's far above the player's current level (e.g. Lv 30 at Lv 24)
+    -- Never recommend a quest/accept step that's far above the player's current level (e.g. Lv 30 at Lv 24)
     local stLvl = tonumber(st.lvl) or 0
-    if stLvl > recLvlCheck + 2 and (st.cat == "pickup" or st.cat == "quest" or st.cat == "objectives") then
+    if stLvl > recLvlCheck + 2 and (st.cat == "accept" or st.cat == "turn-in" or st.cat == "objectives") then
       return true, stLvl
     end
     return false
