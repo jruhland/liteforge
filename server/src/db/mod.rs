@@ -11,6 +11,7 @@
 
 pub mod addon_mirror_repo;
 pub mod armory_repo;
+pub mod assignments_repo;
 pub mod character_hub_repo;
 pub mod codex_repo;
 pub mod discord_repo;
@@ -25,4 +26,5 @@ pub mod market_repo;
 pub mod migrations;
 pub mod news_repo;
 pub mod packs_repo;
+pub mod public_raids_repo;
 pub mod wtf_backups_repo;

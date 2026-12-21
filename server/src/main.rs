@@ -1683,6 +1683,15 @@ async fn main() {
             "/api/v1/guilds/{id}/raid-events/{event_id}/signups/{signup_id}",
             delete(guild_raids::delete_raid_signup),
         )
+        .route(
+            "/api/v1/guilds/{id}/raid-events/{event_id}/assignments",
+            get(guild_raids::list_raid_assignments).post(guild_raids::create_raid_assignment),
+        )
+        .route(
+            "/api/v1/guilds/{id}/raid-events/{event_id}/assignments/{assign_id}",
+            delete(guild_raids::delete_raid_assignment),
+        )
+        .route("/api/v1/raids/public", get(guild_raids::list_public_raids))
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route(
             "/api/v1/db/raid-instances",

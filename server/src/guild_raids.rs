@@ -1156,6 +1156,172 @@ pub async fn delete_raid_signup(
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
+// ============================================================================
+// 4. Public PUG Raid Finder Board (`GET /api/v1/raids/public`)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+pub struct PublicRaidsQuery {
+    #[serde(default)]
+    pub flavor: String,
+    #[serde(default)]
+    pub instance: String,
+    #[serde(default)]
+    pub loot_rule: String,
+}
+
+pub async fn list_public_raids(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PublicRaidsQuery>,
+) -> impl IntoResponse {
+    let now = now_secs() as i64;
+    let flavor = if q.flavor.trim().is_empty() {
+        "all".to_string()
+    } else {
+        crate::game_scope::normalize_flavor(&q.flavor).to_string()
+    };
+    let raids = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        crate::db::public_raids_repo::list_upcoming_public_raids(
+            &db,
+            &flavor,
+            &q.instance,
+            &q.loot_rule,
+            now - 3600,
+        )
+    };
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=30, stale-while-revalidate=60")],
+        Json(serde_json::json!({ "raids": raids })),
+    )
+}
+
+// ============================================================================
+// 5. Boss Assignment Sheets Tied to Live Raid Roster
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAssignmentRequest {
+    #[serde(default)]
+    pub boss_name: String,
+    #[serde(default)]
+    pub slot_label: String,
+    pub assigned_char: String,
+    #[serde(default)]
+    pub role_type: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+pub async fn list_raid_assignments(
+    State(state): State<Arc<AppState>>,
+    Path((_guild_id, event_id)): Path<(i64, i64)>,
+) -> impl IntoResponse {
+    let db = state.db.lock().expect("db mutex poisoned");
+    let assignments = crate::db::assignments_repo::list_assignments(&db, event_id);
+    (StatusCode::OK, Json(serde_json::json!({ "assignments": assignments })))
+}
+
+pub async fn create_raid_assignment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((guild_id, event_id)): Path<(i64, i64)>,
+    Json(req): Json<CreateAssignmentRequest>,
+) -> impl IntoResponse {
+    let assigned_char: String = req.assigned_char.trim().chars().take(48).collect();
+    if assigned_char.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Select a confirmed player from the roster." })),
+        )
+            .into_response();
+    }
+    let db = state.db.lock().expect("db mutex poisoned");
+    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Guild membership required." })),
+        )
+            .into_response();
+    }
+    let boss_name: String = if req.boss_name.trim().is_empty() {
+        "General".to_string()
+    } else {
+        req.boss_name.trim().chars().take(80).collect()
+    };
+    let slot_label: String = if req.slot_label.trim().is_empty() {
+        "Task".to_string()
+    } else {
+        req.slot_label.trim().chars().take(48).collect()
+    };
+    let role_type = match req.role_type.trim().to_ascii_lowercase().as_str() {
+        "tank" | "interrupt" | "dispel" | "healer_cd" | "soak" | "puller" | "decurse" | "cc" => {
+            req.role_type.trim().to_ascii_lowercase()
+        }
+        _ => "task".to_string(),
+    };
+    let note: String = req.note.trim().chars().take(160).collect();
+    let updated_by = strip_battletag(&user.battletag);
+    let now = now_secs() as i64;
+    match crate::db::assignments_repo::insert_assignment(
+        &db,
+        &crate::db::assignments_repo::NewAssignment {
+            event_id,
+            boss_name: &boss_name,
+            slot_label: &slot_label,
+            assigned_char: &assigned_char,
+            role_type: &role_type,
+            note: &note,
+            updated_by: &updated_by,
+            now,
+        },
+    ) {
+        Ok(id) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "ok": true, "id": id })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Failed saving assignment: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn delete_raid_assignment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((guild_id, event_id, assign_id)): Path<(i64, i64, i64)>,
+) -> impl IntoResponse {
+    let db = state.db.lock().expect("db mutex poisoned");
+    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Guild membership required." })),
+        )
+            .into_response();
+    }
+    let _ = crate::db::assignments_repo::delete_assignment(&db, event_id, assign_id);
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

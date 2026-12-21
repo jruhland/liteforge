@@ -3,6 +3,7 @@ import { useAccount } from "./AccountContext";
 import { DEFAULT_SERVER_BASE, sharedClient, webAuthHeaders } from "./client";
 import { useGuildRaidEvents, useGuildTeams, useInvalidateGuildQueries } from "./guildQueries";
 import { WeeklyRaidCalendarPicker, WOW_CLASS_SPECS } from "./RecruitmentPickers";
+import { RaidAssignmentsPanel } from "./RaidAssignmentsPanel";
 import type { CodexSearchHit } from "./types";
 
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -582,6 +583,20 @@ export function GuildRaidEventsPanel(props: {
                     </div>
                   ))}
                 </div>
+
+                <RaidAssignmentsPanel
+                  guildId={props.guildId}
+                  eventId={ev.id}
+                  instanceName={ev.instanceName}
+                  confirmedRoster={ev.signups
+                    .filter((s) => s.status === "confirmed")
+                    .map((s) => ({
+                      characterName: s.characterName,
+                      className: s.className,
+                      role: s.role,
+                    }))}
+                  isMember={props.isMember}
+                />
               </div>
             );
           })}

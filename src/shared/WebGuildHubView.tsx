@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { resolveApiBase, webAuthHeaders } from "./client";
+import { CreatorGroupsPanel } from "./CreatorGroupsPanel";
 import { getFlavorInfo } from "./flavors";
 import { useGuildRaidEvents, useGuildTeams } from "./guildQueries";
 import { GuildOpsPanel } from "./GuildOpsPanel";
@@ -220,6 +221,13 @@ export function WebGuildRankingsView(props: {
           >
             Players LFG
           </button>
+          <a
+            href={`/${props.flavor}/raids`}
+            className="lf-mini-btn"
+            style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}
+          >
+            Public Raid Finder →
+          </a>
           {viewMode === "rankings" &&
             (["all", "alliance", "horde"] as const).map((f) => (
               <button
@@ -394,6 +402,8 @@ export function WebGuildRankingsView(props: {
         )}
       </div>
       )}
+
+      <CreatorGroupsPanel flavor={props.flavor} />
     </div>
   );
 }

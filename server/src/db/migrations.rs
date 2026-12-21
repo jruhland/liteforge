@@ -112,6 +112,24 @@ fn m0004_ui_strings(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+fn m0005_raid_assignments(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS raid_event_assignments (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id      INTEGER NOT NULL,
+            boss_name     TEXT NOT NULL DEFAULT 'General',
+            slot_label    TEXT NOT NULL DEFAULT 'Task',
+            assigned_char TEXT NOT NULL,
+            role_type     TEXT NOT NULL DEFAULT 'task',
+            note          TEXT NOT NULL DEFAULT '',
+            updated_by    TEXT NOT NULL DEFAULT '',
+            updated_at    INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_raid_event_assignments_event
+            ON raid_event_assignments (event_id, boss_name);",
+    )
+}
+
 /// Ordered, immutable list of schema migrations.
 /// Append new migrations with strictly increasing `version` numbers.
 pub const MIGRATIONS: &[Migration] = &[
@@ -134,6 +152,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 4,
         name: "ui_strings",
         apply: m0004_ui_strings,
+    },
+    Migration {
+        version: 5,
+        name: "raid_assignments",
+        apply: m0005_raid_assignments,
     },
 ];
 
