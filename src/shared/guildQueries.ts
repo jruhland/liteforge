@@ -23,6 +23,7 @@ export interface GuildRaidEventSummary {
   lootNotes: string;
   allowPugs: boolean;
   discordSynced: boolean;
+  reportCode?: string;
   createdBy: string;
   signups: Array<{
     id: number;

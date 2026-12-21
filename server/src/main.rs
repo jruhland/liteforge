@@ -28,11 +28,13 @@ mod codex_db;
 mod db;
 mod db_pool;
 mod discord_app;
+mod etag;
 mod guides;
 mod guild_ops;
 mod guild_progress;
 mod guild_raids;
 mod logs_server;
+mod search_vector;
 mod game_config;
 mod game_scope;
 mod media;
@@ -1816,6 +1818,10 @@ async fn main() {
             "/api/v1/guilds/{id}/raid-events/{event_id}/assignments/{assign_id}",
             delete(guild_raids::delete_raid_assignment),
         )
+        .route(
+            "/api/v1/guilds/{id}/raid-events/{event_id}/report-link",
+            axum::routing::put(guild_raids::link_raid_event_report),
+        )
         .route("/api/v1/raids/public", get(guild_raids::list_public_raids))
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
         .route("/api/v1/db/areas", get(codex_areas::list_codex_areas))
@@ -2010,6 +2016,7 @@ async fn main() {
         .layer(RequestBodyLimitLayer::new(
             security::RAW_LOG_UPLOAD_BODY_LIMIT,
         ))
+        .layer(middleware::from_fn(etag::etag_middleware))
         .layer(compression)
         .layer(middleware::from_fn_with_state(
             security_state,

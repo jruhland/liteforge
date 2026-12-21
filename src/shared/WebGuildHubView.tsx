@@ -652,11 +652,17 @@ export function WebGuildHubView(props: {
         instanceName: e.instanceName,
         startsAt: e.startsAt,
         lootRuleLabel: e.lootRuleLabel,
+        reportCode: e.reportCode || "",
         signupCount: Array.isArray(e.signups) ? e.signups.length : 0,
       }));
   }, [raidEventsData]);
 
-  function findMatchingLog(raid: { instanceName: string; startsAt: number }) {
+  function findMatchingLog(raid: { instanceName: string; startsAt: number; reportCode?: string }) {
+    if (raid.reportCode) {
+      const explicit = recentReports.find((rep) => rep.code === raid.reportCode);
+      if (explicit) return explicit;
+      return { code: raid.reportCode, title: raid.instanceName, zoneName: raid.instanceName, bossKills: 0, wipes: 0, durationMs: 0, startedAt: raid.startsAt };
+    }
     const instLow = raid.instanceName.trim().toLowerCase();
     return recentReports.find((rep) => {
       const zoneLow = rep.zoneName.trim().toLowerCase();

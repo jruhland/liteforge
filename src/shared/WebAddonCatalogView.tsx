@@ -138,6 +138,22 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
   const [selectedAddon, setSelectedAddon] = useState<WebCatalogAddon | null>(null);
   const [projectLoading, setProjectLoading] = useState(false);
   const [projectData, setProjectData] = useState<MirroredProjectPayload | null>(null);
+  const [stackIds, setStackIds] = useState<Array<{ id: number; name: string }>>([]);
+
+  const toggleStackAddon = (addon: WebCatalogAddon) => {
+    const modId = extractNumericCfId(addon);
+    if (!modId) return;
+    setStackIds((prev) =>
+      prev.some((x) => x.id === modId)
+        ? prev.filter((x) => x.id !== modId)
+        : [...prev, { id: modId, name: addon.name }],
+    );
+  };
+
+  const stackDeeplink =
+    stackIds.length > 0
+      ? `liteforge://pack?ids=${stackIds.map((x) => x.id).join(",")}`
+      : "";
 
   const prefetchMirroredProject = (addon: WebCatalogAddon) => {
     const modId = extractNumericCfId(addon);
@@ -625,7 +641,10 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
           </div>
         ) : (
           <div className="lf-pack-cards-grid">
-            {addons.map((a) => (
+            {addons.map((a) => {
+              const cfId = extractNumericCfId(a);
+              const inStack = cfId !== null && stackIds.some((x) => x.id === cfId);
+              return (
               <div
                 key={a.id}
                 role="button"
@@ -758,12 +777,77 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                       </button>
                     )
                   )}
+                  {cfId !== null && (
+                    <button
+                      type="button"
+                      className={`lf-mini-btn ${inStack ? "active" : ""}`}
+                      onClick={() => toggleStackAddon(a)}
+                      title="Bundle into a 1-click install stack"
+                    >
+                      {inStack ? "✓ In Stack" : "+ Stack"}
+                    </button>
+                  )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
+      {stackIds.length > 0 && (
+        <div
+          className="lf-section-card"
+          style={{
+            position: "sticky",
+            bottom: 16,
+            marginTop: 14,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            borderColor: "rgba(212, 168, 83, 0.55)",
+            background: "rgba(15, 18, 28, 0.96)",
+            boxShadow: "0 10px 30px rgba(0, 0, 0, 0.45)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <strong style={{ color: "#fde68a", fontSize: 13 }}>
+              Addon Stack ({stackIds.length})
+            </strong>
+            <span className="meta" style={{ fontSize: 12 }}>
+              {stackIds.map((x) => x.name).join(", ")}
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="lf-mini-btn"
+              onClick={() => {
+                void navigator.clipboard?.writeText(stackDeeplink);
+                props.showToast?.("Copied 1-click Addon Stack link!");
+              }}
+            >
+              Copy Stack Link
+            </button>
+            <a
+              href={stackDeeplink}
+              className="lf-mini-btn active"
+              style={{ textDecoration: "none" }}
+            >
+              <DownloadIcon />
+              <span>Install Stack ({stackIds.length})</span>
+            </a>
+            <button
+              type="button"
+              className="lf-mini-btn"
+              onClick={() => setStackIds([])}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

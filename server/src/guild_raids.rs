@@ -515,6 +515,7 @@ pub struct RaidEventView {
     pub loot_notes: String,
     pub allow_pugs: bool,
     pub discord_synced: bool,
+    pub report_code: String,
     pub created_by: String,
     pub signups: Vec<RaidSignupView>,
 }
@@ -756,6 +757,7 @@ pub(crate) fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
                 loot_notes,
                 allow_pugs,
                 discord_synced: !msg_id.is_empty(),
+                report_code: String::new(),
                 created_by,
                 signups,
             };
@@ -812,7 +814,7 @@ pub async fn list_guild_raid_events(
         .prepare(
             "SELECT e.id, e.guild_id, e.team_id, COALESCE(t.name, ''), e.title, e.instance_name,
                     e.starts_at, e.max_size, e.loot_rule, e.loot_notes, e.allow_pugs,
-                    e.discord_message_id, e.created_by
+                    e.discord_message_id, e.created_by, COALESCE(e.report_code, '')
              FROM guild_raid_events e
              LEFT JOIN guild_teams t ON t.id = e.team_id
              WHERE e.guild_id = ?1 AND (?2 IS NULL OR e.team_id = ?2)
@@ -838,6 +840,7 @@ pub async fn list_guild_raid_events(
                     loot_notes: r.get(9)?,
                     allow_pugs: r.get::<_, i64>(10)? != 0,
                     discord_synced: !msg_id.is_empty(),
+                    report_code: r.get(13).unwrap_or_default(),
                     created_by: r.get(12)?,
                     signups: Vec::new(),
                 })
@@ -1170,6 +1173,59 @@ pub struct PublicRaidsQuery {
     pub loot_rule: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkReportRequest {
+    #[serde(default)]
+    pub report_code: String,
+}
+
+pub async fn link_raid_event_report(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((guild_id, event_id)): Path<(i64, i64)>,
+    Json(req): Json<LinkReportRequest>,
+) -> impl IntoResponse {
+    let db = state.db.lock().expect("db mutex poisoned");
+    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
+        );
+    };
+    let is_member: bool = db
+        .query_row(
+            "SELECT COUNT(*) FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
+            params![guild_id, user.id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    if !is_member {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Only guild members can link raid logs." })),
+        );
+    }
+    let clean_code = crate::sanitize_part(req.report_code.trim(), 32);
+    let updated = db
+        .execute(
+            "UPDATE guild_raid_events SET report_code = ?1 WHERE id = ?2 AND guild_id = ?3",
+            params![clean_code, event_id, guild_id],
+        )
+        .unwrap_or(0);
+    if updated == 0 {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Raid event not found." })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "reportCode": clean_code })),
+    )
+}
+
 pub async fn list_public_raids(
     State(state): State<Arc<AppState>>,
     Query(q): Query<PublicRaidsQuery>,
@@ -1356,6 +1412,7 @@ mod tests {
             loot_notes: "2x SR per raider".into(),
             allow_pugs: true,
             discord_synced: false,
+            report_code: String::new(),
             created_by: "Leader".into(),
             signups: vec![RaidSignupView {
                 id: 1,
