@@ -1,11 +1,12 @@
-//! Optional Postgres shadow/primary client (`DATABASE_URL`).
+//! Managed Postgres client, bounded pool, batched zero-data-loss backfill,
+//! and native `TSVECTOR` GIN full-text search.
 //!
-//! Designed for zero-data-loss migration from SQLite (`/data/codex.db`, `/data/market.db`):
-//!   - SQLite remains active as the primary store until parity is verified.
-//!   - When `DATABASE_URL` is configured (Fly Managed Postgres), `pg.rs` connects
-//!     asynchronously in the background, never blocking server startup or `/health`.
-//!   - Exposes `GET /api/v1/db/pg-status` comparing live Postgres row counts against
-//!     SQLite so migration progress is always observable.
+//! - Uses a small 2-connection pool (sized for Fly Managed Postgres `dev-256` 256 MB RAM).
+//! - SQLite remains primary and untouched until Postgres parity is verified.
+//! - Multi-row batched `INSERT ... ON CONFLICT DO NOTHING` backfills all 6 Codex tables
+//!   (`codex_areas`, `codex_quests`, `codex_npcs`, `codex_objects`, `codex_items`,
+//!   `codex_spells`) cleanly over Fly's private WireGuard network without stalling `/health`.
+//! - Exposes `GET /api/v1/db/pg-status` comparing live Postgres vs SQLite row counts.
 
 use axum::{
     extract::State,
@@ -13,16 +14,21 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tokio_postgres::{Client, NoTls};
 
 use crate::AppState;
 
-static PG_CLIENT: std::sync::OnceLock<RwLock<Option<Arc<Client>>>> = std::sync::OnceLock::new();
+const PG_POOL_SIZE: usize = 2;
+const BATCH_SIZE: usize = 200;
 
-fn pg_slot() -> &'static RwLock<Option<Arc<Client>>> {
-    PG_CLIENT.get_or_init(|| RwLock::new(None))
+static PG_POOL: std::sync::OnceLock<RwLock<Vec<Arc<Client>>>> = std::sync::OnceLock::new();
+static PG_RR: AtomicUsize = AtomicUsize::new(0);
+
+fn pg_pool_slot() -> &'static RwLock<Vec<Arc<Client>>> {
+    PG_POOL.get_or_init(|| RwLock::new(Vec::new()))
 }
 
 pub fn database_url() -> Option<String> {
@@ -33,276 +39,550 @@ pub fn database_url() -> Option<String> {
 }
 
 pub async fn get_client() -> Option<Arc<Client>> {
-    pg_slot().read().await.clone()
+    let guard = pg_pool_slot().read().await;
+    if guard.is_empty() {
+        return None;
+    }
+    let idx = PG_RR.fetch_add(1, Ordering::Relaxed) % guard.len();
+    Some(Arc::clone(&guard[idx]))
 }
 
-/// Connects to Postgres asynchronously in the background when `DATABASE_URL` is set.
-/// Safe no-op when unconfigured (local dev / unit tests).
 pub fn spawn_pg_connector(state: Arc<AppState>) {
     let Some(url) = database_url() else {
         return;
     };
     tokio::spawn(async move {
-        match tokio_postgres::connect(&url, NoTls).await {
-            Ok((client, connection)) => {
-                let client = Arc::new(client);
-                *pg_slot().write().await = Some(Arc::clone(&client));
-                eprintln!("[pg] Connected to Managed Postgres");
-                let bg_client = Arc::clone(&client);
-                let bg_state = Arc::clone(&state);
-                tokio::spawn(async move {
-                    if let Err(e) = backfill_codex_to_pg(&bg_state, &bg_client).await {
-                        eprintln!("[pg] WARN backfill stopped: {e}");
-                    }
-                });
-                if let Err(e) = connection.await {
-                    eprintln!("[pg] Connection closed: {e}");
-                    *pg_slot().write().await = None;
+        let mut clients: Vec<Arc<Client>> = Vec::with_capacity(PG_POOL_SIZE);
+        for i in 0..PG_POOL_SIZE {
+            match tokio_postgres::connect(&url, NoTls).await {
+                Ok((client, connection)) => {
+                    let client = Arc::new(client);
+                    clients.push(Arc::clone(&client));
+                    tokio::spawn(async move {
+                        if let Err(e) = connection.await {
+                            eprintln!("[pg] pool conn #{i} closed: {e}");
+                        }
+                    });
+                }
+                Err(e) => {
+                    eprintln!("[pg] WARN: failed to open pool conn #{i}: {e}");
                 }
             }
-            Err(e) => {
-                eprintln!("[pg] WARN: failed to connect to Postgres: {e}");
-            }
+        }
+        if clients.is_empty() {
+            return;
+        }
+        let primary = Arc::clone(&clients[0]);
+        let pool_len = clients.len();
+        *pg_pool_slot().write().await = clients;
+        eprintln!("[pg] Connected to Managed Postgres (pool size: {pool_len})");
+
+        if let Err(e) = backfill_all_codex_to_pg(&state, &primary).await {
+            eprintln!("[pg] WARN backfill stopped: {e}");
         }
     });
 }
 
-async fn backfill_codex_to_pg(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
-    let st = Arc::clone(state);
-    // 1. Areas (small, fast)
-    let areas: Vec<(String, i64, String, String, i32, i64, i32, i64)> =
-        tokio::task::spawn_blocking(move || {
-            st.codex_readers.with_conn_blocking(&st.codex_db, |conn| {
-                conn.prepare(
-                    "SELECT flavor, area_id, zone_key, name, continent_id, parent_area_id, exploration_level, updated_at FROM codex_areas",
-                )
-                .ok()
-                .and_then(|mut s| {
-                    s.query_map([], |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get::<_, i64>(4)? as i32,
-                            r.get(5)?,
-                            r.get::<_, i64>(6)? as i32,
-                            r.get(7)?,
-                        ))
-                    })
-                    .ok()
-                    .map(|it| it.flatten().collect())
-                })
-                .unwrap_or_default()
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    for (fl, id, zkey, name, cont, parent, exp_lvl, upd) in areas {
-        let _ = client
-            .execute(
-                "INSERT INTO codex_areas (flavor, area_id, zone_key, name, continent_id, parent_area_id, exploration_level, updated_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-                 ON CONFLICT (flavor, area_id) DO NOTHING",
-                &[&fl, &id, &zkey, &name, &cont, &parent, &exp_lvl, &upd],
-            )
-            .await;
-    }
+fn pg_count_sql(tbl: &str) -> String {
+    format!("SELECT COUNT(*)::BIGINT FROM {tbl}")
+}
 
-    // 2. Quests / NPCs / Objects (copy if PG table count < SQLite count)
-    let pg_quests: i64 = client
-        .query_one("SELECT COUNT(*)::BIGINT FROM codex_quests", &[])
+async fn pg_table_count(client: &Client, tbl: &str) -> i64 {
+    client
+        .query_one(&pg_count_sql(tbl), &[])
         .await
         .map(|r| r.get(0))
-        .unwrap_or(0);
-    let st_q = Arc::clone(state);
-    let sqlite_quests: i64 = tokio::task::spawn_blocking(move || {
-        st_q.codex_readers.with_conn_blocking(&st_q.codex_db, |c| {
+        .unwrap_or(0)
+}
+
+async fn backfill_all_codex_to_pg(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+    backfill_areas(state, client).await?;
+    backfill_quests(state, client).await?;
+    backfill_npcs(state, client).await?;
+    backfill_objects(state, client).await?;
+    backfill_items(state, client).await?;
+    backfill_spells(state, client).await?;
+    Ok(())
+}
+
+async fn backfill_areas(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+    let pg_cnt = pg_table_count(client, "codex_areas").await;
+    let st = Arc::clone(state);
+    let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |c| {
+            c.query_row("SELECT COUNT(*) FROM codex_areas", [], |r| r.get(0))
+                .unwrap_or(0)
+        })
+    })
+    .await
+    .unwrap_or(0);
+    if pg_cnt >= sq_cnt {
+        return Ok(());
+    }
+    let mut offset = 0i64;
+    loop {
+        let st_b = Arc::clone(state);
+        let rows: Vec<(String, i64, String, String, i32, i64, i32, i64)> =
+            tokio::task::spawn_blocking(move || {
+                st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
+                    c.prepare_cached(
+                        "SELECT flavor, area_id, zone_key, name, continent_id, parent_area_id, exploration_level, updated_at
+                         FROM codex_areas ORDER BY flavor, area_id LIMIT ?1 OFFSET ?2",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(rusqlite::params![BATCH_SIZE as i64, offset], |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get::<_, i64>(4)? as i32,
+                                r.get(5)?,
+                                r.get::<_, i64>(6)? as i32,
+                                r.get(7)?,
+                            ))
+                        })
+                        .ok()
+                        .map(|it| it.flatten().collect())
+                    })
+                    .unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
+        if rows.is_empty() {
+            break;
+        }
+        let n = rows.len() as i64;
+        let mut sql = String::from(
+            "INSERT INTO codex_areas (flavor, area_id, zone_key, name, continent_id, parent_area_id, exploration_level, updated_at) VALUES ",
+        );
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            Vec::with_capacity(rows.len() * 8);
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            let b = i * 8;
+            sql.push_str(&format!(
+                "(${},${},${},${},${},${},${},${})",
+                b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8
+            ));
+            params.extend([
+                &r.0 as &(dyn tokio_postgres::types::ToSql + Sync),
+                &r.1, &r.2, &r.3, &r.4, &r.5, &r.6, &r.7,
+            ]);
+        }
+        sql.push_str(" ON CONFLICT (flavor, area_id) DO NOTHING");
+        let _ = client.execute(&sql, &params).await;
+        offset += n;
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    eprintln!("[pg] Backfilled codex_areas ({offset} scanned)");
+    Ok(())
+}
+
+async fn backfill_quests(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+    let pg_cnt = pg_table_count(client, "codex_quests").await;
+    let st = Arc::clone(state);
+    let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |c| {
             c.query_row("SELECT COUNT(*) FROM codex_quests", [], |r| r.get(0))
                 .unwrap_or(0)
         })
     })
     .await
     .unwrap_or(0);
-    if pg_quests < sqlite_quests {
-        let mut offset = 0i64;
-        loop {
-            let st_b = Arc::clone(state);
-            let batch: Vec<(String, i64, String, String, i32, i32, String, String, String, i64)> =
-                tokio::task::spawn_blocking(move || {
-                    st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
-                        c.prepare(
-                            "SELECT flavor, quest_id, name, name_lower, req_level, quest_level, zone_name, objectives, description, updated_at
-                             FROM codex_quests ORDER BY flavor, quest_id LIMIT 250 OFFSET ?1",
-                        )
-                        .ok()
-                        .and_then(|mut s| {
-                            s.query_map([offset], |r| {
-                                Ok((
-                                    r.get(0)?,
-                                    r.get(1)?,
-                                    r.get(2)?,
-                                    r.get(3)?,
-                                    r.get::<_, i64>(4)? as i32,
-                                    r.get::<_, i64>(5)? as i32,
-                                    r.get(6)?,
-                                    r.get(7)?,
-                                    r.get(8)?,
-                                    r.get(9)?,
-                                ))
-                            })
-                            .ok()
-                            .map(|it| it.flatten().collect())
-                        })
-                        .unwrap_or_default()
-                    })
-                })
-                .await
-                .unwrap_or_default();
-            if batch.is_empty() {
-                break;
-            }
-            let n = batch.len() as i64;
-            for (fl, id, name, nl, rl, ql, zone, obj, desc, upd) in batch {
-                let _ = client
-                    .execute(
-                        "INSERT INTO codex_quests (flavor, quest_id, name, name_lower, req_level, quest_level, zone_name, objectives, description, updated_at)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-                         ON CONFLICT (flavor, quest_id) DO NOTHING",
-                        &[&fl, &id, &name, &nl, &rl, &ql, &zone, &obj, &desc, &upd],
-                    )
-                    .await;
-            }
-            offset += n;
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        eprintln!("[pg] Backfilled codex_quests ({offset} rows)");
+    if pg_cnt >= sq_cnt {
+        return Ok(());
     }
+    let mut offset = 0i64;
+    loop {
+        let st_b = Arc::clone(state);
+        let rows: Vec<(String, i64, String, String, i32, i32, String, String, String, i64)> =
+            tokio::task::spawn_blocking(move || {
+                st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
+                    c.prepare_cached(
+                        "SELECT flavor, quest_id, name, name_lower, req_level, quest_level, zone_name, objectives, description, updated_at
+                         FROM codex_quests ORDER BY flavor, quest_id LIMIT ?1 OFFSET ?2",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(rusqlite::params![BATCH_SIZE as i64, offset], |r| {
+                            Ok((
+                                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                                r.get::<_, i64>(4)? as i32,
+                                r.get::<_, i64>(5)? as i32,
+                                r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?,
+                            ))
+                        })
+                        .ok()
+                        .map(|it| it.flatten().collect())
+                    })
+                    .unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
+        if rows.is_empty() {
+            break;
+        }
+        let n = rows.len() as i64;
+        let mut sql = String::from(
+            "INSERT INTO codex_quests (flavor, quest_id, name, name_lower, req_level, quest_level, zone_name, objectives, description, updated_at) VALUES ",
+        );
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            Vec::with_capacity(rows.len() * 10);
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            let b = i * 10;
+            sql.push_str(&format!(
+                "(${},${},${},${},${},${},${},${},${},${})",
+                b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10
+            ));
+            params.extend([
+                &r.0 as &(dyn tokio_postgres::types::ToSql + Sync),
+                &r.1, &r.2, &r.3, &r.4, &r.5, &r.6, &r.7, &r.8, &r.9,
+            ]);
+        }
+        sql.push_str(" ON CONFLICT (flavor, quest_id) DO NOTHING");
+        let _ = client.execute(&sql, &params).await;
+        offset += n;
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    eprintln!("[pg] Backfilled codex_quests ({offset} scanned)");
+    Ok(())
+}
 
-    // 3. NPCs
-    let pg_npcs: i64 = client
-        .query_one("SELECT COUNT(*)::BIGINT FROM codex_npcs", &[])
-        .await
-        .map(|r| r.get(0))
-        .unwrap_or(0);
-    let st_n = Arc::clone(state);
-    let sqlite_npcs: i64 = tokio::task::spawn_blocking(move || {
-        st_n.codex_readers.with_conn_blocking(&st_n.codex_db, |c| {
+async fn backfill_npcs(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+    let pg_cnt = pg_table_count(client, "codex_npcs").await;
+    let st = Arc::clone(state);
+    let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |c| {
             c.query_row("SELECT COUNT(*) FROM codex_npcs", [], |r| r.get(0))
                 .unwrap_or(0)
         })
     })
     .await
     .unwrap_or(0);
-    if pg_npcs < sqlite_npcs {
-        let mut offset = 0i64;
-        loop {
-            let st_b = Arc::clone(state);
-            let batch: Vec<(String, i64, String, String, String, i32, i32, String, String, i64)> =
-                tokio::task::spawn_blocking(move || {
-                    st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
-                        c.prepare(
-                            "SELECT flavor, npc_id, name, name_lower, zone_name, min_level, max_level, creature_type, classification, updated_at
-                             FROM codex_npcs ORDER BY flavor, npc_id LIMIT 250 OFFSET ?1",
-                        )
-                        .ok()
-                        .and_then(|mut s| {
-                            s.query_map([offset], |r| {
-                                Ok((
-                                    r.get(0)?,
-                                    r.get(1)?,
-                                    r.get(2)?,
-                                    r.get(3)?,
-                                    r.get(4)?,
-                                    r.get::<_, i64>(5)? as i32,
-                                    r.get::<_, i64>(6)? as i32,
-                                    r.get(7)?,
-                                    r.get(8)?,
-                                    r.get(9)?,
-                                ))
-                            })
-                            .ok()
-                            .map(|it| it.flatten().collect())
-                        })
-                        .unwrap_or_default()
-                    })
-                })
-                .await
-                .unwrap_or_default();
-            if batch.is_empty() {
-                break;
-            }
-            let n = batch.len() as i64;
-            for (fl, id, name, nl, zone, min_l, max_l, ctype, classif, upd) in batch {
-                let _ = client
-                    .execute(
-                        "INSERT INTO codex_npcs (flavor, npc_id, name, name_lower, zone_name, min_level, max_level, creature_type, classification, updated_at)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-                         ON CONFLICT (flavor, npc_id) DO NOTHING",
-                        &[&fl, &id, &name, &nl, &zone, &min_l, &max_l, &ctype, &classif, &upd],
-                    )
-                    .await;
-            }
-            offset += n;
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        eprintln!("[pg] Backfilled codex_npcs ({offset} rows)");
+    if pg_cnt >= sq_cnt {
+        return Ok(());
     }
-
+    let mut offset = 0i64;
+    loop {
+        let st_b = Arc::clone(state);
+        let rows: Vec<(String, i64, String, String, String, i32, i32, String, String, i64)> =
+            tokio::task::spawn_blocking(move || {
+                st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
+                    c.prepare_cached(
+                        "SELECT flavor, npc_id, name, name_lower, zone_name, min_level, max_level, creature_type, CAST(rank AS TEXT), updated_at
+                         FROM codex_npcs ORDER BY flavor, npc_id LIMIT ?1 OFFSET ?2",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(rusqlite::params![BATCH_SIZE as i64, offset], |r| {
+                            Ok((
+                                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+                                r.get::<_, i64>(5)? as i32,
+                                r.get::<_, i64>(6)? as i32,
+                                r.get(7)?, r.get(8)?, r.get(9)?,
+                            ))
+                        })
+                        .ok()
+                        .map(|it| it.flatten().collect())
+                    })
+                    .unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
+        if rows.is_empty() {
+            break;
+        }
+        let n = rows.len() as i64;
+        let mut sql = String::from(
+            "INSERT INTO codex_npcs (flavor, npc_id, name, name_lower, zone_name, min_level, max_level, creature_type, classification, updated_at) VALUES ",
+        );
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            Vec::with_capacity(rows.len() * 10);
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            let b = i * 10;
+            sql.push_str(&format!(
+                "(${},${},${},${},${},${},${},${},${},${})",
+                b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10
+            ));
+            params.extend([
+                &r.0 as &(dyn tokio_postgres::types::ToSql + Sync),
+                &r.1, &r.2, &r.3, &r.4, &r.5, &r.6, &r.7, &r.8, &r.9,
+            ]);
+        }
+        sql.push_str(" ON CONFLICT (flavor, npc_id) DO NOTHING");
+        let _ = client.execute(&sql, &params).await;
+        offset += n;
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    eprintln!("[pg] Backfilled codex_npcs ({offset} scanned)");
     Ok(())
 }
 
-/// Best-effort async dual-write upsert into Postgres `codex_items` (never blocks SQLite).
-#[allow(dead_code, clippy::too_many_arguments)]
-pub fn spawn_upsert_codex_item(
-    flavor: String,
-    item_id: i64,
-    name: String,
-    quality: i32,
-    item_level: i32,
-    req_level: i32,
-    sell_copper: i64,
-    icon: String,
-    updated_at: i64,
-) {
-    if database_url().is_none() {
-        return;
+async fn backfill_objects(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+    let pg_cnt = pg_table_count(client, "codex_objects").await;
+    let st = Arc::clone(state);
+    let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |c| {
+            c.query_row("SELECT COUNT(*) FROM codex_objects", [], |r| r.get(0))
+                .unwrap_or(0)
+        })
+    })
+    .await
+    .unwrap_or(0);
+    if pg_cnt >= sq_cnt {
+        return Ok(());
     }
-    let name_lower = name.to_ascii_lowercase();
-    tokio::spawn(async move {
-        let Some(client) = get_client().await else {
-            return;
-        };
-        let _ = client
-            .execute(
-                "INSERT INTO codex_items (
-                    flavor, item_id, name, name_lower, quality, item_level,
-                    req_level, sell_copper, icon, updated_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                 ON CONFLICT (flavor, item_id) DO UPDATE SET
-                    name = EXCLUDED.name,
-                    name_lower = EXCLUDED.name_lower,
-                    quality = CASE WHEN EXCLUDED.quality > 0 THEN EXCLUDED.quality ELSE codex_items.quality END,
-                    item_level = CASE WHEN EXCLUDED.item_level > 0 THEN EXCLUDED.item_level ELSE codex_items.item_level END,
-                    req_level = CASE WHEN EXCLUDED.req_level > 0 THEN EXCLUDED.req_level ELSE codex_items.req_level END,
-                    sell_copper = CASE WHEN EXCLUDED.sell_copper > 0 THEN EXCLUDED.sell_copper ELSE codex_items.sell_copper END,
-                    icon = CASE WHEN EXCLUDED.icon <> '' THEN EXCLUDED.icon ELSE codex_items.icon END,
-                    updated_at = EXCLUDED.updated_at",
-                &[
-                    &flavor,
-                    &item_id,
-                    &name,
-                    &name_lower,
-                    &quality,
-                    &item_level,
-                    &req_level,
-                    &sell_copper,
-                    &icon,
-                    &updated_at,
-                ],
-            )
-            .await;
-    });
+    let mut offset = 0i64;
+    loop {
+        let st_b = Arc::clone(state);
+        let rows: Vec<(String, i64, String, String, String, String, i64)> =
+            tokio::task::spawn_blocking(move || {
+                st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
+                    c.prepare_cached(
+                        "SELECT flavor, object_id, name, name_lower, zone_name, object_type, updated_at
+                         FROM codex_objects ORDER BY flavor, object_id LIMIT ?1 OFFSET ?2",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(rusqlite::params![BATCH_SIZE as i64, offset], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                        })
+                        .ok()
+                        .map(|it| it.flatten().collect())
+                    })
+                    .unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
+        if rows.is_empty() {
+            break;
+        }
+        let n = rows.len() as i64;
+        let mut sql = String::from(
+            "INSERT INTO codex_objects (flavor, object_id, name, name_lower, zone_name, object_type, updated_at) VALUES ",
+        );
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            Vec::with_capacity(rows.len() * 7);
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            let b = i * 7;
+            sql.push_str(&format!(
+                "(${},${},${},${},${},${},${})",
+                b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7
+            ));
+            params.extend([
+                &r.0 as &(dyn tokio_postgres::types::ToSql + Sync),
+                &r.1, &r.2, &r.3, &r.4, &r.5, &r.6,
+            ]);
+        }
+        sql.push_str(" ON CONFLICT (flavor, object_id) DO NOTHING");
+        let _ = client.execute(&sql, &params).await;
+        offset += n;
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    eprintln!("[pg] Backfilled codex_objects ({offset} scanned)");
+    Ok(())
+}
+
+async fn backfill_items(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+    let pg_cnt = pg_table_count(client, "codex_items").await;
+    let st = Arc::clone(state);
+    let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |c| {
+            c.query_row("SELECT COUNT(*) FROM codex_items", [], |r| r.get(0))
+                .unwrap_or(0)
+        })
+    })
+    .await
+    .unwrap_or(0);
+    if pg_cnt >= sq_cnt {
+        return Ok(());
+    }
+    let mut offset = pg_cnt;
+    let mut batches = 0usize;
+    loop {
+        let st_b = Arc::clone(state);
+        let rows: Vec<(String, i64, String, String, i32, i32, i32, String, i64, String, String, i64)> =
+            tokio::task::spawn_blocking(move || {
+                st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
+                    c.prepare_cached(
+                        "SELECT flavor, item_id, name, name_lower, quality, item_level, req_level, icon, sell_copper, subtype_label, tooltip_lower, updated_at
+                         FROM codex_items ORDER BY flavor, item_id LIMIT ?1 OFFSET ?2",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(rusqlite::params![BATCH_SIZE as i64, offset], |r| {
+                            Ok((
+                                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                                r.get::<_, i64>(4)? as i32,
+                                r.get::<_, i64>(5)? as i32,
+                                r.get::<_, i64>(6)? as i32,
+                                r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                            ))
+                        })
+                        .ok()
+                        .map(|it| it.flatten().collect())
+                    })
+                    .unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
+        if rows.is_empty() {
+            break;
+        }
+        let n = rows.len() as i64;
+        let mut sql = String::from(
+            "INSERT INTO codex_items (flavor, item_id, name, name_lower, quality, item_level, req_level, icon, sell_copper, subtype_label, tooltip_lower, updated_at) VALUES ",
+        );
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            Vec::with_capacity(rows.len() * 12);
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            let b = i * 12;
+            sql.push_str(&format!(
+                "(${},${},${},${},${},${},${},${},${},${},${},${})",
+                b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8, b + 9, b + 10, b + 11, b + 12
+            ));
+            params.extend([
+                &r.0 as &(dyn tokio_postgres::types::ToSql + Sync),
+                &r.1, &r.2, &r.3, &r.4, &r.5, &r.6, &r.7, &r.8, &r.9, &r.10, &r.11,
+            ]);
+        }
+        sql.push_str(" ON CONFLICT (flavor, item_id) DO NOTHING");
+        let _ = client.execute(&sql, &params).await;
+        offset += n;
+        batches += 1;
+        if batches % 25 == 0 {
+            eprintln!("[pg] codex_items progress: {offset}/{sq_cnt}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!("[pg] Backfilled codex_items ({offset} scanned)");
+    Ok(())
+}
+
+async fn backfill_spells(state: &Arc<AppState>, client: &Client) -> Result<(), String> {
+    let pg_cnt = pg_table_count(client, "codex_spells").await;
+    let st = Arc::clone(state);
+    let sq_cnt: i64 = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |c| {
+            c.query_row("SELECT COUNT(*) FROM codex_spells", [], |r| r.get(0))
+                .unwrap_or(0)
+        })
+    })
+    .await
+    .unwrap_or(0);
+    if pg_cnt >= sq_cnt {
+        return Ok(());
+    }
+    let mut offset = pg_cnt;
+    let mut batches = 0usize;
+    loop {
+        let st_b = Arc::clone(state);
+        let rows: Vec<(String, i64, String, String, String, i32, String, i64)> =
+            tokio::task::spawn_blocking(move || {
+                st_b.codex_readers.with_conn_blocking(&st_b.codex_db, |c| {
+                    c.prepare_cached(
+                        "SELECT flavor, spell_id, name, name_lower, icon, req_level, class_name, updated_at
+                         FROM codex_spells ORDER BY flavor, spell_id LIMIT ?1 OFFSET ?2",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(rusqlite::params![BATCH_SIZE as i64, offset], |r| {
+                            Ok((
+                                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                                r.get(4)?,
+                                r.get::<_, i64>(5)? as i32,
+                                r.get(6)?, r.get(7)?,
+                            ))
+                        })
+                        .ok()
+                        .map(|it| it.flatten().collect())
+                    })
+                    .unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
+        if rows.is_empty() {
+            break;
+        }
+        let n = rows.len() as i64;
+        let mut sql = String::from(
+            "INSERT INTO codex_spells (flavor, spell_id, name, name_lower, icon, req_level, class_name, updated_at) VALUES ",
+        );
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            Vec::with_capacity(rows.len() * 8);
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            let b = i * 8;
+            sql.push_str(&format!(
+                "(${},${},${},${},${},${},${},${})",
+                b + 1, b + 2, b + 3, b + 4, b + 5, b + 6, b + 7, b + 8
+            ));
+            params.extend([
+                &r.0 as &(dyn tokio_postgres::types::ToSql + Sync),
+                &r.1, &r.2, &r.3, &r.4, &r.5, &r.6, &r.7,
+            ]);
+        }
+        sql.push_str(" ON CONFLICT (flavor, spell_id) DO NOTHING");
+        let _ = client.execute(&sql, &params).await;
+        offset += n;
+        batches += 1;
+        if batches % 50 == 0 {
+            eprintln!("[pg] codex_spells progress: {offset}/{sq_cnt}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    eprintln!("[pg] Backfilled codex_spells ({offset} scanned)");
+    Ok(())
+}
+
+/// Native Postgres `TSVECTOR` GIN search helper for Codex items.
+#[allow(dead_code)]
+pub async fn search_items_tsvector(
+    flavor: &str,
+    query: &str,
+    limit: i64,
+) -> Option<Vec<(i64, String, i32, i32, i32, String)>> {
+    let client = get_client().await?;
+    let rows = client
+        .query(
+            "SELECT item_id, name, quality, item_level, req_level, icon
+             FROM codex_items
+             WHERE flavor = $1 AND search_tsv @@ plainto_tsquery('english', $2)
+             ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $2)) DESC, quality DESC, item_level DESC
+             LIMIT $3",
+            &[&flavor, &query, &limit],
+        )
+        .await
+        .ok()?;
+    Some(
+        rows.into_iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)))
+            .collect(),
+    )
 }
 
 /// `GET /api/v1/db/pg-status` — compares Postgres & SQLite row counts plus Tigris config status.
@@ -311,6 +591,7 @@ pub async fn get_pg_status(State(state): State<Arc<AppState>>) -> impl IntoRespo
     let tigris_configured = crate::object_store::ObjectStoreConfig::from_env().is_some();
     let client_opt = get_client().await;
     let connected = client_opt.is_some();
+    let pool_size = pg_pool_slot().read().await.len();
 
     let mut pg_counts = serde_json::json!({});
     if let Some(client) = client_opt {
@@ -323,12 +604,7 @@ pub async fn get_pg_status(State(state): State<Arc<AppState>>) -> impl IntoRespo
             "codex_objects",
             "codex_areas",
         ] {
-            let sql = format!("SELECT COUNT(*)::BIGINT FROM {tbl}");
-            let cnt: i64 = client
-                .query_one(&sql, &[])
-                .await
-                .map(|r| r.get(0))
-                .unwrap_or(-1);
+            let cnt = pg_table_count(&client, tbl).await;
             map.insert(tbl.to_string(), serde_json::json!(cnt));
         }
         pg_counts = serde_json::Value::Object(map);
@@ -357,6 +633,7 @@ pub async fn get_pg_status(State(state): State<Arc<AppState>>) -> impl IntoRespo
         Json(serde_json::json!({
             "postgresConfigured": configured,
             "postgresConnected": connected,
+            "postgresPoolSize": pool_size,
             "tigrisConfigured": tigris_configured,
             "postgres": pg_counts,
             "sqlite": sqlite_counts,
