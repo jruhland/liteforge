@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { resolveApiBase } from "../../../shared/client";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
@@ -8,20 +9,19 @@ import {
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
+async function fetchGuildRankings(flavor: string): Promise<GuildKillRankingRow[]> {
+  const apiBase = resolveApiBase();
+  const res = await fetch(
+    `${apiBase}/api/v1/guilds/rankings?flavor=${encodeURIComponent(flavor)}`,
+  ).catch(() => null);
+  if (!res || !res.ok) return [];
+  const d = (await res.json().catch(() => ({}))) as { rankings?: GuildKillRankingRow[] };
+  return Array.isArray(d?.rankings) ? d.rankings : [];
+}
+
 export const Route = createFileRoute("/{-$flavor}/guilds")({
-  loader: async ({ params }) => {
-    const fl = resolveRouteFlavor(params.flavor) ?? "forever";
-    const apiBase = resolveApiBase();
-    const rankings: GuildKillRankingRow[] = await fetch(
-      `${apiBase}/api/v1/guilds/rankings?flavor=${encodeURIComponent(fl)}`,
-    )
-      .then((r) => (r.ok ? r.json() : { rankings: [] }))
-      .then((d) => (Array.isArray(d?.rankings) ? d.rankings : []))
-      .catch(() => []);
-    return { flavor: fl, rankings };
-  },
-  head: ({ loaderData }) => {
-    const flLabel = getFlavorInfo(loaderData?.flavor || "forever").label;
+  head: ({ params }) => {
+    const flLabel = getFlavorInfo(resolveRouteFlavor(params.flavor) ?? "forever").label;
     return buildOgMeta({
       title: `Guild Kill Rankings (${flLabel}) — LiteForge`,
       description: `Live ${flLabel} guild progression leaderboard ranked by unique boss kills, total kills, and fastest clear times.`,
@@ -38,14 +38,29 @@ export const Route = createFileRoute("/{-$flavor}/guilds")({
 });
 
 function GuildsRouteComponent() {
-  const { flavor, rankings } = Route.useLoaderData();
   const params = Route.useParams();
   const navigate = useNavigate();
   const { activeFlavor } = useWebShell();
   const effectiveFlavor = params.flavor
-    ? (resolveRouteFlavor(params.flavor) ?? flavor)
+    ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
     : activeFlavor;
   const flSlug = flavorToSlug(effectiveFlavor);
+
+  const { data: rankings = [], isLoading } = useQuery({
+    queryKey: ["guilds", "rankings", effectiveFlavor],
+    queryFn: () => fetchGuildRankings(effectiveFlavor),
+    staleTime: 60_000,
+  });
+
+  if (isLoading && rankings.length === 0) {
+    return (
+      <div className="lf-atlas-shell" aria-busy="true">
+        <div className="lf-section-card" style={{ padding: 24 }}>
+          <div className="meta">Loading {getFlavorInfo(effectiveFlavor).label} guild rankings…</div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <WebGuildRankingsView

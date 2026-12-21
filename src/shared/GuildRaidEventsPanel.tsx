@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { useAccount } from "./AccountContext";
-import { CharacterPicker } from "./CharacterPicker";
-import { DEFAULT_SERVER_BASE, sharedClient, webAuthHeaders } from "./client";
+import { CharacterAvatar, CharacterPicker, classColor } from "./CharacterPicker";
+import { ItemPicker } from "./ItemPicker";
+import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 import { useGuildRaidEvents, useGuildTeams, useInvalidateGuildQueries } from "./guildQueries";
 import { WeeklyRaidCalendarPicker, WOW_CLASS_SPECS } from "./RecruitmentPickers";
 import { RaidAssignmentsPanel } from "./RaidAssignmentsPanel";
-import type { CodexSearchHit } from "./types";
 
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
   return { ...webAuthHeaders(), ...(extra || {}) };
@@ -66,32 +66,7 @@ export function GuildRaidEventsPanel(props: {
   const [rStatus, setRStatus] = useState<"confirmed" | "bench" | "late" | "absent">("confirmed");
   const [rSr, setRSr] = useState("");
   const [rSrItemId, setRSrItemId] = useState(0);
-  const [srSuggestions, setSrSuggestions] = useState<CodexSearchHit[]>([]);
   const [rIsPug, setRIsPug] = useState(false);
-
-  // Live Codex autocomplete for Soft Reserve items
-  useEffect(() => {
-    const q = rSr.trim();
-    if (rsvpEventId === null || q.length < 2) {
-      setSrSuggestions([]);
-      return;
-    }
-    let cancelled = false;
-    const t = window.setTimeout(() => {
-      sharedClient
-        .searchCodex({ flavor: "forever", q, kind: "item", limit: 8 })
-        .then((res) => {
-          if (!cancelled) setSrSuggestions(res.results || []);
-        })
-        .catch(() => {
-          if (!cancelled) setSrSuggestions([]);
-        });
-    }, 160);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(t);
-    };
-  }, [rSr, rsvpEventId]);
 
   async function loadDiscord() {
     try {
@@ -243,7 +218,6 @@ export function GuildRaidEventsPanel(props: {
     setRChar("");
     setRSr("");
     setRSrItemId(0);
-    setSrSuggestions([]);
     setRIsPug(false);
     setMsg("Signup saved — Discord message updated automatically.");
     await loadEvents(selectedTeamId);
@@ -464,64 +438,18 @@ export function GuildRaidEventsPanel(props: {
                       <option value="absent">Absent</option>
                     </select>
                     {ev.lootRule === "sr" ? (
-                      <div style={{ position: "relative", minWidth: 200 }}>
-                        <input
-                          className="lf-input"
-                          placeholder="Search Codex for SR item…"
-                          value={rSr}
-                          onChange={(e) => {
-                            setRSr(e.target.value);
-                            setRSrItemId(0);
-                          }}
-                        />
-                        {srSuggestions.length > 0 ? (
-                          <div
-                            style={{
-                              position: "absolute",
-                              top: "100%",
-                              left: 0,
-                              right: 0,
-                              zIndex: 30,
-                              background: "#0f1320",
-                              border: "1px solid rgba(212,168,83,0.45)",
-                              borderRadius: 6,
-                              marginTop: 2,
-                              maxHeight: 200,
-                              overflowY: "auto",
-                            }}
-                          >
-                            {srSuggestions.map((hit) => (
-                              <button
-                                key={hit.id}
-                                type="button"
-                                style={{
-                                  display: "flex",
-                                  justifyContent: "space-between",
-                                  width: "100%",
-                                  padding: "6px 10px",
-                                  background: "transparent",
-                                  border: "none",
-                                  borderBottom: "1px solid rgba(148,163,184,0.12)",
-                                  color: "#f3f4f6",
-                                  textAlign: "left",
-                                  cursor: "pointer",
-                                  fontSize: 12,
-                                }}
-                                onClick={() => {
-                                  setRSr(hit.name);
-                                  setRSrItemId(hit.id);
-                                  setSrSuggestions([]);
-                                }}
-                              >
-                                <span>{hit.name}</span>
-                                <span style={{ color: "#9ca3af" }}>
-                                  #{hit.id}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
+                      <ItemPicker
+                        flavor="forever"
+                        value={rSr}
+                        itemId={rSrItemId}
+                        minWidth={210}
+                        placeholder="Search Codex for SR item…"
+                        ariaLabel="Search Codex for SR item"
+                        onChange={(name, itemId) => {
+                          setRSr(name);
+                          setRSrItemId(itemId);
+                        }}
+                      />
                     ) : null}
                     {props.isMember ? (
                       <label style={{ fontSize: 12, color: "#d1d5db", display: "flex", alignItems: "center", gap: 4 }}>
@@ -549,8 +477,11 @@ export function GuildRaidEventsPanel(props: {
                         ) : (
                           list.map((s) => (
                             <span key={s.id} style={{ fontSize: 12, color: "#e5e7eb", display: "flex", justifyContent: "space-between", gap: 6 }}>
-                              <span>
-                                {s.characterName}
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                                <CharacterAvatar name={s.characterName} className={s.className} size={18} />
+                                <strong style={{ color: classColor(s.className), fontWeight: 600 }}>
+                                  {s.characterName}
+                                </strong>
                                 {s.isPug ? " [PUG]" : ""}
                                 {ev.lootRule === "sr" && s.srItem ? (
                                   s.srItemId && s.srItemId > 0 ? (

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "./AccountContext";
 import { CharacterPicker } from "./CharacterPicker";
-import { DEFAULT_SERVER_BASE, sharedClient, webAuthHeaders } from "./client";
-import type { CodexSearchHit } from "./types";
+import { ItemPicker } from "./ItemPicker";
+import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 
 interface PublicRaid {
   eventId: number;
@@ -55,7 +55,6 @@ export function PublicRaidFinderView({
   const [rRole, setRRole] = useState<"tank" | "healer" | "dps">("dps");
   const [rSr, setRSr] = useState("");
   const [rSrItemId, setRSrItemId] = useState(0);
-  const [srHits, setSrHits] = useState<CodexSearchHit[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -89,20 +88,6 @@ export function PublicRaidFinderView({
       })
       .catch(() => {});
   }, [flavor]);
-
-  useEffect(() => {
-    if (activeRaidId === null || rSr.trim().length < 2) {
-      setSrHits([]);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void sharedClient
-        .searchCodex({ flavor, q: rSr.trim(), kind: "item", limit: 6 })
-        .then((res) => setSrHits(res.results || []))
-        .catch(() => setSrHits([]));
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [rSr, activeRaidId, flavor]);
 
   const visibleRaids = useMemo(() => {
     if (roleFilter === "all") return raids;
@@ -302,57 +287,18 @@ export function PublicRaidFinderView({
                           <option value="dps">DPS</option>
                         </select>
                         {raid.lootRule === "sr" ? (
-                          <div style={{ position: "relative", minWidth: 210 }}>
-                            <input
-                              className="lf-input"
-                              placeholder="Search Codex for SR item…"
-                              value={rSr}
-                              onChange={(e) => {
-                                setRSr(e.target.value);
-                                setRSrItemId(0);
-                              }}
-                            />
-                            {srHits.length > 0 ? (
-                              <div
-                                style={{
-                                  position: "absolute",
-                                  left: 0,
-                                  right: 0,
-                                  top: "100%",
-                                  zIndex: 30,
-                                  background: "#0f172a",
-                                  border: "1px solid rgba(212,168,83,0.45)",
-                                  borderRadius: 6,
-                                  overflow: "hidden",
-                                }}
-                              >
-                                {srHits.map((hit) => (
-                                  <button
-                                    key={hit.id}
-                                    type="button"
-                                    style={{
-                                      display: "block",
-                                      width: "100%",
-                                      textAlign: "left",
-                                      padding: "6px 8px",
-                                      fontSize: 12,
-                                      background: "transparent",
-                                      border: "none",
-                                      color: "#f3f4f6",
-                                      cursor: "pointer",
-                                    }}
-                                    onClick={() => {
-                                      setRSr(hit.name);
-                                      setRSrItemId(hit.id);
-                                      setSrHits([]);
-                                    }}
-                                  >
-                                    {hit.name}
-                                  </button>
-                                ))}
-                              </div>
-                            ) : null}
-                          </div>
+                          <ItemPicker
+                            flavor={flavor}
+                            value={rSr}
+                            itemId={rSrItemId}
+                            minWidth={220}
+                            placeholder="Search Codex for SR item…"
+                            ariaLabel="Search Codex for SR item"
+                            onChange={(name, itemId) => {
+                              setRSr(name);
+                              setRSrItemId(itemId);
+                            }}
+                          />
                         ) : null}
                         <button type="button" className="lf-btn-primary" onClick={() => void submitRsvp(raid)}>
                           Confirm RSVP

@@ -83,7 +83,7 @@ pub struct CodexSearchHit {
     pub crowdsourced: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexSearchResponse {
     pub flavor: String,
@@ -5310,30 +5310,95 @@ pub async fn search_codex(
     let flavor = sanitize_part(&q.flavor, 24);
     let kind = q.kind.trim().to_ascii_lowercase();
     let limit = q.limit.unwrap_or(48).clamp(1, 100);
-    let mut results = {
-        let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        query_codex_search_with_slot(&db, &flavor, &q.q, &kind, &q.zone, q.slot, limit)
-    };
-    let item_ids: Vec<i64> = results
-        .iter()
-        .filter(|h| h.kind == "item")
-        .map(|h| h.id)
-        .collect();
-    if !item_ids.is_empty() {
-        let market_db = state.db.lock().expect("market db mutex poisoned");
-        let price_map = lookup_latest_market_prices(&market_db, &flavor, &item_ids);
-        for h in results.iter_mut() {
-            if h.kind == "item" {
-                h.market_copper = price_map.get(&h.id).copied();
+    let is_browse = q.q.trim().is_empty();
+    let cache_key = format!(
+        "{}|{}|{}|{}|{}",
+        flavor,
+        kind,
+        q.zone.trim().to_ascii_lowercase(),
+        q.slot.map(|s| s.to_string()).unwrap_or_default(),
+        limit
+    );
+
+    static BROWSE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, (std::time::Instant, CodexSearchResponse)>>,
+    > = std::sync::OnceLock::new();
+    let cache = BROWSE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+
+    if is_browse {
+        if let Ok(guard) = cache.lock() {
+            if let Some((at, cached)) = guard.get(&cache_key) {
+                if at.elapsed() < std::time::Duration::from_secs(60) {
+                    return (
+                        StatusCode::OK,
+                        [(
+                            axum::http::header::CACHE_CONTROL,
+                            "public, max-age=60, stale-while-revalidate=180",
+                        )],
+                        Json(cached.clone()),
+                    );
+                }
             }
         }
     }
-    Json(CodexSearchResponse {
+
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let query_text = q.q.clone();
+    let kind_owned = kind.clone();
+    let zone = q.zone.clone();
+    let slot = q.slot.clone();
+    let results = tokio::task::spawn_blocking(move || {
+        let mut results = {
+            let db = st.codex_db.lock().expect("codex_db mutex poisoned");
+            query_codex_search_with_slot(&db, &fl, &query_text, &kind_owned, &zone, slot, limit)
+        };
+        let item_ids: Vec<i64> = results
+            .iter()
+            .filter(|h| h.kind == "item")
+            .map(|h| h.id)
+            .collect();
+        if !item_ids.is_empty() {
+            let market_db = st.db.lock().expect("market db mutex poisoned");
+            let price_map = lookup_latest_market_prices(&market_db, &fl, &item_ids);
+            for h in results.iter_mut() {
+                if h.kind == "item" {
+                    h.market_copper = price_map.get(&h.id).copied();
+                }
+            }
+        }
+        results
+    })
+    .await
+    .unwrap_or_default();
+
+    let resp = CodexSearchResponse {
         flavor,
         query: q.q,
         kind,
         results,
-    })
+    };
+
+    if is_browse {
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() > 64 {
+                guard.clear();
+            }
+            guard.insert(cache_key, (std::time::Instant::now(), resp.clone()));
+        }
+    }
+
+    let cache_hdr = if is_browse {
+        "public, max-age=60, stale-while-revalidate=180"
+    } else {
+        "public, max-age=15, stale-while-revalidate=45"
+    };
+
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, cache_hdr)],
+        Json(resp),
+    )
 }
 
 pub async fn get_codex_zone_overview(

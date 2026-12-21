@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "./AccountContext";
-import { CharacterPicker } from "./CharacterPicker";
+import { CharacterAvatar, CharacterPicker } from "./CharacterPicker";
+import { ItemPicker } from "./ItemPicker";
 import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 import { ClassSpecNeedsPicker, WeeklyRaidCalendarPicker } from "./RecruitmentPickers";
 
@@ -598,11 +599,19 @@ export function GuildOpsPanel(props: {
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {apps.map((a) => (
                   <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", borderBottom: "1px solid rgba(148,163,184,0.14)", paddingBottom: 8 }}>
-                    <div>
-                      <strong>{a.characterName}</strong>
-                      {a.specNote ? <span style={{ color: "#9ca3af" }}> · {a.specNote}</span> : null}
-                      <span className="lf-crafter-skill" style={{ marginLeft: 8 }}>{a.status}</span>
-                      {a.message ? <div className="meta">{a.message}</div> : null}
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <CharacterAvatar name={a.characterName} size={30} />
+                      <div>
+                        <a
+                          href={`/${props.flavor}/armory/character/${encodeURIComponent(a.realm || props.realm)}/${encodeURIComponent(a.characterName)}`}
+                          style={{ fontWeight: 700, textDecoration: "none", color: "#e5e7eb" }}
+                        >
+                          {a.characterName}
+                        </a>
+                        {a.specNote ? <span style={{ color: "#9ca3af" }}> · {a.specNote}</span> : null}
+                        <span className="lf-crafter-skill" style={{ marginLeft: 8 }}>{a.status}</span>
+                        {a.message ? <div className="meta">{a.message}</div> : null}
+                      </div>
                     </div>
                     {props.isMember && a.status === "pending" ? (
                       <div style={{ display: "flex", gap: 6 }}>
@@ -643,7 +652,14 @@ export function GuildOpsPanel(props: {
                 ) : (
                   <input className="lf-input" placeholder="Character name" value={wChar} onChange={(e) => setWChar(e.target.value)} />
                 )}
-                <input className="lf-input" placeholder="Item name" value={wItem} onChange={(e) => setWItem(e.target.value)} />
+                <ItemPicker
+                  flavor={props.flavor}
+                  value={wItem}
+                  minWidth={210}
+                  placeholder="Search Codex item…"
+                  ariaLabel="Search Wishlist item"
+                  onChange={(name) => setWItem(name)}
+                />
                 <input className="lf-input" placeholder="Boss name (e.g. Onyxia)" value={wBoss} onChange={(e) => setWBoss(e.target.value)} />
                 <select className="lf-input" value={wPrio} onChange={(e) => setWPrio(e.target.value as "high" | "med" | "low")}>
                   <option value="high">High / BiS</option>

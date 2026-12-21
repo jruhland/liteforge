@@ -192,34 +192,44 @@ export function WebMarketView(props: WebMarketViewProps) {
 
   useEffect(() => {
     if (!activeRealm) return;
-    setLoading(true);
-    void sharedClient
-      .getRealmMarket({
-        flavor: activeRealm.flavor,
-        region: activeRealm.region,
-        ruleset: activeRealm.ruleset,
-        realm: activeRealm.realm,
-        days: 30,
-      })
-      .then((snap) => {
-        const sorted = [...snap.items].sort(
-          (a, b) =>
-            Number(Boolean(b.name)) - Number(Boolean(a.name)) ||
-            b.candles.length - a.candles.length ||
-            b.c - a.c,
-        );
-        setItems(sorted);
-        if (sorted.length > 0 && !selectedItemId) {
-          setSelectedItemId(sorted[0].id);
-        }
-      })
-      .catch((err) => props.showToast?.(String(err), true))
-      .finally(() => setLoading(false));
+    let cancelled = false;
+    const t = setTimeout(() => {
+      setLoading(true);
+      void sharedClient
+        .getRealmMarket({
+          flavor: activeRealm.flavor,
+          region: activeRealm.region,
+          ruleset: activeRealm.ruleset,
+          realm: activeRealm.realm,
+          days: 30,
+          limit: Math.min(2000, Math.max(100, pageLimit + 20)),
+          q: query.trim() || undefined,
+        })
+        .then((snap) => {
+          if (cancelled) return;
+          setItems(snap.items);
+          if (snap.items.length > 0 && !selectedItemId) {
+            setSelectedItemId(snap.items[0].id);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) props.showToast?.(String(err), true);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }, query.trim() ? 180 : 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [
     activeRealm?.flavor,
     activeRealm?.region,
     activeRealm?.ruleset,
     activeRealm?.realm,
+    pageLimit,
+    query,
   ]);
 
   // Also search Codex full-text (stats, effects, tooltip lines) when user types a text query

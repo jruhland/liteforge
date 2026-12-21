@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CharacterPicker } from "./CharacterPicker";
+import { CharacterAvatar, CharacterPicker } from "./CharacterPicker";
 import { DEFAULT_SERVER_BASE, webAuthHeaders } from "./client";
 import { INSTANCE_GUIDES } from "./WebGuidesView";
 
@@ -209,8 +209,9 @@ export function RaidAssignmentsPanel({
                 background: "rgba(255,255,255,0.03)",
               }}
             >
-              <span>
-                <strong style={{ color: "#d4a853" }}>{a.bossName}</strong> · {a.slotLabel}:{" "}
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <strong style={{ color: "#d4a853" }}>{a.bossName}</strong> · {a.slotLabel}:
+                <CharacterAvatar name={a.assignedChar} size={18} />
                 <strong>{a.assignedChar}</strong>
                 {a.note ? <span className="meta"> ({a.note})</span> : null}
               </span>
