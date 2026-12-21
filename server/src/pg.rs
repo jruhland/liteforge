@@ -593,7 +593,36 @@ pub async fn search_items_tsvector(
 }
 
 /// `GET /api/v1/db/pg-status` — compares Postgres & SQLite row counts plus Tigris config status.
-pub async fn get_pg_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+#[allow(dead_code)]
+pub async fn get_pg_status(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    // Internal migration status: require an authenticated admin BattleTag (404 otherwise).
+    let st_auth = Arc::clone(&state);
+    let is_admin = tokio::task::spawn_blocking(move || {
+        st_auth.db_readers.with_conn_blocking(&st_auth.db, |db| {
+            let Some(user) = crate::packs_auth::authenticate_headers(db, &headers) else {
+                return false;
+            };
+            let admins = std::env::var("LITEFORGE_ADMIN_BATTLETAGS").unwrap_or_default();
+            let bt = user.battletag.trim().to_ascii_lowercase();
+            !bt.is_empty()
+                && admins
+                    .split(',')
+                    .any(|a| a.trim().eq_ignore_ascii_case(&bt))
+        })
+    })
+    .await
+    .unwrap_or(false);
+    if !is_admin {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "error": "Not found" })),
+        );
+    }
+
     let configured = database_url().is_some();
     let tigris_configured = crate::object_store::ObjectStoreConfig::from_env().is_some();
     let client_opt = get_client().await;

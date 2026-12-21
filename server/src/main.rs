@@ -1832,11 +1832,7 @@ async fn main() {
             "/api/v1/db/raid-instances",
             get(codex_db::list_codex_raid_instances),
         )
-        .route(
-            "/api/v1/db/wago-sync-status",
-            get(wago_sync::get_wago_sync_status),
-        )
-        .route("/api/v1/db/pg-status", get(pg::get_pg_status))
+        // Internal status endpoints removed from public router; inspect via WireGuard / CLI.
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))
         .route("/api/v1/db/search", get(codex_db::search_codex))
         .route(

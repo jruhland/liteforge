@@ -688,6 +688,7 @@ pub fn spawn_background_wago_poller(state: Arc<AppState>) {
     });
 }
 
+#[allow(dead_code)]
 pub async fn get_wago_sync_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let st = Arc::clone(&state);
     let rows: Vec<WagoSyncStateRow> = tokio::task::spawn_blocking(move || {
