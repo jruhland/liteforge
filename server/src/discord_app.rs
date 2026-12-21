@@ -269,8 +269,14 @@ pub async fn get_discord_app_info() -> impl IntoResponse {
             "installUrl": install_url,
             "interactionsEndpoint": "/api/v1/discord/interactions",
             "commands": [
-                { "name": "raid-list", "description": "List upcoming raid events for your linked LiteForge guilds" },
-                { "name": "raid-signup", "description": "Sign up, change status, or set a Soft Reserve on a raid event" }
+                {
+                    "name": "raids",
+                    "description": "View upcoming raids and manage your signups",
+                    "options": [
+                        { "type": 1, "name": "list", "description": "List upcoming raid events for your linked LiteForge guilds" },
+                        { "type": 1, "name": "signup", "description": "Sign up, change status, or set a Soft Reserve on a raid event" }
+                    ]
+                }
             ]
         })),
     )
@@ -278,7 +284,7 @@ pub async fn get_discord_app_info() -> impl IntoResponse {
 
 /// Discord HTTP Interactions Endpoint (`POST /api/v1/discord/interactions`).
 /// Verifies Ed25519 signature against `DISCORD_PUBLIC_KEY`, handles `PING`,
-/// slash commands (`/raid-list`, `/raid-signup`), and signup buttons.
+/// slash commands (`/raids list`, `/raids signup`), and signup buttons.
 pub async fn handle_discord_interaction(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -329,16 +335,38 @@ pub async fn handle_discord_interaction(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
 
-            match cmd {
+            let (effective_cmd, effective_opts): (&str, &[Value]) = if cmd == "raids" {
+                match options.first() {
+                    Some(sub) if sub.get("type").and_then(|v| v.as_u64()) == Some(1) => {
+                        let sub_name = sub.get("name").and_then(|v| v.as_str()).unwrap_or("list");
+                        let sub_opts = sub
+                            .get("options")
+                            .and_then(|v| v.as_array())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        match sub_name {
+                            "signup" => ("raid-signup", sub_opts),
+                            _ => ("raid-list", sub_opts),
+                        }
+                    }
+                    _ => ("raid-list", options),
+                }
+            } else {
+                (cmd, options)
+            };
+
+            match effective_cmd {
                 "raid-list" => {
                     let db = state.db.lock().expect("db mutex poisoned");
                     let Some(uid) = discord_repo::find_linked_user_id(&db, &discord_uid)
                         .ok()
                         .flatten()
                     else {
-                        return ephemeral_msg(
-                            "Link your Discord account at **https://liteforge.gg/forever/guilds** to view your guild's raids.",
-                        );
+                        let base = std::env::var("LITEFORGE_PUBLIC_URL")
+                            .unwrap_or_else(|_| "https://liteforge-market.fly.dev".to_string());
+                        return ephemeral_msg(format!(
+                            "Link your Discord account at **{base}/forever/guilds** to view your guild's raids."
+                        ));
                     };
                     let now = now_secs() as i64;
                     let lines: Vec<String> =
@@ -355,19 +383,19 @@ pub async fn handle_discord_interaction(
                         ephemeral_msg("No upcoming raid events found for your guilds.")
                     } else {
                         ephemeral_msg(format!(
-                            "**Upcoming LiteForge Raids**\n{}\n\nUse `/raid-signup event_id:<#> role:<tank|healer|dps> character:<name>` to sign up.",
+                            "**Upcoming LiteForge Raids**\n{}\n\nUse `/raids signup event_id:<#> role:<tank|healer|dps> character:<name>` to sign up.",
                             lines.join("\n")
                         ))
                     }
                 }
                 "raid-signup" => {
-                    let Some(event_id) = extract_option_i64(options, "event_id") else {
+                    let Some(event_id) = extract_option_i64(effective_opts, "event_id") else {
                         return ephemeral_msg("Please provide a valid `event_id`.");
                     };
-                    let role = extract_option_str(options, "role");
-                    let character = extract_option_str(options, "character");
-                    let status = extract_option_str(options, "status").unwrap_or_else(|| "confirmed".into());
-                    let sr = extract_option_str(options, "sr");
+                    let role = extract_option_str(effective_opts, "role");
+                    let character = extract_option_str(effective_opts, "character");
+                    let status = extract_option_str(effective_opts, "status").unwrap_or_else(|| "confirmed".into());
+                    let sr = extract_option_str(effective_opts, "sr");
                     match upsert_discord_signup(
                         &state,
                         &discord_uid,
