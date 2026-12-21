@@ -1,5 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { resolveApiBase } from "./client";
+import { Button, Card, Input, RichSelect } from "./components";
+
+function roleBadgeColor(role: string): string {
+  if (role === "tank") return "#60a5fa";
+  if (role === "healer") return "#4ade80";
+  return "#f87171";
+}
+
+function roleShortLabel(role: string): string {
+  if (role === "tank") return "TANK";
+  if (role === "healer") return "HEAL";
+  return "DPS";
+}
 
 interface SpecDef {
   id: string;
@@ -255,18 +268,20 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
             </span>
           </div>
           {config.bossOverlays.length > 0 && (
-            <select
-              className="lf-input"
-              style={{ maxWidth: 280 }}
-              value={selectedBossIdx}
-              onChange={(e) => setSelectedBossIdx(Number(e.target.value))}
-            >
-              {config.bossOverlays.map((b, idx) => (
-                <option key={`${b.instanceName}-${b.bossName}`} value={idx}>
-                  Overlay: {b.instanceName} — {b.bossName}
-                </option>
-              ))}
-            </select>
+            <RichSelect
+              ariaLabel="Select raid boss overlay"
+              minWidth={280}
+              maxWidth={340}
+              value={String(selectedBossIdx)}
+              onChange={(val) => setSelectedBossIdx(Number(val))}
+              options={config.bossOverlays.map((b, idx) => ({
+                value: String(idx),
+                label: b.bossName,
+                subtitle: `${b.instanceName} · ${b.recommendedTanks}T / ${b.recommendedHealers}H`,
+                badge: "BOSS",
+                badgeColor: "#d4a853",
+              }))}
+            />
           )}
         </div>
 
@@ -363,9 +378,9 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
                 return (
                   <tr key={slot.id}>
                     <td>
-                      <input
-                        className="lf-input"
-                        style={{ maxWidth: 110, padding: "4px 6px" }}
+                      <Input
+                        style={{ maxWidth: 120, padding: "4px 8px" }}
+                        aria-label={`Player name for slot ${slot.id}`}
                         value={slot.name}
                         onChange={(e) =>
                           setRoster((prev) =>
@@ -382,48 +397,52 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
                       {cls.name}
                     </td>
                     <td>
-                      <select
-                        className="lf-input"
-                        style={{ padding: "4px 6px" }}
+                      <RichSelect
+                        compact
+                        minWidth={155}
+                        ariaLabel={`Primary spec for ${slot.name}`}
                         value={slot.primarySpec}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           setRoster((prev) =>
                             prev.map((r) =>
                               r.id === slot.id
-                                ? { ...r, primarySpec: e.target.value }
+                                ? { ...r, primarySpec: val }
                                 : r,
                             ),
                           )
                         }
-                      >
-                        {cls.specs.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.label} ({s.role})
-                          </option>
-                        ))}
-                      </select>
+                        options={cls.specs.map((s) => ({
+                          value: s.id,
+                          label: s.label,
+                          color: cls.color,
+                          badge: roleShortLabel(s.role),
+                          badgeColor: roleBadgeColor(s.role),
+                        }))}
+                      />
                     </td>
                     <td>
-                      <select
-                        className="lf-input"
-                        style={{ padding: "4px 6px" }}
+                      <RichSelect
+                        compact
+                        minWidth={155}
+                        ariaLabel={`Dual spec for ${slot.name}`}
                         value={slot.dualSpec}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           setRoster((prev) =>
                             prev.map((r) =>
                               r.id === slot.id
-                                ? { ...r, dualSpec: e.target.value }
+                                ? { ...r, dualSpec: val }
                                 : r,
                             ),
                           )
                         }
-                      >
-                        {cls.specs.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.label} ({s.role})
-                          </option>
-                        ))}
-                      </select>
+                        options={cls.specs.map((s) => ({
+                          value: s.id,
+                          label: s.label,
+                          color: cls.color,
+                          badge: roleShortLabel(s.role),
+                          badgeColor: roleBadgeColor(s.role),
+                        }))}
+                      />
                     </td>
                     <td>
                       <button
@@ -500,20 +519,20 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
           <div className="lf-guides-row-head" style={{ marginBottom: 10 }}>
             <h4 style={{ margin: 0 }}>5-Player Raid Groups</h4>
             <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="lf-mini-btn active"
+              <Button
+                variant="primary"
+                size="sm"
                 onClick={autoBuildGroups}
               >
                 Auto-Build Groups
-              </button>
-              <button
-                type="button"
-                className="lf-mini-btn"
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={copyRaidSheetForDiscord}
               >
                 {copiedMsg || "Copy for Discord"}
-              </button>
+              </Button>
             </div>
           </div>
           {groups.length === 0 ? (
@@ -554,15 +573,14 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
           )}
         </div>
 
-        <div className="lf-section-card">
+        <Card>
           <h4 style={{ marginTop: 0 }}>
             Boss Assignments{boss ? ` — ${boss.bossName}` : ""}
           </h4>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <label className="meta">
               Interrupt / Kick Order
-              <input
-                className="lf-input"
+              <Input
                 style={{ width: "100%", marginTop: 3 }}
                 placeholder="e.g. Rogue1 → Warrior1 → Shaman1"
                 value={activeAssign.kicks}
@@ -571,8 +589,7 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
             </label>
             <label className="meta">
               Dispel / Decurse Duty
-              <input
-                className="lf-input"
+              <Input
                 style={{ width: "100%", marginTop: 3 }}
                 placeholder="e.g. Priest1 (Magic), Druid1 (Curse)"
                 value={activeAssign.dispels}
@@ -581,8 +598,7 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
             </label>
             <label className="meta">
               Tank Swap / Taunt Rotation
-              <input
-                className="lf-input"
+              <Input
                 style={{ width: "100%", marginTop: 3 }}
                 placeholder="e.g. Swap at 3 stacks / Phase 3"
                 value={activeAssign.tankSwap}
@@ -591,8 +607,7 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
             </label>
             <label className="meta">
               Extra Callouts / Cooldowns
-              <input
-                className="lf-input"
+              <Input
                 style={{ width: "100%", marginTop: 3 }}
                 placeholder="e.g. Raid wall on AoE pulse"
                 value={activeAssign.notes}
@@ -600,7 +615,7 @@ export function WebRaidPlannerView(props: { flavor?: string }) {
               />
             </label>
           </div>
-        </div>
+        </Card>
       </div>
     </div>
   );

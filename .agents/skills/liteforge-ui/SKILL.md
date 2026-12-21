@@ -12,6 +12,7 @@ Always import form controls and domain pickers from `src/shared/components` inst
 - **Rich domain pickers (NEVER plain `<select>` or free-text inputs for these):**
   - Characters / players → `CharacterPicker` + `CharacterAvatar` (portrait icon, class color, realm, level, spec, ilvl).
   - Items / Soft Reserves / Wishlist → `ItemPicker` (Codex icon, quality color, ilvl/subtype metadata).
+  - Raids, bosses, classes, specs, roles → `RichSelect` (title, subtitle, role/count badge, accent color, optional leading icon).
   - WoW entity links & tooltips → `WowIcon`, `WowItemTrigger`, `WowSpellTrigger`.
   - Guild recruitment → `ClassSpecNeedsPicker`, `WeeklyRaidCalendarPicker` (supports per-day times & durations).
 

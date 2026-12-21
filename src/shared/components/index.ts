@@ -19,6 +19,11 @@ export {
 } from "./primitives";
 
 export {
+  RichSelect,
+  type RichSelectOption,
+} from "./RichSelect";
+
+export {
   CharacterAvatar,
   CharacterPicker,
   classColor,

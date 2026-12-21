@@ -760,16 +760,13 @@ export function WebGuidesView({
         >
           Dungeons &amp; Raids ({INSTANCE_GUIDES.length})
         </button>
-        <button
-          type="button"
-          className={`lf-mini-btn ${guideTab === "raid-planner" ? "active" : ""}`}
-          onClick={() => {
-            setGuideTab("raid-planner");
-            pushState({ tab: "raid-planner" });
-          }}
+        <a
+          href={`/${activeFlavor}/raid-planner`}
+          className="lf-mini-btn"
+          style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}
         >
-          Raid &amp; Dual-Spec Planner
-        </button>
+          Raid Planner →
+        </a>
         <button
           type="button"
           className={`lf-mini-btn ${guideTab === "community" ? "active" : ""}`}
