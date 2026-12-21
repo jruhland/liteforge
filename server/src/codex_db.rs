@@ -5337,67 +5337,66 @@ pub struct CodexRaidInstance {
     pub kind: String,
 }
 
-/// Returns active raid & endgame instances scoped by flavor (with player counts).
-/// WoW Forever strictly exposes only Onyxia's Lair, Barrow Deeps, and Hyjal Summit
-/// (excludes Molten Core, Zul'Gurub, Ahn'Qiraj, Blackwing Lair, and Naxxramas).
+/// Infers active raid & boss instances strictly from indexed data scoped by flavor
+/// (`codex_npcs` where `is_boss = 1` and `log_reports` zones). Zero hardcoded lists or denylists.
 pub async fn list_codex_raid_instances(
     State(state): State<Arc<AppState>>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let is_forever = flavor == "forever";
+    let all_fl = (flavor == "all") as i64;
 
-    let mut instances: Vec<CodexRaidInstance> = if is_forever {
-        vec![
-            CodexRaidInstance { name: "Onyxia's Lair".into(), max_players: 40, kind: "raid".into() },
-            CodexRaidInstance { name: "Barrow Deeps".into(), max_players: 20, kind: "raid".into() },
-            CodexRaidInstance { name: "Hyjal Summit".into(), max_players: 40, kind: "raid".into() },
-        ]
-    } else {
-        vec![
-            CodexRaidInstance { name: "Molten Core".into(), max_players: 40, kind: "raid".into() },
-            CodexRaidInstance { name: "Onyxia's Lair".into(), max_players: 40, kind: "raid".into() },
-            CodexRaidInstance { name: "Zul'Gurub".into(), max_players: 20, kind: "raid".into() },
-            CodexRaidInstance { name: "Ruins of Ahn'Qiraj".into(), max_players: 20, kind: "raid".into() },
-            CodexRaidInstance { name: "Blackwing Lair".into(), max_players: 40, kind: "raid".into() },
-            CodexRaidInstance { name: "Temple of Ahn'Qiraj".into(), max_players: 40, kind: "raid".into() },
-            CodexRaidInstance { name: "Naxxramas".into(), max_players: 40, kind: "raid".into() },
-        ]
-    };
+    let mut instances: Vec<CodexRaidInstance> = Vec::new();
+    let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    // Merge any observed raid-like zones discovered in Codex NPCs so newly mined Forever raids appear automatically
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let mut known: std::collections::HashSet<String> =
-        instances.iter().map(|i| i.name.to_ascii_lowercase()).collect();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT DISTINCT zone_name FROM codex_npcs
-         WHERE (?1 = 1 OR flavor = ?2) AND zone_name != '' AND is_boss = 1
-         ORDER BY zone_name ASC",
-    ) {
-        let all_fl = (flavor == "all") as i64;
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, String>(0)) {
-            for z in rows.flatten() {
-                let low = z.to_ascii_lowercase();
-                if is_forever
-                    && (low.contains("molten core")
-                        || low.contains("zul'gurub")
-                        || low.contains("zulgurub")
-                        || low.contains("naxxramas")
-                        || low.contains("blackwing lair")
-                        || low.contains("ahn'qiraj")
-                        || low.contains("ahnqiraj"))
-                {
-                    continue;
-                }
-                if known.insert(low) {
-                    instances.push(CodexRaidInstance {
-                        name: z,
-                        max_players: 40,
-                        kind: "raid".into(),
-                    });
+    // 1. Infer from logged raid reports (highest signal for active raids)
+    {
+        let market_db = state.db.lock().expect("market db mutex poisoned");
+        if let Ok(mut stmt) = market_db.prepare(
+            "SELECT zone_name, COUNT(*) AS cnt
+             FROM log_reports
+             WHERE (?1 = 1 OR flavor = ?2) AND zone_name != ''
+             GROUP BY zone_name
+             ORDER BY cnt DESC, zone_name ASC",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, String>(0)) {
+                for z in rows.flatten() {
+                    let low = z.trim().to_ascii_lowercase();
+                    if !low.is_empty() && known.insert(low) {
+                        instances.push(CodexRaidInstance {
+                            name: z.trim().to_string(),
+                            max_players: 40,
+                            kind: "raid".into(),
+                        });
+                    }
                 }
             }
-        }
+        };
+    }
+
+    // 2. Infer from observed boss NPCs indexed in the Codex
+    {
+        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+        if let Ok(mut stmt) = codex_db.prepare(
+            "SELECT zone_name, COUNT(*) AS cnt
+             FROM codex_npcs
+             WHERE (?1 = 1 OR flavor = ?2) AND zone_name != '' AND is_boss = 1
+             GROUP BY zone_name
+             ORDER BY cnt DESC, zone_name ASC",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, String>(0)) {
+                for z in rows.flatten() {
+                    let low = z.trim().to_ascii_lowercase();
+                    if !low.is_empty() && known.insert(low) {
+                        instances.push(CodexRaidInstance {
+                            name: z.trim().to_string(),
+                            max_players: 40,
+                            kind: "raid".into(),
+                        });
+                    }
+                }
+            }
+        };
     }
 
     (

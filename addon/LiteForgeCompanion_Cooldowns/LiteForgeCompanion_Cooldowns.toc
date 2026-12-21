@@ -2,7 +2,7 @@
 ## Title: |cFFD4A853LiteForge|r Companion [|cFF5EEAD4Cooldowns|r]
 ## Notes: Tracks 1h+ profession & tradeskill cooldowns across characters for LiteForge.
 ## Author: LiteForge
-## Version: 0.85.2
+## Version: 0.85.3
 ## Dependencies: LiteForgeCompanion
 ## Group: LiteForgeCompanion
 ## X-Part-Of: LiteForgeCompanion

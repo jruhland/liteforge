@@ -204,93 +204,9 @@ fn default_raid_planner_config(flavor: &str) -> RaidPlannerConfigPayload {
     .map(String::from)
     .collect();
 
-    let boss_overlays = if flavor == "forever" {
-        vec![
-            BossOverlayConfig {
-                instance_name: "Onyxia's Lair".into(),
-                boss_name: "Onyxia".into(),
-                tank: "Phase 1: face North wall; Phase 3: Fear Ward or Stance Dance on Fear.".into(),
-                healer: "Keep MT topped through Flame Breath; spot-heal whelp tanks.".into(),
-                dps: "Throttle threat in P1/P3; AoE whelps cleanly in P2.".into(),
-                recommended_tanks: 2,
-                recommended_healers: 4,
-                swap_hint: "Have 1 Warrior or Druid ready to dual-spec OT for whelps / Phase 3 adds.".into(),
-            },
-            BossOverlayConfig {
-                instance_name: "Barrow Deeps".into(),
-                boss_name: "Barrow Deeps Encounter".into(),
-                tank: "Coordinate add pickups and facing away from the raid.".into(),
-                healer: "Balance tank healing with periodic raid-wide magic/poison dispels.".into(),
-                dps: "Prioritize interrupts and swap cleanly to spawned adds.".into(),
-                recommended_tanks: 2,
-                recommended_healers: 4,
-                swap_hint: "Keep a flexible DPS/OT dual-spec ready for multi-target pulls.".into(),
-            },
-            BossOverlayConfig {
-                instance_name: "Hyjal Summit".into(),
-                boss_name: "Hyjal Summit Encounter".into(),
-                tank: "Hold wave spawns cleanly and coordinate boss taunts.".into(),
-                healer: "Assign tank healers and conserve mana between waves.".into(),
-                dps: "Burst priority targets and cleave trash waves efficiently.".into(),
-                recommended_tanks: 3,
-                recommended_healers: 6,
-                swap_hint: "Have extra Warriors/Druids/Paladins ready to dual-spec for wave tanking or healing.".into(),
-            },
-        ]
-    } else {
-        vec![
-            BossOverlayConfig {
-                instance_name: "Onyxia's Lair".into(),
-                boss_name: "Onyxia".into(),
-                tank: "Phase 1: face North wall; Phase 3: Fear Ward or Stance Dance on Fear.".into(),
-                healer: "Keep MT topped through Flame Breath; spot-heal whelp tanks.".into(),
-                dps: "Throttle threat in P1/P3; AoE whelps cleanly in P2.".into(),
-                recommended_tanks: 2,
-                recommended_healers: 4,
-                swap_hint: "Have 1 Warrior or Druid ready to dual-spec OT for whelps / Phase 3 adds.".into(),
-            },
-            BossOverlayConfig {
-                instance_name: "Zul'Gurub".into(),
-                boss_name: "Hakkar the Soulflayer".into(),
-                tank: "Clean tank swaps on Mind Control.".into(),
-                healer: "Heavy raid healing during Blood Siphon.".into(),
-                dps: "Catch Corrupted Blood poison just before Siphon to deny heal.".into(),
-                recommended_tanks: 2,
-                recommended_healers: 4,
-                swap_hint: "Swap extra healers into DPS if your raid survives Siphon easily.".into(),
-            },
-            BossOverlayConfig {
-                instance_name: "Blackwing Lair".into(),
-                boss_name: "Vaelastrasz the Corrupt".into(),
-                tank: "High-TPS tanking; swap before Burning Adrenaline kills MT.".into(),
-                healer: "Pre-heal tanks and raid-wide Fire Nova ticks.".into(),
-                dps: "Wait 2–3s for threat then push; run out with Burning Adrenaline.".into(),
-                recommended_tanks: 3,
-                recommended_healers: 5,
-                swap_hint: "Bring a third tank via Dual Spec so Burning Adrenaline swaps stay seamless.".into(),
-            },
-            BossOverlayConfig {
-                instance_name: "Naxxramas".into(),
-                boss_name: "Patchwerk".into(),
-                tank: "MT + 2–3 Hateful Strike soakers kept topped above 75% HP.".into(),
-                healer: "Spam big heals nonstop on Hateful Strike tanks.".into(),
-                dps: "Pure DPS race — bring full consumables.".into(),
-                recommended_tanks: 4,
-                recommended_healers: 8,
-                swap_hint: "Swap Fury/Arms Warriors & Feral Cats to Tank Dual Spec for Hateful Strike soaking.".into(),
-            },
-            BossOverlayConfig {
-                instance_name: "Naxxramas".into(),
-                boss_name: "Kel'Thuzad".into(),
-                tank: "Separate adds in P1; interrupt Frostbolt in P2.".into(),
-                healer: "Spread 10+ yards to prevent Frost Blast chains.".into(),
-                dps: "Dedicated kick rotation on Frostbolt; dodge Void Zones.".into(),
-                recommended_tanks: 3,
-                recommended_healers: 8,
-                swap_hint: "Ensure at least 4 reliable interrupts (Warriors/Rogues/Shamans/Mages) stay active.".into(),
-            },
-        ]
-    };
+    // Boss overlays are inferred strictly from indexed combat logs & Codex boss NPCs
+    // (or overridden via DB-stored `game_configs`). Zero hardcoded raid/boss arrays.
+    let boss_overlays: Vec<BossOverlayConfig> = Vec::new();
 
     let initial_roster = vec![
         RaidRosterSlotConfig { id: 1, name: "MT".into(), class_id: "warrior".into(), primary_spec: "prot".into(), dual_spec: "fury".into(), use_dual: false },
@@ -359,10 +275,87 @@ pub async fn get_raid_planner_config(
         .unwrap_or("forever")
         .trim()
         .to_ascii_lowercase();
-    let cfg = {
+    let mut cfg = {
         let db = state.db.lock().expect("db mutex poisoned");
-        load_raid_planner_config(&db, &flavor)
+        let mut c = load_raid_planner_config(&db, &flavor);
+        // Infer bosses directly from indexed combat logs when no explicit DB overrides exist
+        if c.boss_overlays.is_empty() {
+            let mut seen = std::collections::HashSet::<String>::new();
+            if let Ok(mut stmt) = db.prepare(
+                "SELECT r.zone_name, f.boss_name, COUNT(*) AS cnt
+                 FROM log_fights f
+                 JOIN log_reports r ON r.code = f.report_code
+                 WHERE r.flavor = ?1 AND f.is_boss = 1 AND f.boss_name != ''
+                 GROUP BY r.zone_name, f.boss_name
+                 ORDER BY cnt DESC, r.zone_name ASC, f.boss_name ASC
+                 LIMIT 60",
+            ) {
+                if let Ok(rows) = stmt.query_map(rusqlite::params![flavor], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for (inst, boss) in rows.flatten() {
+                        let key = format!("{}:{}", inst.to_ascii_lowercase(), boss.to_ascii_lowercase());
+                        if seen.insert(key) {
+                            c.boss_overlays.push(BossOverlayConfig {
+                                instance_name: inst,
+                                boss_name: boss,
+                                tank: String::new(),
+                                healer: String::new(),
+                                dps: String::new(),
+                                recommended_tanks: 2,
+                                recommended_healers: 4,
+                                swap_hint: String::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        c
     };
+    // Also merge any boss NPCs discovered in Codex (inferred, zero hardcoding)
+    {
+        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+        let mut seen: std::collections::HashSet<String> = cfg
+            .boss_overlays
+            .iter()
+            .map(|b| {
+                format!(
+                    "{}:{}",
+                    b.instance_name.to_ascii_lowercase(),
+                    b.boss_name.to_ascii_lowercase()
+                )
+            })
+            .collect();
+        if let Ok(mut stmt) = codex_db.prepare(
+            "SELECT zone_name, name, MAX(sample_count) AS sc
+             FROM codex_npcs
+             WHERE flavor = ?1 AND is_boss = 1 AND zone_name != '' AND name != ''
+             GROUP BY zone_name, name
+             ORDER BY sc DESC, zone_name ASC, name ASC
+             LIMIT 60",
+        ) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params![flavor], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (inst, boss) in rows.flatten() {
+                    let key = format!("{}:{}", inst.to_ascii_lowercase(), boss.to_ascii_lowercase());
+                    if seen.insert(key) {
+                        cfg.boss_overlays.push(BossOverlayConfig {
+                            instance_name: inst,
+                            boss_name: boss,
+                            tank: String::new(),
+                            healer: String::new(),
+                            dps: String::new(),
+                            recommended_tanks: 2,
+                            recommended_healers: 4,
+                            swap_hint: String::new(),
+                        });
+                    }
+                }
+            }
+        };
+    }
     (
         StatusCode::OK,
         [(header::CACHE_CONTROL, "public, max-age=300")],
@@ -700,11 +693,20 @@ mod tests {
         assert_eq!(initial.flavor, "forever");
         assert_eq!(initial.version, 1);
         assert_eq!(initial.classes.len(), 9);
-        assert!(!initial.boss_overlays.is_empty());
+        assert!(initial.boss_overlays.is_empty());
 
         // Dynamic DB override takes effect immediately with zero code changes
         let mut custom = initial.clone();
-        custom.boss_overlays[0].recommended_tanks = 5;
+        custom.boss_overlays.push(BossOverlayConfig {
+            instance_name: "Custom Test Raid".into(),
+            boss_name: "Test Boss".into(),
+            tank: String::new(),
+            healer: String::new(),
+            dps: String::new(),
+            recommended_tanks: 5,
+            recommended_healers: 4,
+            swap_hint: String::new(),
+        });
         let json = serde_json::to_string(&custom).unwrap();
         conn.execute(
             "UPDATE game_config SET version = 2, payload_json = ?1 WHERE flavor = 'forever' AND config_key = 'raid_planner'",
@@ -739,17 +741,6 @@ mod tests {
         assert!(cg.route_milestones.iter().any(|m| m.note.contains("Molten Core")));
 
         let fr = default_raid_planner_config("forever");
-        let names: Vec<String> = fr
-            .boss_overlays
-            .iter()
-            .map(|b| b.instance_name.to_ascii_lowercase())
-            .collect();
-        assert!(names.iter().any(|n| n.contains("onyxia")));
-        assert!(names.iter().any(|n| n.contains("barrow deeps")));
-        assert!(names.iter().any(|n| n.contains("hyjal summit")));
-        assert!(!names.iter().any(|n| n.contains("zul'gurub")));
-        assert!(!names.iter().any(|n| n.contains("molten core")));
-        assert!(!names.iter().any(|n| n.contains("blackwing lair")));
-        assert!(!names.iter().any(|n| n.contains("naxxramas")));
+        assert!(fr.boss_overlays.is_empty(), "boss overlays must be inferred from indexed data, never hardcoded");
     }
 }
