@@ -108,6 +108,18 @@ function fmtDur(ms: number | null | undefined): string {
 export function WebGuildRankingsView(props: {
   flavor: string;
   rankings: GuildKillRankingRow[];
+  initialTab?: "rankings" | "lfg";
+  initialQuery?: string;
+  initialFaction?: "all" | "alliance" | "horde";
+  initialRealm?: string;
+  initialLfgRole?: "all" | "tank" | "healer" | "dps";
+  onFiltersChange?: (next: {
+    tab?: "lfg";
+    q?: string;
+    faction?: "alliance" | "horde";
+    realm?: string;
+    role?: "tank" | "healer" | "dps";
+  }) => void;
   onSelectGuild: (slug: string) => void;
 }) {
   const flInfo = getFlavorInfo(props.flavor);
@@ -120,10 +132,14 @@ export function WebGuildRankingsView(props: {
       ),
     [characters, props.flavor],
   );
-  const [query, setQuery] = useState("");
-  const [factionFilter, setFactionFilter] = useState<"all" | "alliance" | "horde">("all");
-  const [realmFilter, setRealmFilter] = useState("all");
-  const [viewMode, setViewMode] = useState<"rankings" | "lfg">("rankings");
+  const [query, setQuery] = useState(props.initialQuery || "");
+  const [factionFilter, setFactionFilter] = useState<"all" | "alliance" | "horde">(
+    props.initialFaction || "all",
+  );
+  const [realmFilter, setRealmFilter] = useState(props.initialRealm || "all");
+  const [viewMode, setViewMode] = useState<"rankings" | "lfg">(
+    props.initialTab || "rankings",
+  );
   const [liveRaids, setLiveRaids] = useState<
     Array<{
       guildName: string;
@@ -153,7 +169,30 @@ export function WebGuildRankingsView(props: {
       note: string;
     }>
   >([]);
-  const [lfgRoleFilter, setLfgRoleFilter] = useState<"all" | "tank" | "healer" | "dps">("all");
+  const [lfgRoleFilter, setLfgRoleFilter] = useState<"all" | "tank" | "healer" | "dps">(
+    props.initialLfgRole || "all",
+  );
+
+  const pushFilters = (patch: Partial<{
+    tab: "rankings" | "lfg";
+    q: string;
+    faction: "all" | "alliance" | "horde";
+    realm: string;
+    role: "all" | "tank" | "healer" | "dps";
+  }>) => {
+    const nextTab = patch.tab ?? viewMode;
+    const nextQ = patch.q ?? query;
+    const nextFaction = patch.faction ?? factionFilter;
+    const nextRealm = patch.realm ?? realmFilter;
+    const nextRole = patch.role ?? lfgRoleFilter;
+    props.onFiltersChange?.({
+      tab: nextTab === "lfg" ? "lfg" : undefined,
+      q: nextQ.trim() || undefined,
+      faction: nextFaction !== "all" ? nextFaction : undefined,
+      realm: nextRealm !== "all" ? nextRealm : undefined,
+      role: nextRole !== "all" ? nextRole : undefined,
+    });
+  };
   const [selectedCharId, setSelectedCharId] = useState<string>("");
   const [lfgRole, setLfgRole] = useState<"tank" | "healer" | "dps">("dps");
   const [lfgAvail, setLfgAvail] = useState("");
@@ -288,14 +327,20 @@ export function WebGuildRankingsView(props: {
           <button
             type="button"
             className={`lf-mini-btn ${viewMode === "rankings" ? "active" : ""}`}
-            onClick={() => setViewMode("rankings")}
+            onClick={() => {
+              setViewMode("rankings");
+              pushFilters({ tab: "rankings" });
+            }}
           >
             Kill Rankings
           </button>
           <button
             type="button"
             className={`lf-mini-btn ${viewMode === "lfg" ? "active" : ""}`}
-            onClick={() => setViewMode("lfg")}
+            onClick={() => {
+              setViewMode("lfg");
+              pushFilters({ tab: "lfg" });
+            }}
           >
             Players LFG
           </button>
@@ -312,7 +357,10 @@ export function WebGuildRankingsView(props: {
                 key={f}
                 type="button"
                 className={`lf-guides-class-pill ${factionFilter === f ? "active" : ""}`}
-                onClick={() => setFactionFilter(f)}
+                onClick={() => {
+                  setFactionFilter(f);
+                  pushFilters({ faction: f });
+                }}
               >
                 {f === "all" ? "All Factions" : f === "alliance" ? "Alliance" : "Horde"}
               </button>
@@ -322,7 +370,11 @@ export function WebGuildRankingsView(props: {
               className="lf-input"
               style={{ maxWidth: 160 }}
               value={realmFilter}
-              onChange={(e) => setRealmFilter(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setRealmFilter(next);
+                pushFilters({ realm: next });
+              }}
             >
               <option value="all">All Realms</option>
               {uniqueRealms.map((rm) => (
@@ -337,7 +389,11 @@ export function WebGuildRankingsView(props: {
               style={{ maxWidth: 220 }}
               placeholder="Filter guilds…"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setQuery(next);
+                pushFilters({ q: next });
+              }}
             />
           )}
         </div>
@@ -377,7 +433,10 @@ export function WebGuildRankingsView(props: {
                   key={r}
                   type="button"
                   className={`lf-guides-class-pill ${lfgRoleFilter === r ? "active" : ""}`}
-                  onClick={() => setLfgRoleFilter(r)}
+                  onClick={() => {
+                    setLfgRoleFilter(r);
+                    pushFilters({ role: r });
+                  }}
                 >
                   {r === "all" ? "All Roles" : r.toUpperCase()}
                 </button>

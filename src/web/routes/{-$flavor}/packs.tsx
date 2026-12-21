@@ -1,15 +1,38 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
-import { getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
+import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
 import { WebPacksView } from "../../../shared/WebPacksView";
 import { useWebShell } from "../../shellContext";
 
+interface PacksSearchParams {
+  q?: string;
+  kind?: string;
+  scope?: "guild" | "mine";
+}
+
 export const Route = createFileRoute("/{-$flavor}/packs")({
-  loader: async ({ params }) => {
+  validateSearch: (search: Record<string, unknown>): PacksSearchParams => ({
+    ...(typeof search.q === "string" && search.q.trim()
+      ? { q: search.q.trim() }
+      : {}),
+    ...(typeof search.kind === "string" && search.kind.trim()
+      ? { kind: search.kind.trim() }
+      : {}),
+    ...(search.scope === "guild" || search.scope === "mine"
+      ? { scope: search.scope }
+      : {}),
+  }),
+  loaderDeps: ({ search }) => ({
+    q: search.q ?? "",
+    kind: search.kind ?? "all",
+  }),
+  loader: async ({ params, deps }) => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     const res = await sharedClient
       .listCommunityPacks({
         flavor: fl,
+        q: deps.q,
+        kind: deps.kind,
         sort: "popular",
       })
       .catch(() => ({ packs: [], total: 0 }));
@@ -38,16 +61,30 @@ export const Route = createFileRoute("/{-$flavor}/packs")({
 function PacksRouteComponent() {
   const { packs, flavor } = Route.useLoaderData();
   const params = Route.useParams();
+  const search = Route.useSearch();
+  const navigate = useNavigate();
   const { activeFlavor, webSession, openGuildsModal, showToast } = useWebShell();
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
+  const flSlug = flavorToSlug(effectiveFlavor);
 
   return (
     <WebPacksView
       activeFlavor={effectiveFlavor}
       authUser={webSession?.user ?? null}
       initialPacks={packs}
+      initialQuery={search.q}
+      initialKind={search.kind}
+      initialScope={search.scope}
+      onFiltersChange={(next) => {
+        void navigate({
+          to: "/{-$flavor}/packs",
+          params: { flavor: flSlug },
+          search: next,
+          replace: true,
+        });
+      }}
       onOpenGuildsModal={openGuildsModal}
       showToast={showToast}
     />

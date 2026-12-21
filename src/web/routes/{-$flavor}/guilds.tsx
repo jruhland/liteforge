@@ -9,6 +9,14 @@ import {
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
+interface GuildsSearchParams {
+  tab?: "lfg";
+  q?: string;
+  faction?: "alliance" | "horde";
+  realm?: string;
+  role?: "tank" | "healer" | "dps";
+}
+
 async function fetchGuildRankings(flavor: string): Promise<GuildKillRankingRow[]> {
   const apiBase = resolveApiBase();
   const res = await fetch(
@@ -20,6 +28,21 @@ async function fetchGuildRankings(flavor: string): Promise<GuildKillRankingRow[]
 }
 
 export const Route = createFileRoute("/{-$flavor}/guilds")({
+  validateSearch: (search: Record<string, unknown>): GuildsSearchParams => ({
+    ...(search.tab === "lfg" ? { tab: "lfg" } : {}),
+    ...(typeof search.q === "string" && search.q.trim()
+      ? { q: search.q.trim() }
+      : {}),
+    ...(search.faction === "alliance" || search.faction === "horde"
+      ? { faction: search.faction }
+      : {}),
+    ...(typeof search.realm === "string" && search.realm.trim()
+      ? { realm: search.realm.trim() }
+      : {}),
+    ...(search.role === "tank" || search.role === "healer" || search.role === "dps"
+      ? { role: search.role }
+      : {}),
+  }),
   head: ({ params }) => {
     const flLabel = getFlavorInfo(resolveRouteFlavor(params.flavor) ?? "forever").label;
     return buildOgMeta({
@@ -39,6 +62,7 @@ export const Route = createFileRoute("/{-$flavor}/guilds")({
 
 function GuildsRouteComponent() {
   const params = Route.useParams();
+  const search = Route.useSearch();
   const navigate = useNavigate();
   const { activeFlavor } = useWebShell();
   const effectiveFlavor = params.flavor
@@ -66,6 +90,19 @@ function GuildsRouteComponent() {
     <WebGuildRankingsView
       flavor={effectiveFlavor}
       rankings={rankings}
+      initialTab={search.tab}
+      initialQuery={search.q}
+      initialFaction={search.faction}
+      initialRealm={search.realm}
+      initialLfgRole={search.role}
+      onFiltersChange={(next) => {
+        void navigate({
+          to: "/{-$flavor}/guilds",
+          params: { flavor: flSlug },
+          search: next,
+          replace: true,
+        });
+      }}
       onSelectGuild={(slug) => {
         void navigate({
           to: "/{-$flavor}/guild/$slug",

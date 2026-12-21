@@ -4,7 +4,24 @@ import { PublicRaidFinderView } from "../../../shared/PublicRaidFinderView";
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
+interface RaidsSearchParams {
+  instance?: string;
+  loot?: string;
+  role?: "tank" | "healer" | "dps";
+}
+
 export const Route = createFileRoute("/{-$flavor}/raids")({
+  validateSearch: (search: Record<string, unknown>): RaidsSearchParams => ({
+    ...(typeof search.instance === "string" && search.instance.trim()
+      ? { instance: search.instance.trim() }
+      : {}),
+    ...(typeof search.loot === "string" && search.loot.trim()
+      ? { loot: search.loot.trim() }
+      : {}),
+    ...(search.role === "tank" || search.role === "healer" || search.role === "dps"
+      ? { role: search.role }
+      : {}),
+  }),
   loader: async ({ params }) => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     return { flavor: fl };
@@ -29,6 +46,7 @@ export const Route = createFileRoute("/{-$flavor}/raids")({
 function RaidsRouteComponent() {
   const { flavor } = Route.useLoaderData();
   const params = Route.useParams();
+  const search = Route.useSearch();
   const navigate = useNavigate();
   const { activeFlavor } = useWebShell();
   const effectiveFlavor = params.flavor
@@ -39,6 +57,17 @@ function RaidsRouteComponent() {
   return (
     <PublicRaidFinderView
       flavor={effectiveFlavor}
+      initialInstance={search.instance}
+      initialLoot={search.loot}
+      initialRole={search.role}
+      onFiltersChange={(next) => {
+        void navigate({
+          to: "/{-$flavor}/raids",
+          params: { flavor: flSlug },
+          search: next,
+          replace: true,
+        });
+      }}
       onOpenGuild={(slug) => {
         void navigate({
           to: "/{-$flavor}/guild/$slug",

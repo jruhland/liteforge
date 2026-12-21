@@ -5,7 +5,34 @@ import { WebGuidesView } from "../../../shared/WebGuidesView";
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
+interface GuidesSearchParams {
+  tab?: "encounters" | "raid-planner" | "community";
+  class?: string;
+  spec?: string;
+  instance?: string;
+  filter?: "dungeon" | "raid";
+}
+
 export const Route = createFileRoute("/{-$flavor}/guides")({
+  validateSearch: (search: Record<string, unknown>): GuidesSearchParams => ({
+    ...(search.tab === "encounters" ||
+    search.tab === "raid-planner" ||
+    search.tab === "community"
+      ? { tab: search.tab }
+      : {}),
+    ...(typeof search.class === "string" && search.class.trim()
+      ? { class: search.class.trim().toLowerCase() }
+      : {}),
+    ...(typeof search.spec === "string" && search.spec.trim()
+      ? { spec: search.spec.trim().toLowerCase() }
+      : {}),
+    ...(typeof search.instance === "string" && search.instance.trim()
+      ? { instance: search.instance.trim().toLowerCase() }
+      : {}),
+    ...(search.filter === "dungeon" || search.filter === "raid"
+      ? { filter: search.filter }
+      : {}),
+  }),
   loader: async ({ params }) => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     const res = await sharedClient
@@ -42,6 +69,7 @@ export const Route = createFileRoute("/{-$flavor}/guides")({
 function GuidesRouteComponent() {
   const { packs, flavor } = Route.useLoaderData();
   const params = Route.useParams();
+  const search = Route.useSearch();
   const navigate = useNavigate();
   const { activeFlavor } = useWebShell();
   const effectiveFlavor = params.flavor
@@ -53,6 +81,19 @@ function GuidesRouteComponent() {
     <WebGuidesView
       activeFlavor={effectiveFlavor}
       initialPacks={packs}
+      initialTab={search.tab}
+      initialClass={search.class}
+      initialSpec={search.spec}
+      initialInstance={search.instance}
+      initialInstanceFilter={search.filter}
+      onStateChange={(next) => {
+        void navigate({
+          to: "/{-$flavor}/guides",
+          params: { flavor: flSlug },
+          search: next,
+          replace: true,
+        });
+      }}
       onOpenCodex={(q, kind) => {
         void navigate({
           to: "/{-$flavor}/codex",
@@ -73,7 +114,7 @@ function GuidesRouteComponent() {
         void navigate({
           to: "/{-$flavor}/armory/planner",
           params: { flavor: flSlug },
-          search: { class: classId } as never,
+          search: { class: classId },
         });
       }}
       onOpenPacks={() => {

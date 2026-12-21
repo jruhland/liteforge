@@ -562,6 +562,18 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
 export interface WebGuidesViewProps {
   activeFlavor: string;
   initialPacks: WebCommunityPackSummary[];
+  initialTab?: "leveling" | "encounters" | "raid-planner" | "community";
+  initialClass?: string;
+  initialSpec?: string;
+  initialInstance?: string;
+  initialInstanceFilter?: "all" | "dungeon" | "raid";
+  onStateChange?: (next: {
+    tab?: "encounters" | "raid-planner" | "community";
+    class?: string;
+    spec?: string;
+    instance?: string;
+    filter?: "dungeon" | "raid";
+  }) => void;
   onOpenCodex?: (q?: string, kind?: string) => void;
   onOpenPlanner?: (classId: string) => void;
   onOpenPacks?: () => void;
@@ -572,6 +584,12 @@ export interface WebGuidesViewProps {
 export function WebGuidesView({
   activeFlavor,
   initialPacks,
+  initialTab,
+  initialClass,
+  initialSpec,
+  initialInstance,
+  initialInstanceFilter,
+  onStateChange,
   onOpenCodex,
   onOpenPlanner,
   onOpenPacks,
@@ -580,7 +598,9 @@ export function WebGuidesView({
 }: WebGuidesViewProps) {
   const flInfo = getFlavorInfo(activeFlavor);
   const [guidesCfg, setGuidesCfg] = useState<GuidesBackendConfig | null>(null);
-  const [guideTab, setGuideTab] = useState<"leveling" | "encounters" | "raid-planner" | "community">("leveling");
+  const [guideTab, setGuideTab] = useState<"leveling" | "encounters" | "raid-planner" | "community">(
+    initialTab || "leveling",
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -598,11 +618,40 @@ export function WebGuidesView({
       cancelled = true;
     };
   }, [activeFlavor]);
-  const [instanceFilter, setInstanceFilter] = useState<"all" | "dungeon" | "raid">("all");
-  const [selectedInstanceId, setSelectedInstanceId] = useState("onyxia");
-  const [selectedClassId, setSelectedClassId] = useState("hunter");
-  const [selectedSpecKey, setSelectedSpecKey] = useState("bm");
+  const [instanceFilter, setInstanceFilter] = useState<"all" | "dungeon" | "raid">(
+    initialInstanceFilter || "all",
+  );
+  const [selectedInstanceId, setSelectedInstanceId] = useState(
+    initialInstance || "onyxia",
+  );
+  const [selectedClassId, setSelectedClassId] = useState(
+    initialClass || "hunter",
+  );
+  const [selectedSpecKey, setSelectedSpecKey] = useState(
+    initialSpec || "bm",
+  );
   const [searchQuery, setSearchQuery] = useState("");
+
+  const pushState = (patch: Partial<{
+    tab: "leveling" | "encounters" | "raid-planner" | "community";
+    class: string;
+    spec: string;
+    instance: string;
+    filter: "all" | "dungeon" | "raid";
+  }>) => {
+    const nextTab = patch.tab ?? guideTab;
+    const nextClass = patch.class ?? selectedClassId;
+    const nextSpec = patch.spec ?? selectedSpecKey;
+    const nextInst = patch.instance ?? selectedInstanceId;
+    const nextFilter = patch.filter ?? instanceFilter;
+    onStateChange?.({
+      tab: nextTab !== "leveling" ? nextTab : undefined,
+      class: nextClass !== "hunter" ? nextClass : undefined,
+      spec: nextSpec !== "bm" ? nextSpec : undefined,
+      instance: nextInst !== "onyxia" ? nextInst : undefined,
+      filter: nextFilter !== "all" ? nextFilter : undefined,
+    });
+  };
 
   const filteredInstances = useMemo(
     () =>
@@ -694,28 +743,40 @@ export function WebGuidesView({
         <button
           type="button"
           className={`lf-mini-btn ${guideTab === "leveling" ? "active" : ""}`}
-          onClick={() => setGuideTab("leveling")}
+          onClick={() => {
+            setGuideTab("leveling");
+            pushState({ tab: "leveling" });
+          }}
         >
           Class &amp; 1–60 Leveling
         </button>
         <button
           type="button"
           className={`lf-mini-btn ${guideTab === "encounters" ? "active" : ""}`}
-          onClick={() => setGuideTab("encounters")}
+          onClick={() => {
+            setGuideTab("encounters");
+            pushState({ tab: "encounters" });
+          }}
         >
           Dungeons &amp; Raids ({INSTANCE_GUIDES.length})
         </button>
         <button
           type="button"
           className={`lf-mini-btn ${guideTab === "raid-planner" ? "active" : ""}`}
-          onClick={() => setGuideTab("raid-planner")}
+          onClick={() => {
+            setGuideTab("raid-planner");
+            pushState({ tab: "raid-planner" });
+          }}
         >
           Raid &amp; Dual-Spec Planner
         </button>
         <button
           type="button"
           className={`lf-mini-btn ${guideTab === "community" ? "active" : ""}`}
-          onClick={() => setGuideTab("community")}
+          onClick={() => {
+            setGuideTab("community");
+            pushState({ tab: "community" });
+          }}
         >
           Community Guides
         </button>
@@ -734,7 +795,10 @@ export function WebGuidesView({
                   key={t}
                   type="button"
                   className={`lf-guides-class-pill ${instanceFilter === t ? "active" : ""}`}
-                  onClick={() => setInstanceFilter(t)}
+                  onClick={() => {
+                    setInstanceFilter(t);
+                    pushState({ filter: t });
+                  }}
                 >
                   {t === "all" ? "All Instances" : t === "dungeon" ? "Dungeons" : "Raids"}
                 </button>
@@ -757,7 +821,10 @@ export function WebGuidesView({
                 key={inst.id}
                 type="button"
                 className={`lf-guides-class-pill ${activeInstance.id === inst.id ? "active" : ""}`}
-                onClick={() => setSelectedInstanceId(inst.id)}
+                onClick={() => {
+                  setSelectedInstanceId(inst.id);
+                  pushState({ instance: inst.id });
+                }}
               >
                 <span className="lf-guides-lvl-badge" style={{ padding: "1px 6px" }}>
                   {inst.levelRange}
@@ -850,6 +917,7 @@ export function WebGuidesView({
               onClick={() => {
                 setSelectedClassId(cls.id);
                 setSelectedSpecKey(cls.specs[0].key);
+                pushState({ class: cls.id, spec: cls.specs[0].key });
               }}
             >
               <span
@@ -868,7 +936,10 @@ export function WebGuidesView({
                 key={sp.key}
                 type="button"
                 className={`lf-mini-btn ${sp.key === activeSpec.key ? "active" : ""}`}
-                onClick={() => setSelectedSpecKey(sp.key)}
+                onClick={() => {
+                  setSelectedSpecKey(sp.key);
+                  pushState({ spec: sp.key });
+                }}
               >
                 {sp.specName}
               </button>

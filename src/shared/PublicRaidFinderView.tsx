@@ -36,18 +36,47 @@ const LOOT_RULE_LABELS: Record<string, string> = {
 
 export function PublicRaidFinderView({
   flavor,
+  initialInstance,
+  initialLoot,
+  initialRole,
+  onFiltersChange,
   onOpenGuild,
 }: {
   flavor: string;
+  initialInstance?: string;
+  initialLoot?: string;
+  initialRole?: "all" | "tank" | "healer" | "dps";
+  onFiltersChange?: (next: {
+    instance?: string;
+    loot?: string;
+    role?: "tank" | "healer" | "dps";
+  }) => void;
   onOpenGuild: (slug: string) => void;
 }) {
   const { isAuthed, characters: myChars } = useAccount();
   const [raids, setRaids] = useState<PublicRaid[]>([]);
   const [instances, setInstances] = useState<Array<{ name: string; maxPlayers: number }>>([]);
-  const [instFilter, setInstFilter] = useState("");
-  const [lootFilter, setLootFilter] = useState("all");
-  const [roleFilter, setRoleFilter] = useState<"all" | "tank" | "healer" | "dps">("all");
+  const [instFilter, setInstFilter] = useState(initialInstance || "");
+  const [lootFilter, setLootFilter] = useState(initialLoot || "all");
+  const [roleFilter, setRoleFilter] = useState<"all" | "tank" | "healer" | "dps">(
+    initialRole || "all",
+  );
   const [loading, setLoading] = useState(true);
+
+  const pushFilters = (patch: Partial<{
+    instance: string;
+    loot: string;
+    role: "all" | "tank" | "healer" | "dps";
+  }>) => {
+    const nextInst = patch.instance ?? instFilter;
+    const nextLoot = patch.loot ?? lootFilter;
+    const nextRole = patch.role ?? roleFilter;
+    onFiltersChange?.({
+      instance: nextInst.trim() || undefined,
+      loot: nextLoot !== "all" ? nextLoot : undefined,
+      role: nextRole !== "all" ? nextRole : undefined,
+    });
+  };
 
   // 1-click RSVP state
   const [activeRaidId, setActiveRaidId] = useState<number | null>(null);
@@ -157,7 +186,11 @@ export function PublicRaidFinderView({
             className="lf-input"
             aria-label="Filter by raid instance"
             value={instFilter}
-            onChange={(e) => setInstFilter(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setInstFilter(next);
+              pushFilters({ instance: next });
+            }}
           >
             <option value="">All Instances</option>
             {instances.map((i) => (
@@ -171,7 +204,11 @@ export function PublicRaidFinderView({
             className="lf-input"
             aria-label="Filter by loot rule"
             value={lootFilter}
-            onChange={(e) => setLootFilter(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setLootFilter(next);
+              pushFilters({ loot: next });
+            }}
           >
             <option value="all">All Loot Rules</option>
             {Object.entries(LOOT_RULE_LABELS).map(([k, lbl]) => (
@@ -187,7 +224,10 @@ export function PublicRaidFinderView({
                 key={role}
                 type="button"
                 className={roleFilter === role ? "active" : ""}
-                onClick={() => setRoleFilter(role)}
+                onClick={() => {
+                  setRoleFilter(role);
+                  pushFilters({ role });
+                }}
               >
                 {role === "all" ? "All Roles" : `Needs ${role.toUpperCase()}`}
               </button>

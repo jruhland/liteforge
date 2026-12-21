@@ -19,16 +19,41 @@ export function WebPacksView(props: {
   activeFlavor?: string;
   authUser?: SharedAuthUser | null;
   initialPacks?: WebCommunityPackSummary[];
+  initialQuery?: string;
+  initialKind?: string;
+  initialScope?: "public" | "guild" | "mine";
+  onFiltersChange?: (next: {
+    q?: string;
+    kind?: string;
+    scope?: "guild" | "mine";
+  }) => void;
   onOpenGuildsModal?: () => void;
   showToast?: (msg: string, isErr?: boolean) => void;
 }) {
-  const [kind, setKind] = useState<string>("all");
-  const [scope, setScope] = useState<"public" | "guild" | "mine">("public");
+  const [kind, setKind] = useState<string>(props.initialKind || "all");
+  const [scope, setScope] = useState<"public" | "guild" | "mine">(
+    props.initialScope || "public",
+  );
   const [guilds, setGuilds] = useState<LiteForgeGuild[]>([]);
   const [selectedGuildId, setSelectedGuildId] = useState<number | null>(null);
   const flavor = normalizeGameFlavor(props.activeFlavor || "forever");
   const [showAllFlavors, setShowAllFlavors] = useState(false);
-  const [query, setQuery] = useState<string>("");
+  const [query, setQuery] = useState<string>(props.initialQuery || "");
+
+  const pushFilters = (patch: Partial<{
+    q: string;
+    kind: string;
+    scope: "public" | "guild" | "mine";
+  }>) => {
+    const nextQ = patch.q ?? query;
+    const nextKind = patch.kind ?? kind;
+    const nextScope = patch.scope ?? scope;
+    props.onFiltersChange?.({
+      q: nextQ.trim() || undefined,
+      kind: nextKind !== "all" ? nextKind : undefined,
+      scope: nextScope !== "public" ? nextScope : undefined,
+    });
+  };
   const [packs, setPacks] = useState<WebCommunityPackSummary[]>(
     () => props.initialPacks ?? [],
   );
@@ -152,7 +177,10 @@ export function WebPacksView(props: {
             <button
               type="button"
               className={scope === "public" ? "active" : ""}
-              onClick={() => setScope("public")}
+              onClick={() => {
+                setScope("public");
+                pushFilters({ scope: "public" });
+              }}
             >
               Public
             </button>
@@ -165,6 +193,7 @@ export function WebPacksView(props: {
                   return;
                 }
                 setScope("guild");
+                pushFilters({ scope: "guild" });
               }}
             >
               Guild Packs
@@ -178,6 +207,7 @@ export function WebPacksView(props: {
                   return;
                 }
                 setScope("mine");
+                pushFilters({ scope: "mine" });
               }}
             >
               My Packs
@@ -207,21 +237,30 @@ export function WebPacksView(props: {
             <button
               type="button"
               className={kind === "all" ? "active" : ""}
-              onClick={() => setKind("all")}
+              onClick={() => {
+                setKind("all");
+                pushFilters({ kind: "all" });
+              }}
             >
               All Types
             </button>
             <button
               type="button"
               className={kind === "leveling" ? "active" : ""}
-              onClick={() => setKind("leveling")}
+              onClick={() => {
+                setKind("leveling");
+                pushFilters({ kind: "leveling" });
+              }}
             >
               Leveling Guides
             </button>
             <button
               type="button"
               className={kind === "addon" ? "active" : ""}
-              onClick={() => setKind("addon")}
+              onClick={() => {
+                setKind("addon");
+                pushFilters({ kind: "addon" });
+              }}
             >
               Addon Stacks
             </button>
@@ -233,7 +272,11 @@ export function WebPacksView(props: {
               type="text"
               placeholder="Search packs by name, class, zone, or tag..."
               value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
+              onChange={(e) => {
+                const next = e.currentTarget.value;
+                setQuery(next);
+                pushFilters({ q: next });
+              }}
             />
           </div>
         </div>
