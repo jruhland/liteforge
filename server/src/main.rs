@@ -39,8 +39,10 @@ mod game_config;
 mod game_scope;
 mod media;
 mod og_card;
+mod object_store;
 mod news;
 mod packs_auth;
+mod pg;
 mod security;
 mod seo;
 mod ttl_cache;
@@ -1568,6 +1570,7 @@ async fn main() {
     wago_sync::spawn_background_wago_poller(state.clone());
     codex_db::spawn_market_codex_bridge_worker(state.clone());
     armory::spawn_bnet_forever_backfill(state.clone());
+    pg::spawn_pg_connector(state.clone());
 
     let cors = security::build_cors_layer();
     let security_state = security::SecurityState::default();
@@ -1833,6 +1836,7 @@ async fn main() {
             "/api/v1/db/wago-sync-status",
             get(wago_sync::get_wago_sync_status),
         )
+        .route("/api/v1/db/pg-status", get(pg::get_pg_status))
         .route("/api/v1/db/zone", get(codex_db::get_codex_zone_overview))
         .route("/api/v1/db/search", get(codex_db::search_codex))
         .route(

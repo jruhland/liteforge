@@ -692,11 +692,23 @@ pub async fn get_codex_icon(
         if let Ok(cached) = fs::read(&png_path) {
             return png_response(cached);
         }
+        let s3_key = format!("media/icons/{}.png", fdid);
+        if let Some(remote) = crate::object_store::get_object(&state.http, &s3_key).await {
+            let _ = fs::create_dir_all(&icons_dir);
+            let _ = fs::write(&png_path, &remote);
+            return png_response(remote);
+        }
         match fetch_casc_blp_decoded(&state.http, &blp_dir, fdid).await {
             Ok(img) => match encode_png_rgba(&img) {
                 Ok(png) => {
                     let _ = fs::create_dir_all(&icons_dir);
                     let _ = fs::write(&png_path, &png);
+                    crate::object_store::spawn_put_object(
+                        state.http.clone(),
+                        s3_key,
+                        "image/png",
+                        png.clone(),
+                    );
                     return png_response(png);
                 }
                 Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -719,6 +731,15 @@ pub async fn get_codex_icon(
     if let Ok(cached) = fs::read(&jpg_path) {
         return jpg_response(cached);
     }
+    let s3_key = format!("media/icons/{}.jpg", slug);
+    if let Some(remote) = crate::object_store::get_object(&state.http, &s3_key).await {
+        let _ = fs::create_dir_all(&icons_dir);
+        let tmp_path = icons_dir.join(format!("{}.jpg.tmp", slug));
+        if fs::write(&tmp_path, &remote).is_ok() {
+            let _ = fs::rename(&tmp_path, &jpg_path);
+        }
+        return jpg_response(remote);
+    }
     let upstream = format!(
         "https://render.worldofwarcraft.com/us/icons/56/{}.jpg",
         slug
@@ -738,7 +759,14 @@ pub async fn get_codex_icon(
                     if fs::write(&tmp_path, &bytes).is_ok() {
                         let _ = fs::rename(&tmp_path, &jpg_path);
                     }
-                    return jpg_response(bytes.to_vec());
+                    let owned = bytes.to_vec();
+                    crate::object_store::spawn_put_object(
+                        state.http.clone(),
+                        s3_key,
+                        "image/jpeg",
+                        owned.clone(),
+                    );
+                    return jpg_response(owned);
                 }
             }
         }
