@@ -52,4 +52,17 @@ impl<V: Clone> TtlCache<V> {
         }
         guard.insert(key, (Instant::now(), val));
     }
+
+    pub fn remove(&self, key: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.remove(key);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.clear();
+        }
+    }
 }

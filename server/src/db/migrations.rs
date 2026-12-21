@@ -130,6 +130,15 @@ fn m0005_raid_assignments(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+fn m0006_raid_events_report_code(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_column(
+        conn,
+        "guild_raid_events",
+        "report_code",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+}
+
 /// Ordered, immutable list of schema migrations.
 /// Append new migrations with strictly increasing `version` numbers.
 pub const MIGRATIONS: &[Migration] = &[
@@ -157,6 +166,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "raid_assignments",
         apply: m0005_raid_assignments,
+    },
+    Migration {
+        version: 6,
+        name: "raid_events_report_code",
+        apply: m0006_raid_events_report_code,
     },
 ];
 

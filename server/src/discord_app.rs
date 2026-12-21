@@ -13,9 +13,11 @@ use crate::{guild_raids, now_secs, AppState};
 const INTERACTION_PING: u64 = 1;
 const INTERACTION_APPLICATION_COMMAND: u64 = 2;
 const INTERACTION_MESSAGE_COMPONENT: u64 = 3;
+const INTERACTION_APPLICATION_COMMAND_AUTOCOMPLETE: u64 = 4;
 
 const RESPONSE_PONG: u64 = 1;
 const RESPONSE_CHANNEL_MESSAGE: u64 = 4;
+const RESPONSE_AUTOCOMPLETE_RESULT: u64 = 8;
 const EPHEMERAL_FLAG: u64 = 1 << 6;
 
 fn decode_hex(input: &str) -> Option<Vec<u8>> {
@@ -498,6 +500,89 @@ pub async fn handle_discord_interaction(
                 Ok(msg) => ephemeral_msg(msg),
                 Err(msg) => ephemeral_msg(msg),
             }
+        }
+        INTERACTION_APPLICATION_COMMAND_AUTOCOMPLETE => {
+            let (discord_uid, _) = extract_discord_user(&payload);
+            let options = payload
+                .get("data")
+                .and_then(|d| d.get("options"))
+                .and_then(|v| v.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let active_opts = match options.first() {
+                Some(sub) if sub.get("type").and_then(|v| v.as_u64()) == Some(1) => sub
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                _ => options,
+            };
+            let focused_val = active_opts
+                .iter()
+                .find(|o| o.get("focused").and_then(|v| v.as_bool()) == Some(true))
+                .and_then(|o| o.get("value").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let st = Arc::clone(&state);
+            let choices: Vec<Value> = tokio::task::spawn_blocking(move || {
+                st.db_readers.with_conn_blocking(&st.db, |db| {
+                    let Some(uid) = discord_repo::find_linked_user_id(db, &discord_uid)
+                        .ok()
+                        .flatten()
+                    else {
+                        return Vec::new();
+                    };
+                    db.prepare_cached(
+                        "SELECT name, class_name, spec_name, avg_item_level, realm
+                         FROM armory_characters
+                         WHERE user_id = ?1
+                         ORDER BY avg_item_level DESC, level DESC, synced_at DESC
+                         LIMIT 25",
+                    )
+                    .ok()
+                    .and_then(|mut stmt| {
+                        stmt.query_map(rusqlite::params![uid], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, i64>(3)?,
+                                r.get::<_, String>(4)?,
+                            ))
+                        })
+                        .ok()
+                        .map(|rows| {
+                            rows.flatten()
+                                .filter(|(name, _, _, _, _)| {
+                                    focused_val.is_empty()
+                                        || name.to_ascii_lowercase().contains(&focused_val)
+                                })
+                                .take(25)
+                                .map(|(name, cls, spec, ilvl, realm)| {
+                                    let label = if ilvl > 0 {
+                                        format!("{name} — {spec} {cls} (iLvl {ilvl}, {realm})")
+                                    } else {
+                                        format!("{name} — {spec} {cls} ({realm})")
+                                    };
+                                    json!({ "name": label.chars().take(100).collect::<String>(), "value": name })
+                                })
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_default()
+                })
+            })
+            .await
+            .unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "type": RESPONSE_AUTOCOMPLETE_RESULT,
+                    "data": { "choices": choices }
+                })),
+            )
+                .into_response()
         }
         _ => ephemeral_msg("Unsupported interaction type."),
     }

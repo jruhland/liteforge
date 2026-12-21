@@ -2095,77 +2095,88 @@ pub async fn get_log_speedruns(
         sanitize_part(&q.flavor, 24)
     };
     let lim = q.limit.unwrap_or(25).clamp(1, 50) as i64;
-    let db = state.db.lock().expect("db mutex poisoned");
-
-    let mut fastest_runs: Vec<SpeedrunReportRow> = db
-        .prepare(
-            "SELECT code, title, zone_name, realm, duration_ms, boss_kills, wipes, player_count, started_at
-             FROM log_reports
-             WHERE flavor = ?1 AND visibility = 'public' AND boss_kills > 0 AND duration_ms > 0
-             ORDER BY duration_ms ASC
-             LIMIT ?2",
-        )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![flavor, lim], |r| {
-                Ok(SpeedrunReportRow {
-                    rank: 0,
-                    code: r.get(0)?,
-                    title: r.get(1)?,
-                    zone_name: r.get(2)?,
-                    realm: r.get(3)?,
-                    duration_ms: r.get(4)?,
-                    boss_kills: r.get(5)?,
-                    wipes: r.get(6)?,
-                    player_count: r.get(7)?,
-                    started_at: r.get(8)?,
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let (fastest_runs, fastest_boss_kills) = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let mut fastest_runs: Vec<SpeedrunReportRow> = db
+                .prepare_cached(
+                    "SELECT code, title, zone_name, realm, duration_ms, boss_kills, wipes, player_count, started_at
+                     FROM log_reports
+                     WHERE flavor = ?1 AND visibility = 'public' AND boss_kills > 0 AND duration_ms > 0
+                     ORDER BY duration_ms ASC
+                     LIMIT ?2",
+                )
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map(params![fl, lim], |r| {
+                        Ok(SpeedrunReportRow {
+                            rank: 0,
+                            code: r.get(0)?,
+                            title: r.get(1)?,
+                            zone_name: r.get(2)?,
+                            realm: r.get(3)?,
+                            duration_ms: r.get(4)?,
+                            boss_kills: r.get(5)?,
+                            wipes: r.get(6)?,
+                            player_count: r.get(7)?,
+                            started_at: r.get(8)?,
+                        })
+                    })
+                    .ok()
+                    .map(|it| it.flatten().collect())
                 })
-            })
-            .ok()
-            .map(|it| it.flatten().collect())
-        })
-        .unwrap_or_default();
-    for (idx, row) in fastest_runs.iter_mut().enumerate() {
-        row.rank = idx + 1;
-    }
+                .unwrap_or_default();
+            for (idx, row) in fastest_runs.iter_mut().enumerate() {
+                row.rank = idx + 1;
+            }
 
-    let mut fastest_boss_kills: Vec<FastestBossKillRow> = db
-        .prepare(
-            "SELECT f.boss_name, r.zone_name, r.realm, r.code, f.fight_id, f.duration_ms,
-                    f.raid_size, f.raid_dps, f.deaths, r.started_at
-             FROM log_fights f
-             JOIN log_reports r ON r.code = f.report_code
-             WHERE r.flavor = ?1 AND r.visibility = 'public' AND f.is_boss = 1 AND f.kill = 1 AND f.duration_ms > 0
-             ORDER BY f.duration_ms ASC
-             LIMIT ?2",
-        )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![flavor, lim], |r| {
-                Ok(FastestBossKillRow {
-                    rank: 0,
-                    boss_name: r.get(0)?,
-                    zone_name: r.get(1)?,
-                    realm: r.get(2)?,
-                    report_code: r.get(3)?,
-                    fight_id: r.get(4)?,
-                    duration_ms: r.get(5)?,
-                    raid_size: r.get(6)?,
-                    raid_dps: r.get(7)?,
-                    deaths: r.get(8)?,
-                    started_at: r.get(9)?,
+            let mut fastest_boss_kills: Vec<FastestBossKillRow> = db
+                .prepare_cached(
+                    "SELECT f.boss_name, r.zone_name, r.realm, r.code, f.fight_id, f.duration_ms,
+                            f.raid_size, f.raid_dps, f.deaths, r.started_at
+                     FROM log_fights f
+                     JOIN log_reports r ON r.code = f.report_code
+                     WHERE r.flavor = ?1 AND r.visibility = 'public' AND f.is_boss = 1 AND f.kill = 1 AND f.duration_ms > 0
+                     ORDER BY f.duration_ms ASC
+                     LIMIT ?2",
+                )
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map(params![fl, lim], |r| {
+                        Ok(FastestBossKillRow {
+                            rank: 0,
+                            boss_name: r.get(0)?,
+                            zone_name: r.get(1)?,
+                            realm: r.get(2)?,
+                            report_code: r.get(3)?,
+                            fight_id: r.get(4)?,
+                            duration_ms: r.get(5)?,
+                            raid_size: r.get(6)?,
+                            raid_dps: r.get(7)?,
+                            deaths: r.get(8)?,
+                            started_at: r.get(9)?,
+                        })
+                    })
+                    .ok()
+                    .map(|it| it.flatten().collect())
                 })
-            })
-            .ok()
-            .map(|it| it.flatten().collect())
+                .unwrap_or_default();
+            for (idx, row) in fastest_boss_kills.iter_mut().enumerate() {
+                row.rank = idx + 1;
+            }
+            (fastest_runs, fastest_boss_kills)
         })
-        .unwrap_or_default();
-    for (idx, row) in fastest_boss_kills.iter_mut().enumerate() {
-        row.rank = idx + 1;
-    }
+    })
+    .await
+    .unwrap_or_default();
 
     (
         StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=60, stale-while-revalidate=120",
+        )],
         Json(serde_json::json!({
             "flavor": flavor,
             "fastestRuns": fastest_runs,

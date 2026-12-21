@@ -38,4 +38,6 @@ Durable principles learned from user feedback. Check these before designing or s
 
 ## Data-First Inference Principle (Zero Hardcoded Content Lists)
 - LiteForge is a **data-first index**: raids, instances, and boss lists must be **inferred directly from indexed data** (`log_reports`, `log_fights`, and `codex_npcs` scoped by `flavor`), never controlled via hardcoded allowlists or denylists.
-- Strategy/callout overlays may be layered via DB-backed `game_configs` overrides, never by shipping static raid arrays inside backend defaults.
+- **Data-first inference:** Never hardcode raid allowlists/denylists inside backend defaults; infer raids, instances, and boss lists directly from indexed data (`log_reports`, `log_fights`, and `codex_npcs` scoped by `flavor`).
+- **WAL Read Pool & Bounded TTL Caching:** Always route read-heavy HTTP handlers through `state.db_readers` / `state.codex_readers` inside `spawn_blocking`, throttle background bulk syncs with inter-chunk sleeps (not `yield_now()`), and keep in-memory caches strictly bounded (`ttl_cache.rs`) for `512 MB` single-vCPU Fly headroom.
+- **Single-draft release preparation:** `.github/workflows/release.yml` must create the draft release once in `prepare-release` before parallel platform matrix jobs run so GitHub never creates duplicate draft releases for the same tag.

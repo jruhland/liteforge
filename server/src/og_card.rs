@@ -636,6 +636,178 @@ pub async fn get_codex_og_card(
     }
 }
 
+/// OpenGraph PNG card for public Guild Profiles (`/api/v1/og/guild/{flavor}/{slug}.png`).
+pub async fn get_guild_og_card(
+    State(state): State<Arc<AppState>>,
+    AxumPath((flavor, slug_png)): AxumPath<(String, String)>,
+) -> Response {
+    let slug = slug_png.trim().trim_end_matches(".png").to_ascii_lowercase();
+    let fl = flavor.trim().to_ascii_lowercase();
+    let cache_key = format!("guild|{fl}|{slug}");
+    if let Some(cached) = og_card_cache().get(&cache_key) {
+        return png_response(cached);
+    }
+
+    let st = Arc::clone(&state);
+    let fl_c = fl.clone();
+    let slug_c = slug.clone();
+    let spec = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let row: Option<(String, String, String, String)> = db
+                .query_row(
+                    "SELECT name, realm, faction, kind FROM guilds WHERE flavor = ?1 AND slug = ?2 LIMIT 1",
+                    rusqlite::params![fl_c, slug_c],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .ok();
+            let (name, realm, faction, kind) = row?;
+            let roster_count: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM armory_characters WHERE flavor = ?1 AND LOWER(guild_name) = LOWER(?2)",
+                    rusqlite::params![fl_c, name],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let reports_count: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM log_reports r JOIN guilds g ON g.id = r.guild_id WHERE g.flavor = ?1 AND g.slug = ?2",
+                    rusqlite::params![fl_c, slug_c],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let mut lines = vec![OgLine {
+                text: format!("Realm: {realm} - {faction}"),
+                rgb: [226, 232, 240],
+            }];
+            if roster_count > 0 {
+                lines.push(OgLine {
+                    text: format!("Indexed Armory Roster: {roster_count} characters"),
+                    rgb: [147, 197, 253],
+                });
+            }
+            if reports_count > 0 {
+                lines.push(OgLine {
+                    text: format!("Uploaded Raid Logs: {reports_count} reports"),
+                    rgb: [255, 209, 0],
+                });
+            }
+            Some(OgCardSpec {
+                title: name,
+                subtitle: format!("{} - {}", kind.to_ascii_uppercase(), realm),
+                badge: format!("{} GUILD", fl_c.to_ascii_uppercase()),
+                footer: "LITEFORGE.GG - GUILD PROFILE".to_string(),
+                accent_rgb: [197, 155, 69],
+                lines,
+            })
+        })
+    })
+    .await
+    .unwrap_or(None);
+
+    let final_spec = spec.unwrap_or_else(|| OgCardSpec {
+        title: slug.clone(),
+        subtitle: "LiteForge Guild Profile".to_string(),
+        badge: format!("{} GUILD", fl.to_ascii_uppercase()),
+        footer: "LITEFORGE.GG".to_string(),
+        accent_rgb: [197, 155, 69],
+        lines: vec![],
+    });
+    match render_og_card_png(&final_spec) {
+        Ok(bytes) => {
+            og_card_cache().insert(cache_key, bytes.clone());
+            png_response(bytes)
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "OG render failed").into_response(),
+    }
+}
+
+/// OpenGraph PNG card for Armory Characters (`/api/v1/og/character/{flavor}/{realm}/{name}.png`).
+pub async fn get_character_og_card(
+    State(state): State<Arc<AppState>>,
+    AxumPath((flavor, realm, name_png)): AxumPath<(String, String, String)>,
+) -> Response {
+    let name = name_png.trim().trim_end_matches(".png").to_string();
+    let realm_clean = realm.trim().to_ascii_lowercase();
+    let fl = flavor.trim().to_ascii_lowercase();
+    let cache_key = format!("char|{fl}|{realm_clean}|{}", name.to_ascii_lowercase());
+    if let Some(cached) = og_card_cache().get(&cache_key) {
+        return png_response(cached);
+    }
+
+    let st = Arc::clone(&state);
+    let fl_c = fl.clone();
+    let realm_c = realm_clean.clone();
+    let name_c = name.clone();
+    let spec = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let row: Option<(String, String, i64, String, String, String, String, i64)> = db
+                .query_row(
+                    "SELECT name, realm, level, race, class_name, spec_name, guild_name, avg_item_level
+                     FROM armory_characters
+                     WHERE flavor = ?1 AND (LOWER(realm_slug) = ?2 OR LOWER(realm) = ?2) AND name_lower = LOWER(?3)
+                     ORDER BY avg_item_level DESC, synced_at DESC LIMIT 1",
+                    rusqlite::params![fl_c, realm_c, name_c],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ))
+                    },
+                )
+                .ok();
+            let (cname, crealm, lvl, race, cls, spec_name, guild, ilvl) = row?;
+            let mut lines = vec![OgLine {
+                text: format!("Level {lvl} {race} {spec_name} {cls}"),
+                rgb: [226, 232, 240],
+            }];
+            if ilvl > 0 {
+                lines.push(OgLine {
+                    text: format!("Average Item Level: {ilvl}"),
+                    rgb: [255, 209, 0],
+                });
+            }
+            if !guild.is_empty() {
+                lines.push(OgLine {
+                    text: format!("<{guild}> - {crealm}"),
+                    rgb: [147, 197, 253],
+                });
+            }
+            Some(OgCardSpec {
+                title: cname,
+                subtitle: format!("{crealm} - {cls}"),
+                badge: format!("{} ARMORY", fl_c.to_ascii_uppercase()),
+                footer: "LITEFORGE.GG - ARMORY PROFILE".to_string(),
+                accent_rgb: [56, 189, 248],
+                lines,
+            })
+        })
+    })
+    .await
+    .unwrap_or(None);
+
+    let final_spec = spec.unwrap_or_else(|| OgCardSpec {
+        title: name,
+        subtitle: format!("{} - LiteForge Armory", realm),
+        badge: format!("{} ARMORY", fl.to_ascii_uppercase()),
+        footer: "LITEFORGE.GG".to_string(),
+        accent_rgb: [56, 189, 248],
+        lines: vec![],
+    });
+    match render_og_card_png(&final_spec) {
+        Ok(bytes) => {
+            og_card_cache().insert(cache_key, bytes.clone());
+            png_response(bytes)
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "OG render failed").into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -23,6 +23,7 @@ mod addon_catalog;
 mod addon_mirror;
 mod armory;
 mod character_hub;
+mod codex_areas;
 mod codex_db;
 mod db;
 mod db_pool;
@@ -1640,6 +1641,14 @@ async fn main() {
             "/api/v1/og/codex/{flavor}/{kind}/{id_png}",
             get(og_card::get_codex_og_card),
         )
+        .route(
+            "/api/v1/og/guild/{flavor}/{slug_png}",
+            get(og_card::get_guild_og_card),
+        )
+        .route(
+            "/api/v1/og/character/{flavor}/{realm}/{name_png}",
+            get(og_card::get_character_og_card),
+        )
         .route("/api/v1/news", get(news::list_news_posts))
         .route("/api/v1/news/{id_or_slug}", get(news::get_news_post_detail))
         .route("/api/v1/addons/catalog", get(addon_catalog::search_addon_catalog))
@@ -1809,6 +1818,7 @@ async fn main() {
         )
         .route("/api/v1/raids/public", get(guild_raids::list_public_raids))
         .route("/api/v1/db/zones", get(codex_db::list_codex_zones))
+        .route("/api/v1/db/areas", get(codex_areas::list_codex_areas))
         .route(
             "/api/v1/db/raid-instances",
             get(codex_db::list_codex_raid_instances),

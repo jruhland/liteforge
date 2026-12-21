@@ -5644,6 +5644,15 @@ fn codex_detail_cache() -> &'static crate::ttl_cache::TtlCache<serde_json::Value
     })
 }
 
+pub fn invalidate_codex_entity(flavor: &str, kind: &str, id: i64) {
+    codex_detail_cache().remove(&format!("{kind}|{flavor}|{id}"));
+}
+
+#[allow(dead_code)]
+pub fn clear_codex_detail_cache() {
+    codex_detail_cache().clear();
+}
+
 fn codex_detail_cache_header(has_viewer: bool) -> &'static str {
     if has_viewer {
         "private, no-cache"
@@ -5708,6 +5717,7 @@ pub async fn get_codex_item(
             let fl_bg = flavor.clone();
             tokio::spawn(async move {
                 let _ = hydrate_single_item_into_codex(&st_bg, &fl_bg, item_id).await;
+                invalidate_codex_entity(&fl_bg, "item", item_id);
             });
         }
         let val = serde_json::to_value(detail).unwrap();
@@ -5772,6 +5782,20 @@ pub async fn get_codex_quest(
     let flavor = sanitize_part(&q.flavor, 24);
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
+    let cache_key = format!("quest|{flavor}|{quest_id}");
+    if !has_auth {
+        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+            return (
+                StatusCode::OK,
+                [(
+                    axum::http::header::CACHE_CONTROL,
+                    codex_detail_cache_header(false),
+                )],
+                Json(cached),
+            )
+                .into_response();
+        }
+    }
     let st = Arc::clone(&state);
     let fl = flavor.clone();
     let hdrs = headers.clone();
@@ -5795,15 +5819,21 @@ pub async fn get_codex_quest(
     .await
     .unwrap_or((None, None));
     match detail_opt {
-        Some(detail) => (
-            StatusCode::OK,
-            [(
-                axum::http::header::CACHE_CONTROL,
-                codex_detail_cache_header(viewer_uid.is_some()),
-            )],
-            Json(serde_json::to_value(detail).unwrap()),
-        )
-            .into_response(),
+        Some(detail) => {
+            let val = serde_json::to_value(detail).unwrap();
+            if viewer_uid.is_none() {
+                codex_detail_cache().insert(cache_key, val.clone());
+            }
+            (
+                StatusCode::OK,
+                [(
+                    axum::http::header::CACHE_CONTROL,
+                    codex_detail_cache_header(viewer_uid.is_some()),
+                )],
+                Json(val),
+            )
+                .into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             [(axum::http::header::CACHE_CONTROL, "public, max-age=60")],
@@ -5822,6 +5852,20 @@ pub async fn get_codex_npc(
     let flavor = sanitize_part(&q.flavor, 24);
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
+    let cache_key = format!("npc|{flavor}|{npc_id}");
+    if !has_auth {
+        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+            return (
+                StatusCode::OK,
+                [(
+                    axum::http::header::CACHE_CONTROL,
+                    codex_detail_cache_header(false),
+                )],
+                Json(cached),
+            )
+                .into_response();
+        }
+    }
     let st = Arc::clone(&state);
     let fl = flavor.clone();
     let hdrs = headers.clone();
@@ -5878,13 +5922,17 @@ pub async fn get_codex_npc(
             for v in detail.vendor_items.iter_mut() {
                 v.market_copper = market_prices.get(&v.item_id).copied();
             }
+            let val = serde_json::to_value(detail).unwrap();
+            if viewer_uid.is_none() {
+                codex_detail_cache().insert(cache_key, val.clone());
+            }
             (
                 StatusCode::OK,
                 [(
                     axum::http::header::CACHE_CONTROL,
                     codex_detail_cache_header(viewer_uid.is_some()),
                 )],
-                Json(serde_json::to_value(detail).unwrap()),
+                Json(val),
             )
                 .into_response()
         }
@@ -5906,6 +5954,20 @@ pub async fn get_codex_object(
     let flavor = sanitize_part(&q.flavor, 24);
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
+    let cache_key = format!("object|{flavor}|{object_id}");
+    if !has_auth {
+        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+            return (
+                StatusCode::OK,
+                [(
+                    axum::http::header::CACHE_CONTROL,
+                    codex_detail_cache_header(false),
+                )],
+                Json(cached),
+            )
+                .into_response();
+        }
+    }
     let st = Arc::clone(&state);
     let fl = flavor.clone();
     let hdrs = headers.clone();
@@ -5958,13 +6020,17 @@ pub async fn get_codex_object(
             } else {
                 None
             };
+            let val = serde_json::to_value(detail).unwrap();
+            if viewer_uid.is_none() {
+                codex_detail_cache().insert(cache_key, val.clone());
+            }
             (
                 StatusCode::OK,
                 [(
                     axum::http::header::CACHE_CONTROL,
                     codex_detail_cache_header(viewer_uid.is_some()),
                 )],
-                Json(serde_json::to_value(detail).unwrap()),
+                Json(val),
             )
                 .into_response()
         }
@@ -6029,6 +6095,7 @@ pub async fn get_codex_spell(
             let fl_bg = flavor.clone();
             tokio::spawn(async move {
                 let _ = hydrate_single_spell_into_codex(&st_bg, &fl_bg, spell_id).await;
+                invalidate_codex_entity(&fl_bg, "spell", spell_id);
             });
         }
         let val = serde_json::to_value(detail).unwrap();

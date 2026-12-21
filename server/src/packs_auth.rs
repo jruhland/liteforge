@@ -2109,12 +2109,23 @@ pub async fn list_guilds(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
-        return (StatusCode::OK, Json(serde_json::json!({ "guilds": [] }))).into_response();
-    };
-    let guilds = list_user_guilds_in_db(&db, user.id);
-    (StatusCode::OK, Json(serde_json::json!({ "guilds": guilds }))).into_response()
+    let st = Arc::clone(&state);
+    let guilds = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let Some(user) = authenticate_headers(db, &headers) else {
+                return Vec::new();
+            };
+            list_user_guilds_in_db(db, user.id)
+        })
+    })
+    .await
+    .unwrap_or_default();
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "private, no-cache")],
+        Json(serde_json::json!({ "guilds": guilds })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
