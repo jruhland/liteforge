@@ -11995,3 +11995,204 @@ a.lf-dropdown-sync-btn {
 [cmdk-item]:hover {
   background: rgba(212, 168, 83, 0.16);
 }
+
+/* ============================================================================
+   LiteForge Design System — Global Dark Form Controls & Component Primitives
+   Ensures zero unstyled white browser-default inputs/selects/textareas ever appear.
+   ============================================================================ */
+:root {
+  color-scheme: dark;
+  --lf-surface-input: rgba(11, 16, 30, 0.9);
+  --lf-surface-card: rgba(15, 21, 38, 0.85);
+  --lf-border-subtle: rgba(148, 163, 184, 0.22);
+  --lf-border-focus: rgba(212, 168, 83, 0.72);
+  --lf-gold: #d4a853;
+  --lf-gold-bright: #f3d999;
+  --lf-ink: #eef2f9;
+  --lf-ink-muted: #94a3b8;
+}
+
+/* Safe dark baseline for any bare form control */
+input[type="text"],
+input[type="search"],
+input[type="number"],
+input[type="time"],
+input[type="date"],
+input[type="datetime-local"],
+input[type="email"],
+input[type="url"],
+input[type="password"],
+textarea,
+select {
+  color-scheme: dark;
+  background-color: var(--lf-surface-input);
+  color: var(--lf-ink);
+  border: 1px solid var(--lf-border-subtle);
+  border-radius: 7px;
+  font-family: inherit;
+}
+
+input[type="text"]::placeholder,
+input[type="search"]::placeholder,
+input[type="email"]::placeholder,
+input[type="url"]::placeholder,
+input[type="password"]::placeholder,
+textarea::placeholder {
+  color: #64748b;
+}
+
+/* Canonical `.lf-input`, `.lf-select`, `.lf-textarea` */
+.lf-input,
+.lf-select,
+.lf-textarea {
+  color-scheme: dark;
+  background-color: var(--lf-surface-input);
+  color: var(--lf-ink);
+  border: 1px solid var(--lf-border-subtle);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 0.86rem;
+  font-family: inherit;
+  line-height: 1.4;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  box-sizing: border-box;
+}
+
+.lf-input::placeholder,
+.lf-textarea::placeholder {
+  color: #64748b;
+}
+
+.lf-input:hover:not(:disabled),
+.lf-select:hover:not(:disabled),
+.lf-textarea:hover:not(:disabled) {
+  border-color: rgba(148, 163, 184, 0.4);
+}
+
+.lf-input:focus,
+.lf-select:focus,
+.lf-textarea:focus {
+  outline: none;
+  border-color: var(--lf-border-focus);
+  box-shadow: 0 0 0 2px rgba(212, 168, 83, 0.2);
+}
+
+.lf-input:disabled,
+.lf-select:disabled,
+.lf-textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lf-textarea {
+  min-height: 76px;
+  resize: vertical;
+}
+
+/* Canonical button variants */
+.lf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  font-family: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.lf-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lf-btn-sm {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+}
+
+.lf-btn-md {
+  padding: 7px 14px;
+  font-size: 0.86rem;
+}
+
+.lf-btn-secondary {
+  background: rgba(30, 41, 59, 0.78);
+  color: var(--lf-ink);
+  border: 1px solid var(--lf-border-subtle);
+}
+
+.lf-btn-secondary:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.85);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.lf-btn-ghost {
+  background: transparent;
+  color: var(--lf-ink-muted);
+  border: 1px solid transparent;
+}
+
+.lf-btn-ghost:hover:not(:disabled) {
+  color: var(--lf-ink);
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.lf-btn-danger {
+  background: rgba(127, 29, 29, 0.42);
+  color: #fecaca;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
+.lf-btn-danger:hover:not(:disabled) {
+  background: rgba(153, 27, 27, 0.58);
+}
+
+.lf-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(30, 41, 59, 0.78);
+  color: var(--lf-ink-muted);
+  border: 1px solid var(--lf-border-subtle);
+}
+
+.lf-badge-gold {
+  background: rgba(212, 168, 83, 0.16);
+  color: var(--lf-gold-bright);
+  border-color: rgba(212, 168, 83, 0.4);
+}
+
+.lf-empty-state {
+  padding: 24px 18px;
+  text-align: center;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px dashed var(--lf-border-subtle);
+  color: var(--lf-ink-muted);
+  font-size: 0.88rem;
+}
+
+.lf-skeleton {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    rgba(30, 41, 59, 0.45) 25%,
+    rgba(51, 65, 85, 0.6) 50%,
+    rgba(30, 41, 59, 0.45) 75%
+  );
+  background-size: 200% 100%;
+  animation: lf-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes lf-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}

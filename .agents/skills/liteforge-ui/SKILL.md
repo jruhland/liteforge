@@ -1,0 +1,45 @@
+---
+name: liteforge-ui
+description: Design system, component library, accessibility, and performance rules for building LiteForge web and desktop UI. Always use when creating or editing UI components, routes, forms, tables, or modals in `src/`.
+---
+
+# LiteForge UI Design & Engineering Skill
+
+## 1. Use the Component Library (`src/shared/components`)
+Always import form controls and domain pickers from `src/shared/components` instead of writing bare, unstyled HTML inputs or duplicate dropdowns:
+
+- **Form primitives:** `Input`, `SearchInput`, `Textarea`, `Select`, `Button` (`primary` | `secondary` | `ghost` | `danger`), `Card`, `Badge`, `EmptyState`, `Skeleton`.
+- **Rich domain pickers (NEVER plain `<select>` or free-text inputs for these):**
+  - Characters / players → `CharacterPicker` + `CharacterAvatar` (portrait icon, class color, realm, level, spec, ilvl).
+  - Items / Soft Reserves / Wishlist → `ItemPicker` (Codex icon, quality color, ilvl/subtype metadata).
+  - WoW entity links & tooltips → `WowIcon`, `WowItemTrigger`, `WowSpellTrigger`.
+  - Guild recruitment → `ClassSpecNeedsPicker`, `WeeklyRaidCalendarPicker` (supports per-day times & durations).
+
+## 2. Dark Theme Tokens & Zero White Inputs
+- `:root` sets `color-scheme: dark` in `src/styles.css`.
+- Always apply `.lf-input` / `.lf-select` / `.lf-textarea` (or import the matching primitive from `src/shared/components`).
+- Use design tokens: `--lf-surface-input`, `--lf-surface-card`, `--lf-border-subtle`, `--lf-border-focus`, `--lf-gold`, `--lf-gold-bright`, `--lf-ink`, `--lf-ink-muted`.
+
+## 3. Navigation, Links & Accessibility (a11y)
+- Every clickable navigation target (Codex browse rows, guild cards, roster members, raid logs, quest requirements, command palette items) MUST use a real `<a href={...}>` or TanStack `<Link>` so:
+  - Right-click → Open in New Tab works natively.
+  - Middle-click / `Cmd+Click` / `Ctrl+Click` opens a new tab natively.
+  - Keyboard `Tab` + `Enter` works natively.
+- To preserve instant SPA navigation without breaking browser behavior, guard `onClick` with:
+  ```tsx
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  e.preventDefault();
+  navigate(...);
+  ```
+- Every icon-only button and form control needs an explicit `aria-label`.
+
+## 4. Performance & Non-Blocking Routes
+- Avoid blocking TanStack Router `loader:` awaits on slow API endpoints — prefer React Query (`useQuery`) with `staleTime` caching and inline `<Skeleton />` / loading states so route transitions feel instantaneous.
+- Never fetch unbounded multi-megabyte JSON dumps on initial mount (always pass `limit=` and debounced `q=` for Market / Codex lists).
+- Keep the `Cmd+K` / `Ctrl+K` palette (`src/web/CommandPalette.tsx`, powered by `cmdk`) updated when adding major top-level routes.
+
+## 5. Verification Before Release
+Run all three builds before committing:
+```bash
+pnpm build:web && pnpm build && pnpm build:ota
+```
