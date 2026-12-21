@@ -1111,9 +1111,9 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
     end
   end
 
-  -- Dynamic level-aware catch-up (active at Lv 12+ once dungeons & multi-zone hubs unlock):
-  -- Explicit sync/catchUpFrontier triggers at +2 levels ahead; live autoSync triggers at +3 levels ahead.
-  if playerLevel >= 12 then
+  -- Automatic level-aware catch-up (active at Lv 3+): keeps the route aligned automatically
+  -- without requiring a manual "Catch Up" button (flight paths, class quests & active log quests stay preserved).
+  if playerLevel >= 3 then
     local activeStep = nil
     for i = 1, #route do
       if not getStepStatus(progress, route[i]) then
@@ -1123,7 +1123,7 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
     end
     if activeStep then
       local activeLvl = tonumber(activeStep.lvl) or 1
-      local threshold = catchUpFrontier and 2 or 3
+      local threshold = catchUpFrontier and 1 or 2
       if playerLevel >= activeLvl + threshold then
         local hasPrior = (next(progress) ~= nil)
         if hasPrior and pushGuideUndo then
@@ -1133,11 +1133,11 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
         if lvlSkipped > 0 then
           changed = changed + lvlSkipped
           print(string.format(
-            "|cFFD4A853LiteForge Guide:|r Level %d catch-up skipped %d outleveled Lv %d–%d step%s (preserved flight paths, class quests & active quests — click Undo on HUD to restore).",
+            "|cFFD4A853LiteForge Guide:|r Auto-synced to Level %d — skipped %d outleveled Lv %d–%d step%s (preserved flight paths, class quests & active quests — click Undo to restore).",
             playerLevel,
             lvlSkipped,
             activeLvl,
-            math.max(activeLvl, playerLevel - 2),
+            math.max(activeLvl, playerLevel - 1),
             lvlSkipped == 1 and "" or "s"
           ))
         end
@@ -2018,7 +2018,7 @@ local function createGuideHUD()
   local rDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.25, 0.28, 0.38, 0.8)
   rDrawer:SetPoint("TOPLEFT", 0, -26)
   rDrawer:SetPoint("TOPRIGHT", 0, -26)
-  rDrawer:SetHeight(104)
+  rDrawer:SetHeight(76)
   f.rDrawer = rDrawer
 
   local rLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2100,21 +2100,9 @@ local function createGuideHUD()
   attachTooltip(
     autoBtn,
     "Automatic Quest Sync",
-    "When ON, turning in quests, accepting quests, leveling up, or training automatically advances the guide."
+    "When ON, turning in quests, accepting quests, leveling up, or training automatically aligns and advances the guide."
   )
   f.autoBtn = autoBtn
-
-  local drawerSyncBtn = makeFlatButton(rDrawer, "⚡ Catch Up to My Character", W - 28, 20, "gold")
-  drawerSyncBtn:SetPoint("BOTTOMLEFT", 8, 6)
-  drawerSyncBtn:SetScript("OnClick", function()
-    showRouteDrawer = false
-    triggerManualLevelCatchUp()
-  end)
-  attachTooltip(
-    drawerSyncBtn,
-    "Scan & Catch Up",
-    "Checks all completed quests, your active quest log, and your level to align the guide to your exact progress."
-  )
 
   local specLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   specLbl:SetPoint("TOPLEFT", 8, -76)
@@ -2243,10 +2231,6 @@ local function createGuideHUD()
 
   local trackBtn = makeFlatButton(card, "Sync Quest Tracker", W - 32, 20, "indigo")
   f.trackBtn = trackBtn
-
-  local catchUpBtn = makeFlatButton(card, "⚡ Catch Up to Level", W - 32, 20, "gold")
-  catchUpBtn:SetScript("OnClick", triggerManualLevelCatchUp)
-  f.catchUpBtn = catchUpBtn
 
   -- Action Buttons inside Active Card
   local actRow = CreateFrame("Frame", nil, card)
@@ -2509,7 +2493,7 @@ refreshGuideHUD = function()
     end
     local hasDualSpec = bindSpecButtons(f.rSpecBtn1, f.rSpecBtn2)
     f.rSpecLbl:SetShown(hasDualSpec)
-    local rHeight = hasDualSpec and 128 or 104
+    local rHeight = hasDualSpec and 100 or 76
     f.rDrawer:SetHeight(rHeight)
     yCursor = yCursor - rHeight - 6
   else
@@ -2771,20 +2755,7 @@ refreshGuideHUD = function()
     f.trackBtn:Hide()
   end
 
-  -- 1-Click Dynamic Level Catch-Up button when player outlevels current route (e.g. after dungeon runs)
-  local catchUpCount, outleveledFrom = 0, nil
-  if isViewingPlayer and recLvlNum >= 3 then
-    catchUpCount, outleveledFrom = countLevelCatchUpCandidates(rec, recLvlNum)
-  end
-  if catchUpCount and catchUpCount > 0 then
-    f.catchUpBtn:ClearAllPoints()
-    f.catchUpBtn:SetPoint("TOPLEFT", f.card, "TOPLEFT", 8, innerY)
-    f.catchUpBtn.label:SetText(string.format("⚡ Catch Up → Lv %d (Skip %d Lv %d+ steps)", recLvlNum, catchUpCount, outleveledFrom or 1))
-    f.catchUpBtn:Show()
-    innerY = innerY - 24
-  else
-    f.catchUpBtn:Hide()
-  end
+  -- Catch-up is automatic on scan/login/level-up (no manual button needed)
 
   -- Action Bar
   f.actRow:Show()
