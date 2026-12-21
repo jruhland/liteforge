@@ -369,6 +369,15 @@ pub async fn search_addon_catalog(
         "popular"
     };
 
+    let intent = crate::addon_mirror::extract_addon_intent(&query_trim);
+    let effective_cat = if (!cat_trim.is_empty() && !cat_trim.eq_ignore_ascii_case("all"))
+        || intent.inferred_category.is_none()
+    {
+        cat_trim.clone()
+    } else {
+        intent.inferred_category.unwrap_or("").to_string()
+    };
+
     let cache_key = format!(
         "{}|{}|{}|{}",
         flavor,
@@ -408,9 +417,15 @@ pub async fn search_addon_catalog(
             ("pageSize", "36".to_string()),
         ];
         if !query_trim.is_empty() {
-            params.push(("searchFilter", query_trim.clone()));
+            // Send cleaned core keyword (e.g. "improve my bags" -> "bags") so upstream matches
+            let upstream_q = if !intent.upstream_keyword.is_empty() {
+                intent.upstream_keyword.clone()
+            } else {
+                query_trim.clone()
+            };
+            params.push(("searchFilter", upstream_q));
         }
-        if let Some(cid) = cf_category_id_for_filter(&cat_trim) {
+        if let Some(cid) = cf_category_id_for_filter(&effective_cat) {
             params.push(("categoryId", cid.to_string()));
         }
 
@@ -459,9 +474,64 @@ pub async fn search_addon_catalog(
         }
     }
 
-    // 2. Merge matching Curated Open-Source Addons (LiteForge Companion, Questie, ElvUI, etc.)
+    // 2. Merge self-hosted Hybrid FTS5 + 128-dim Vector Search hits from `addon_index`
+    if !query_trim.is_empty() {
+        let mirror_hits = {
+            let db = state.db.lock().unwrap();
+            crate::addon_mirror::hybrid_search_addons(
+                &db,
+                &intent.expanded_query,
+                &effective_cat,
+                &flavor,
+                0,
+                24,
+            )
+            .0
+        };
+        for m in mirror_hits {
+            let dkey = norm_dedupe_name(&m.name);
+            if seen_names.contains(&dkey) {
+                continue;
+            }
+            if !dkey.is_empty() {
+                seen_names.insert(dkey);
+            }
+            let author = m
+                .authors
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "Author".to_string());
+            let cats: Vec<String> = m.categories.into_iter().take(3).map(|c| c.name).collect();
+            combined.push(WebCatalogAddon {
+                id: format!("cf:{}", m.id),
+                provider: "curseforge".to_string(),
+                external_id: m.id.to_string(),
+                name: m.name,
+                author,
+                summary: m.summary,
+                download_count: m.download_count.max(0) as u64,
+                thumbnail_url: m.logo.map(|l| l.thumbnail_url),
+                website_url: m.links.map(|l| l.website_url).filter(|u| !u.is_empty()),
+                install_deeplink: Some(format!("liteforge://install?addonId={}", m.id)),
+                categories: cats,
+                last_updated: m.date_modified,
+                latest_version: None,
+            });
+        }
+    }
+
+    // 3. Merge matching Curated Open-Source Addons using vector similarity + intent match
     let q_low = query_trim.to_ascii_lowercase();
     let cat_low = cat_trim.to_ascii_lowercase();
+    let eff_cat_low = effective_cat.to_ascii_lowercase();
+    let q_vec = if !query_trim.is_empty() {
+        Some(crate::addon_mirror::compute_text_embedding(
+            &intent.expanded_query,
+        ))
+    } else {
+        None
+    };
+    let mut curated_scored: Vec<(f32, WebCatalogAddon, bool)> = Vec::new();
     for cur in CURATED_ADDONS {
         if !cur.flavors.contains(&flavor.as_str()) {
             continue;
@@ -472,20 +542,28 @@ pub async fn search_addon_catalog(
         {
             continue;
         }
-        if !q_low.is_empty()
-            && !cur.name.to_ascii_lowercase().contains(&q_low)
-            && !cur.summary.to_ascii_lowercase().contains(&q_low)
-            && !cur.author.to_ascii_lowercase().contains(&q_low)
-        {
-            continue;
-        }
+        let doc_text = format!("{} {} {} {}", cur.name, cur.author, cur.category, cur.summary);
+        let vec_score = if let Some(ref qv) = q_vec {
+            let dv = crate::addon_mirror::compute_text_embedding(&doc_text);
+            let sim = crate::addon_mirror::cosine_similarity(qv, &dv).max(0.0);
+            let exact = cur.name.to_ascii_lowercase().contains(&q_low)
+                || cur.summary.to_ascii_lowercase().contains(&q_low)
+                || cur.author.to_ascii_lowercase().contains(&q_low);
+            let cat_match = !eff_cat_low.is_empty()
+                && cur.category.to_ascii_lowercase().contains(&eff_cat_low);
+            if !exact && !cat_match && sim < 0.18 {
+                continue;
+            }
+            sim + if exact { 0.45 } else { 0.0 } + if cat_match { 0.35 } else { 0.0 }
+        } else {
+            0.0
+        };
         let dkey = norm_dedupe_name(cur.name);
         if seen_names.contains(&dkey) {
             continue;
         }
         seen_names.insert(dkey);
 
-        // Pin LiteForge Companion at top when browsing Forever / Quests or empty search
         let item = WebCatalogAddon {
             id: format!("{}:{}", cur.provider, cur.ext_id),
             provider: cur.provider.to_string(),
@@ -501,7 +579,11 @@ pub async fn search_addon_catalog(
             last_updated: None,
             latest_version: None,
         };
-        if cur.ext_id == "jruhland/liteforge" {
+        curated_scored.push((vec_score, item, cur.ext_id == "jruhland/liteforge"));
+    }
+    curated_scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    for (_, item, is_companion) in curated_scored {
+        if is_companion && query_trim.is_empty() {
             combined.insert(0, item);
         } else {
             combined.push(item);

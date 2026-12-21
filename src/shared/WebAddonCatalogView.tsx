@@ -282,7 +282,7 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
             <SearchIcon />
             <input
               type="text"
-              placeholder="Search addons (e.g. Questie, Auctionator, Details, Plater, Bagnon, BigWigs)..."
+              placeholder="Ask naturally (e.g. improve my bags, boss timers, clean action bars) or search Questie, Plater..."
               value={query}
               onChange={(e) => {
                 const next = e.currentTarget.value;

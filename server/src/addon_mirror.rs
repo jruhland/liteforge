@@ -280,6 +280,88 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
+/// Extracted search intent from a natural-language addon query (e.g. "improve my bags").
+#[derive(Debug, Clone, Default)]
+pub struct AddonSearchIntent {
+    /// Short core keyword suitable for upstream keyword APIs (e.g. "bags").
+    pub upstream_keyword: String,
+    /// Expanded query string combining core tokens + domain synonyms for FTS5/vector scoring.
+    pub expanded_query: String,
+    /// Inferred category slug when a user asks in plain English (e.g. "bags", "bars", "boss").
+    pub inferred_category: Option<&'static str>,
+}
+
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "and", "addon", "addons", "app", "best", "better", "can", "clean",
+    "do", "find", "fix", "for", "get", "good", "help", "how", "i", "im", "improve",
+    "in", "is", "it", "like", "looking", "make", "me", "mod", "mods", "my", "need",
+    "of", "on", "or", "organize", "recommend", "replace", "search", "show", "some",
+    "something", "that", "the", "to", "track", "want", "what", "whatnot", "with",
+    "wow", "you", "your",
+];
+
+const INTENT_RULES: &[(&[&str], &str, &str)] = &[
+    (&["bag", "bags", "inventory", "backpack", "bank", "slot", "slots", "junk", "vendor", "sell", "clutter"], "bags", "bag bags inventory bank sort"),
+    (&["bar", "bars", "actionbar", "hotkey", "hotkeys", "keybind", "keybinds", "cooldown", "cooldowns", "button", "buttons"], "bars", "action bar keybind cooldown"),
+    (&["boss", "bosses", "bossmod", "timer", "timers", "pull", "mechanics", "raid", "alert", "alerts", "warning", "warnings"], "boss", "boss raid timer encounter dbm bigwigs"),
+    (&["quest", "quests", "level", "leveling", "xp", "route", "turnin", "arrow"], "quests", "quest leveling guide helper"),
+    (&["frame", "frames", "unitframe", "nameplate", "nameplates", "castbar", "healthbar", "threat", "target"], "frames", "unit frame nameplate castbar threat"),
+    (&["auction", "ah", "gold", "economy", "price", "prices", "market", "gather", "herb", "herbs", "mining", "mine", "fishing", "map", "minimap", "node", "nodes"], "map", "auction economy map gather"),
+    (&["damage", "dps", "hps", "meter", "meters", "parse", "buff", "buffs", "debuff", "debuffs", "weakaura", "weakauras", "combat"], "combat", "combat damage meter buff debuff"),
+    (&["ui", "interface", "skin", "layout", "error", "errors", "lua", "bug", "bugs"], "ui", "ui interface skin error lua"),
+];
+
+/// Parses conversational addon queries into a compact upstream keyword, expanded vector query,
+/// and inferred category slug.
+pub fn extract_addon_intent(raw_query: &str) -> AddonSearchIntent {
+    let lower = raw_query.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return AddonSearchIntent::default();
+    }
+    let raw_tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .collect();
+    let core_tokens: Vec<&str> = raw_tokens
+        .iter()
+        .copied()
+        .filter(|t| !STOP_WORDS.contains(t))
+        .collect();
+
+    let mut inferred_category: Option<&'static str> = None;
+    let mut expanded_parts: Vec<String> = core_tokens.iter().map(|t| (*t).to_string()).collect();
+
+    for (triggers, cat, synonyms) in INTENT_RULES {
+        if raw_tokens.iter().any(|tok| triggers.contains(tok)) {
+            if inferred_category.is_none() {
+                inferred_category = Some(*cat);
+            }
+            for syn in synonyms.split_whitespace() {
+                if !expanded_parts.iter().any(|p| p == syn) {
+                    expanded_parts.push(syn.to_string());
+                }
+            }
+        }
+    }
+
+    let upstream_keyword = if !core_tokens.is_empty() {
+        core_tokens.join(" ")
+    } else {
+        lower.clone()
+    };
+    let expanded_query = if !expanded_parts.is_empty() {
+        expanded_parts.join(" ")
+    } else {
+        lower
+    };
+
+    AddonSearchIntent {
+        upstream_keyword,
+        expanded_query,
+        inferred_category,
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
