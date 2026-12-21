@@ -4620,9 +4620,9 @@ textarea:focus {
 .lf-codex-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  margin-top: 11px;
+  margin-top: 14px;
 }
 
 .lf-select {
@@ -4641,7 +4641,7 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 3px;
+  padding: 4px;
   border-radius: 9px;
   background: #0d0e13;
   border: 1px solid var(--border);
@@ -4659,7 +4659,7 @@ textarea:focus {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  padding: 5px 11px;
+  padding: 6px 12px;
   font-size: 12px;
   border-radius: 6px;
   cursor: pointer;
@@ -4676,27 +4676,28 @@ textarea:focus {
 .lf-zone-pills-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   overflow-x: auto;
-  padding: 10px 0 2px;
+  padding: 14px 0 6px;
   scrollbar-width: thin;
 }
 
 .lf-zone-pills-label {
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
-  margin-right: 2px;
+  margin-right: 4px;
 }
 
 .lf-zone-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   white-space: nowrap;
-  padding: 4px 9px;
+  padding: 5px 12px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   background: #101219;
   border: 1px solid var(--border);
   color: var(--text-secondary);
@@ -5295,9 +5296,9 @@ textarea:focus {
 .lf-fight-pills-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   overflow-x: auto;
-  padding-top: 12px;
+  padding: 14px 0 4px;
 }
 
 .lf-fight-pill {
@@ -5556,7 +5557,7 @@ textarea:focus {
 .lf-badge-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px 8px;
 }
 
 .lf-coach-stack {
@@ -6988,19 +6989,24 @@ body.lf-web-body button.primary:hover:not(:disabled) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 0 0 10px;
+  gap: 8px;
+  padding: 12px 0 14px;
   font-size: 12px;
   color: var(--web-ink-muted);
 }
 
+.lf-codex-trending-row > span:first-child {
+  margin-right: 2px;
+  font-weight: 500;
+}
+
 .lf-codex-trending-pill {
-  padding: 3px 10px;
+  padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid var(--web-border);
   background: rgba(255, 255, 255, 0.03);
   color: var(--web-ink-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;

@@ -308,9 +308,9 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
         <div
           style={{
             display: "flex",
-            gap: "6px",
+            gap: "8px",
             flexWrap: "wrap",
-            marginTop: "8px",
+            marginTop: "12px",
           }}
         >
           {CATEGORIES.map((c) => (
