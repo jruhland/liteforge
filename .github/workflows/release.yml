@@ -31,7 +31,7 @@ jobs:
             gh release create "$TAG" \
               --draft \
               --title "LiteForge v${VER}" \
-              --notes $'### Downloads\n- **macOS (Apple Silicon)**: `LiteForge_*_aarch64.dmg`\n- **macOS (Intel)**: `LiteForge_*_x64.dmg`\n- **Windows**: `LiteForge_*_x64-setup.exe` or `.msi`\n- **Linux (Ubuntu/Debian APT)**: `sudo apt install ./LiteForge_*_amd64.deb` (or portable `.AppImage`)'
+              --notes $'### Downloads\n- **macOS (Apple Silicon)**: `LiteForge_*_aarch64.dmg`\n- **macOS (Intel)**: `LiteForge_*_x64.dmg`\n- **Windows**: `LiteForge_*_x64-setup.exe`\n- **Linux (Ubuntu/Debian APT)**: `sudo apt install ./LiteForge_*_amd64.deb` (or portable `.AppImage`)'
           fi
 
   publish-tauri:
@@ -43,7 +43,7 @@ jobs:
           - platform: ubuntu-22.04
             args: "--bundles deb,appimage"
           - platform: windows-latest
-            args: "--bundles nsis,msi"
+            args: "--bundles nsis"
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -112,7 +112,7 @@ jobs:
             ### Downloads
             - **macOS (Apple Silicon)**: `LiteForge_*_aarch64.dmg`
             - **macOS (Intel)**: `LiteForge_*_x64.dmg`
-            - **Windows**: `LiteForge_*_x64-setup.exe` or `.msi`
+            - **Windows**: `LiteForge_*_x64-setup.exe`
             - **Linux (Ubuntu/Debian APT)**: `sudo apt install ./LiteForge_*_amd64.deb` (or portable `.AppImage`)
           releaseDraft: true
           prerelease: false

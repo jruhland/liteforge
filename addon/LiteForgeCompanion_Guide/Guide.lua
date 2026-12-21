@@ -1629,20 +1629,62 @@ local showCharDrawer = false
 local showBuildDrawer = false
 local activePrimaryLoc = nil
 
+local function attachTooltip(btn, title, body)
+  if not btn then return end
+  btn:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:ClearLines()
+    GameTooltip:AddLine(title, 0.83, 0.66, 0.33, true)
+    if body and body ~= "" then
+      GameTooltip:AddLine(body, 0.90, 0.92, 0.96, true)
+    end
+    GameTooltip:Show()
+  end)
+  btn:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+end
+
+local function countTableKeys(tbl)
+  local n = 0
+  if type(tbl) == "table" then
+    for _ in pairs(tbl) do n = n + 1 end
+  end
+  return n
+end
+
 local function triggerManualLevelCatchUp()
   local rec, isPlayer = getViewedCharacterRecord()
   if not rec then return end
   pushGuideUndo(rec)
-  local n = applyLevelCatchUp(rec, rec.level)
-  if n > 0 then
+  local scanned = 0
+  if isPlayer then
+    scanned = scanQuestsAndSyncGuide(true)
+  end
+  local lvlSkipped = applyLevelCatchUp(rec, rec.level)
+  local total = scanned + lvlSkipped
+  local doneQuests = countTableKeys(liveCompletedQuests)
+  local curZone = (GetRealZoneText and GetRealZoneText()) or ""
+  local zoneLabel = (curZone ~= "" and (" in " .. curZone)) or ""
+  if total > 0 then
     print(string.format(
-      "|cFFD4A853LiteForge Guide:|r Caught up to Level %d — skipped %d outleveled filler step%s (preserved flight paths, class quests & active log quests; click Undo to restore).",
+      "|cFFD4A853LiteForge Guide:|r Synced Level %d%s (%d completed quest%s detected) — caught up %d step%s (flight paths, class quests & active log quests preserved; click Undo to restore).",
       tonumber(rec.level) or 1,
-      n,
-      n == 1 and "" or "s"
+      zoneLabel,
+      doneQuests,
+      doneQuests == 1 and "" or "s",
+      total,
+      total == 1 and "" or "s"
     ))
   else
-    print("|cFFD4A853LiteForge Guide:|r Your route is already aligned with your character level.")
+    print(string.format(
+      "|cFFD4A853LiteForge Guide:|r Synced Level %d%s (%d completed quest%s detected) — your route is already caught up!",
+      tonumber(rec.level) or 1,
+      zoneLabel,
+      doneQuests,
+      doneQuests == 1 and "" or "s"
+    ))
   end
   if isPlayer then
     checkActiveStepWorldAutoProgress(nil)
@@ -1848,12 +1890,14 @@ local function createGuideHUD()
   end)
   f.minBtn = minBtn
 
-  local syncBtn = makeFlatButton(hdr, "↻", 22, 20, "indigo")
+  local syncBtn = makeFlatButton(hdr, "Sync", 40, 20, "indigo")
   syncBtn:SetPoint("RIGHT", minBtn, "LEFT", -3, 0)
-  syncBtn:SetScript("OnClick", function()
-    local n = scanQuestsAndSyncGuide(true)
-    print(string.format("|cFFD4A853LiteForge Guide:|r Synced quest history (%d step%s updated).", n, n == 1 and "" or "s"))
-  end)
+  syncBtn:SetScript("OnClick", triggerManualLevelCatchUp)
+  attachTooltip(
+    syncBtn,
+    "Sync & Catch Up to Character",
+    "Scans your completed quests, active quest log, level & zone to jump the guide to where you actually are. Click Undo anytime to revert."
+  )
 
   local laterBtn = makeFlatButton(hdr, "Later (0)", 54, 20)
   laterBtn:SetPoint("RIGHT", syncBtn, "LEFT", -3, 0)
@@ -1866,6 +1910,11 @@ local function createGuideHUD()
     end
     refreshGuideHUD()
   end)
+  attachTooltip(
+    laterBtn,
+    "Do Later Queue",
+    "View steps you deferred for later. You can resume, complete, or skip them here."
+  )
   f.laterBtn = laterBtn
 
   local routeBtn = makeFlatButton(hdr, "Route", 40, 20)
@@ -1879,6 +1928,11 @@ local function createGuideHUD()
     end
     refreshGuideHUD()
   end)
+  attachTooltip(
+    routeBtn,
+    "Route, Spec & Auto-Sync",
+    "Switch your starting zone, spec, or toggle automatic quest-log syncing."
+  )
   f.routeBtn = routeBtn
 
   local buildBtn = makeFlatButton(hdr, "Build", 38, 20)
@@ -1964,7 +2018,7 @@ local function createGuideHUD()
   local rDrawer = makeBorderedBox(body, 0.09, 0.10, 0.14, 0.98, 0.25, 0.28, 0.38, 0.8)
   rDrawer:SetPoint("TOPLEFT", 0, -26)
   rDrawer:SetPoint("TOPRIGHT", 0, -26)
-  rDrawer:SetHeight(76)
+  rDrawer:SetHeight(104)
   f.rDrawer = rDrawer
 
   local rLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2043,7 +2097,24 @@ local function createGuideHUD()
       refreshGuideHUD()
     end
   end)
+  attachTooltip(
+    autoBtn,
+    "Automatic Quest Sync",
+    "When ON, turning in quests, accepting quests, leveling up, or training automatically advances the guide."
+  )
   f.autoBtn = autoBtn
+
+  local drawerSyncBtn = makeFlatButton(rDrawer, "⚡ Catch Up to My Character", W - 28, 20, "gold")
+  drawerSyncBtn:SetPoint("BOTTOMLEFT", 8, 6)
+  drawerSyncBtn:SetScript("OnClick", function()
+    showRouteDrawer = false
+    triggerManualLevelCatchUp()
+  end)
+  attachTooltip(
+    drawerSyncBtn,
+    "Scan & Catch Up",
+    "Checks all completed quests, your active quest log, and your level to align the guide to your exact progress."
+  )
 
   local specLbl = rDrawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   specLbl:SetPoint("TOPLEFT", 8, -76)
@@ -2438,7 +2509,7 @@ refreshGuideHUD = function()
     end
     local hasDualSpec = bindSpecButtons(f.rSpecBtn1, f.rSpecBtn2)
     f.rSpecLbl:SetShown(hasDualSpec)
-    local rHeight = hasDualSpec and 100 or 76
+    local rHeight = hasDualSpec and 128 or 104
     f.rDrawer:SetHeight(rHeight)
     yCursor = yCursor - rHeight - 6
   else

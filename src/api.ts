@@ -656,7 +656,14 @@ export const api = {
           onProgress?.(100);
         }
       });
-      await relaunch();
+      // On Windows, the NSIS updater installer terminates and relaunches LiteForge
+      // itself; calling `relaunch()` can race file replacement.
+      const isWindows =
+        typeof navigator !== "undefined" &&
+        /win/i.test(navigator.userAgent || navigator.platform || "");
+      if (!isWindows) {
+        await relaunch();
+      }
     } else if (result.fallback) {
       await openUrl(result.fallback.downloadUrl ?? result.fallback.releaseUrl);
     }
