@@ -392,6 +392,10 @@ pub async fn search_addon_catalog(
             if ts.elapsed() < SEARCH_CACHE_TTL {
                 return (
                     StatusCode::OK,
+                    [(
+                        axum::http::header::CACHE_CONTROL,
+                        "public, max-age=120, stale-while-revalidate=300",
+                    )],
                     Json(AddonCatalogResponse {
                         flavor,
                         total: cached.len(),
@@ -602,6 +606,10 @@ pub async fn search_addon_catalog(
 
     (
         StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=120, stale-while-revalidate=300",
+        )],
         Json(AddonCatalogResponse {
             flavor,
             total: combined.len(),
