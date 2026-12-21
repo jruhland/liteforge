@@ -1571,6 +1571,7 @@ async fn main() {
     codex_db::spawn_market_codex_bridge_worker(state.clone());
     armory::spawn_bnet_forever_backfill(state.clone());
     pg::spawn_pg_connector(state.clone());
+    object_store::spawn_sync_data_dir_to_tigris(state.http.clone(), data_dir.clone());
 
     let cors = security::build_cors_layer();
     let security_state = security::SecurityState::default();

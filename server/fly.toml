@@ -10,6 +10,7 @@ primary_region = "sjc"
   LITEFORGE_ENFORCE_HTTPS = "1"
   LITEFORGE_SSR_SCRIPT = "/app/ssr-server.mjs"
   LITEFORGE_WAGO_SYNC = "1"
+  LITEFORGE_PUBLIC_URL = "https://lite-forge.app"
 
 [mounts]
   source = "market_data"
