@@ -1180,16 +1180,23 @@ pub async fn list_public_raids(
     } else {
         crate::game_scope::normalize_flavor(&q.flavor).to_string()
     };
-    let raids = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        crate::db::public_raids_repo::list_upcoming_public_raids(
-            &db,
-            &flavor,
-            &q.instance,
-            &q.loot_rule,
-            now - 3600,
-        )
-    };
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let inst = q.instance.clone();
+    let lr = q.loot_rule.clone();
+    let raids = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            crate::db::public_raids_repo::list_upcoming_public_raids(
+                db,
+                &fl,
+                &inst,
+                &lr,
+                now - 3600,
+            )
+        })
+    })
+    .await
+    .unwrap_or_default();
     (
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "public, max-age=30, stale-while-revalidate=60")],

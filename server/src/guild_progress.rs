@@ -103,64 +103,72 @@ pub async fn list_lfg_posts(
     };
     let role_filter = q.role.trim().to_ascii_lowercase();
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let viewer_uid = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
-    let _ = init_guild_progress_tables(&db);
-    let mut posts: Vec<LfgPostView> = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT l.id, l.user_id, l.flavor, l.realm, l.character_name,
-                COALESCE(NULLIF(a.class_name, ''), l.class_name),
-                COALESCE(NULLIF(a.spec_name, ''), l.spec_name),
-                COALESCE(a.level, 0),
-                COALESCE(a.avg_item_level, 0),
-                COALESCE(a.realm_slug, ''),
-                COALESCE(a.avatar_url, ''),
-                CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END,
-                l.role, l.availability, l.note, l.updated_at
-         FROM guild_lfg_posts l
-         LEFT JOIN armory_characters a
-           ON a.flavor = l.flavor
-          AND LOWER(a.name) = LOWER(l.character_name)
-          AND LOWER(a.realm) = LOWER(l.realm)
-         WHERE l.flavor = ?1
-         ORDER BY l.updated_at DESC
-         LIMIT 120",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor], |r| {
-            let uid: i64 = r.get(1)?;
-            let realm: String = r.get(3)?;
-            let db_slug: String = r.get(9)?;
-            let realm_slug = if db_slug.is_empty() {
-                slugify_realm(&realm)
-            } else {
-                db_slug
-            };
-            Ok(LfgPostView {
-                id: r.get(0)?,
-                flavor: r.get(2)?,
-                realm,
-                realm_slug,
-                character_name: r.get(4)?,
-                class_name: r.get(5)?,
-                spec_name: r.get(6)?,
-                level: r.get(7)?,
-                avg_item_level: r.get(8)?,
-                avatar_url: r.get(10)?,
-                has_armory: r.get::<_, i64>(11)? != 0,
-                role: r.get(12)?,
-                availability: r.get(13)?,
-                note: r.get(14)?,
-                is_mine: viewer_uid.map(|v| v == uid).unwrap_or(false),
-                updated_at: r.get(15)?,
-            })
-        }) {
-            for p in rows.flatten() {
-                if role_filter.is_empty() || role_filter == "all" || p.role == role_filter {
-                    posts.push(p);
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let rf = role_filter.clone();
+    let (viewer_uid, posts) = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let viewer_uid = packs_auth::authenticate_headers(db, &headers).map(|u| u.id);
+            let mut posts: Vec<LfgPostView> = Vec::new();
+            if let Ok(mut stmt) = db.prepare_cached(
+                "SELECT l.id, l.user_id, l.flavor, l.realm, l.character_name,
+                        COALESCE(NULLIF(a.class_name, ''), l.class_name),
+                        COALESCE(NULLIF(a.spec_name, ''), l.spec_name),
+                        COALESCE(a.level, 0),
+                        COALESCE(a.avg_item_level, 0),
+                        COALESCE(a.realm_slug, ''),
+                        COALESCE(a.avatar_url, ''),
+                        CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END,
+                        l.role, l.availability, l.note, l.updated_at
+                 FROM guild_lfg_posts l
+                 LEFT JOIN armory_characters a
+                   ON a.flavor = l.flavor
+                  AND LOWER(a.name) = LOWER(l.character_name)
+                  AND LOWER(a.realm) = LOWER(l.realm)
+                 WHERE l.flavor = ?1
+                 ORDER BY l.updated_at DESC
+                 LIMIT 120",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![fl], |r| {
+                    let uid: i64 = r.get(1)?;
+                    let realm: String = r.get(3)?;
+                    let db_slug: String = r.get(9)?;
+                    let realm_slug = if db_slug.is_empty() {
+                        slugify_realm(&realm)
+                    } else {
+                        db_slug
+                    };
+                    Ok(LfgPostView {
+                        id: r.get(0)?,
+                        flavor: r.get(2)?,
+                        realm,
+                        realm_slug,
+                        character_name: r.get(4)?,
+                        class_name: r.get(5)?,
+                        spec_name: r.get(6)?,
+                        level: r.get(7)?,
+                        avg_item_level: r.get(8)?,
+                        avatar_url: r.get(10)?,
+                        has_armory: r.get::<_, i64>(11)? != 0,
+                        role: r.get(12)?,
+                        availability: r.get(13)?,
+                        note: r.get(14)?,
+                        is_mine: viewer_uid.map(|v| v == uid).unwrap_or(false),
+                        updated_at: r.get(15)?,
+                    })
+                }) {
+                    for p in rows.flatten() {
+                        if rf.is_empty() || rf == "all" || p.role == rf {
+                            posts.push(p);
+                        }
+                    }
                 }
             }
-        }
-    }
+            (viewer_uid, posts)
+        })
+    })
+    .await
+    .unwrap_or((None, Vec::new()));
 
     let cache_ctrl = if viewer_uid.is_some() {
         "private, max-age=0"
@@ -340,30 +348,39 @@ pub async fn get_character_boss_kills(
         q.flavor.trim().to_ascii_lowercase()
     };
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let mut bosses: Vec<serde_json::Value> = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT boss_name, zone_name, COUNT(*), MIN(CASE WHEN duration_ms > 0 THEN duration_ms END), MAX(dps), MAX(hps), MAX(report_code)
-         FROM log_rankings
-         WHERE flavor = ?1 AND char_lower = ?2
-         GROUP BY boss_name, zone_name
-         ORDER BY COUNT(*) DESC, boss_name ASC
-         LIMIT 50",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, char_lower], |r| {
-            Ok(serde_json::json!({
-                "bossName": r.get::<_, String>(0)?,
-                "zoneName": r.get::<_, String>(1)?,
-                "kills": r.get::<_, i64>(2)?,
-                "bestDurationMs": r.get::<_, Option<i64>>(3)?,
-                "bestDps": r.get::<_, f64>(4)?,
-                "bestHps": r.get::<_, f64>(5)?,
-                "latestReportCode": r.get::<_, String>(6)?,
-            }))
-        }) {
-            bosses = rows.flatten().collect();
-        }
-    }
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let cl = char_lower.clone();
+    let bosses: Vec<serde_json::Value> = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let mut out = Vec::new();
+            if let Ok(mut stmt) = db.prepare_cached(
+                "SELECT boss_name, zone_name, COUNT(*), MIN(CASE WHEN duration_ms > 0 THEN duration_ms END), MAX(dps), MAX(hps), MAX(report_code)
+                 FROM log_rankings
+                 WHERE flavor = ?1 AND char_lower = ?2
+                 GROUP BY boss_name, zone_name
+                 ORDER BY COUNT(*) DESC, boss_name ASC
+                 LIMIT 50",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![fl, cl], |r| {
+                    Ok(serde_json::json!({
+                        "bossName": r.get::<_, String>(0)?,
+                        "zoneName": r.get::<_, String>(1)?,
+                        "kills": r.get::<_, i64>(2)?,
+                        "bestDurationMs": r.get::<_, Option<i64>>(3)?,
+                        "bestDps": r.get::<_, f64>(4)?,
+                        "bestHps": r.get::<_, f64>(5)?,
+                        "latestReportCode": r.get::<_, String>(6)?,
+                    }))
+                }) {
+                    out = rows.flatten().collect();
+                }
+            }
+            out
+        })
+    })
+    .await
+    .unwrap_or_default();
 
     (
         StatusCode::OK,
@@ -389,31 +406,39 @@ pub async fn get_live_raid_progress(
         q.flavor.trim().to_ascii_lowercase()
     };
     let cutoff = now_secs() - 48 * 3600;
-    let db = state.db.lock().expect("db mutex poisoned");
-    let mut active: Vec<serde_json::Value> = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT g.name, g.slug, g.realm, r.zone_name, r.code, r.boss_kills, r.wipes, r.started_at
-         FROM log_reports r
-         JOIN guilds g ON g.id = r.guild_id
-         WHERE g.flavor = ?1 AND r.started_at >= ?2
-         ORDER BY r.started_at DESC
-         LIMIT 12",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, cutoff], |r| {
-            Ok(serde_json::json!({
-                "guildName": r.get::<_, String>(0)?,
-                "guildSlug": r.get::<_, String>(1)?,
-                "realm": r.get::<_, String>(2)?,
-                "zoneName": r.get::<_, String>(3)?,
-                "reportCode": r.get::<_, String>(4)?,
-                "bossKills": r.get::<_, i64>(5)?,
-                "wipes": r.get::<_, i64>(6)?,
-                "startedAt": r.get::<_, i64>(7)?,
-            }))
-        }) {
-            active = rows.flatten().collect();
-        }
-    }
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let active: Vec<serde_json::Value> = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let mut out = Vec::new();
+            if let Ok(mut stmt) = db.prepare_cached(
+                "SELECT g.name, g.slug, g.realm, r.zone_name, r.code, r.boss_kills, r.wipes, r.started_at
+                 FROM log_reports r
+                 JOIN guilds g ON g.id = r.guild_id
+                 WHERE g.flavor = ?1 AND r.started_at >= ?2
+                 ORDER BY r.started_at DESC
+                 LIMIT 12",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![fl, cutoff], |r| {
+                    Ok(serde_json::json!({
+                        "guildName": r.get::<_, String>(0)?,
+                        "guildSlug": r.get::<_, String>(1)?,
+                        "realm": r.get::<_, String>(2)?,
+                        "zoneName": r.get::<_, String>(3)?,
+                        "reportCode": r.get::<_, String>(4)?,
+                        "bossKills": r.get::<_, i64>(5)?,
+                        "wipes": r.get::<_, i64>(6)?,
+                        "startedAt": r.get::<_, i64>(7)?,
+                    }))
+                }) {
+                    out = rows.flatten().collect();
+                }
+            }
+            out
+        })
+    })
+    .await
+    .unwrap_or_default();
 
     (
         StatusCode::OK,

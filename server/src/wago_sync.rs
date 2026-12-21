@@ -22,7 +22,7 @@ const POLL_INTERVAL_SECS: u64 = 6 * 60 * 60; // 6 hours
 const INITIAL_DELAY_SECS: u64 = 60;
 const CHUNK_SIZE: usize = 500;
 /// Bump when adding new DB2 tables so existing builds re-enrich automatically.
-const WAGO_SCHEMA_VERSION: i64 = 2;
+const WAGO_SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +53,20 @@ pub fn init_wago_sync_table(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE wago_sync_state ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1",
         [],
     );
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS codex_areas (
+            flavor            TEXT NOT NULL,
+            area_id           INTEGER NOT NULL,
+            zone_key          TEXT NOT NULL DEFAULT '',
+            name              TEXT NOT NULL,
+            continent_id      INTEGER NOT NULL DEFAULT 0,
+            parent_area_id    INTEGER NOT NULL DEFAULT 0,
+            exploration_level INTEGER NOT NULL DEFAULT 0,
+            updated_at        INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (flavor, area_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_codex_areas_name ON codex_areas (flavor, name);",
+    )?;
     Ok(())
 }
 
@@ -377,6 +391,58 @@ fn reconcile_spell_levels_chunk(
     Ok(updated)
 }
 
+/// Reconciles `AreaTable` DB2 CSV into `codex_areas` for authoritative zone names & hierarchy.
+fn reconcile_area_table_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    chunk: &[&str],
+    now: i64,
+) -> rusqlite::Result<i64> {
+    let tx = conn.transaction()?;
+    let mut synced = 0i64;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO codex_areas (
+                flavor, area_id, zone_key, name, continent_id, parent_area_id,
+                exploration_level, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(flavor, area_id) DO UPDATE SET
+                zone_key = excluded.zone_key,
+                name = excluded.name,
+                continent_id = excluded.continent_id,
+                parent_area_id = excluded.parent_area_id,
+                exploration_level = excluded.exploration_level,
+                updated_at = excluded.updated_at",
+        )?;
+        for line in chunk {
+            let fields = parse_csv_line(line);
+            let area_id = col_i64(&fields, idx, "id");
+            let name = col_str(&fields, idx, "areaname_lang");
+            if area_id <= 0 || name.is_empty() {
+                continue;
+            }
+            let zone_key = col_str(&fields, idx, "zonename").to_ascii_lowercase();
+            let continent_id = col_i64(&fields, idx, "continentid");
+            let parent_area_id = col_i64(&fields, idx, "parentareaid").max(0);
+            let exp_level = col_i64(&fields, idx, "explorationlevel").max(0);
+            stmt.execute(params![
+                flavor,
+                area_id,
+                zone_key,
+                name,
+                continent_id,
+                parent_area_id,
+                exp_level,
+                now
+            ])?;
+            synced += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(synced)
+}
+
 async fn run_chunked_csv<F>(
     state: &Arc<AppState>,
     csv: String,
@@ -564,8 +630,19 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
                 })
                 .await;
         }
+        let mut areas_synced = 0i64;
+        if let Some(csv) = fetch_db2_csv(&state.http, "AreaTable", &product, &latest_build).await {
+            let fl = flavor.clone();
+            areas_synced = run_chunked_csv(
+                state,
+                csv,
+                &["id", "areaname_lang"],
+                move |db, idx, chunk| reconcile_area_table_chunk(db, &fl, idx, chunk, now),
+            )
+            .await;
+        }
 
-        if items_synced > 0 || spells_synced > 0 {
+        if items_synced > 0 || spells_synced > 0 || areas_synced > 0 {
             let db = state.codex_db.lock().expect("codex_db mutex poisoned");
             let _ = db.execute(
                 "INSERT INTO wago_sync_state (product, flavor, last_build, items_synced, spells_synced, synced_at, schema_version)
@@ -590,7 +667,8 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
             eprintln!(
                 "[wago-sync] {product} ({flavor}) build {latest_build} (v{WAGO_SCHEMA_VERSION}): \
                  {items_synced} items (+{item_meta_updated} meta), \
-                 {spells_synced} spells (+{spell_icons_updated} icons, +{spell_levels_updated} levels)"
+                 {spells_synced} spells (+{spell_icons_updated} icons, +{spell_levels_updated} levels), \
+                 {areas_synced} areas"
             );
         }
     }
@@ -660,6 +738,11 @@ pub async fn get_wago_sync_status(State(state): State<Arc<AppState>>) -> impl In
             "schemaVersion": WAGO_SCHEMA_VERSION,
             "configuredProducts": configured,
             "missingForeverProduct": missing_forever,
+            "foreverNote": if missing_forever {
+                "wago.tools does not publish a WoW Forever product yet; set LITEFORGE_WAGO_FOREVER_PRODUCT when available."
+            } else {
+                ""
+            },
             "products": rows,
         })),
     )

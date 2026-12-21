@@ -361,18 +361,29 @@ pub struct GenericOgQuery {
     pub footer: Option<String>,
 }
 
+fn og_card_cache() -> &'static crate::ttl_cache::TtlCache<Vec<u8>> {
+    static CACHE: std::sync::OnceLock<crate::ttl_cache::TtlCache<Vec<u8>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        crate::ttl_cache::TtlCache::new(128, std::time::Duration::from_secs(10 * 60))
+    })
+}
+
 pub async fn get_generic_og_card(Query(q): Query<GenericOgQuery>) -> Response {
     let title = q.title.unwrap_or_else(|| "LiteForge".to_string());
     let subtitle = q.subtitle.unwrap_or_default();
     let badge = q.badge.unwrap_or_else(|| "LITEFORGE".to_string());
-    let accent_rgb = q
-        .accent
-        .as_deref()
-        .map(|h| parse_hex_rgb(h, [197, 155, 69]))
-        .unwrap_or([197, 155, 69]);
-    let lines: Vec<OgLine> = q
-        .lines
-        .unwrap_or_default()
+    let accent_hex = q.accent.unwrap_or_default();
+    let lines_raw = q.lines.unwrap_or_default();
+    let footer = q
+        .footer
+        .unwrap_or_else(|| "LITEFORGE.GG - WOW CODEX & GUIDES".to_string());
+    let cache_key = format!("gen|{title}|{subtitle}|{badge}|{accent_hex}|{lines_raw}|{footer}");
+    if let Some(cached) = og_card_cache().get(&cache_key) {
+        return png_response(cached);
+    }
+    let accent_rgb = parse_hex_rgb(&accent_hex, [197, 155, 69]);
+    let lines: Vec<OgLine> = lines_raw
         .split('|')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -384,9 +395,6 @@ pub async fn get_generic_og_card(Query(q): Query<GenericOgQuery>) -> Response {
             OgLine { text, rgb }
         })
         .collect();
-    let footer = q
-        .footer
-        .unwrap_or_else(|| "LITEFORGE.GG - WOW CODEX & GUIDES".to_string());
 
     let spec = OgCardSpec {
         title,
@@ -397,7 +405,10 @@ pub async fn get_generic_og_card(Query(q): Query<GenericOgQuery>) -> Response {
         lines,
     };
     match render_og_card_png(&spec) {
-        Ok(bytes) => png_response(bytes),
+        Ok(bytes) => {
+            og_card_cache().insert(cache_key, bytes.clone());
+            png_response(bytes)
+        }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "OG render failed").into_response(),
     }
 }
@@ -414,12 +425,18 @@ pub async fn get_codex_og_card(
     };
     let fl = flavor.to_ascii_lowercase();
     let k = kind.to_ascii_lowercase();
+    let cache_key = format!("codex|{fl}|{k}|{entity_id}");
+    if let Some(cached) = og_card_cache().get(&cache_key) {
+        return png_response(cached);
+    }
 
-    let spec = {
-        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        let market_db = state.db.lock().expect("market db mutex poisoned");
-        match k.as_str() {
-            "item" => query_item_detail(&codex_db, Some(&market_db), &fl, entity_id).map(|d| {
+    let st = Arc::clone(&state);
+    let fl_c = fl.clone();
+    let k_c = k.clone();
+    let spec = tokio::task::spawn_blocking(move || {
+        st.codex_readers.with_conn_blocking(&st.codex_db, |codex_db| {
+            st.db_readers.with_conn_blocking(&st.db, |market_db| match k_c.as_str() {
+            "item" => query_item_detail(codex_db, Some(market_db), &fl_c, entity_id).map(|d| {
                 let mut lines: Vec<OgLine> = Vec::new();
                 for raw in d.tooltip_lines.iter().take(9) {
                     for wrapped in wrap_text(raw, 56, 2) {
@@ -454,13 +471,13 @@ pub async fn get_codex_og_card(
                 OgCardSpec {
                     title: d.name,
                     subtitle,
-                    badge: format!("{} ITEM #{}", fl, entity_id),
+                    badge: format!("{} ITEM #{}", fl_c, entity_id),
                     footer: "LITEFORGE.GG - CODEX TOOLTIP".to_string(),
                     accent_rgb: quality_rgb(d.quality),
                     lines,
                 }
             }),
-            "spell" => query_spell_detail(&codex_db, &fl, entity_id).map(|d| {
+            "spell" => query_spell_detail(codex_db, &fl_c, entity_id).map(|d| {
                 let mut lines: Vec<OgLine> = Vec::new();
                 let meta = [d.cost_text, d.range_text, d.cast_time_text, d.cooldown_text]
                     .into_iter()
@@ -488,13 +505,13 @@ pub async fn get_codex_og_card(
                         .filter(|s| !s.is_empty())
                         .collect::<Vec<_>>()
                         .join(" - "),
-                    badge: format!("{} SPELL #{}", fl, entity_id),
+                    badge: format!("{} SPELL #{}", fl_c, entity_id),
                     footer: "LITEFORGE.GG - CODEX SPELL".to_string(),
                     accent_rgb: [56, 189, 248],
                     lines,
                 }
             }),
-            "quest" => query_quest_detail(&codex_db, &fl, entity_id).map(|d| {
+            "quest" => query_quest_detail(codex_db, &fl_c, entity_id).map(|d| {
                 let mut lines: Vec<OgLine> = Vec::new();
                 if !d.objectives.is_empty() {
                     for wrapped in wrap_text(&d.objectives, 56, 5) {
@@ -521,13 +538,13 @@ pub async fn get_codex_og_card(
                 OgCardSpec {
                     title: d.name,
                     subtitle: format!("Level {} Quest - {}", d.quest_level, d.zone_name),
-                    badge: format!("{} QUEST #{}", fl, entity_id),
+                    badge: format!("{} QUEST #{}", fl_c, entity_id),
                     footer: "LITEFORGE.GG - CODEX QUEST".to_string(),
                     accent_rgb: [245, 197, 66],
                     lines,
                 }
             }),
-            "npc" => query_npc_detail(&codex_db, &fl, entity_id).map(|d| {
+            "npc" => query_npc_detail(codex_db, &fl_c, entity_id).map(|d| {
                 let mut lines: Vec<OgLine> = vec![OgLine {
                     text: format!("Zone: {}", d.zone_name),
                     rgb: [226, 232, 240],
@@ -564,13 +581,13 @@ pub async fn get_codex_og_card(
                             String::new()
                         }
                     ),
-                    badge: format!("{} NPC #{}", fl, entity_id),
+                    badge: format!("{} NPC #{}", fl_c, entity_id),
                     footer: "LITEFORGE.GG - CODEX NPC".to_string(),
                     accent_rgb: [239, 68, 68],
                     lines,
                 }
             }),
-            "object" => query_object_detail(&codex_db, &fl, entity_id).map(|d| {
+            "object" => query_object_detail(codex_db, &fl_c, entity_id).map(|d| {
                 let mut lines: Vec<OgLine> = vec![OgLine {
                     text: format!("Zone: {}", d.zone_name),
                     rgb: [226, 232, 240],
@@ -588,15 +605,18 @@ pub async fn get_codex_og_card(
                 OgCardSpec {
                     title: d.name,
                     subtitle: format!("{} - {} opens", d.object_type, d.open_samples),
-                    badge: format!("{} OBJECT #{}", fl, entity_id),
+                    badge: format!("{} OBJECT #{}", fl_c, entity_id),
                     footer: "LITEFORGE.GG - CODEX OBJECT".to_string(),
                     accent_rgb: [34, 197, 94],
                     lines,
                 }
             }),
             _ => None,
-        }
-    };
+        })
+        })
+    })
+    .await
+    .unwrap_or(None);
 
     let final_spec = spec.unwrap_or_else(|| OgCardSpec {
         title: format!("{} #{}", k.to_ascii_uppercase(), entity_id),
@@ -608,7 +628,10 @@ pub async fn get_codex_og_card(
     });
 
     match render_og_card_png(&final_spec) {
-        Ok(bytes) => png_response(bytes),
+        Ok(bytes) => {
+            og_card_cache().insert(cache_key, bytes.clone());
+            png_response(bytes)
+        }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "OG render failed").into_response(),
     }
 }

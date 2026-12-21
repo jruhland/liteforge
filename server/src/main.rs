@@ -40,6 +40,7 @@ mod news;
 mod packs_auth;
 mod security;
 mod seo;
+mod ttl_cache;
 mod util;
 mod wago_sync;
 mod wtf_backups;

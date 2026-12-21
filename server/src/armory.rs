@@ -2261,33 +2261,46 @@ pub async fn list_public_armory_characters(
     let cls_lower = query.class_filter.trim().to_lowercase();
     let lim = query.limit.unwrap_or(36).clamp(1, 100) as i64;
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let characters: Vec<ArmoryCharacterSummary> = db
-        .prepare(
-            "SELECT id, flavor, region, realm, realm_slug, name, level, race, class_name,
-                    faction, guild_name, title, spec_name, talent_summary, avg_item_level,
-                    owner_battletag, avatar_url, source, synced_at
-             FROM armory_characters
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?3 = '%%' OR name_lower LIKE ?3 OR LOWER(realm) LIKE ?3 OR LOWER(guild_name) LIKE ?3)
-               AND (?4 = '' OR LOWER(class_name) = ?4)
-             ORDER BY avg_item_level DESC, level DESC, synced_at DESC
-             LIMIT ?5",
-        )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(
-                params![all_flavors as i64, flavor, q_like, cls_lower, lim],
-                row_to_char_summary,
+    let st = Arc::clone(&state);
+    let fl = flavor.clone();
+    let characters: Vec<ArmoryCharacterSummary> = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            db.prepare_cached(
+                "SELECT id, flavor, region, realm, realm_slug, name, level, race, class_name,
+                        faction, guild_name, title, spec_name, talent_summary, avg_item_level,
+                        owner_battletag, avatar_url, source, synced_at
+                 FROM armory_characters
+                 WHERE (?1 = 1 OR flavor = ?2)
+                   AND (?3 = '%%' OR name_lower LIKE ?3 OR LOWER(realm) LIKE ?3 OR LOWER(guild_name) LIKE ?3)
+                   AND (?4 = '' OR LOWER(class_name) = ?4)
+                 ORDER BY avg_item_level DESC, level DESC, synced_at DESC
+                 LIMIT ?5",
             )
             .ok()
-            .map(|rows| rows.flatten().collect())
+            .and_then(|mut st| {
+                st.query_map(
+                    params![all_flavors as i64, fl, q_like, cls_lower, lim],
+                    row_to_char_summary,
+                )
+                .ok()
+                .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
         })
-        .unwrap_or_default();
+    })
+    .await
+    .unwrap_or_default();
 
-    Json(serde_json::json!({
-        "characters": characters,
-    }))
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=60, stale-while-revalidate=120",
+        )],
+        Json(serde_json::json!({
+            "characters": characters,
+        })),
+    )
 }
 
 #[derive(Debug, Deserialize)]

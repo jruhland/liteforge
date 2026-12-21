@@ -164,10 +164,11 @@ fn upsert_discord_signup(
         .flatten();
 
     let Some(linked_user) = linked else {
-        return Err(
-            "Your Discord account isn't linked to LiteForge yet. Visit **https://liteforge.gg/forever/guilds** to link Discord and sign up in one click."
-                .to_string(),
-        );
+        let base = std::env::var("LITEFORGE_PUBLIC_URL")
+            .unwrap_or_else(|_| "https://liteforge-market.fly.dev".to_string());
+        return Err(format!(
+            "Your Discord account isn't linked to LiteForge yet. Visit **{base}/forever/guilds** to link Discord and sign up in one click."
+        ));
     };
     let user_id = linked_user.user_id;
     let display_name = linked_user.display_name;
@@ -185,10 +186,59 @@ fn upsert_discord_signup(
         .ok()
         .flatten();
 
-    let final_char: String = character_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
+    // Resolve character name and spec-inferred role from the user's Armory-linked characters.
+    let armory_match: Option<(String, String)> = {
+        if let Some(req_char) = character_name.map(str::trim).filter(|s| !s.is_empty()) {
+            db.query_row(
+                "SELECT name, spec_name FROM armory_characters
+                 WHERE user_id = ?1 AND LOWER(name) = LOWER(?2)
+                 ORDER BY avg_item_level DESC, synced_at DESC LIMIT 1",
+                rusqlite::params![user_id, req_char],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .ok()
+        } else {
+            db.query_row(
+                "SELECT name, spec_name FROM armory_characters
+                 WHERE user_id = ?1
+                 ORDER BY avg_item_level DESC, level DESC, synced_at DESC LIMIT 1",
+                rusqlite::params![user_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .ok()
+        }
+    };
+
+    let inferred_role_from_spec = |spec: &str| -> &'static str {
+        let s = spec.to_ascii_lowercase();
+        if s.contains("prot")
+            || s.contains("blood")
+            || s.contains("brew")
+            || s.contains("veng")
+            || s.contains("guard")
+        {
+            "tank"
+        } else if s.contains("holy")
+            || s.contains("disc")
+            || s.contains("resto")
+            || s.contains("mist")
+            || s.contains("pres")
+        {
+            "healer"
+        } else {
+            "dps"
+        }
+    };
+
+    let final_char: String = armory_match
+        .as_ref()
+        .map(|(n, _)| n.clone())
+        .or_else(|| {
+            character_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
         .or_else(|| existing.as_ref().map(|e| e.character_name.clone()))
         .unwrap_or_else(|| discord_username.to_string())
         .chars()
@@ -196,6 +246,12 @@ fn upsert_discord_signup(
         .collect();
     let final_role = role
         .map(normalize_role)
+        .or_else(|| {
+            armory_match
+                .as_ref()
+                .filter(|(_, sp)| !sp.is_empty())
+                .map(|(_, sp)| inferred_role_from_spec(sp))
+        })
         .or_else(|| existing.as_ref().map(|e| normalize_role(&e.role)))
         .unwrap_or("dps");
     let final_sr: String = sr_item
@@ -357,33 +413,39 @@ pub async fn handle_discord_interaction(
 
             match effective_cmd {
                 "raid-list" => {
-                    let db = state.db.lock().expect("db mutex poisoned");
-                    let Some(uid) = discord_repo::find_linked_user_id(&db, &discord_uid)
-                        .ok()
-                        .flatten()
-                    else {
+                    let st = Arc::clone(&state);
+                    let duid = discord_uid.clone();
+                    let list_res = tokio::task::spawn_blocking(move || {
+                        st.db_readers.with_conn_blocking(&st.db, |db| {
+                            let uid = discord_repo::find_linked_user_id(db, &duid).ok().flatten()?;
+                            let now = now_secs() as i64;
+                            let lines: Vec<String> =
+                                discord_repo::list_upcoming_raids_for_user(db, uid, now - 3600, 8)
+                                    .into_iter()
+                                    .map(|row| {
+                                        format!(
+                                            "• **`#{}`** **{}** ({}) — <t:{}:F> · `{}`",
+                                            row.event_id, row.title, row.guild_name, row.starts_at, row.loot_rule
+                                        )
+                                    })
+                                    .collect();
+                            Some(lines)
+                        })
+                    })
+                    .await
+                    .unwrap_or(None);
+                    let Some(lines) = list_res else {
                         let base = std::env::var("LITEFORGE_PUBLIC_URL")
                             .unwrap_or_else(|_| "https://liteforge-market.fly.dev".to_string());
                         return ephemeral_msg(format!(
                             "Link your Discord account at **{base}/forever/guilds** to view your guild's raids."
                         ));
                     };
-                    let now = now_secs() as i64;
-                    let lines: Vec<String> =
-                        discord_repo::list_upcoming_raids_for_user(&db, uid, now - 3600, 8)
-                            .into_iter()
-                            .map(|row| {
-                                format!(
-                                    "• **`#{}`** **{}** ({}) — <t:{}:F> · `{}`",
-                                    row.event_id, row.title, row.guild_name, row.starts_at, row.loot_rule
-                                )
-                            })
-                            .collect();
                     if lines.is_empty() {
                         ephemeral_msg("No upcoming raid events found for your guilds.")
                     } else {
                         ephemeral_msg(format!(
-                            "**Upcoming LiteForge Raids**\n{}\n\nUse `/raids signup event_id:<#> role:<tank|healer|dps> character:<name>` to sign up.",
+                            "**Upcoming LiteForge Raids**\n{}\n\nUse `/raids signup event_id:<#> role:<tank|healer|dps> character:<name>` to sign up (defaults to your highest-iLvl Armory character).",
                             lines.join("\n")
                         ))
                     }

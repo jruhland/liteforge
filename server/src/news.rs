@@ -878,18 +878,6 @@ pub async fn list_news_posts(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListNewsQuery>,
 ) -> impl IntoResponse {
-    // Never block HTTP requests on Blizzard fetches — kick off background sync if empty.
-    let is_empty: bool = {
-        let db = state.db.lock().unwrap();
-        crate::db::news_repo::is_empty(&db)
-    };
-    if is_empty {
-        let st = state.clone();
-        tokio::spawn(async move {
-            sync_blizzard_blue_posts(&st).await;
-        });
-    }
-
     let raw_flavor = q.flavor.as_deref().unwrap_or("forever").trim().to_ascii_lowercase();
     let flavor = match raw_flavor.as_str() {
         "all" => "all",
@@ -914,37 +902,55 @@ pub async fn list_news_posts(
     let limit = q.limit.unwrap_or(25).clamp(1, 80) as i64;
     let offset = q.offset.unwrap_or(0).min(1000) as i64;
 
-    let db = state.db.lock().unwrap();
-    let total: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM news_posts
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?3 = '' OR LOWER(badge) = LOWER(?3))
-               AND (?4 = 0 OR LOWER(title) LIKE ?5 OR LOWER(excerpt) LIKE ?5 OR LOWER(author_name) LIKE ?5)",
-            params![all_fl, flavor, badge, has_search, search_like],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let st = state.clone();
+    let flavor_owned = flavor.to_string();
+    let badge_owned = badge.clone();
+    let search_like_owned = search_like.clone();
+    let (is_empty, total, posts) = tokio::task::spawn_blocking(move || {
+        st.db_readers.with_conn_blocking(&st.db, |db| {
+            let empty = crate::db::news_repo::is_empty(db);
+            let total: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM news_posts
+                     WHERE (?1 = 1 OR flavor = ?2)
+                       AND (?3 = '' OR LOWER(badge) = LOWER(?3))
+                       AND (?4 = 0 OR LOWER(title) LIKE ?5 OR LOWER(excerpt) LIKE ?5 OR LOWER(author_name) LIKE ?5)",
+                    params![all_fl, flavor_owned, badge_owned, has_search, search_like_owned],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let mut posts = Vec::new();
+            if let Ok(mut stmt) = db.prepare_cached(
+                "SELECT post_id, slug, flavor, category_id, category_label, badge,
+                        topic_id, post_number, title, excerpt, (body_html != ''),
+                        author_name, author_role, author_avatar, source_url,
+                        reply_count, is_pinned, published_at
+                 FROM news_posts
+                 WHERE (?1 = 1 OR flavor = ?2)
+                   AND (?3 = '' OR LOWER(badge) = LOWER(?3))
+                   AND (?4 = 0 OR LOWER(title) LIKE ?5 OR LOWER(excerpt) LIKE ?5 OR LOWER(author_name) LIKE ?5)
+                 ORDER BY published_at DESC
+                 LIMIT ?6 OFFSET ?7",
+            ) {
+                if let Ok(rows) = stmt.query_map(
+                    params![all_fl, flavor_owned, badge_owned, has_search, search_like_owned, limit, offset],
+                    row_to_summary,
+                ) {
+                    posts.extend(rows.flatten());
+                }
+            }
+            (empty, total, posts)
+        })
+    })
+    .await
+    .unwrap_or((false, 0, Vec::new()));
 
-    let mut posts = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT post_id, slug, flavor, category_id, category_label, badge,
-                topic_id, post_number, title, excerpt, (body_html != ''),
-                author_name, author_role, author_avatar, source_url,
-                reply_count, is_pinned, published_at
-         FROM news_posts
-         WHERE (?1 = 1 OR flavor = ?2)
-           AND (?3 = '' OR LOWER(badge) = LOWER(?3))
-           AND (?4 = 0 OR LOWER(title) LIKE ?5 OR LOWER(excerpt) LIKE ?5 OR LOWER(author_name) LIKE ?5)
-         ORDER BY published_at DESC
-         LIMIT ?6 OFFSET ?7",
-    ) {
-        if let Ok(rows) = stmt.query_map(
-            params![all_fl, flavor, badge, has_search, search_like, limit, offset],
-            row_to_summary,
-        ) {
-            posts.extend(rows.flatten());
-        }
+    // Never block HTTP requests on Blizzard fetches — kick off background sync if empty.
+    if is_empty {
+        let st = state.clone();
+        tokio::spawn(async move {
+            sync_blizzard_blue_posts(&st).await;
+        });
     }
 
     (
@@ -969,12 +975,22 @@ pub async fn get_news_post_detail(
         .ok()
         .or_else(|| clean.rsplit('-').next().and_then(|tail| tail.parse::<i64>().ok()));
 
-    let row_opt: Option<(NewsPostSummary, String)> = {
-        let db = state.db.lock().unwrap();
-        crate::db::news_repo::find_by_id_or_slug(&db, parsed_id, clean)
-    };
+    let clean_owned = clean.to_string();
+    let st_read = state.clone();
+    let row_opt: Option<(NewsPostSummary, String, Vec<NewsPostSummary>)> =
+        tokio::task::spawn_blocking(move || {
+            st_read.db_readers.with_conn_blocking(&st_read.db, |db| {
+                let (summary, body) =
+                    crate::db::news_repo::find_by_id_or_slug(db, parsed_id, &clean_owned)?;
+                let related =
+                    crate::db::news_repo::list_related(db, &summary.flavor, summary.post_id, 6);
+                Some((summary, body, related))
+            })
+        })
+        .await
+        .unwrap_or(None);
 
-    let Some((summary, mut body_html)) = row_opt else {
+    let Some((summary, mut body_html, related)) = row_opt else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Blue post not found" })),
@@ -995,11 +1011,6 @@ pub async fn get_news_post_detail(
             }
         });
     }
-
-    let related: Vec<NewsPostSummary> = {
-        let db = state.db.lock().unwrap();
-        crate::db::news_repo::list_related(&db, &summary.flavor, summary.post_id, 6)
-    };
 
     (
         StatusCode::OK,
