@@ -2598,6 +2598,79 @@ refreshGuideHUD = function()
     return
   end
 
+  -- Adaptive Next-Best-Action ordering (not strictly linear!):
+  -- Prioritizes ready turn-ins, active objectives in current zone, due training, and same-zone pickups
+  -- while respecting hard level gates and using route index as the natural tie-breaker.
+  if isViewingPlayer and #pendingList > 1 then
+    local curZoneLow = string.lower((GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or "")
+    local function stepMatchesZone(st)
+      if curZoneLow == "" or type(st.locs) ~= "table" then return false end
+      for li = 1, #st.locs do
+        local z = st.locs[li] and st.locs[li].z
+        if z and string.lower(tostring(z)) == curZoneLow then
+          return true
+        end
+      end
+      return false
+    end
+    local function scoreStep(st, idx)
+      local score = -(idx * 0.05)
+      local reqs = getStepRequiredQuests(st, settings)
+      local hasReadyTurnIn = false
+      local hasActiveInLog = false
+      for qi = 1, #reqs do
+        local qInfo = liveActiveQuests[reqs[qi]]
+        if qInfo then
+          hasActiveInLog = true
+          if qInfo.complete then
+            hasReadyTurnIn = true
+          end
+        end
+      end
+      local inZone = stepMatchesZone(st)
+      if st.cat == "turn-in" and hasReadyTurnIn then
+        score = score + 100
+      elseif st.cat == "objectives" and hasActiveInLog and inZone then
+        score = score + 65
+      elseif inZone then
+        score = score + 40
+      end
+      if st.cat == "train" then
+        local tr = parseTrainLevelRequirement(st)
+        if tr and recLvlCheck >= tr then
+          score = score + 35
+        end
+      elseif st.cat == "accept" and inZone then
+        score = score + 25
+      end
+      local stLvl = tonumber(st.lvl) or 0
+      if recLvlCheck > 0 and stLvl > 0 then
+        local diff = math.abs(stLvl - recLvlCheck)
+        if diff <= 1 then
+          score = score + 20
+        elseif diff <= 2 then
+          score = score + 10
+        end
+      end
+      return score
+    end
+    -- Pick the highest-scoring eligible step only when it meaningfully beats the linear front (ready turn-in / same-zone active work)
+    local bestIdx = 1
+    local bestScore = scoreStep(pendingList[1], stepNumById[pendingList[1].id] or 1)
+    local limit = math.min(#pendingList, 20)
+    for i = 2, limit do
+      local sc = scoreStep(pendingList[i], stepNumById[pendingList[i].id] or i)
+      if sc > bestScore + 20 then
+        bestScore = sc
+        bestIdx = i
+      end
+    end
+    if bestIdx > 1 then
+      local best = table.remove(pendingList, bestIdx)
+      table.insert(pendingList, 1, best)
+    end
+  end
+
   local activeStep = pendingList[1]
   f.card:Show()
   f.card:ClearAllPoints()
