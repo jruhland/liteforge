@@ -1805,6 +1805,44 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               </a>
             </div>
           </div>
+
+          <div
+            style={{
+              maxWidth: 1280,
+              margin: "24px auto 0",
+              paddingTop: 16,
+              borderTop: "1px solid var(--border)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+              flexWrap: "wrap",
+              fontSize: 12,
+              color: "var(--text-muted, #9ca3af)",
+            }}
+          >
+            <span>
+              Unofficial fan project · World of Warcraft &amp; Battle.net are trademarks of Blizzard Entertainment, Inc.
+            </span>
+            <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
+              <Link
+                to="/terms"
+                preload="intent"
+                className="lf-footer-link"
+                style={{ fontSize: 12, padding: 0 }}
+              >
+                Terms of Service
+              </Link>
+              <Link
+                to="/privacy"
+                preload="intent"
+                className="lf-footer-link"
+                style={{ fontSize: 12, padding: 0 }}
+              >
+                Privacy Policy
+              </Link>
+            </div>
+          </div>
         </footer>
 
         <GuildsModal

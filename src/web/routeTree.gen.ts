@@ -10,6 +10,8 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/app'
+import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as Char123FlavorChar125RouteRouteImport } from './routes/{-$flavor}/route'
 import { Route as Char123FlavorChar125IndexRouteImport } from './routes/{-$flavor}/index'
 import { Route as Char123FlavorChar125AddonsRouteImport } from './routes/{-$flavor}/addons'
@@ -39,6 +41,16 @@ import { Route as Char123FlavorChar125LogsReportCodeFightIdRouteImport } from '.
 const AppRoute = AppRouteImport.update({
   id: '/app',
   path: '/app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const Char123FlavorChar125RouteRoute =
@@ -195,6 +207,8 @@ const Char123FlavorChar125LogsReportCodeFightIdRoute =
 export interface FileRoutesByFullPath {
   '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
   '/{-$flavor}/guides': typeof Char123FlavorChar125GuidesRoute
   '/{-$flavor}/guilds': typeof Char123FlavorChar125GuildsRoute
@@ -222,6 +236,8 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/app': typeof AppRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
   '/{-$flavor}/guides': typeof Char123FlavorChar125GuidesRoute
   '/{-$flavor}/guilds': typeof Char123FlavorChar125GuildsRoute
@@ -251,6 +267,8 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRoute
   '/{-$flavor}/guides': typeof Char123FlavorChar125GuidesRoute
   '/{-$flavor}/guilds': typeof Char123FlavorChar125GuildsRoute
@@ -281,6 +299,8 @@ export interface FileRouteTypes {
   fullPaths:
     | '/{-$flavor}'
     | '/app'
+    | '/privacy'
+    | '/terms'
     | '/{-$flavor}/addons'
     | '/{-$flavor}/guides'
     | '/{-$flavor}/guilds'
@@ -308,6 +328,8 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/app'
+    | '/privacy'
+    | '/terms'
     | '/{-$flavor}/addons'
     | '/{-$flavor}/guides'
     | '/{-$flavor}/guilds'
@@ -336,6 +358,8 @@ export interface FileRouteTypes {
     | '__root__'
     | '/{-$flavor}'
     | '/app'
+    | '/privacy'
+    | '/terms'
     | '/{-$flavor}/addons'
     | '/{-$flavor}/guides'
     | '/{-$flavor}/guilds'
@@ -365,6 +389,8 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   Char123FlavorChar125RouteRoute: typeof Char123FlavorChar125RouteRouteWithChildren
   AppRoute: typeof AppRoute
+  PrivacyRoute: typeof PrivacyRoute
+  TermsRoute: typeof TermsRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -374,6 +400,20 @@ declare module '@tanstack/react-router' {
       path: '/app'
       fullPath: '/app'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/{-$flavor}': {
@@ -624,6 +664,8 @@ const Char123FlavorChar125RouteRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   Char123FlavorChar125RouteRoute: Char123FlavorChar125RouteRouteWithChildren,
   AppRoute: AppRoute,
+  PrivacyRoute: PrivacyRoute,
+  TermsRoute: TermsRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
