@@ -2348,6 +2348,26 @@ refreshGuideHUD = function()
   local route = ready and getApplicableSteps(settings) or {}
   local progress = rec.guide.progress
 
+  local recLvlCheck = tonumber(rec.level) or 0
+  local lockedCount, nextLockedLvl = 0, nil
+  local function stepIsLevelLocked(st)
+    if recLvlCheck <= 0 then return false end
+    local hardMin = tonumber(st.minLvl) or 0
+    if hardMin > 0 and recLvlCheck < hardMin then
+      return true, hardMin
+    end
+    local trLvl = (st.cat == "train") and parseTrainLevelRequirement(st) or nil
+    if trLvl and trLvl > 0 and recLvlCheck < trLvl then
+      return true, trLvl
+    end
+    -- Never recommend a quest/pickup step that's far above the player's current level (e.g. Lv 30 at Lv 24)
+    local stLvl = tonumber(st.lvl) or 0
+    if stLvl > recLvlCheck + 2 and (st.cat == "pickup" or st.cat == "quest" or st.cat == "objectives") then
+      return true, stLvl
+    end
+    return false
+  end
+
   local doneCount, skipCount, deferredList, pendingList = 0, 0, {}, {}
   local stepNumById = {}
   for i = 1, #route do
@@ -2361,7 +2381,15 @@ refreshGuideHUD = function()
     elseif status == "deferred" then
       deferredList[#deferredList + 1] = st
     else
-      pendingList[#pendingList + 1] = st
+      local isLocked, reqL = stepIsLevelLocked(st)
+      if isLocked then
+        lockedCount = lockedCount + 1
+        if not nextLockedLvl or (reqL and reqL < nextLockedLvl) then
+          nextLockedLvl = reqL
+        end
+      else
+        pendingList[#pendingList + 1] = st
+      end
     end
   end
 
@@ -2581,10 +2609,20 @@ refreshGuideHUD = function()
     f.catPill:Hide()
     f.secFs:SetText("")
     f.mainFs:SetPoint("TOPLEFT", 8, -12)
-    f.mainFs:SetText(#deferredList > 0
-      and "|cFF42C77AAll main steps complete!|r Click 'Later' above to finish deferred steps."
-      or "|cFF42C77ARoute 100% Complete!|r Congratulations on finishing the guide.")
-    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.catchUpBtn:Hide(); f.actRow:Hide()
+    if lockedCount > 0 and nextLockedLvl then
+      f.mainFs:SetText(string.format(
+        "|cFFD4A853Level to %d|r — next %d guide step%s unlock at Lv %d (run a dungeon, grind mobs, or check Later queue).",
+        nextLockedLvl,
+        lockedCount,
+        lockedCount == 1 and "" or "s",
+        nextLockedLvl
+      ))
+    else
+      f.mainFs:SetText(#deferredList > 0
+        and "|cFF42C77AAll main steps complete!|r Click 'Later' above to finish deferred steps."
+        or "|cFF42C77ARoute 100% Complete!|r Congratulations on finishing the guide.")
+    end
+    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.actRow:Hide()
     local ch = (f.mainFs:GetStringHeight() or 28) + 26
     f.card:SetHeight(ch)
     for i = 1, 4 do f.upNextRows[i]:Hide() end
