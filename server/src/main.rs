@@ -28,6 +28,7 @@ mod db;
 mod discord_app;
 mod guides;
 mod guild_ops;
+mod guild_progress;
 mod guild_raids;
 mod logs_server;
 mod game_config;
@@ -37,7 +38,6 @@ mod og_card;
 mod news;
 mod packs_auth;
 mod security;
-mod raiderio_parity;
 mod seo;
 mod util;
 mod wago_sync;
@@ -395,7 +395,7 @@ fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
     wtf_backups::init_wtf_backups_tables(&conn)?;
     guides::init_guide_tables(&conn)?;
     guild_ops::init_guild_ops_tables(&conn)?;
-    raiderio_parity::init_raiderio_parity_tables(&conn)?;
+    guild_progress::init_guild_progress_tables(&conn)?;
     guild_raids::init_guild_raid_tables(&conn)?;
     addon_mirror::init_addon_mirror_tables(&conn)?;
     db::migrations::run_migrations(&mut conn)?;
@@ -1603,21 +1603,21 @@ async fn main() {
         )
         .route(
             "/api/v1/lfg",
-            get(raiderio_parity::list_lfg_posts)
-                .post(raiderio_parity::upsert_lfg_post)
-                .delete(raiderio_parity::delete_lfg_post),
+            get(guild_progress::list_lfg_posts)
+                .post(guild_progress::upsert_lfg_post)
+                .delete(guild_progress::delete_lfg_post),
         )
         .route(
             "/api/v1/armory/character/{realm}/{name}/kills",
-            get(raiderio_parity::get_character_boss_kills),
+            get(guild_progress::get_character_boss_kills),
         )
         .route(
             "/api/v1/guilds/live-progress",
-            get(raiderio_parity::get_live_raid_progress),
+            get(guild_progress::get_live_raid_progress),
         )
         .route(
-            "/api/v1/raiderio/tooltip-snapshot",
-            get(raiderio_parity::get_tooltip_snapshot),
+            "/api/v1/companion/tooltip-snapshot",
+            get(guild_progress::get_tooltip_snapshot),
         )
         .route(
             "/api/v1/guilds/{id}/ledger",

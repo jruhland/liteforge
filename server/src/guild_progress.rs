@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{packs_auth, AppState};
 
 // ============================================================================
-// Raider.IO Parity APIs:
+// Guild & Raid Progression APIs:
 // 1. "Looking for Guild" (LFG) player cards (`guild_lfg_posts`)
 // 2. Per-character factual Boss Kills & Fastest Times (from `log_rankings`)
 // 3. Live Raid Progress strip (recent guild kills)
@@ -27,7 +27,7 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn init_raiderio_parity_tables(conn: &Connection) -> rusqlite::Result<()> {
+pub fn init_guild_progress_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS guild_lfg_posts (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,7 +84,7 @@ pub async fn list_lfg_posts(
     let role_filter = q.role.trim().to_ascii_lowercase();
 
     let db = state.db.lock().expect("db mutex poisoned");
-    let _ = init_raiderio_parity_tables(&db);
+    let _ = init_guild_progress_tables(&db);
     let mut posts: Vec<LfgPostView> = Vec::new();
     if let Ok(mut stmt) = db.prepare(
         "SELECT id, flavor, realm, character_name, class_name, spec_name, role, availability, note, updated_at
@@ -182,7 +182,7 @@ pub async fn upsert_lfg_post(
         )
             .into_response();
     };
-    let _ = init_raiderio_parity_tables(&db);
+    let _ = init_guild_progress_tables(&db);
     if let Err(e) = db.execute(
         "INSERT INTO guild_lfg_posts (
             user_id, flavor, realm, character_name, class_name, spec_name, role, availability, note, updated_at
@@ -238,7 +238,7 @@ pub async fn delete_lfg_post(
         )
             .into_response();
     };
-    let _ = init_raiderio_parity_tables(&db);
+    let _ = init_guild_progress_tables(&db);
     let _ = db.execute(
         "DELETE FROM guild_lfg_posts WHERE user_id = ?1 AND flavor = ?2 AND LOWER(realm) = LOWER(?3) AND LOWER(character_name) = LOWER(?4)",
         params![
@@ -351,7 +351,7 @@ pub async fn get_live_raid_progress(
         .into_response()
 }
 
-/// GET `/api/v1/raiderio/tooltip-snapshot?flavor=...`
+/// GET `/api/v1/companion/tooltip-snapshot?flavor=...`
 /// Compact in-game tooltip snapshot synced by LiteForge Desktop into `LiteForgeCompanion`.
 pub async fn get_tooltip_snapshot(
     State(state): State<Arc<AppState>>,
@@ -364,7 +364,7 @@ pub async fn get_tooltip_snapshot(
     };
 
     let db = state.db.lock().expect("db mutex poisoned");
-    let _ = init_raiderio_parity_tables(&db);
+    let _ = init_guild_progress_tables(&db);
 
     let mut players: HashMap<String, serde_json::Value> = HashMap::new();
     if let Ok(mut stmt) = db.prepare(
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn initializes_lfg_table_cleanly() {
         let conn = Connection::open_in_memory().unwrap();
-        init_raiderio_parity_tables(&conn).unwrap();
+        init_guild_progress_tables(&conn).unwrap();
         conn.execute(
             "INSERT INTO guild_lfg_posts (user_id, flavor, realm, character_name, role, updated_at)
              VALUES (1, 'forever', 'PvP', 'Testchar', 'tank', 1000)",
