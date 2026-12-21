@@ -1,7 +1,7 @@
 {
   "name": "liteforge",
   "private": true,
-  "version": "0.89.1",
+  "version": "0.90.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
