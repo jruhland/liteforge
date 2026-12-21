@@ -618,6 +618,8 @@ export const sharedClient = {
     ruleset: string;
     realm: string;
     days?: number;
+    limit?: number;
+    q?: string;
   }): Promise<WebRealmMarketResponse> {
     const qs = new URLSearchParams({
       flavor: params.flavor,
@@ -626,6 +628,8 @@ export const sharedClient = {
       realm: params.realm,
       days: String(params.days ?? 30),
     });
+    if (params.limit && params.limit > 0) qs.set("limit", String(params.limit));
+    if (params.q && params.q.trim()) qs.set("q", params.q.trim());
     return getJson<WebRealmMarketResponse>(`/api/v1/market?${qs.toString()}`);
   },
 

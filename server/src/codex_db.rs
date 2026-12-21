@@ -92,7 +92,7 @@ pub struct CodexSearchResponse {
     pub results: Vec<CodexSearchHit>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexStatsResponse {
     pub flavor: String,
@@ -5021,56 +5021,112 @@ pub async fn get_codex_stats(
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let all_fl = flavor == "all";
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-
-    let count_q = |sql: &str| -> i64 {
-        crate::db::codex_repo::count_by_flavor(&db, sql, all_fl, &flavor)
+    let cache_key = if flavor.is_empty() {
+        "forever".to_string()
+    } else {
+        flavor.clone()
     };
 
-    let item_count = count_q("SELECT COUNT(*) FROM codex_items WHERE (?1 = 1 OR flavor = ?2)");
-    let quest_count = count_q("SELECT COUNT(*) FROM codex_quests WHERE (?1 = 1 OR flavor = ?2)");
-    let npc_count = count_q("SELECT COUNT(*) FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2)");
-    let object_count = count_q("SELECT COUNT(*) FROM codex_objects WHERE (?1 = 1 OR flavor = ?2)");
-    let spell_count = count_q("SELECT COUNT(*) FROM codex_spells WHERE (?1 = 1 OR flavor = ?2)");
-    let comment_count =
-        count_q("SELECT COUNT(*) FROM codex_comments WHERE (?1 = 1 OR flavor = ?2)");
-    let crowdsourced_items = count_q(
-        "SELECT COUNT(*) FROM codex_items WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
-    );
-    let crowdsourced_quests = count_q(
-        "SELECT COUNT(*) FROM codex_quests WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
-    );
-    let crowdsourced_npcs = count_q(
-        "SELECT COUNT(*) FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
-    );
-    let npc_drops = count_q(
-        "SELECT COALESCE(SUM(drop_count), 0) FROM codex_npc_drops WHERE (?1 = 1 OR flavor = ?2)",
-    );
-    let obj_drops = count_q(
-        "SELECT COALESCE(SUM(drop_count), 0) FROM codex_object_drops WHERE (?1 = 1 OR flavor = ?2)",
-    );
-    let contribution_batches =
-        count_q("SELECT COUNT(*) FROM codex_contributions WHERE (?1 = 1 OR flavor = ?2)");
+    static STATS_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, (std::time::Instant, CodexStatsResponse)>>,
+    > = std::sync::OnceLock::new();
+    let cache = STATS_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, cached)) = guard.get(&cache_key) {
+            if at.elapsed() < std::time::Duration::from_secs(300) {
+                return (
+                    StatusCode::OK,
+                    [(
+                        axum::http::header::CACHE_CONTROL,
+                        "public, max-age=300, stale-while-revalidate=600",
+                    )],
+                    Json(cached.clone()),
+                );
+            }
+        }
+    }
 
-    // Never expose uploader BattleTags from `codex_contributions` in public stats responses.
-    let recent_contributors: Vec<String> = Vec::new();
+    let st = Arc::clone(&state);
+    let fl = cache_key.clone();
+    let resp = tokio::task::spawn_blocking(move || {
+        let all_fl = fl == "all";
+        let db = st.codex_db.lock().expect("codex_db mutex poisoned");
+        let count_q = |sql: &str| -> i64 {
+            crate::db::codex_repo::count_by_flavor(&db, sql, all_fl, &fl)
+        };
+        let item_count = count_q("SELECT COUNT(*) FROM codex_items WHERE (?1 = 1 OR flavor = ?2)");
+        let quest_count =
+            count_q("SELECT COUNT(*) FROM codex_quests WHERE (?1 = 1 OR flavor = ?2)");
+        let npc_count = count_q("SELECT COUNT(*) FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2)");
+        let object_count =
+            count_q("SELECT COUNT(*) FROM codex_objects WHERE (?1 = 1 OR flavor = ?2)");
+        let spell_count =
+            count_q("SELECT COUNT(*) FROM codex_spells WHERE (?1 = 1 OR flavor = ?2)");
+        let comment_count =
+            count_q("SELECT COUNT(*) FROM codex_comments WHERE (?1 = 1 OR flavor = ?2)");
+        let crowdsourced_items = count_q(
+            "SELECT COUNT(*) FROM codex_items WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
+        );
+        let crowdsourced_quests = count_q(
+            "SELECT COUNT(*) FROM codex_quests WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
+        );
+        let crowdsourced_npcs = count_q(
+            "SELECT COUNT(*) FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
+        );
+        let npc_drops = count_q(
+            "SELECT COALESCE(SUM(drop_count), 0) FROM codex_npc_drops WHERE (?1 = 1 OR flavor = ?2)",
+        );
+        let obj_drops = count_q(
+            "SELECT COALESCE(SUM(drop_count), 0) FROM codex_object_drops WHERE (?1 = 1 OR flavor = ?2)",
+        );
+        let contribution_batches =
+            count_q("SELECT COUNT(*) FROM codex_contributions WHERE (?1 = 1 OR flavor = ?2)");
 
-    Json(CodexStatsResponse {
-        flavor,
-        item_count,
-        quest_count,
-        npc_count,
-        object_count,
-        spell_count,
-        comment_count,
-        crowdsourced_items,
-        crowdsourced_quests,
-        crowdsourced_npcs,
-        drop_samples: npc_drops + obj_drops,
-        contribution_batches,
-        recent_contributors,
+        CodexStatsResponse {
+            flavor: fl,
+            item_count,
+            quest_count,
+            npc_count,
+            object_count,
+            spell_count,
+            comment_count,
+            crowdsourced_items,
+            crowdsourced_quests,
+            crowdsourced_npcs,
+            drop_samples: npc_drops + obj_drops,
+            contribution_batches,
+            recent_contributors: Vec::new(),
+        }
     })
+    .await
+    .unwrap_or(CodexStatsResponse {
+        flavor: cache_key.clone(),
+        item_count: 0,
+        quest_count: 0,
+        npc_count: 0,
+        object_count: 0,
+        spell_count: 0,
+        comment_count: 0,
+        crowdsourced_items: 0,
+        crowdsourced_quests: 0,
+        crowdsourced_npcs: 0,
+        drop_samples: 0,
+        contribution_batches: 0,
+        recent_contributors: Vec::new(),
+    });
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(cache_key, (std::time::Instant::now(), resp.clone()));
+    }
+
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=300, stale-while-revalidate=600",
+        )],
+        Json(resp),
+    )
 }
 
 #[derive(Debug, Clone, Serialize)]

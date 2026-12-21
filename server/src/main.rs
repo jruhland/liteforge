@@ -153,6 +153,10 @@ struct CandlesQuery {
     item_ids: Option<String>,
     #[serde(default)]
     days: Option<u32>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    q: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,7 +175,7 @@ struct RealmSummary {
     last_updated: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ServerMarketItem {
     id: u32,
@@ -202,7 +206,7 @@ struct ServerMarketItem {
     candles: Vec<(String, u64, u64, u64)>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RealmMarketResponse {
     flavor: String,
@@ -909,32 +913,128 @@ async fn get_realm_market(
     let ruleset = sanitize_part(&q.ruleset, 24);
     let realm = q.realm.trim().to_string();
     let days = q.days.unwrap_or(30).clamp(7, 180);
+    let limit = q.limit.filter(|&l| l > 0).map(|l| l.min(2000));
+    let search = q
+        .q
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
 
-    let mut resp = {
-        let db = state.db.lock().unwrap();
-        query_realm_market(&db, &flavor, &region, &ruleset, &realm, days)
-    };
-    if !resp.items.is_empty() {
-        let codex_metas = {
-            let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-            codex_db::lookup_codex_market_metas(&codex_db, &flavor)
-        };
-        for it in resp.items.iter_mut() {
-            if let Some(m) = codex_metas.get(&it.id) {
-                it.name = m.name.clone();
-                it.quality = Some(m.quality);
-                it.icon = m.icon.clone();
-                it.item_level = (m.item_level > 0).then_some(m.item_level);
-                it.req_level = (m.req_level > 0).then_some(m.req_level);
-                it.type_label = m.type_label.clone();
-                it.subtype_label = m.subtype_label.clone();
-                it.equip_loc = m.equip_loc.clone();
-                it.sell_copper = (m.sell_copper > 0).then_some(m.sell_copper);
-                it.in_codex = true;
+    let cache_key = format!("{flavor}|{region}|{ruleset}|{realm}|{days}");
+    static MARKET_CACHE: std::sync::OnceLock<
+        Mutex<HashMap<String, (std::time::Instant, Arc<RealmMarketResponse>)>>,
+    > = std::sync::OnceLock::new();
+    let cache = MARKET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    let cached_full: Option<Arc<RealmMarketResponse>> = cache.lock().ok().and_then(|g| {
+        g.get(&cache_key)
+            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60))
+            .map(|(_, v)| Arc::clone(v))
+    });
+
+    let full = match cached_full {
+        Some(v) => v,
+        None => {
+            let st = Arc::clone(&state);
+            let fl = flavor.clone();
+            let reg = region.clone();
+            let rs = ruleset.clone();
+            let rm = realm.clone();
+            let built = tokio::task::spawn_blocking(move || {
+                let mut resp = {
+                    let db = st.db.lock().unwrap();
+                    query_realm_market(&db, &fl, &reg, &rs, &rm, days)
+                };
+                if !resp.items.is_empty() {
+                    let codex_metas = {
+                        let codex_db = st.codex_db.lock().expect("codex_db mutex poisoned");
+                        codex_db::lookup_codex_market_metas(&codex_db, &fl)
+                    };
+                    for it in resp.items.iter_mut() {
+                        if let Some(m) = codex_metas.get(&it.id) {
+                            it.name = m.name.clone();
+                            it.quality = Some(m.quality);
+                            it.icon = m.icon.clone();
+                            it.item_level = (m.item_level > 0).then_some(m.item_level);
+                            it.req_level = (m.req_level > 0).then_some(m.req_level);
+                            it.type_label = m.type_label.clone();
+                            it.subtype_label = m.subtype_label.clone();
+                            it.equip_loc = m.equip_loc.clone();
+                            it.sell_copper = (m.sell_copper > 0).then_some(m.sell_copper);
+                            it.in_codex = true;
+                        }
+                    }
+                    // Sort named & highest-activity items first so `limit=` slices show real items immediately
+                    resp.items.sort_by(|a, b| {
+                        (!b.name.is_empty())
+                            .cmp(&!a.name.is_empty())
+                            .then_with(|| b.candles.len().cmp(&a.candles.len()))
+                            .then_with(|| b.c.cmp(&a.c))
+                    });
+                }
+                resp
+            })
+            .await
+            .unwrap_or_else(|_| RealmMarketResponse {
+                flavor: flavor.clone(),
+                region: region.clone(),
+                ruleset: ruleset.clone(),
+                realm: realm.clone(),
+                last_updated: 0,
+                items: Vec::new(),
+            });
+            let arc = Arc::new(built);
+            if let Ok(mut g) = cache.lock() {
+                if g.len() > 24 {
+                    g.clear();
+                }
+                g.insert(cache_key, (std::time::Instant::now(), Arc::clone(&arc)));
             }
+            arc
         }
+    };
+
+    let cache_hdr = [(
+        axum::http::header::CACHE_CONTROL,
+        "public, max-age=60, stale-while-revalidate=180",
+    )];
+
+    if limit.is_none() && search.is_none() {
+        return (StatusCode::OK, cache_hdr, Json((*full).clone()));
     }
-    Json(resp)
+
+    let num_q = search
+        .as_deref()
+        .and_then(|s| s.trim_start_matches('#').parse::<u32>().ok());
+    let mut items: Vec<ServerMarketItem> = full
+        .items
+        .iter()
+        .filter(|it| match &search {
+            None => true,
+            Some(q_low) => {
+                num_q == Some(it.id)
+                    || it.name.to_ascii_lowercase().contains(q_low)
+                    || it.type_label.to_ascii_lowercase().contains(q_low)
+                    || it.subtype_label.to_ascii_lowercase().contains(q_low)
+            }
+        })
+        .take(limit.unwrap_or(usize::MAX))
+        .cloned()
+        .collect();
+    items.shrink_to_fit();
+
+    (
+        StatusCode::OK,
+        cache_hdr,
+        Json(RealmMarketResponse {
+            flavor: full.flavor.clone(),
+            region: full.region.clone(),
+            ruleset: full.ruleset.clone(),
+            realm: full.realm.clone(),
+            last_updated: full.last_updated,
+            items,
+        }),
+    )
 }
 
 async fn get_batch_candles(

@@ -27,6 +27,8 @@ export async function loadMarketSsrData(
           ruleset: target.ruleset,
           realm: target.realm,
           days: 30,
+          limit: 100,
+          q: initialQuery,
         })
         .catch(() => null)
     : null;
