@@ -119,7 +119,7 @@ pub fn spawn_pg_connector(_state: Arc<AppState>) {
         "[pg] Initialized Managed Postgres deadpool-postgres pool (max_size: {max_size})"
     );
     tokio::spawn(async move {
-        let mut backoff_secs: u64 = 1;
+        let mut backoff_secs: u64 = 15;
         loop {
             match pool.get().await {
                 Ok(mut client) => {
@@ -138,7 +138,7 @@ pub fn spawn_pg_connector(_state: Arc<AppState>) {
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
-            backoff_secs = (backoff_secs * 2).min(30);
+            backoff_secs = (backoff_secs * 2).min(300);
         }
     });
 }

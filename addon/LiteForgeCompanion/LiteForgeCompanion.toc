@@ -2,7 +2,7 @@
 ## Title: |cFFD4A853LiteForge|r Companion
 ## Notes: Core hub, child addon manager, minimap button & shared SavedVariables for LiteForge Companion.
 ## Author: LiteForge
-## Version: 0.103.1
+## Version: 0.103.2
 ## SavedVariables: LiteForgeCompanionDB
 ## Group: LiteForgeCompanion
 
