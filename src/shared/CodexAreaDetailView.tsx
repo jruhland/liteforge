@@ -2,6 +2,7 @@ import { useMemo, useState, type MouseEvent } from "react";
 import { CodexCommentsSection, hashZoneEntityId } from "./CodexComments";
 import { CodexGraphTabs } from "./CodexGraphTabs";
 import { buildCodexPath } from "./flavors";
+import { resolveRelatedGuides } from "./guideLinks";
 import type { CodexAreaDetail, SharedAuthUser } from "./types";
 import { ZoneMinimap } from "./ZoneMinimap";
 
@@ -45,6 +46,17 @@ export function CodexAreaDetailView(props: {
   const filteredSubzones = useMemo(
     () => area.subZones.filter((s) => !q || s.name.toLowerCase().includes(q)),
     [area.subZones, q],
+  );
+  const relatedGuides = useMemo(
+    () =>
+      resolveRelatedGuides({
+        flavor: area.flavor,
+        kind: "area",
+        id: area.id,
+        name: area.name,
+        zoneNames: [area.name, area.parentName].filter(Boolean),
+      }),
+    [area.flavor, area.id, area.name, area.parentName],
   );
 
   const handleNav = (
@@ -358,8 +370,32 @@ export function CodexAreaDetailView(props: {
         />
       </div>
 
-      {/* Right Sidebar: Quick Facts & Sub-zones */}
+      {/* Right Sidebar: Related Guides, Quick Facts & Sub-zones */}
       <div className="lf-entity-side">
+        {relatedGuides.length > 0 && (
+          <div className="lf-section-card">
+            <h4>Guides</h4>
+            <div className="lf-link-stack">
+              {relatedGuides.map((g) => (
+                <a
+                  key={g.id}
+                  href={g.href}
+                  className="lf-link-row"
+                  style={{ textDecoration: "none" }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{g.title}</div>
+                    <div className="meta" style={{ fontSize: "0.76rem" }}>
+                      {g.subtitle}
+                    </div>
+                  </div>
+                  <span className="meta">→</span>
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="lf-section-card">
           <h4>Quick Facts</h4>
           <div

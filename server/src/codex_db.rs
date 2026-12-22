@@ -3089,6 +3089,48 @@ fn build_prefix_tsquery(raw: &str) -> Option<String> {
     }
 }
 
+fn map_area_search_row(r: &tokio_postgres::Row) -> CodexSearchHit {
+    let fl: String = r.get(0);
+    let id: i64 = r.get(1);
+    let name: String = r.get(2);
+    let zone: String = r.get(4);
+    let data: serde_json::Value = r
+        .get::<_, String>(5)
+        .parse()
+        .unwrap_or(serde_json::Value::Null);
+    let parent_name = j_str(&data, "parent_name");
+    let exploration_level = data
+        .get("exploration_level")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let subtitle = if !parent_name.is_empty() {
+        format!("Zone · {}", parent_name)
+    } else if exploration_level > 0 {
+        format!("Zone · Lv {}", exploration_level)
+    } else {
+        "Zone / Instance".to_string()
+    };
+    CodexSearchHit {
+        is_custom_forever: fl == "forever" && is_custom_forever_zone(&name),
+        flavor: fl,
+        kind: "area".to_string(),
+        id,
+        name,
+        subtitle,
+        zone: if !parent_name.is_empty() { parent_name } else { zone },
+        level: exploration_level,
+        req_level: 0,
+        quality: 3,
+        faction: String::new(),
+        icon: String::new(),
+        equip_loc: String::new(),
+        tooltip_lines: Vec::new(),
+        matched_line: None,
+        market_copper: None,
+        crowdsourced: false,
+    }
+}
+
 fn map_codex_entry_search_row(
     r: &tokio_postgres::Row,
     entry_type: &str,
@@ -3100,6 +3142,7 @@ fn map_codex_entry_search_row(
         "spell" => map_spell_search_row(r, q_lower),
         "quest" => map_quest_search_row(r, q_lower),
         "npc" => map_npc_search_row(r),
+        "area" => map_area_search_row(r),
         _ => map_object_search_row(r),
     }
 }
@@ -3148,7 +3191,7 @@ pub async fn query_codex_search_with_slot(
         vec!["item"]
     } else if want_all_kinds {
         if clean_zone.is_empty() {
-            vec!["item", "spell", "quest", "npc", "object"]
+            vec!["item", "spell", "quest", "npc", "object", "area"]
         } else {
             vec!["quest", "npc", "object"]
         }
@@ -3158,6 +3201,7 @@ pub async fn query_codex_search_with_slot(
             "quest" => vec!["quest"],
             "npc" => vec!["npc"],
             "object" => vec!["object"],
+            "area" | "zone" => vec!["area"],
             _ => vec!["item"],
         }
     };
@@ -3362,6 +3406,12 @@ pub async fn query_codex_search_with_slot(
                     && crate::wago_sync::is_dev_placeholder_name(&h.name)
                 {
                     continue;
+                }
+                if h.kind == "area" {
+                    let low = h.name.to_ascii_lowercase();
+                    if low.contains("unused") || low.contains("not used") {
+                        continue;
+                    }
                 }
                 if seen.insert((h.flavor.clone(), h.kind.clone(), h.id)) {
                     let score = compute_hit_rank(&h, &q_lower, exact_id);

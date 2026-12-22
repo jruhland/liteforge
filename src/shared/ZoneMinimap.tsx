@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { CopyIcon, MapIcon } from "../icons";
 import { resolveApiBase } from "./client";
 import type { CodexSpawnPin, CodexZoneMapPin } from "./types";
@@ -272,9 +272,25 @@ export function ZoneMinimap(props: ZoneMinimapProps) {
     [currentZone, floors.length, activeFloor],
   );
   const [imgIdx, setImgIdx] = useState(0);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   useEffect(() => {
     setImgIdx(0);
   }, [currentZone, activeFloor]);
+
+  const activeMapUrl = mapUrls[imgIdx] || null;
+  useEffect(() => {
+    if (!activeMapUrl) {
+      setImgLoaded(true);
+      return;
+    }
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setImgLoaded(true);
+    } else {
+      setImgLoaded(false);
+    }
+  }, [activeMapUrl]);
 
   const [pinFilter, setPinFilter] = useState<ZonePinFilter>("all");
   const [cursorCoords, setCursorCoords] = useState<{ x: number; y: number } | null>(
@@ -329,7 +345,6 @@ export function ZoneMinimap(props: ZoneMinimapProps) {
 
   if (!currentZone) return null;
 
-  const activeMapUrl = mapUrls[imgIdx] || null;
   const primaryPin = visiblePins[0] || null;
   const wayCmd = primaryPin
     ? visiblePins
@@ -517,14 +532,31 @@ export function ZoneMinimap(props: ZoneMinimapProps) {
         title="Click anywhere on map to copy /way coordinates"
       >
         {activeMapUrl ? (
-          <img
-            src={activeMapUrl}
-            alt={`${currentZone} zone map`}
-            className="lf-minimap-art"
-            loading="lazy"
-            decoding="async"
-            onError={() => setImgIdx((i) => i + 1)}
-          />
+          <>
+            {!imgLoaded && (
+              <div
+                className="lf-minimap-loading"
+                role="status"
+                aria-live="polite"
+              >
+                <span className="lf-minimap-spinner" aria-hidden="true" />
+                <span>Loading {currentZone} map…</span>
+              </div>
+            )}
+            <img
+              ref={imgRef}
+              src={activeMapUrl}
+              alt={`${currentZone} zone map`}
+              className={`lf-minimap-art${imgLoaded ? " is-loaded" : ""}`}
+              loading="eager"
+              decoding="async"
+              onLoad={() => setImgLoaded(true)}
+              onError={() => {
+                setImgLoaded(false);
+                setImgIdx((i) => i + 1);
+              }}
+            />
+          </>
         ) : (
           <div className="lf-minimap-topo-bg" aria-hidden="true">
             <svg viewBox="0 0 600 400" preserveAspectRatio="none">

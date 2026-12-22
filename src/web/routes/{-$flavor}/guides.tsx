@@ -104,6 +104,12 @@ function GuidesRouteComponent() {
           } as never,
         });
       }}
+      onOpenCodexEntity={(kind, id) => {
+        void navigate({
+          to: "/{-$flavor}/codex/$kind/$id",
+          params: { flavor: flSlug, kind, id: String(id) },
+        });
+      }}
       onOpenLogs={() => {
         void navigate({
           to: "/{-$flavor}/logs",

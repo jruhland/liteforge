@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CommunityGuidesPanel } from "./CommunityGuidesPanel";
 import { resolveApiBase } from "./client";
-import { getFlavorInfo } from "./flavors";
+import { buildCodexPath, getFlavorInfo } from "./flavors";
 import type { WebCommunityPackSummary } from "./types";
 import { WebRaidPlannerView } from "./WebRaidPlannerView";
 
@@ -427,6 +427,7 @@ export interface EncounterBoss {
 export interface InstanceGuide {
   id: string;
   name: string;
+  codexAreaId?: number;
   type: "dungeon" | "raid";
   levelRange: string;
   zone: string;
@@ -439,6 +440,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "deadmines",
     name: "The Deadmines",
+    codexAreaId: 1581,
     type: "dungeon",
     levelRange: "17–26",
     zone: "Westfall",
@@ -453,6 +455,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "sm",
     name: "Scarlet Monastery",
+    codexAreaId: 796,
     type: "dungeon",
     levelRange: "28–44",
     zone: "Tirisfal Glades",
@@ -467,6 +470,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "zf",
     name: "Zul'Farrak",
+    codexAreaId: 1176,
     type: "dungeon",
     levelRange: "42–50",
     zone: "Tanaris",
@@ -481,6 +485,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "brd",
     name: "Blackrock Depths",
+    codexAreaId: 1584,
     type: "dungeon",
     levelRange: "52–60",
     zone: "Blackrock Mountain",
@@ -494,6 +499,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "strat",
     name: "Stratholme",
+    codexAreaId: 2017,
     type: "dungeon",
     levelRange: "58–60",
     zone: "Eastern Plaguelands",
@@ -507,6 +513,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "onyxia",
     name: "Onyxia's Lair",
+    codexAreaId: 2159,
     type: "raid",
     levelRange: "60",
     zone: "Dustwallow Marsh",
@@ -519,6 +526,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "zg",
     name: "Zul'Gurub",
+    codexAreaId: 1977,
     type: "raid",
     levelRange: "60",
     zone: "Stranglethorn Vale",
@@ -532,6 +540,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "bwl",
     name: "Blackwing Lair",
+    codexAreaId: 2677,
     type: "raid",
     levelRange: "60",
     zone: "Blackrock Mountain",
@@ -546,6 +555,7 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "naxx",
     name: "Naxxramas",
+    codexAreaId: 3456,
     type: "raid",
     levelRange: "60",
     zone: "Eastern Plaguelands",
@@ -575,6 +585,7 @@ export interface WebGuidesViewProps {
     filter?: "dungeon" | "raid";
   }) => void;
   onOpenCodex?: (q?: string, kind?: string) => void;
+  onOpenCodexEntity?: (kind: "item" | "spell" | "quest" | "npc" | "object" | "area", id: number) => void;
   onOpenPlanner?: (classId: string) => void;
   onOpenPacks?: () => void;
   onOpenMarket?: () => void;
@@ -591,6 +602,7 @@ export function WebGuidesView({
   initialInstanceFilter,
   onStateChange,
   onOpenCodex,
+  onOpenCodexEntity,
   onOpenPlanner,
   onOpenPacks,
   onOpenMarket,
@@ -850,15 +862,40 @@ export function WebGuidesView({
                 </span>
               </div>
               <div className="lf-guides-hero-actions">
-                {onOpenCodex && (
+                {activeInstance.codexAreaId ? (
+                  <a
+                    href={buildCodexPath(activeFlavor, {
+                      kind: "area",
+                      id: activeInstance.codexAreaId,
+                    })}
+                    className="lf-mini-btn"
+                    style={{ textDecoration: "none" }}
+                    onClick={(e) => {
+                      if (
+                        !onOpenCodexEntity ||
+                        e.metaKey ||
+                        e.ctrlKey ||
+                        e.shiftKey ||
+                        e.altKey ||
+                        e.button !== 0
+                      ) {
+                        return;
+                      }
+                      e.preventDefault();
+                      onOpenCodexEntity("area", activeInstance.codexAreaId!);
+                    }}
+                  >
+                    Map &amp; Codex Entry →
+                  </a>
+                ) : onOpenCodex ? (
                   <button
                     type="button"
                     className="lf-mini-btn"
-                    onClick={() => onOpenCodex(activeInstance.bosses[0]?.name || activeInstance.name, "npc")}
+                    onClick={() => onOpenCodex(activeInstance.name)}
                   >
-                    Lookup Bosses in Codex →
+                    Search in Codex →
                   </button>
-                )}
+                ) : null}
                 {onOpenLogs && (
                   <button
                     type="button"
@@ -876,15 +913,26 @@ export function WebGuidesView({
                 <div key={boss.name} className="lf-guides-boss-card">
                   <div className="lf-guides-row-head">
                     <strong>{boss.name}</strong>
-                    {onOpenCodex && (
-                      <button
-                        type="button"
-                        className="lf-text-link"
-                        onClick={() => onOpenCodex(boss.name, "npc")}
-                      >
-                        Loot &amp; Codex →
-                      </button>
-                    )}
+                    <a
+                      href={`/${flInfo.slug}/codex?q=${encodeURIComponent(boss.name)}`}
+                      className="lf-text-link"
+                      onClick={(e) => {
+                        if (
+                          !onOpenCodex ||
+                          e.metaKey ||
+                          e.ctrlKey ||
+                          e.shiftKey ||
+                          e.altKey ||
+                          e.button !== 0
+                        ) {
+                          return;
+                        }
+                        e.preventDefault();
+                        onOpenCodex(boss.name);
+                      }}
+                    >
+                      Loot &amp; Codex →
+                    </a>
                   </div>
                   <div className="lf-guides-role-grid">
                     <div>

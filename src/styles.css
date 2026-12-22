@@ -8663,6 +8663,50 @@ body.lf-web-body .lf-blue-prose table {
   object-fit: fill;
   display: block;
   filter: saturate(0.95) contrast(1.03);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.lf-minimap-art.is-loaded {
+  opacity: 1;
+}
+
+.lf-minimap-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--lf-ink-muted, #94a3b8);
+  font-size: 0.84rem;
+  font-weight: 500;
+  background: linear-gradient(
+    110deg,
+    rgba(15, 21, 38, 0.88) 25%,
+    rgba(30, 41, 59, 0.72) 50%,
+    rgba(15, 21, 38, 0.88) 75%
+  );
+  background-size: 200% 100%;
+  animation: lf-shimmer 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.lf-minimap-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(212, 168, 83, 0.25);
+  border-top-color: var(--lf-gold, #d4a853);
+  animation: lf-minimap-spin 0.75s linear infinite;
+}
+
+@keyframes lf-minimap-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .lf-minimap-topo-bg {

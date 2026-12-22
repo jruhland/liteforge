@@ -9,21 +9,23 @@ import { qualityHex } from "../shared/ui";
 import { WowIcon } from "../shared/WowTooltip";
 
 export function parseCommandSearchPrefix(raw: string): {
-  kind: "all" | "item" | "spell" | "quest" | "npc" | "object" | "guide";
+  kind: "all" | "item" | "spell" | "quest" | "npc" | "object" | "area" | "guide";
   term: string;
 } {
   const clean = sanitizeSearchText(raw, 120);
-  const m = clean.match(/^(item|quest|spell|npc|object|guide):\s*(.*)$/i);
+  const m = clean.match(/^(item|quest|spell|npc|object|area|zone|guide):\s*(.*)$/i);
   if (!m) {
     return { kind: "all", term: clean };
   }
+  const rawKind = m[1].toLowerCase();
   return {
-    kind: m[1].toLowerCase() as
+    kind: (rawKind === "zone" ? "area" : rawKind) as
       | "item"
       | "spell"
       | "quest"
       | "npc"
       | "object"
+      | "area"
       | "guide",
     term: sanitizeSearchText(m[2], 120),
   };

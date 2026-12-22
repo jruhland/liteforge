@@ -30,7 +30,7 @@ export interface CodexGuideMatchInput {
 }
 
 const CODEX_LINK_RE =
-  /(?:\/codex\/|\bcodex:)(item|spell|quest|npc|object)[\/:](\d+)/gi;
+  /(?:\/codex\/|\bcodex:)(item|spell|quest|npc|object|area)[\/:](\d+)/gi;
 
 /** Extracts explicit Codex entity backlinks from any guide text block. */
 export function extractCodexBacklinksFromText(text: string): CodexBacklinkRef[] {
@@ -82,6 +82,9 @@ const GUIDE_BACKLINK_INDEX: Map<string, IndexedGuideBacklink[]> = (() => {
       category: inst.type,
       pathSuffix: `?tab=encounters&instance=${encodeURIComponent(inst.id)}`,
     };
+    if (inst.codexAreaId && inst.codexAreaId > 0) {
+      addRef({ kind: "area", id: inst.codexAreaId }, meta);
+    }
     for (const ref of extractCodexBacklinksFromText(text)) {
       addRef(ref, meta);
     }
