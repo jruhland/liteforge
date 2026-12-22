@@ -42,6 +42,7 @@ export interface WebShellContextValue {
   setMyArmoryChars: (chars: ArmoryCharacterSummary[]) => void;
   plannerSeed: PlannerDraftSeed | null;
   setPlannerSeed: (seed: PlannerDraftSeed | null) => void;
+  focusGlobalSearch: (prefill?: string) => void;
   openGuildsModal: () => void;
   showToast: (msg: string, isErr?: boolean) => void;
 }
@@ -57,6 +58,7 @@ export const WebShellContext = createContext<WebShellContextValue>({
   setMyArmoryChars: () => {},
   plannerSeed: null,
   setPlannerSeed: () => {},
+  focusGlobalSearch: () => {},
   openGuildsModal: () => {},
   showToast: () => {},
 });

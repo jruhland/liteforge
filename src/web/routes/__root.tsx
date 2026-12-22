@@ -448,6 +448,21 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     };
   }
 
+  // Sync global Omnibar with URL `?q=` when navigating Codex search routes
+  useEffect(() => {
+    const parts = stripFlavorSubParts(location.pathname);
+    if ((parts[0] || "").toLowerCase() === "codex" && parts.length === 1) {
+      const sp = new URLSearchParams(location.searchStr || "");
+      const urlQ = sp.get("q") || "";
+      const urlKind = (sp.get("kind") || "").toLowerCase();
+      const formatted =
+        urlQ && urlKind && urlKind !== "all" && urlKind !== "area"
+          ? `${urlKind}: ${urlQ}`
+          : urlQ;
+      setOmniQuery(formatted);
+    }
+  }, [location.pathname, location.searchStr]);
+
   // Debounced Omnibar Codex live autocomplete
   useEffect(() => {
     const parsed = parseOmniPrefix(omniQuery);
@@ -468,7 +483,12 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         .then((res) => {
           if (!cancelled) {
             setOmniHits(res.results);
-            setOmniOpen(true);
+            if (
+              typeof document !== "undefined" &&
+              document.activeElement === omniInputRef.current
+            ) {
+              setOmniOpen(true);
+            }
           }
         })
         .catch(() => {});
@@ -707,6 +727,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
       setMyArmoryChars,
       plannerSeed,
       setPlannerSeed,
+      focusGlobalSearch: (prefill?: string) => {
+        if (prefill !== undefined) {
+          setOmniQuery(prefill);
+        }
+        if (
+          omniInputRef.current &&
+          omniInputRef.current.offsetParent !== null
+        ) {
+          omniInputRef.current.focus();
+          const len = (prefill ?? omniInputRef.current.value).length;
+          requestAnimationFrame(() => {
+            omniInputRef.current?.setSelectionRange(len, len);
+          });
+        } else {
+          setMobileSearchOpen(true);
+        }
+      },
       openGuildsModal: () => setGuildsOpen(true),
       showToast,
     }),
@@ -874,7 +911,44 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                     }}
                     onChange={(e) => setOmniQuery(e.currentTarget.value)}
                   />
-                  <kbd className="lf-omnibar-kbd">/</kbd>
+                  {omniQuery ? (
+                    <button
+                      type="button"
+                      className="lf-omnibar-clear"
+                      aria-label="Clear search"
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "var(--web-ink-muted, #94a3b8)",
+                        cursor: "pointer",
+                        fontSize: "15px",
+                        lineHeight: 1,
+                        padding: "0 4px",
+                      }}
+                      onClick={() => {
+                        setOmniQuery("");
+                        setOmniHits([]);
+                        setOmniOpen(false);
+                        const parts = stripFlavorSubParts(location.pathname);
+                        if (
+                          (parts[0] || "").toLowerCase() === "codex" &&
+                          parts.length === 1
+                        ) {
+                          void navigate({
+                            to: "/{-$flavor}/codex",
+                            params: { flavor: currentFlavorInfo.slug },
+                            search: {},
+                            replace: true,
+                          });
+                        }
+                        omniInputRef.current?.focus();
+                      }}
+                    >
+                      ×
+                    </button>
+                  ) : (
+                    <kbd className="lf-omnibar-kbd">/</kbd>
+                  )}
                 </form>
 
                 {omniOpen && omniHits.length > 0 && (
@@ -933,6 +1007,34 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         <span className="lf-omnibar-hit-id">#{hit.id}</span>
                       </Link>
                     ))}
+                    <button
+                      type="button"
+                      className="lf-omnibar-hit"
+                      style={{
+                        width: "100%",
+                        justifyContent: "center",
+                        color: "var(--lf-gold-bright, #e4bf6b)",
+                        fontSize: "0.8rem",
+                        fontWeight: 600,
+                        borderTop: "1px solid rgba(255,255,255,0.06)",
+                      }}
+                      onClick={() => {
+                        const parsed = parseOmniPrefix(omniQuery);
+                        setOmniOpen(false);
+                        void navigate({
+                          to: "/{-$flavor}/codex",
+                          params: { flavor: currentFlavorInfo.slug },
+                          search: {
+                            ...(parsed.term ? { q: parsed.term } : {}),
+                            ...(parsed.kind !== "all" && parsed.kind !== "guide"
+                              ? { kind: parsed.kind }
+                              : {}),
+                          } as never,
+                        });
+                      }}
+                    >
+                      View all results for &ldquo;{parseOmniPrefix(omniQuery).term}&rdquo; →
+                    </button>
                   </div>
                 )}
               </div>

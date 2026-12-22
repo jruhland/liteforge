@@ -14,13 +14,15 @@ export const Route = createFileRoute("/{-$flavor}/codex/$kind/$id")({
 function CodexEntityRouteComponent() {
   const { flavor, entity, codex } = Route.useLoaderData();
   const navigate = useNavigate();
-  const { webSession, showToast } = useWebShell();
+  const { webSession, focusGlobalSearch, showToast } = useWebShell();
   const flSlug = flavorToSlug(flavor);
 
   return (
     <CodexView
       defaultFlavor={flavor}
       initialData={codex}
+      useGlobalSearchBar
+      onFocusGlobalSearch={focusGlobalSearch}
       authUser={webSession?.user ?? null}
       selectedEntity={entity}
       onSelectEntity={(ent) => {

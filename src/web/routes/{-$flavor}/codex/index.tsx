@@ -31,7 +31,7 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
         ? { q: search.q.trim() }
         : {}),
       ...(typeof search.kind === "string" &&
-      ["item", "quest", "npc", "spell", "object", "all"].includes(
+      ["item", "quest", "npc", "spell", "object", "area", "all"].includes(
         search.kind.trim().toLowerCase(),
       )
         ? { kind: search.kind.trim().toLowerCase() }
@@ -90,7 +90,8 @@ function CodexIndexRouteComponent() {
   const search = Route.useSearch();
   const params = Route.useParams();
   const navigate = useNavigate();
-  const { activeFlavor, webSession, showToast } = useWebShell();
+  const { activeFlavor, webSession, focusGlobalSearch, showToast } =
+    useWebShell();
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
@@ -101,9 +102,24 @@ function CodexIndexRouteComponent() {
       defaultFlavor={effectiveFlavor}
       initialQuery={q}
       initialKind={
-        kind as "all" | "item" | "quest" | "npc" | "object" | "spell"
+        kind as "all" | "item" | "quest" | "npc" | "object" | "spell" | "area"
       }
       initialIncludeUnverified={includeUnverified}
+      useGlobalSearchBar
+      onFocusGlobalSearch={focusGlobalSearch}
+      onSearchQueryChange={(nextQ, nextKind) => {
+        const trimmedQ = nextQ.trim();
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: {
+            ...search,
+            q: trimmedQ || undefined,
+            kind: nextKind && nextKind !== "all" ? nextKind : undefined,
+          },
+          replace: true,
+        });
+      }}
       onToggleIncludeUnverified={(next) => {
         void navigate({
           to: "/{-$flavor}/codex",

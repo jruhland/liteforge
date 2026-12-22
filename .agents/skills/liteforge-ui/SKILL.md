@@ -38,6 +38,7 @@ Always import form controls and domain pickers from `src/shared/components` inst
 - Avoid blocking TanStack Router `loader:` awaits on slow API endpoints — prefer React Query (`useQuery`) with `staleTime` caching and inline `<Skeleton />` / loading states so route transitions feel instantaneous.
 - Never fetch unbounded multi-megabyte JSON dumps on initial mount (always pass `limit=` and debounced `q=` for Market / Codex lists).
 - Keep the `Cmd+K` / `Ctrl+K` palette (`src/web/CommandPalette.tsx`, powered by `cmdk`) updated when adding major top-level routes.
+- **Single global search bar on Web:** Use the top-bar Omnibar (`__root.tsx`, synced with URL `?q=`) for Codex search — never render a duplicate page-level search bar on Web Codex index or entity detail pages. Pass `useGlobalSearchBar` + `onFocusGlobalSearch` from `useWebShell()` (keeping the inline search box only for Tauri desktop where no web Omnibar exists).
 
 ## 5. Verification Before Release
 Run all three builds before committing:

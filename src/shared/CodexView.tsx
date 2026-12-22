@@ -199,6 +199,10 @@ export interface CodexViewProps {
   initialKind?: CodexEntityKind;
   initialIncludeUnverified?: boolean;
   onToggleIncludeUnverified?: (next: boolean) => void;
+  /** When true (Web routes), rely on the single global top-bar Omnibar instead of rendering a duplicate Codex search bar. */
+  useGlobalSearchBar?: boolean;
+  onFocusGlobalSearch?: (prefill?: string) => void;
+  onSearchQueryChange?: (q: string, kind?: CodexEntityKind) => void;
   initialData?: CodexSsrInitialData;
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
@@ -221,7 +225,7 @@ export function CodexView(props: CodexViewProps) {
   const [query, setQuery] = useState(props.initialQuery || "");
 
   useEffect(() => {
-    if (props.initialQuery !== undefined && props.initialQuery !== "") {
+    if (props.initialQuery !== undefined) {
       setQuery(props.initialQuery);
     }
   }, [props.initialQuery]);
@@ -711,9 +715,12 @@ export function CodexView(props: CodexViewProps) {
 
   const featuredZones = useMemo(() => zones.slice(0, 14), [zones]);
 
+  const hideCodexHeader = Boolean(props.useGlobalSearchBar && selected);
+
   return (
     <div className="lf-codex-wrap">
-      {/* Header */}
+      {/* Header (hidden on web entity detail pages so the global Omnibar is the single search bar) */}
+      {!hideCodexHeader && (
       <div className="stage-header has-tabs">
         <div className="stage-title-row">
           <div>
@@ -779,31 +786,33 @@ export function CodexView(props: CodexViewProps) {
 
         {/* Search & Kind Tabs */}
         <div className="lf-codex-toolbar">
-          <div className="search-box" style={{ flex: "1", minWidth: "240px" }}>
-            <SearchIcon />
-            <input
-              ref={searchInputRef}
-              type="text"
-              placeholder="Search item names, tooltip stats (+hit, spell power), spells, quests, NPCs, nodes, or #ID..."
-              value={query}
-              onChange={(e) => {
-                setQuery(e.currentTarget.value);
-                if (selected) selectEntity(null);
-              }}
-            />
-            {(query || zoneFilter) && (
-              <button
-                type="button"
-                className="clear-btn"
-                onClick={() => {
-                  setQuery("");
-                  setZoneFilter("");
+          {!props.useGlobalSearchBar && (
+            <div className="search-box" style={{ flex: "1", minWidth: "240px" }}>
+              <SearchIcon />
+              <input
+                ref={searchInputRef}
+                type="text"
+                placeholder="Search item names, tooltip stats (+hit, spell power), spells, quests, NPCs, nodes, or #ID..."
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.currentTarget.value);
+                  if (selected) selectEntity(null);
                 }}
-              >
-                ×
-              </button>
-            )}
-          </div>
+              />
+              {(query || zoneFilter) && (
+                <button
+                  type="button"
+                  className="clear-btn"
+                  onClick={() => {
+                    setQuery("");
+                    setZoneFilter("");
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="lf-kind-pills">
             {(
@@ -827,6 +836,7 @@ export function CodexView(props: CodexViewProps) {
                   if ((k === "item" || k === "spell") && zoneFilter) {
                     setZoneFilter("");
                   }
+                  props.onSearchQueryChange?.(query, k);
                   if (selected) selectEntity(null);
                 }}
               >
@@ -924,8 +934,10 @@ export function CodexView(props: CodexViewProps) {
                 type="button"
                 className="lf-codex-trending-pill"
                 onClick={() => {
+                  setFactionsMode(false);
                   setKindFilter(tag.kind);
                   setQuery(tag.q);
+                  props.onSearchQueryChange?.(tag.q, tag.kind);
                 }}
               >
                 {tag.label}
@@ -974,6 +986,7 @@ export function CodexView(props: CodexViewProps) {
           </div>
         )}
       </div>
+      )}
 
       {/* Main Content Body */}
       <div className="stage-body lf-codex-body">
@@ -2786,8 +2799,15 @@ export function CodexView(props: CodexViewProps) {
                   onClick={() => {
                     setKindFilter(cat.kind);
                     setZoneFilter("");
+                    props.onSearchQueryChange?.(query, cat.kind);
                     if (cat.kind !== "area") {
-                      requestAnimationFrame(() => searchInputRef.current?.focus());
+                      if (props.useGlobalSearchBar && props.onFocusGlobalSearch) {
+                        const prefix =
+                          cat.kind === "all" ? "" : `${cat.kind}: `;
+                        props.onFocusGlobalSearch(prefix);
+                      } else {
+                        requestAnimationFrame(() => searchInputRef.current?.focus());
+                      }
                     }
                   }}
                 >
