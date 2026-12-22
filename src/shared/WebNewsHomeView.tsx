@@ -1,9 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { ExternalLinkIcon, SearchIcon } from "../icons";
+import { SearchIcon } from "../icons";
 import { sharedClient } from "./client";
 import { GAME_FLAVORS, getFlavorInfo, normalizeGameFlavor } from "./flavors";
-import { safeExternalHref } from "./safeUrl";
 import type {
   CodexSearchHit,
   DiscordNewsFeed,
@@ -12,6 +11,7 @@ import type {
   SharedAuthUser,
   WebCommunityPackSummary,
 } from "./types";
+import type { GuildKillRankingRow } from "./WebGuildHubView";
 import { qualityHex } from "./ui";
 import { WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
 
@@ -20,7 +20,7 @@ export interface WebNewsHomeInitialData {
   region?: string;
   posts: NewsPostSummary[];
   codexHighlights: CodexSearchHit[];
-  recentReports: LogReportListItem[];
+  worldRankings: GuildKillRankingRow[];
   topPacks: WebCommunityPackSummary[];
 }
 
@@ -86,9 +86,13 @@ export function WebNewsHomeView(props: {
   const [codexHighlights, setCodexHighlights] = useState<CodexSearchHit[]>(
     () => props.initialData.codexHighlights,
   );
-  const [recentReports, setRecentReports] = useState<LogReportListItem[]>(
-    () => props.initialData.recentReports,
+  const [worldRankings, setWorldRankings] = useState<GuildKillRankingRow[]>(
+    () => props.initialData.worldRankings ?? [],
   );
+  const [myRecentReports, setMyRecentReports] = useState<LogReportListItem[]>(
+    [],
+  );
+  const [loadingMyReports, setLoadingMyReports] = useState(false);
   const [topPacks, setTopPacks] = useState<WebCommunityPackSummary[]>(
     () => props.initialData.topPacks,
   );
@@ -232,7 +236,7 @@ export function WebNewsHomeView(props: {
     if (initFlavor === flavor && initRegion === region) {
       setPosts(props.initialData.posts);
       setCodexHighlights(props.initialData.codexHighlights);
-      setRecentReports(props.initialData.recentReports);
+      setWorldRankings(props.initialData.worldRankings ?? []);
       setTopPacks(props.initialData.topPacks);
       return;
     }
@@ -248,18 +252,16 @@ export function WebNewsHomeView(props: {
       sharedClient
         .searchCodex({ q: "", kind: "all", flavor, limit: 10 })
         .catch(() => ({ flavor, query: "", kind: "all", results: [] })),
-      sharedClient
-        .listLogReports({ flavor, scope: "public", limit: 5 })
-        .catch(() => []),
+      sharedClient.listGuildRankings(flavor).catch(() => []),
       sharedClient
         .listCommunityPacks({ flavor, scope: "public", sort: "popular" })
         .catch(() => ({ packs: [], total: 0 })),
     ])
-      .then(([newsRes, codexRes, logsRes, packsRes]) => {
+      .then(([newsRes, codexRes, rankingsRes, packsRes]) => {
         if (cancelled) return;
         setPosts(newsRes.posts);
         setCodexHighlights(codexRes.results);
-        setRecentReports(logsRes);
+        setWorldRankings(rankingsRes.slice(0, 8));
         setTopPacks(packsRes.packs.slice(0, 5));
       })
       .finally(() => {
@@ -269,6 +271,31 @@ export function WebNewsHomeView(props: {
       cancelled = true;
     };
   }, [flavor, region, props.initialData]);
+
+  // Load only raid logs the signed-in player uploaded or participated in
+  useEffect(() => {
+    if (!props.authUser?.id) {
+      setMyRecentReports([]);
+      setLoadingMyReports(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingMyReports(true);
+    void sharedClient
+      .listLogReports({ flavor, scope: "mine", limit: 5 })
+      .then((rows) => {
+        if (!cancelled) setMyRecentReports(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setMyRecentReports([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMyReports(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [flavor, props.authUser?.id]);
 
   const filteredPosts = useMemo(() => {
     const q = newsFilter.trim().toLowerCase();
@@ -336,41 +363,6 @@ export function WebNewsHomeView(props: {
         </div>
       </div>
 
-      {/* Quick-Launch Utility Bar */}
-      <nav
-        aria-label={`Quick launch ${flInfo.shortLabel} tools`}
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 8,
-          marginBottom: 12,
-        }}
-      >
-        {(
-          [
-            ["/{-$flavor}/codex", "Codex"],
-            ["/{-$flavor}/guides", "Guides"],
-            ["/{-$flavor}/armory", "Armory"],
-            ["/{-$flavor}/logs", "Raid Logs"],
-            ["/{-$flavor}/raids", "Raid Finder"],
-            ["/{-$flavor}/guilds", "Guilds"],
-            ["/{-$flavor}/addons", "Addons"],
-            ["/{-$flavor}/lists", "My Lists"],
-          ] as const
-        ).map(([to, label]) => (
-          <Link
-            key={to}
-            to={to}
-            params={{ flavor: flInfo.slug }}
-            preload="intent"
-            className="lf-mini-btn"
-            style={{ textDecoration: "none" }}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
-
       {/* Single Unified Filter Strip */}
       <div className="lf-news-topic-strip" role="tablist" aria-label="News filters">
         {UNIFIED_FILTERS.map((f) => (
@@ -417,7 +409,10 @@ export function WebNewsHomeView(props: {
           ) : (
             <>
               {/* Featured Lead Story Hero Card */}
-              <article
+              <Link
+                to="/{-$flavor}/news/$slug"
+                params={{ flavor: flInfo.slug, slug: leadPost.slug }}
+                preload="intent"
                 className={`lf-ed-lead ${badgeClassName(leadPost.badge)}`}
               >
                 <div className="lf-blue-meta-top">
@@ -440,15 +435,7 @@ export function WebNewsHomeView(props: {
                   )}
                 </div>
 
-                <h2 className="lf-ed-lead-title">
-                  <Link
-                    to="/{-$flavor}/news/$slug"
-                    params={{ flavor: flInfo.slug, slug: leadPost.slug }}
-                    preload="intent"
-                  >
-                    {leadPost.title}
-                  </Link>
-                </h2>
+                <h2 className="lf-ed-lead-title">{leadPost.title}</h2>
 
                 <p className="lf-ed-lead-deck">{leadPost.excerpt}</p>
 
@@ -473,31 +460,8 @@ export function WebNewsHomeView(props: {
                       </div>
                     </div>
                   </div>
-
-                  <div className="lf-blue-actions">
-                    <Link
-                      to="/{-$flavor}/news/$slug"
-                      params={{ flavor: flInfo.slug, slug: leadPost.slug }}
-                      preload="intent"
-                      className="lf-blue-read-btn"
-                    >
-                      Read post →
-                    </Link>
-                    {safeExternalHref(leadPost.sourceUrl) && (
-                      <a
-                        href={safeExternalHref(leadPost.sourceUrl)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="lf-blue-src-link"
-                        title="Original Blizzard Forum Post"
-                      >
-                        <span>Source</span>
-                        <ExternalLinkIcon />
-                      </a>
-                    )}
-                  </div>
                 </div>
-              </article>
+              </Link>
 
               {/* 2-Card Secondary Spotlight Row */}
               {spotlightPosts.length > 0 && (
@@ -505,8 +469,11 @@ export function WebNewsHomeView(props: {
                   {spotlightPosts.map((post) => {
                     const bCls = badgeClassName(post.badge);
                     return (
-                      <article
+                      <Link
                         key={post.postId}
+                        to="/{-$flavor}/news/$slug"
+                        params={{ flavor: flInfo.slug, slug: post.slug }}
+                        preload="intent"
                         className={`lf-news-spot-card ${bCls}`}
                       >
                         <div>
@@ -521,15 +488,7 @@ export function WebNewsHomeView(props: {
                               {fmtWireDate(post.publishedAt)}
                             </span>
                           </div>
-                          <h3 className="lf-news-spot-title">
-                            <Link
-                              to="/{-$flavor}/news/$slug"
-                              params={{ flavor: flInfo.slug, slug: post.slug }}
-                              preload="intent"
-                            >
-                              {post.title}
-                            </Link>
-                          </h3>
+                          <h3 className="lf-news-spot-title">{post.title}</h3>
                           <p className="lf-news-spot-excerpt">{post.excerpt}</p>
                         </div>
 
@@ -537,16 +496,8 @@ export function WebNewsHomeView(props: {
                           <span className="lf-ed-wire-author">
                             {post.authorName}
                           </span>
-                          <Link
-                            to="/{-$flavor}/news/$slug"
-                            params={{ flavor: flInfo.slug, slug: post.slug }}
-                            preload="intent"
-                            className="lf-ed-wire-more"
-                          >
-                            Read →
-                          </Link>
                         </div>
-                      </article>
+                      </Link>
                     );
                   })}
                 </div>
@@ -563,8 +514,14 @@ export function WebNewsHomeView(props: {
                     {feedPosts.map((post) => {
                       const bCls = badgeClassName(post.badge);
                       return (
-                        <article
+                        <Link
                           key={post.postId}
+                          to="/{-$flavor}/news/$slug"
+                          params={{
+                            flavor: flInfo.slug,
+                            slug: post.slug,
+                          }}
+                          preload="intent"
                           className={`lf-ed-wire-item ${bCls} ${post.isPinned ? "pinned" : ""}`}
                         >
                           <div className="lf-ed-wire-aside">
@@ -577,18 +534,7 @@ export function WebNewsHomeView(props: {
                           </div>
 
                           <div className="lf-ed-wire-body">
-                            <h3 className="lf-ed-wire-title">
-                              <Link
-                                to="/{-$flavor}/news/$slug"
-                                params={{
-                                  flavor: flInfo.slug,
-                                  slug: post.slug,
-                                }}
-                                preload="intent"
-                              >
-                                {post.title}
-                              </Link>
-                            </h3>
+                            <h3 className="lf-ed-wire-title">{post.title}</h3>
 
                             <p className="lf-ed-wire-excerpt">{post.excerpt}</p>
 
@@ -606,20 +552,9 @@ export function WebNewsHomeView(props: {
                                   </span>
                                 </>
                               )}
-                              <Link
-                                to="/{-$flavor}/news/$slug"
-                                params={{
-                                  flavor: flInfo.slug,
-                                  slug: post.slug,
-                                }}
-                                preload="intent"
-                                className="lf-ed-wire-more"
-                              >
-                                Read post →
-                              </Link>
                             </div>
                           </div>
-                        </article>
+                        </Link>
                       );
                     })}
                   </div>
@@ -629,9 +564,180 @@ export function WebNewsHomeView(props: {
           )}
         </div>
 
-        {/* Right Reference Rail: 3 High-Signal Modules (Zero Duplicates) */}
+        {/* Right Reference Rail: World First Rankings -> Player's Raid Logs -> Codex -> Packs */}
         <aside className="lf-news-rail">
-          {/* Module 1: Trending in Codex */}
+          {/* Module 1: Race to World First / World Rankings */}
+          <div className="lf-rail-module">
+            <div className="lf-rail-header">
+              <span className="lf-rail-kicker">
+                World Rankings · {flInfo.shortLabel}
+              </span>
+              <Link
+                to="/{-$flavor}/guilds"
+                params={{ flavor: flInfo.slug }}
+                preload="intent"
+                className="lf-rail-link"
+              >
+                Full Race →
+              </Link>
+            </div>
+            {worldRankings.length === 0 ? (
+              <div>
+                <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                  Race to World First is live for {flInfo.label}. Upload your
+                  guild&apos;s combat logs to claim #1.
+                </p>
+                <Link
+                  to="/{-$flavor}/guilds"
+                  params={{ flavor: flInfo.slug }}
+                  preload="intent"
+                  className="lf-rail-empty-cta"
+                >
+                  View Leaderboard →
+                </Link>
+              </div>
+            ) : (
+              <div className="lf-rail-list">
+                {worldRankings.slice(0, 6).map((g) => {
+                  const rankColor =
+                    g.rank === 1
+                      ? "#f5d061"
+                      : g.rank === 2
+                        ? "#cbd5e1"
+                        : g.rank === 3
+                          ? "#d99b66"
+                          : "var(--web-ink-muted)";
+                  return (
+                    <Link
+                      key={g.guildId}
+                      to="/{-$flavor}/guild/$slug"
+                      params={{ flavor: flInfo.slug, slug: g.slug }}
+                      preload="intent"
+                      className="lf-rail-row"
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 9,
+                          minWidth: 0,
+                        }}
+                      >
+                        <span
+                          style={{
+                            minWidth: 22,
+                            fontSize: "0.78rem",
+                            fontWeight: 800,
+                            fontVariantNumeric: "tabular-nums",
+                            color: rankColor,
+                          }}
+                        >
+                          #{g.rank}
+                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="lf-rail-row-title">{g.name}</div>
+                          <div className="lf-rail-row-meta">
+                            {g.realm}
+                            {g.faction ? ` · ${g.faction}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className="lf-rail-row-meta"
+                        style={{
+                          fontWeight: 700,
+                          color: g.rank === 1 ? "#f5d061" : "var(--web-ink-secondary)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {g.uniqueBossesKilled} boss
+                        {g.uniqueBossesKilled === 1 ? "" : "es"}
+                      </span>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Module 2: Player's Recent Raid Logs */}
+          <div className="lf-rail-module">
+            <div className="lf-rail-header">
+              <span className="lf-rail-kicker">Your Recent Raid Logs</span>
+              <Link
+                to="/{-$flavor}/logs"
+                params={{ flavor: flInfo.slug }}
+                preload="intent"
+                className="lf-rail-link"
+              >
+                All Logs →
+              </Link>
+            </div>
+            {!props.authUser ? (
+              <div>
+                <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                  Sign in with Battle.net to see recent {flInfo.shortLabel} raid
+                  logs you participated in.
+                </p>
+                <a
+                  href={
+                    props.loginUrl ||
+                    sharedClient.getWebBnetSignInUrl(
+                      typeof window !== "undefined"
+                        ? window.location.pathname + window.location.search
+                        : `/${flInfo.slug}`,
+                    )
+                  }
+                  className="lf-rail-empty-cta"
+                >
+                  Sign in with Battle.net →
+                </a>
+              </div>
+            ) : loadingMyReports ? (
+              <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                Loading your raid logs…
+              </p>
+            ) : myRecentReports.length === 0 ? (
+              <div>
+                <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
+                  No {flInfo.shortLabel} raid logs linked to your characters
+                  yet.
+                </p>
+                <Link
+                  to="/{-$flavor}/logs"
+                  params={{ flavor: flInfo.slug }}
+                  preload="intent"
+                  className="lf-rail-empty-cta"
+                >
+                  Upload or Browse Logs →
+                </Link>
+              </div>
+            ) : (
+              <div className="lf-rail-list">
+                {myRecentReports.map((rep) => (
+                  <Link
+                    key={rep.code}
+                    to="/{-$flavor}/logs/report/$code"
+                    params={{ flavor: flInfo.slug, code: rep.code }}
+                    preload="intent"
+                    className="lf-rail-row"
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div className="lf-rail-row-title">{rep.title}</div>
+                      <div className="lf-rail-row-meta">
+                        {rep.zoneName} · {rep.realm}
+                      </div>
+                    </div>
+                    <span className="lf-rail-row-meta">
+                      {rep.bossKills} {rep.bossKills === 1 ? "kill" : "kills"}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Module 3: Trending in Codex */}
           {codexHighlights.length > 0 && (
             <div className="lf-rail-module">
               <div className="lf-rail-header">
@@ -710,59 +816,6 @@ export function WebNewsHomeView(props: {
               </div>
             </div>
           )}
-
-          {/* Module 4: Recent Raid Logs (Zero Uploader BattleTags) */}
-          <div className="lf-rail-module">
-            <div className="lf-rail-header">
-              <span className="lf-rail-kicker">Recent Raid Logs</span>
-              <Link
-                to="/{-$flavor}/logs"
-                params={{ flavor: flInfo.slug }}
-                preload="intent"
-                className="lf-rail-link"
-              >
-                Rankings →
-              </Link>
-            </div>
-            {recentReports.length === 0 ? (
-              <div>
-                <p className="meta" style={{ margin: 0, lineHeight: 1.5 }}>
-                  Track boss kills, deaths, and parses with public, guild, or
-                  private combat logs.
-                </p>
-                <Link
-                  to="/{-$flavor}/logs"
-                  params={{ flavor: flInfo.slug }}
-                  preload="intent"
-                  className="lf-rail-empty-cta"
-                >
-                  Open Raid Logs →
-                </Link>
-              </div>
-            ) : (
-              <div className="lf-rail-list">
-                {recentReports.map((rep) => (
-                  <Link
-                    key={rep.code}
-                    to="/{-$flavor}/logs/report/$code"
-                    params={{ flavor: flInfo.slug, code: rep.code }}
-                    preload="intent"
-                    className="lf-rail-row"
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div className="lf-rail-row-title">{rep.title}</div>
-                      <div className="lf-rail-row-meta">
-                        {rep.zoneName} · {rep.realm}
-                      </div>
-                    </div>
-                    <span className="lf-rail-row-meta">
-                      {rep.bossKills} {rep.bossKills === 1 ? "kill" : "kills"}
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
 
           {/* Module 5: Popular Packs (Zero Uploader BattleTags) */}
           {topPacks.length > 0 && (

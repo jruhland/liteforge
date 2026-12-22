@@ -507,6 +507,43 @@ export const sharedClient = {
   // Mirrored Official Blue Posts & Patch News API
   // ==========================================================================
 
+  async listGuildRankings(flavor: string): Promise<
+    Array<{
+      rank: number;
+      guildId: number;
+      name: string;
+      slug: string;
+      realm: string;
+      flavor: string;
+      faction: string;
+      memberCount: number;
+      uniqueBossesKilled: number;
+      totalBossKills: number;
+      totalReports: number;
+      bestKillMs: number | null;
+      latestKillAt: number | null;
+    }>
+  > {
+    const res = await getJson<{
+      rankings?: Array<{
+        rank: number;
+        guildId: number;
+        name: string;
+        slug: string;
+        realm: string;
+        flavor: string;
+        faction: string;
+        memberCount: number;
+        uniqueBossesKilled: number;
+        totalBossKills: number;
+        totalReports: number;
+        bestKillMs: number | null;
+        latestKillAt: number | null;
+      }>;
+    }>(`/api/v1/guilds/rankings?flavor=${encodeURIComponent(flavor || "forever")}`);
+    return Array.isArray(res?.rankings) ? res.rankings : [];
+  },
+
   listNews(params: {
     flavor?: string;
     region?: string;

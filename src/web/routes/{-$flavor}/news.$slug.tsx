@@ -100,8 +100,9 @@ function NewsArticleRouteComponent() {
                   target="_blank"
                   rel="noopener noreferrer"
                   className="lf-blue-read-btn"
+                  title="View original post on Blizzard Forums"
                 >
-                  <span>Original Blizzard Forum Post</span>
+                  <span>View Original</span>
                   <ExternalLinkIcon />
                 </a>
               )}

@@ -1825,7 +1825,21 @@ pub async fn list_log_reports(
                      WHERE ($1 = '' OR r.flavor = $1)
                        AND ($2 = '' OR LOWER(r.zone_name) = $2)
                        AND (NOT $3 OR LOWER(r.title) LIKE $4 OR LOWER(r.zone_name) LIKE $4 OR LOWER(r.code) LIKE $4)
-                       AND r.author_user_id = $5
+                       AND (
+                           r.author_user_id = $5
+                           OR (
+                               COALESCE(r.visibility, 'public') <> 'private'
+                               AND EXISTS (
+                                   SELECT 1
+                                   FROM log_rankings lr
+                                   JOIN armory_characters ac
+                                     ON ac.owner_user_id = $5
+                                    AND ac.name_lower = lr.char_lower
+                                    AND (ac.flavor = lr.flavor OR ac.flavor = r.flavor)
+                                   WHERE lr.report_code = r.code
+                               )
+                           )
+                       )
                      ORDER BY r.created_at DESC
                      LIMIT $6",
                     &[&flavor, &zone, &has_search, &search, &uid, &lim],

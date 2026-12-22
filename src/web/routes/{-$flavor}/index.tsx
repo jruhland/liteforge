@@ -15,16 +15,14 @@ export const Route = createFileRoute("/{-$flavor}/")({
       typeof window === "undefined"
         ? (await getServerUserPrefs()).region
         : getClientRegion();
-    const [newsRes, codexRes, recentReports, packsRes] = await Promise.all([
+    const [newsRes, codexRes, worldRankings, packsRes] = await Promise.all([
       sharedClient
         .listNews({ flavor: fl, region, limit: 28 })
         .catch(() => ({ flavor: fl, region, total: 0, posts: [] })),
       sharedClient
         .searchCodex({ q: "", kind: "all", flavor: fl, limit: 8 })
         .catch(() => ({ flavor: fl, query: "", kind: "all", results: [] })),
-      sharedClient
-        .listLogReports({ flavor: fl, scope: "public", limit: 5 })
-        .catch(() => []),
+      sharedClient.listGuildRankings(fl).catch(() => []),
       sharedClient
         .listCommunityPacks({ flavor: fl, scope: "public", sort: "popular" })
         .catch(() => ({ packs: [], total: 0 })),
@@ -34,7 +32,7 @@ export const Route = createFileRoute("/{-$flavor}/")({
       region,
       posts: newsRes.posts,
       codexHighlights: codexRes.results,
-      recentReports,
+      worldRankings: worldRankings.slice(0, 8),
       topPacks: packsRes.packs.slice(0, 5),
     };
   },
