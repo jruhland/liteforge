@@ -369,22 +369,36 @@ async fn run_keyset_backfill(
     );
 
     let mut loops = 0usize;
+    let mut consecutive_timeouts = 0usize;
     loop {
         let row = match client
             .query_one(spec.sql, &[&last_flavor, &last_id, &BACKFILL_CHUNK])
             .await
         {
-            Ok(r) => r,
+            Ok(r) => {
+                consecutive_timeouts = 0;
+                r
+            }
             Err(e) => {
                 let err_msg = fmt_pg_err(&e);
                 let _ = client
                     .execute(
                         "UPDATE data_backfill_state
-                         SET status = 'paused', last_error = $2, updated_at = NOW()
+                         SET status = 'paused', cursor_flavor = $2, cursor_id = $3,
+                             rows_processed = $4, last_error = $5, updated_at = NOW()
                          WHERE job_name = $1",
-                        &[&spec.job_name, &err_msg],
+                        &[&spec.job_name, &last_flavor, &last_id, &total_processed, &err_msg],
                     )
                     .await;
+                if err_msg.contains("[57014]") && consecutive_timeouts < 6 {
+                    consecutive_timeouts += 1;
+                    eprintln!(
+                        "[pg] backfill {} transient timeout #{consecutive_timeouts} at ({last_flavor},{last_id}); backing off 10s",
+                        spec.label
+                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    continue;
+                }
                 return Err(format!("chunk after ({last_flavor},{last_id}): {err_msg}"));
             }
         };
@@ -398,22 +412,24 @@ async fn run_keyset_backfill(
         last_flavor = next_flavor;
         last_id = next_id;
         loops += 1;
-        if loops == 1 || loops % 100 == 0 {
+        if loops == 1 || loops % 20 == 0 {
             let _ = client
                 .execute(
                     "UPDATE data_backfill_state
-                     SET cursor_flavor = $2, cursor_id = $3, rows_processed = $4,
-                         last_error = NULL, updated_at = NOW()
+                     SET status = 'running', cursor_flavor = $2, cursor_id = $3,
+                         rows_processed = $4, last_error = NULL, updated_at = NOW()
                      WHERE job_name = $1",
                     &[&spec.job_name, &last_flavor, &last_id, &total_processed],
                 )
                 .await;
-            eprintln!(
-                "[pg] backfill {}: processed={total_processed} cursor=({last_flavor},{last_id})",
-                spec.label
-            );
+            if loops == 1 || loops % 100 == 0 {
+                eprintln!(
+                    "[pg] backfill {}: processed={total_processed} cursor=({last_flavor},{last_id})",
+                    spec.label
+                );
+            }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 
     let _ = client
@@ -486,8 +502,10 @@ mod tests {
     fn embedded_migrations_parse_in_order() {
         let runner = embedded::migrations::runner();
         let migrations = runner.get_migrations();
-        assert_eq!(migrations.len(), 2);
+        assert_eq!(migrations.len(), 4);
         assert_eq!(migrations[0].version(), 1);
         assert_eq!(migrations[1].version(), 2);
+        assert_eq!(migrations[2].version(), 3);
+        assert_eq!(migrations[3].version(), 4);
     }
 }
