@@ -5055,4 +5055,94 @@ LiteForgeCompanionDB = {
         }
         assert_eq!(tested_routes, 68, "All 68 Horde Forever routes (including Skyborne) must pass");
     }
+
+    #[test]
+    fn qa_multi_scenario_guide_simulations() {
+        let ds = enrich_dataset(serde_json::from_str(BUNDLED_GUIDE_JSON).unwrap());
+        let classes = [
+            "warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid",
+        ];
+
+        // Scenario A & B: Verify Tauren Druid never sees Wet Job (79974) or Scarlet Monastery (34) below their target levels
+        let druid_settings = GuideRouteSettings {
+            race: "tauren".to_string(),
+            class_name: "druid".to_string(),
+            start: "tauren".to_string(),
+            spec: "feral".to_string(),
+        };
+        let druid_route = applicable_steps(Some(&druid_settings), &ds.steps);
+        assert!(druid_route.len() > 800, "Tauren Druid route should be rich and complete");
+
+        for st in &druid_route {
+            let lvl = st.target_level.unwrap_or(0);
+            if st.quest_id == Some(79974) {
+                assert!(lvl >= 30, "Wet Job (79974) must have target_level >= 30, got {lvl}");
+            }
+            if st.id == "s1-3108" {
+                assert!(lvl >= 34, "SM travel step s1-3108 must have target_level >= 34, got {lvl}");
+            }
+            // No non-druid class-exclusive steps should leak into Druid route
+            if let Some(aud) = st.audience.as_ref() {
+                if let Some(cls_list) = aud.classes.as_ref() {
+                    if !cls_list.is_empty() {
+                        assert!(
+                            cls_list.iter().any(|c| c.eq_ignore_ascii_case("druid")),
+                            "Non-druid step {} leaked into Tauren Druid route: {:?}",
+                            st.id,
+                            cls_list
+                        );
+                    }
+                }
+            }
+        }
+
+        // Scenario C: Verify dense step coverage between Lv 24..=33 for Druid (never sparse!)
+        let lv_24_29 = druid_route
+            .iter()
+            .filter(|s| matches!(s.target_level, Some(24..=29)))
+            .count();
+        let lv_30_33 = druid_route
+            .iter()
+            .filter(|s| matches!(s.target_level, Some(30..=33)))
+            .count();
+        assert!(
+            lv_24_29 >= 60,
+            "Expected >=60 Tauren Druid steps in Lv 24-29, got {lv_24_29}"
+        );
+        assert!(
+            lv_30_33 >= 60,
+            "Expected >=60 Tauren Druid steps in Lv 30-33, got {lv_30_33}"
+        );
+
+        // Scenario D: For EVERY class, verify NO dead-zone gaps within +-2 levels across key leveling checkpoints
+        for cls in classes {
+            let race = match cls {
+                "paladin" => "undead",
+                "shaman" | "warrior" | "hunter" | "rogue" => "orc",
+                "priest" | "mage" | "warlock" => "undead",
+                _ => "tauren",
+            };
+            let start = if race == "tauren" { "tauren" } else { "durotar" };
+            let settings = GuideRouteSettings {
+                race: race.to_string(),
+                class_name: cls.to_string(),
+                start: start.to_string(),
+                spec: String::new(),
+            };
+            let route = applicable_steps(Some(&settings), &ds.steps);
+            for test_lvl in [24u32, 25, 26, 30, 40, 50, 57] {
+                let band_count = route
+                    .iter()
+                    .filter(|s| {
+                        let sl = s.target_level.unwrap_or(0);
+                        sl >= test_lvl.saturating_sub(2).max(1) && sl <= test_lvl + 2
+                    })
+                    .count();
+                assert!(
+                    band_count > 0,
+                    "Dead-zone gap for {race}:{cls} around Lv {test_lvl} (0 steps within +-2 levels)"
+                );
+            }
+        }
+    }
 }
