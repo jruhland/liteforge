@@ -103,6 +103,25 @@ pub async fn list_lfg_posts(
     };
     let role_filter = q.role.trim().to_ascii_lowercase();
 
+    if !headers.contains_key(axum::http::header::AUTHORIZATION)
+        && !headers.contains_key(axum::http::header::COOKIE)
+    {
+        if let Some(mut posts) = crate::pg_queries::list_lfg_posts(&flavor, None).await {
+            if !role_filter.is_empty() && role_filter != "all" {
+                posts.retain(|p| p.role == role_filter);
+            }
+            return (
+                StatusCode::OK,
+                [
+                    (header::CACHE_CONTROL, "public, max-age=60"),
+                    (header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+                ],
+                Json(serde_json::json!({ "posts": posts })),
+            )
+                .into_response();
+        }
+    }
+
     let st = Arc::clone(&state);
     let fl = flavor.clone();
     let rf = role_filter.clone();

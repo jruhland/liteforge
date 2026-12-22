@@ -93,6 +93,24 @@ pub async fn list_codex_areas(
     let has_search = if q.q.trim().is_empty() { 0i64 } else { 1i64 };
     let limit = q.limit.unwrap_or(100).clamp(1, 250) as i64;
 
+    if let Some(areas) = crate::pg_queries::list_codex_areas(
+        &flavor,
+        has_search == 1,
+        &search_like,
+        limit,
+    )
+    .await
+    {
+        return (
+            StatusCode::OK,
+            [
+                (header::CACHE_CONTROL, "public, max-age=600, stale-while-revalidate=1800"),
+                (header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({ "flavor": flavor, "areas": areas })),
+        );
+    }
+
     let st = Arc::clone(&state);
     let fl = flavor.clone();
     let areas: Vec<CodexAreaRow> = tokio::task::spawn_blocking(move || {
@@ -131,10 +149,13 @@ pub async fn list_codex_areas(
 
     (
         StatusCode::OK,
-        [(
-            header::CACHE_CONTROL,
-            "public, max-age=300, stale-while-revalidate=600",
-        )],
+        [
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=300, stale-while-revalidate=600",
+            ),
+            (header::HeaderName::from_static("x-liteforge-db"), "sqlite"),
+        ],
         Json(serde_json::json!({
             "flavor": flavor,
             "areas": areas,

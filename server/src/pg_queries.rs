@@ -1,0 +1,308 @@
+//! Shared `deadpool-postgres` query functions for primary HTTP routes.
+//!
+//! Each function checks out a pooled connection from `crate::pg::get_client()`.
+//! Returning `None` signals that Postgres is temporarily unavailable so callers
+//! can degrade gracefully during migration verification.
+
+use crate::armory::ArmoryCharacterSummary;
+use crate::codex_areas::CodexAreaRow;
+use crate::db::public_raids_repo::PublicRaidListing;
+use crate::guild_progress::LfgPostView;
+use crate::news::NewsPostSummary;
+use crate::pg;
+use crate::armory::strip_battletag_discriminator;
+
+/// Lists news posts from Postgres (`news_posts`).
+pub async fn list_news_posts(
+    all_flavors: bool,
+    flavor: &str,
+    badge: &str,
+    has_search: bool,
+    search_like: &str,
+    limit: i64,
+    offset: i64,
+) -> Option<(i64, Vec<NewsPostSummary>)> {
+    let client = pg::get_client().await?;
+    let total: i64 = client
+        .query_one(
+            "SELECT COUNT(*)::BIGINT FROM news_posts
+             WHERE ($1 OR flavor = $2)
+               AND ($3 = '' OR LOWER(badge) = LOWER($3))
+               AND (NOT $4 OR LOWER(title) LIKE $5 OR LOWER(excerpt) LIKE $5 OR LOWER(author_name) LIKE $5)",
+            &[&all_flavors, &flavor, &badge, &has_search, &search_like],
+        )
+        .await
+        .ok()?
+        .get(0);
+
+    let rows = client
+        .query(
+            "SELECT post_id, slug, flavor, category_id, category_label, badge,
+                    topic_id, post_number, title, excerpt, (body_html <> ''),
+                    author_name, author_role, author_avatar, source_url,
+                    reply_count, is_pinned, published_at
+             FROM news_posts
+             WHERE ($1 OR flavor = $2)
+               AND ($3 = '' OR LOWER(badge) = LOWER($3))
+               AND (NOT $4 OR LOWER(title) LIKE $5 OR LOWER(excerpt) LIKE $5 OR LOWER(author_name) LIKE $5)
+             ORDER BY published_at DESC
+             LIMIT $6 OFFSET $7",
+            &[&all_flavors, &flavor, &badge, &has_search, &search_like, &limit, &offset],
+        )
+        .await
+        .ok()?;
+
+    let posts = rows
+        .into_iter()
+        .map(|r| NewsPostSummary {
+            post_id: r.get(0),
+            slug: r.get(1),
+            flavor: r.get(2),
+            category_id: r.get::<_, i32>(3) as i64,
+            category_label: r.get(4),
+            badge: r.get(5),
+            topic_id: r.get(6),
+            post_number: r.get::<_, i32>(7) as i64,
+            title: r.get(8),
+            excerpt: r.get(9),
+            has_full_body: r.get(10),
+            author_name: r.get(11),
+            author_role: r.get(12),
+            author_avatar: r.get(13),
+            source_url: r.get(14),
+            reply_count: r.get::<_, i32>(15) as i64,
+            is_pinned: r.get(16),
+            published_at: r.get(17),
+        })
+        .collect();
+    Some((total, posts))
+}
+
+/// Lists Codex areas directly from the unified `codex_entries` table (`entry_type = 'area'`).
+pub async fn list_codex_areas(
+    flavor: &str,
+    has_search: bool,
+    search_like: &str,
+    limit: i64,
+) -> Option<Vec<CodexAreaRow>> {
+    let client = pg::get_client().await?;
+    let rows = client
+        .query(
+            "SELECT a.entry_id, a.zone_name, a.name,
+                    COALESCE((a.data->>'continent_id')::bigint, 0),
+                    COALESCE((a.data->>'parent_area_id')::bigint, 0),
+                    COALESCE(p.name, ''),
+                    COALESCE((a.data->>'exploration_level')::bigint, 0)
+             FROM codex_entries a
+             LEFT JOIN codex_entries p
+               ON p.flavor = a.flavor
+              AND p.entry_type = 'area'
+              AND p.entry_id = COALESCE((a.data->>'parent_area_id')::bigint, 0)
+             WHERE a.flavor = $1
+               AND a.entry_type = 'area'
+               AND (NOT $2 OR a.name_lower LIKE $3 OR a.zone_name LIKE $3)
+             ORDER BY COALESCE((a.data->>'parent_area_id')::bigint, 0) ASC,
+                      COALESCE((a.data->>'exploration_level')::bigint, 0) ASC,
+                      a.name ASC
+             LIMIT $4",
+            &[&flavor, &has_search, &search_like, &limit],
+        )
+        .await
+        .ok()?;
+
+    Some(
+        rows.into_iter()
+            .map(|r| CodexAreaRow {
+                area_id: r.get(0),
+                zone_key: r.get(1),
+                name: r.get(2),
+                continent_id: r.get(3),
+                parent_area_id: r.get(4),
+                parent_name: r.get(5),
+                exploration_level: r.get(6),
+            })
+            .collect(),
+    )
+}
+
+/// Lists public Armory characters from Postgres (`armory_characters JOIN users`).
+pub async fn list_public_armory_characters(
+    all_flavors: bool,
+    flavor: &str,
+    q_like: &str,
+    class_lower: &str,
+    limit: i64,
+) -> Option<Vec<ArmoryCharacterSummary>> {
+    let client = pg::get_client().await?;
+    let rows = client
+        .query(
+            "SELECT a.id, a.flavor, a.region, a.realm, a.realm_slug, a.name, a.level, a.race,
+                    a.class_name, a.faction, a.guild_name, a.title, a.spec_name, a.talent_summary,
+                    a.avg_item_level, COALESCE(u.battletag, ''), a.avatar_url, a.source, a.synced_at
+             FROM armory_characters a
+             LEFT JOIN users u ON u.id = a.owner_user_id
+             WHERE ($1 OR a.flavor = $2)
+               AND ($3 = '%%' OR a.name_lower LIKE $3 OR LOWER(a.realm) LIKE $3 OR LOWER(a.guild_name) LIKE $3)
+               AND ($4 = '' OR LOWER(a.class_name) = $4)
+             ORDER BY a.avg_item_level DESC, a.level DESC, a.synced_at DESC
+             LIMIT $5",
+            &[&all_flavors, &flavor, &q_like, &class_lower, &limit],
+        )
+        .await
+        .ok()?;
+
+    Some(
+        rows.into_iter()
+            .map(|r| {
+                let raw_bt: String = r.get(15);
+                ArmoryCharacterSummary {
+                    id: r.get(0),
+                    flavor: r.get(1),
+                    region: r.get(2),
+                    realm: r.get(3),
+                    realm_slug: r.get(4),
+                    name: r.get(5),
+                    level: r.get::<_, i32>(6) as i64,
+                    race: r.get(7),
+                    class_name: r.get(8),
+                    faction: r.get(9),
+                    guild_name: r.get(10),
+                    title: r.get(11),
+                    spec_name: r.get(12),
+                    talent_summary: r.get(13),
+                    avg_item_level: r.get::<_, i32>(14) as i64,
+                    owner_name: strip_battletag_discriminator(&raw_bt),
+                    avatar_url: r.get(16),
+                    source: r.get(17),
+                    synced_at: r.get(18),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Lists LFG posts from Postgres (`guild_lfg_posts LEFT JOIN armory_characters`).
+pub async fn list_lfg_posts(
+    flavor: &str,
+    viewer_uid: Option<i64>,
+) -> Option<Vec<LfgPostView>> {
+    let client = pg::get_client().await?;
+    let rows = client
+        .query(
+            "SELECT l.id, l.user_id, l.flavor, l.realm, l.character_name,
+                    COALESCE(NULLIF(a.class_name, ''), l.class_name),
+                    COALESCE(NULLIF(a.spec_name, ''), l.spec_name),
+                    COALESCE(a.level, 0)::BIGINT,
+                    COALESCE(a.avg_item_level, 0)::BIGINT,
+                    COALESCE(a.realm_slug, ''),
+                    COALESCE(a.avatar_url, ''),
+                    (a.id IS NOT NULL),
+                    l.role, l.availability, l.note, l.updated_at
+             FROM guild_lfg_posts l
+             LEFT JOIN armory_characters a
+               ON a.flavor = l.flavor
+              AND LOWER(a.name) = LOWER(l.character_name)
+              AND LOWER(a.realm) = LOWER(l.realm)
+             WHERE l.flavor = $1
+             ORDER BY l.updated_at DESC
+             LIMIT 120",
+            &[&flavor],
+        )
+        .await
+        .ok()?;
+
+    Some(
+        rows.into_iter()
+            .map(|r| {
+                let uid: i64 = r.get(1);
+                let realm: String = r.get(3);
+                let db_slug: String = r.get(9);
+                let realm_slug = if db_slug.is_empty() {
+                    realm.to_ascii_lowercase().replace(' ', "-")
+                } else {
+                    db_slug
+                };
+                LfgPostView {
+                    id: r.get(0),
+                    flavor: r.get(2),
+                    realm,
+                    realm_slug,
+                    character_name: r.get(4),
+                    class_name: r.get(5),
+                    spec_name: r.get(6),
+                    level: r.get(7),
+                    avg_item_level: r.get(8),
+                    avatar_url: r.get(10),
+                    has_armory: r.get(11),
+                    role: r.get(12),
+                    availability: r.get(13),
+                    note: r.get(14),
+                    is_mine: viewer_uid.map(|v| v == uid).unwrap_or(false),
+                    updated_at: r.get(15),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Lists upcoming public raid listings from Postgres (`guild_raid_events JOIN guilds`).
+pub async fn list_upcoming_public_raids(
+    flavor: &str,
+    instance_filter: &str,
+    loot_rule_filter: &str,
+    min_starts_at: i64,
+) -> Option<Vec<PublicRaidListing>> {
+    let client = pg::get_client().await?;
+    let fl = flavor.trim().to_ascii_lowercase();
+    let inst = instance_filter.trim().to_ascii_lowercase();
+    let lr = loot_rule_filter.trim().to_ascii_lowercase();
+    let rows = client
+        .query(
+            "SELECT
+                e.id, e.guild_id, g.name, g.slug, g.faction, g.flavor, COALESCE(g.ruleset, 'default'), g.realm,
+                COALESCE(t.name, ''), e.title, e.instance_name, e.starts_at, e.max_size::BIGINT,
+                e.loot_rule, e.loot_notes, (e.discord_message_id <> ''),
+                (SELECT COUNT(*)::BIGINT FROM guild_raid_signups s WHERE s.event_id = e.id AND s.status = 'confirmed' AND s.role = 'tank'),
+                (SELECT COUNT(*)::BIGINT FROM guild_raid_signups s WHERE s.event_id = e.id AND s.status = 'confirmed' AND s.role = 'healer'),
+                (SELECT COUNT(*)::BIGINT FROM guild_raid_signups s WHERE s.event_id = e.id AND s.status = 'confirmed' AND s.role = 'dps')
+             FROM guild_raid_events e
+             JOIN guilds g ON g.id = e.guild_id
+             LEFT JOIN guild_teams t ON t.id = e.team_id
+             WHERE e.allow_pugs = TRUE
+               AND e.starts_at >= $1
+               AND ($2 = '' OR $2 = 'all' OR g.flavor = $2)
+               AND ($3 = '' OR LOWER(e.instance_name) = $3)
+               AND ($4 = '' OR $4 = 'all' OR LOWER(e.loot_rule) = $4)
+             ORDER BY e.starts_at ASC
+             LIMIT 100",
+            &[&min_starts_at, &fl, &inst, &lr],
+        )
+        .await
+        .ok()?;
+
+    Some(
+        rows.into_iter()
+            .map(|r| PublicRaidListing {
+                event_id: r.get(0),
+                guild_id: r.get(1),
+                guild_name: r.get(2),
+                guild_slug: r.get(3),
+                guild_faction: r.get(4),
+                flavor: r.get(5),
+                ruleset: r.get(6),
+                realm: r.get(7),
+                team_name: r.get(8),
+                title: r.get(9),
+                instance_name: r.get(10),
+                starts_at: r.get(11),
+                max_size: r.get(12),
+                loot_rule: r.get(13),
+                loot_notes: r.get(14),
+                discord_synced: r.get(15),
+                tanks_confirmed: r.get(16),
+                healers_confirmed: r.get(17),
+                dps_confirmed: r.get(18),
+            })
+            .collect(),
+    )
+}

@@ -906,6 +906,32 @@ pub async fn list_news_posts(
     let flavor_owned = flavor.to_string();
     let badge_owned = badge.clone();
     let search_like_owned = search_like.clone();
+
+    if let Some((total, posts)) = crate::pg_queries::list_news_posts(
+        all_fl == 1,
+        flavor,
+        &badge,
+        has_search == 1,
+        &search_like,
+        limit,
+        offset,
+    )
+    .await
+    {
+        return (
+            StatusCode::OK,
+            [
+                (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
+                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(NewsFeedResponse {
+                flavor: flavor.to_string(),
+                total,
+                posts,
+            }),
+        );
+    }
+
     let (is_empty, total, posts) = tokio::task::spawn_blocking(move || {
         st.db_readers.with_conn_blocking(&st.db, |db| {
             let empty = crate::db::news_repo::is_empty(db);
@@ -955,7 +981,10 @@ pub async fn list_news_posts(
 
     (
         StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
+        [
+            (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
+            (axum::http::header::HeaderName::from_static("x-liteforge-db"), "sqlite"),
+        ],
         Json(NewsFeedResponse {
             flavor: flavor.to_string(),
             total,

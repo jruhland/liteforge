@@ -1236,6 +1236,24 @@ pub async fn list_public_raids(
     } else {
         crate::game_scope::normalize_flavor(&q.flavor).to_string()
     };
+    if let Some(raids) = crate::pg_queries::list_upcoming_public_raids(
+        &flavor,
+        &q.instance,
+        &q.loot_rule,
+        now - 3600,
+    )
+    .await
+    {
+        return (
+            StatusCode::OK,
+            [
+                (axum::http::header::CACHE_CONTROL, "public, max-age=30, stale-while-revalidate=60"),
+                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({ "raids": raids })),
+        );
+    }
+
     let st = Arc::clone(&state);
     let fl = flavor.clone();
     let inst = q.instance.clone();
@@ -1255,7 +1273,10 @@ pub async fn list_public_raids(
     .unwrap_or_default();
     (
         StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "public, max-age=30, stale-while-revalidate=60")],
+        [
+            (axum::http::header::CACHE_CONTROL, "public, max-age=30, stale-while-revalidate=60"),
+            (axum::http::header::HeaderName::from_static("x-liteforge-db"), "sqlite"),
+        ],
         Json(serde_json::json!({ "raids": raids })),
     )
 }

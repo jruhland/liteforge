@@ -2261,6 +2261,33 @@ pub async fn list_public_armory_characters(
     let cls_lower = query.class_filter.trim().to_lowercase();
     let lim = query.limit.unwrap_or(36).clamp(1, 100) as i64;
 
+    if let Some(characters) = crate::pg_queries::list_public_armory_characters(
+        all_flavors,
+        &flavor,
+        &q_like,
+        &cls_lower,
+        lim,
+    )
+    .await
+    {
+        return (
+            StatusCode::OK,
+            [
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=60, stale-while-revalidate=120",
+                ),
+                (
+                    axum::http::header::HeaderName::from_static("x-liteforge-db"),
+                    "postgres",
+                ),
+            ],
+            Json(serde_json::json!({
+                "characters": characters,
+            })),
+        );
+    }
+
     let st = Arc::clone(&state);
     let fl = flavor.clone();
     let characters: Vec<ArmoryCharacterSummary> = tokio::task::spawn_blocking(move || {
@@ -2293,10 +2320,16 @@ pub async fn list_public_armory_characters(
 
     (
         StatusCode::OK,
-        [(
-            axum::http::header::CACHE_CONTROL,
-            "public, max-age=60, stale-while-revalidate=120",
-        )],
+        [
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=60, stale-while-revalidate=120",
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-liteforge-db"),
+                "sqlite",
+            ),
+        ],
         Json(serde_json::json!({
             "characters": characters,
         })),
