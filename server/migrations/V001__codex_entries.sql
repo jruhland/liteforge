@@ -1,8 +1,8 @@
--- V001: Unified Codex catalog table and resumable backfill checkpoint state.
+-- V001: Unified Codex entries table and resumable backfill checkpoint state.
 -- Schema migrations are immutable and managed exclusively by refinery
 -- (`refinery_schema_history`).
 
-CREATE TABLE IF NOT EXISTS codex_catalog (
+CREATE TABLE IF NOT EXISTS codex_entries (
     flavor      TEXT    NOT NULL,
     entry_type  TEXT    NOT NULL,
     entry_id    BIGINT  NOT NULL,
@@ -18,21 +18,21 @@ CREATE TABLE IF NOT EXISTS codex_catalog (
     PRIMARY KEY (flavor, entry_type, entry_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_codex_catalog_search_tsv
-    ON codex_catalog USING GIN (search_tsv);
+CREATE INDEX IF NOT EXISTS idx_codex_entries_search_tsv
+    ON codex_entries USING GIN (search_tsv);
 
-CREATE INDEX IF NOT EXISTS idx_codex_catalog_type_name
-    ON codex_catalog (flavor, entry_type, name_lower text_pattern_ops);
+CREATE INDEX IF NOT EXISTS idx_codex_entries_type_name
+    ON codex_entries (flavor, entry_type, name_lower text_pattern_ops);
 
-CREATE INDEX IF NOT EXISTS idx_codex_catalog_type_updated
-    ON codex_catalog (flavor, entry_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_codex_entries_type_updated
+    ON codex_entries (flavor, entry_type, updated_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_codex_catalog_item_quality_ilvl
-    ON codex_catalog (flavor, ((data->>'quality')::int) DESC, ((data->>'item_level')::int) DESC)
+CREATE INDEX IF NOT EXISTS idx_codex_entries_item_quality_ilvl
+    ON codex_entries (flavor, ((data->>'quality')::int) DESC, ((data->>'item_level')::int) DESC)
     WHERE entry_type = 'item';
 
-CREATE INDEX IF NOT EXISTS idx_codex_catalog_zone
-    ON codex_catalog (flavor, entry_type, zone_name)
+CREATE INDEX IF NOT EXISTS idx_codex_entries_zone
+    ON codex_entries (flavor, entry_type, zone_name)
     WHERE zone_name <> '';
 
 -- Tracks resumable one-time data backfills separately from schema DDL.
