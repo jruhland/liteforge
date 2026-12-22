@@ -73,8 +73,9 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-const APT_INSTALL_SNIPPET = `curl -fsSL https://jruhland.github.io/liteforge/liteforge.gpg | sudo tee /etc/apt/trusted.gpg.d/liteforge.asc > /dev/null
-echo "deb [arch=amd64] https://jruhland.github.io/liteforge ./" | sudo tee /etc/apt/sources.list.d/liteforge.list
+const DOWNLOADS_ORIGIN = "https://downloads.lite-forge.app";
+
+const APT_INSTALL_SNIPPET = `echo "deb [trusted=yes] ${DOWNLOADS_ORIGIN}/apt ./" | sudo tee /etc/apt/sources.list.d/liteforge.list
 sudo apt update && sudo apt install liteforge`;
 
 export function DownloadsPageView({
@@ -123,8 +124,8 @@ export function DownloadsPageView({
           macArch === "arm64" ? "macOS (Apple Silicon)" : "macOS (Intel)",
         href:
           macArch === "arm64"
-            ? "/downloads/latest/macos-arm64"
-            : "/downloads/latest/macos-x64",
+            ? `${DOWNLOADS_ORIGIN}/latest/macos-arm64`
+            : `${DOWNLOADS_ORIGIN}/latest/macos-x64`,
         artifact: art,
         subtitle: "Universal desktop app for macOS 12+ · Signed & auto-updating",
       };
@@ -133,7 +134,7 @@ export function DownloadsPageView({
       const art = data?.linuxDeb ?? data?.linuxAppImage;
       return {
         osName: "Linux (.deb)",
-        href: "/downloads/latest/linux-deb",
+        href: `${DOWNLOADS_ORIGIN}/latest/linux-deb`,
         artifact: art,
         subtitle: "Debian / Ubuntu 64-bit package · AppImage & APT repo below",
       };
@@ -141,7 +142,7 @@ export function DownloadsPageView({
     const art = data?.windows ?? data?.windowsMsi;
     return {
       osName: "Windows (64-bit)",
-      href: "/downloads/latest/windows",
+      href: `${DOWNLOADS_ORIGIN}/latest/windows`,
       artifact: art,
       subtitle: "Windows 10 & 11 64-bit installer · Signed & auto-updating",
     };
@@ -303,7 +304,7 @@ export function DownloadsPageView({
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: "auto" }}>
               <a
-                href="/downloads/latest/windows"
+                href={`${DOWNLOADS_ORIGIN}/latest/windows`}
                 className="lf-mini-btn active"
                 style={{ textDecoration: "none", justifyContent: "space-between" }}
               >
@@ -314,7 +315,7 @@ export function DownloadsPageView({
               </a>
               {data?.windowsMsi && (
                 <a
-                  href="/downloads/latest/windows-msi"
+                  href={`${DOWNLOADS_ORIGIN}/latest/windows-msi`}
                   className="lf-mini-btn"
                   style={{ textDecoration: "none", justifyContent: "space-between" }}
                 >
@@ -355,7 +356,7 @@ export function DownloadsPageView({
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: "auto" }}>
               <a
-                href="/downloads/latest/macos-arm64"
+                href={`${DOWNLOADS_ORIGIN}/latest/macos-arm64`}
                 className="lf-mini-btn active"
                 style={{ textDecoration: "none", justifyContent: "space-between" }}
               >
@@ -365,7 +366,7 @@ export function DownloadsPageView({
                 </span>
               </a>
               <a
-                href="/downloads/latest/macos-x64"
+                href={`${DOWNLOADS_ORIGIN}/latest/macos-x64`}
                 className="lf-mini-btn"
                 style={{ textDecoration: "none", justifyContent: "space-between" }}
               >
@@ -405,7 +406,7 @@ export function DownloadsPageView({
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: "auto" }}>
               <a
-                href="/downloads/latest/linux-deb"
+                href={`${DOWNLOADS_ORIGIN}/latest/linux-deb`}
                 className="lf-mini-btn active"
                 style={{ textDecoration: "none", justifyContent: "space-between" }}
               >
@@ -415,7 +416,7 @@ export function DownloadsPageView({
                 </span>
               </a>
               <a
-                href="/downloads/latest/linux-appimage"
+                href={`${DOWNLOADS_ORIGIN}/latest/linux-appimage`}
                 className="lf-mini-btn"
                 style={{ textDecoration: "none", justifyContent: "space-between" }}
               >
@@ -499,7 +500,7 @@ export function DownloadsPageView({
           </p>
           <div style={{ marginTop: "auto" }}>
             <a
-              href="/downloads/latest/companion"
+              href={`${DOWNLOADS_ORIGIN}/latest/companion`}
               className="lf-mini-btn"
               style={{ textDecoration: "none" }}
             >

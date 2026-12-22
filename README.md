@@ -5,6 +5,7 @@ A tiny (~6 MB), ad-free, cross-platform **World of Warcraft** addon manager, web
 ## Workspace Layout
 - `apps/addon/` — World of Warcraft Companion addons (`LiteForgeCompanion*`)
 - `apps/desktop/` — Tauri desktop app (`src/` frontend + `src-tauri/` Rust shell)
+- `apps/downloads/` — Cloudflare Worker proxy for `downloads.lite-forge.app` (installers + APT repo)
 - `apps/server/` — Axum Rust API, SSR reverse proxy, Postgres migrations, `Dockerfile`, and `fly.toml`
 - `apps/web/` — TanStack Start web app
 - `packages/addon-client/` — Shared Rust addon wire/mirror crate (`liteforge-addon-client`)
@@ -51,9 +52,8 @@ Pushing any `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers 
 - **Linux**: `.deb` (APT package) and `.AppImage`, plus an automated **APT repository** published to the `gh-pages` branch (`/apt`)
 
 ### Installing via APT (Debian / Ubuntu)
-Once GitHub Pages is enabled on the `gh-pages` branch:
 ```bash
-echo "deb [trusted=yes] https://jruhland.github.io/liteforge/apt ./" | sudo tee /etc/apt/sources.list.d/liteforge.list
+echo "deb [trusted=yes] https://downloads.lite-forge.app/apt ./" | sudo tee /etc/apt/sources.list.d/liteforge.list
 sudo apt update && sudo apt install liteforge
 ```
 Or install a downloaded `.deb` directly:

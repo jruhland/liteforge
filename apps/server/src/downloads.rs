@@ -12,8 +12,8 @@ use crate::AppState;
 
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/jruhland/liteforge/releases?per_page=10";
-const FALLBACK_RELEASES_PAGE: &str =
-    "https://github.com/jruhland/liteforge/releases/latest";
+const DOWNLOADS_BASE_URL: &str = "https://downloads.lite-forge.app";
+const FALLBACK_RELEASES_PAGE: &str = "https://lite-forge.app/downloads";
 const CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,8 +139,8 @@ fn build_downloads_from_releases(releases: &[GhRelease]) -> LatestDownloadsRespo
                 version: ver.clone(),
                 file_name: asset.name.clone(),
                 size_bytes: asset.size,
-                direct_url: format!("/downloads/latest/{}", platform),
-                download_url: asset.browser_download_url.clone(),
+                direct_url: format!("{}/latest/{}", DOWNLOADS_BASE_URL, platform),
+                download_url: format!("{}/v{}/{}", DOWNLOADS_BASE_URL, ver, asset.name),
                 published_at: pub_at.clone(),
             };
             match platform {
@@ -217,10 +217,11 @@ async fn resolve_latest_downloads(http: &reqwest::Client) -> LatestDownloadsResp
             version: String::new(),
             file_name: "LiteForgeCompanion.zip".to_string(),
             size_bytes: 0,
-            direct_url: "/downloads/latest/companion".to_string(),
-            download_url:
-                "https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip"
-                    .to_string(),
+            direct_url: format!("{}/latest/companion", DOWNLOADS_BASE_URL),
+            download_url: format!(
+                "{}/latest/download/LiteForgeCompanion.zip",
+                DOWNLOADS_BASE_URL
+            ),
             published_at: String::new(),
         }),
     }
@@ -342,6 +343,10 @@ mod tests {
         let out = build_downloads_from_releases(&releases);
         assert_eq!(out.latest_version, "0.107.0");
         assert_eq!(out.windows.as_ref().unwrap().version, "0.107.0");
+        assert_eq!(
+            out.windows.as_ref().unwrap().download_url,
+            "https://downloads.lite-forge.app/v0.107.0/LiteForge_0.107.0_x64-setup.exe"
+        );
         assert_eq!(out.macos_arm64.as_ref().unwrap().version, "0.106.9");
         assert_eq!(out.macos_x64.as_ref().unwrap().version, "0.106.9");
         assert_eq!(out.linux_deb.as_ref().unwrap().version, "0.106.9");

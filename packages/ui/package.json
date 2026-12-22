@@ -1,7 +1,7 @@
 {
   "name": "@liteforge/ui",
   "private": true,
-  "version": "0.107.2",
+  "version": "0.107.3",
   "type": "module",
   "exports": {
     "./components": "./src/components/index.ts",

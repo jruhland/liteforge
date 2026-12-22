@@ -1,0 +1,9 @@
+name = "liteforge-downloads"
+main = "src/worker.ts"
+compatibility_date = "2026-01-01"
+account_id = "37516ae4d7d42c2538824dcea771912f"
+workers_dev = false
+
+routes = [
+  { pattern = "downloads.lite-forge.app", custom_domain = true }
+]

@@ -8,6 +8,7 @@ LiteForge is organized as a unified **Cargo + pnpm workspace**:
 apps/
   addon/       WoW Companion addons (LiteForgeCompanion*)
   desktop/     Tauri desktop app (src/ frontend + src-tauri/ Rust shell)
+  downloads/   Cloudflare Worker proxy for downloads.lite-forge.app (installers + APT repo)
   server/      Axum Rust API, SSR reverse proxy, migrations/, Dockerfile, fly.toml
   web/         TanStack Start web app (src/ routes/components/contexts/lib + public/)
 packages/
@@ -61,7 +62,7 @@ LiteForge uses `MAJOR.MINOR.PATCH` (`X.Y.Z`) versioning:
 
 Every release bump **must** update all version locations together:
 
-1. `package.json`, `apps/desktop/package.json`, `apps/web/package.json`, `packages/ui/package.json` — `"version": "X.Y.Z"`
+1. `package.json`, `apps/desktop/package.json`, `apps/downloads/package.json`, `apps/web/package.json`, `packages/ui/package.json` — `"version": "X.Y.Z"`
 2. `apps/desktop/src-tauri/tauri.conf.json` — `"version": "X.Y.Z"`
 3. `apps/desktop/src-tauri/Cargo.toml` — `version = "X.Y.Z"`
 4. `Cargo.lock` — `version = "X.Y.Z"` under `[[package]] name = "liteforge"`

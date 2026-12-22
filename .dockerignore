@@ -7,6 +7,8 @@ dist
 target
 product
 apps/addon
+apps/downloads/**
+!apps/downloads/package.json
 apps/server/data
 apps/desktop/**
 !apps/desktop/package.json

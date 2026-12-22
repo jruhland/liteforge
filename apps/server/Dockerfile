@@ -5,6 +5,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/ui/package.json ./packages/ui/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/desktop/package.json ./apps/desktop/package.json
+COPY apps/downloads/package.json ./apps/downloads/package.json
 RUN pnpm install --frozen-lockfile --filter @liteforge/web...
 COPY packages/ui ./packages/ui
 COPY apps/web ./apps/web
