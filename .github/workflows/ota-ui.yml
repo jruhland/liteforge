@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: publish-ota-ui
+  cancel-in-progress: true
+
 jobs:
   publish-ota-ui:
     runs-on: ubuntu-latest

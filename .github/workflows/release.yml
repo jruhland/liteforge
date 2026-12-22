@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-liteforge
+  cancel-in-progress: true
+
 jobs:
   prepare-release:
     runs-on: ubuntu-22.04

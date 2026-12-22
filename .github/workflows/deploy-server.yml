@@ -22,6 +22,10 @@ on:
       - ".github/workflows/deploy-server.yml"
   workflow_dispatch:
 
+concurrency:
+  group: deploy-market-server
+  cancel-in-progress: true
+
 jobs:
   deploy-fly:
     runs-on: ubuntu-22.04
