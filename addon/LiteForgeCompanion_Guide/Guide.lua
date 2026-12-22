@@ -2360,9 +2360,10 @@ refreshGuideHUD = function()
     if trLvl and trLvl > 0 and recLvlCheck < trLvl then
       return true, trLvl
     end
-    -- Never recommend a quest/accept step that's far above the player's current level (e.g. Lv 30 at Lv 24)
+    -- Hard level gate across ALL step categories (accept, turn-in, objectives, travel, supplies, note, train):
+    -- Never route a Lv 25 player to Lv 30 quests or Lv 34 Scarlet Monastery travel steps.
     local stLvl = tonumber(st.lvl) or 0
-    if stLvl > recLvlCheck + 2 and (st.cat == "accept" or st.cat == "turn-in" or st.cat == "objectives") then
+    if stLvl > recLvlCheck + 2 then
       return true, stLvl
     end
     return false
