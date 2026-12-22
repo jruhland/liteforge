@@ -273,7 +273,7 @@ fn default_preferred_provider() -> ProviderKind {
     ProviderKind::CurseForge
 }
 
-pub const DEFAULT_MARKET_SERVER_URL: &str = "https://liteforge-market.fly.dev";
+pub const DEFAULT_MARKET_SERVER_URL: &str = "https://lite-forge.app";
 
 fn default_market_server_url() -> Option<String> {
     Some(DEFAULT_MARKET_SERVER_URL.to_string())

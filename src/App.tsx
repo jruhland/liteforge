@@ -4121,7 +4121,7 @@ export function App() {
                       <label>Server URL</label>
                       <input
                         type="text"
-                        placeholder="https://liteforge-market.fly.dev"
+                        placeholder="https://lite-forge.app"
                         value={marketServerUrlDraft}
                         onChange={(e) =>
                           setMarketServerUrlDraft(e.currentTarget.value)
@@ -8981,7 +8981,7 @@ export function App() {
                         .catch(
                           () =>
                             authStatus.serverUrl ||
-                            "https://liteforge-market.fly.dev",
+                            "https://lite-forge.app",
                         );
                       await api.openExternal(url);
                     }}

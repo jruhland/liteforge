@@ -126,7 +126,7 @@ function publicOrigin(): string {
   if (typeof window !== "undefined" && !isTauriDesktop() && window.location?.origin) {
     return window.location.origin;
   }
-  return "https://liteforge-market.fly.dev";
+  return "https://lite-forge.app";
 }
 
 export function buildPublicCharacterArmoryPath(

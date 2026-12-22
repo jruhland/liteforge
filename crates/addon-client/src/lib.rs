@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 pub const WOW_CF_GAME_ID: u32 = 1;
 pub const CF_UPSTREAM_API_BASE: &str = "https://api.curseforge.com";
-pub const DEFAULT_MIRROR_CF_BASE: &str = "https://liteforge-market.fly.dev/api/v1/cf";
+pub const DEFAULT_MIRROR_CF_BASE: &str = "https://lite-forge.app/api/v1/cf";
 
 /// Resolve the LiteForge self-hosted addon mirror base URL (`/api/v1/cf`).
 /// Checks `LITEFORGE_CF_MIRROR_URL` (override) and falls back to `DEFAULT_MIRROR_CF_BASE`.

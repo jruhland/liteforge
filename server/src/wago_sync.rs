@@ -360,6 +360,58 @@ fn reconcile_spell_misc_chunk(
     Ok(updated)
 }
 
+/// Maps WoW DB2 `ClassMask` bitmask (from `SkillLineAbility.csv`) to a player class name.
+/// Returns empty string for multi-class/profession/non-class abilities.
+fn class_name_from_mask(mask: i64) -> &'static str {
+    match mask {
+        1 => "Warrior",
+        2 => "Paladin",
+        4 => "Hunter",
+        8 => "Rogue",
+        16 => "Priest",
+        32 => "Death Knight",
+        64 => "Shaman",
+        128 => "Mage",
+        256 => "Warlock",
+        512 => "Monk",
+        1024 => "Druid",
+        2048 => "Demon Hunter",
+        4096 => "Evoker",
+        _ => "",
+    }
+}
+
+/// Tags player class spells in `codex_spells` from `SkillLineAbility` DB2 CSV so player
+/// ranks are cleanly distinguished from NPC/creature spells sharing the same name.
+fn reconcile_skill_line_ability_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    chunk: &[&str],
+) -> rusqlite::Result<i64> {
+    let tx = conn.transaction()?;
+    let mut updated = 0i64;
+    {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE codex_spells
+             SET class_name = ?3
+             WHERE flavor = ?1 AND spell_id = ?2 AND class_name = ''",
+        )?;
+        for line in chunk {
+            let fields = parse_csv_line(line);
+            let spell_id = col_i64(&fields, idx, "spell");
+            let class_mask = col_i64(&fields, idx, "classmask");
+            let class_name = class_name_from_mask(class_mask);
+            if spell_id <= 0 || class_name.is_empty() {
+                continue;
+            }
+            updated += stmt.execute(params![flavor, spell_id, class_name])? as i64;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
 /// Enriches existing `codex_spells` with `req_level` from `SpellLevels` DB2 CSV.
 fn reconcile_spell_levels_chunk(
     conn: &mut Connection,
@@ -629,6 +681,22 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
                     reconcile_spell_levels_chunk(db, &fl, idx, chunk)
                 })
                 .await;
+        }
+        let mut skill_line_tagged = 0i64;
+        if let Some(csv) =
+            fetch_db2_csv(&state.http, "SkillLineAbility", &product, &latest_build).await
+        {
+            let fl = flavor.clone();
+            skill_line_tagged = run_chunked_csv(
+                state,
+                csv,
+                &["spell", "classmask"],
+                move |db, idx, chunk| reconcile_skill_line_ability_chunk(db, &fl, idx, chunk),
+            )
+            .await;
+        }
+        if skill_line_tagged > 0 {
+            eprintln!("[wago-sync] {product}: tagged {skill_line_tagged} player class spells via SkillLineAbility");
         }
         let mut areas_synced = 0i64;
         if let Some(csv) = fetch_db2_csv(&state.http, "AreaTable", &product, &latest_build).await {

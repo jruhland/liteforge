@@ -1005,8 +1005,11 @@ pub async fn get_news_post_detail(
         .or_else(|| clean.rsplit('-').next().and_then(|tail| tail.parse::<i64>().ok()));
 
     let clean_owned = clean.to_string();
+    let pg_row = crate::pg_queries::get_news_post_detail(parsed_id, &clean_owned).await;
     let st_read = state.clone();
-    let row_opt: Option<(NewsPostSummary, String, Vec<NewsPostSummary>)> =
+    let row_opt: Option<(NewsPostSummary, String, Vec<NewsPostSummary>)> = if pg_row.is_some() {
+        pg_row
+    } else {
         tokio::task::spawn_blocking(move || {
             st_read.db_readers.with_conn_blocking(&st_read.db, |db| {
                 let (summary, body) =
@@ -1017,7 +1020,8 @@ pub async fn get_news_post_detail(
             })
         })
         .await
-        .unwrap_or(None);
+        .unwrap_or(None)
+    };
 
     let Some((summary, mut body_html, related)) = row_opt else {
         return (

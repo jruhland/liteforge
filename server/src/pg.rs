@@ -504,10 +504,11 @@ mod tests {
     fn embedded_migrations_parse_in_order() {
         let runner = embedded::migrations::runner();
         let migrations = runner.get_migrations();
-        assert_eq!(migrations.len(), 4);
+        assert_eq!(migrations.len(), 5);
         assert_eq!(migrations[0].version(), 1);
         assert_eq!(migrations[1].version(), 2);
         assert_eq!(migrations[2].version(), 3);
         assert_eq!(migrations[3].version(), 4);
+        assert_eq!(migrations[4].version(), 5);
     }
 }

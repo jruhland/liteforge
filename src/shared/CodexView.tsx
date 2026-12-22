@@ -1252,16 +1252,29 @@ export function CodexView(props: CodexViewProps) {
                               }
                             >
                               <td>
-                                <button
-                                  type="button"
+                                <a
+                                  href={buildCodexPath(spellDetail.flavor || flavor, {
+                                    kind: "spell",
+                                    id: rk.id,
+                                  })}
                                   className="lf-text-link"
-                                  onClick={() =>
-                                    selectEntity({ kind: "spell", id: rk.id })
-                                  }
+                                  onClick={(e) => {
+                                    if (
+                                      e.metaKey ||
+                                      e.ctrlKey ||
+                                      e.shiftKey ||
+                                      e.altKey ||
+                                      e.button !== 0
+                                    ) {
+                                      return;
+                                    }
+                                    e.preventDefault();
+                                    selectEntity({ kind: "spell", id: rk.id });
+                                  }}
                                 >
                                   {rk.rankText || `Rank (${rk.id})`}
                                   {rk.isCurrent ? " • current" : ""}
-                                </button>
+                                </a>
                               </td>
                               <td>{rk.reqLevel > 0 ? rk.reqLevel : "—"}</td>
                               <td className="meta">{rk.costText || "—"}</td>

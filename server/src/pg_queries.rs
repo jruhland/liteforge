@@ -78,6 +78,102 @@ pub async fn list_news_posts(
     Some((total, posts))
 }
 
+/// Fetches a single news post + body HTML + related posts from Postgres (`news_posts`).
+pub async fn get_news_post_detail(
+    parsed_id: Option<i64>,
+    slug: &str,
+) -> Option<(NewsPostSummary, String, Vec<NewsPostSummary>)> {
+    let client = pg::get_client().await?;
+    let row = if let Some(id) = parsed_id {
+        client
+            .query_opt(
+                "SELECT post_id, slug, flavor, category_id, category_label, badge,
+                        topic_id, post_number, title, excerpt, (body_html <> ''),
+                        author_name, author_role, author_avatar, source_url,
+                        reply_count, is_pinned, published_at, body_html
+                 FROM news_posts
+                 WHERE post_id = $1
+                 LIMIT 1",
+                &[&id],
+            )
+            .await
+            .ok()??
+    } else {
+        client
+            .query_opt(
+                "SELECT post_id, slug, flavor, category_id, category_label, badge,
+                        topic_id, post_number, title, excerpt, (body_html <> ''),
+                        author_name, author_role, author_avatar, source_url,
+                        reply_count, is_pinned, published_at, body_html
+                 FROM news_posts
+                 WHERE slug = $1
+                 LIMIT 1",
+                &[&slug],
+            )
+            .await
+            .ok()??
+    };
+    let summary = NewsPostSummary {
+        post_id: row.get(0),
+        slug: row.get(1),
+        flavor: row.get(2),
+        category_id: row.get::<_, i32>(3) as i64,
+        category_label: row.get(4),
+        badge: row.get(5),
+        topic_id: row.get(6),
+        post_number: row.get::<_, i32>(7) as i64,
+        title: row.get(8),
+        excerpt: row.get(9),
+        has_full_body: row.get(10),
+        author_name: row.get(11),
+        author_role: row.get(12),
+        author_avatar: row.get(13),
+        source_url: row.get(14),
+        reply_count: row.get::<_, i32>(15) as i64,
+        is_pinned: row.get(16),
+        published_at: row.get(17),
+    };
+    let body_html: String = row.get(18);
+    let rel_rows = client
+        .query(
+            "SELECT post_id, slug, flavor, category_id, category_label, badge,
+                    topic_id, post_number, title, excerpt, (body_html <> ''),
+                    author_name, author_role, author_avatar, source_url,
+                    reply_count, is_pinned, published_at
+             FROM news_posts
+             WHERE flavor = $1 AND post_id <> $2
+             ORDER BY published_at DESC
+             LIMIT 6",
+            &[&summary.flavor, &summary.post_id],
+        )
+        .await
+        .unwrap_or_default();
+    let related = rel_rows
+        .into_iter()
+        .map(|r| NewsPostSummary {
+            post_id: r.get(0),
+            slug: r.get(1),
+            flavor: r.get(2),
+            category_id: r.get::<_, i32>(3) as i64,
+            category_label: r.get(4),
+            badge: r.get(5),
+            topic_id: r.get(6),
+            post_number: r.get::<_, i32>(7) as i64,
+            title: r.get(8),
+            excerpt: r.get(9),
+            has_full_body: r.get(10),
+            author_name: r.get(11),
+            author_role: r.get(12),
+            author_avatar: r.get(13),
+            source_url: r.get(14),
+            reply_count: r.get::<_, i32>(15) as i64,
+            is_pinned: r.get(16),
+            published_at: r.get(17),
+        })
+        .collect();
+    Some((summary, body_html, related))
+}
+
 /// Lists Codex areas directly from the unified `codex_entries` table (`entry_type = 'area'`).
 pub async fn list_codex_areas(
     flavor: &str,

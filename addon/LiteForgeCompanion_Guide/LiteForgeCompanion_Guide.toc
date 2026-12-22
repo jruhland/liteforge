@@ -2,7 +2,7 @@
 ## Title: |cFFD4A853LiteForge|r Companion [|cFFF5D78ELeveling Guide|r]
 ## Notes: In-game 1-60 WoW Forever class/spec leveling HUD, live quest sync & skill trainer guide.
 ## Author: LiteForge
-## Version: 0.95.1
+## Version: 0.95.2
 ## Dependencies: LiteForgeCompanion
 ## Group: LiteForgeCompanion
 ## X-Part-Of: LiteForgeCompanion

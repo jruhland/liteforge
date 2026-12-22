@@ -47,7 +47,7 @@ import type {
 } from "./types";
 import { flavorToSlug } from "./flavors";
 
-export const DEFAULT_SERVER_BASE = "https://liteforge-market.fly.dev";
+export const DEFAULT_SERVER_BASE = "https://lite-forge.app";
 
 export function isTauriDesktop(): boolean {
   return (
