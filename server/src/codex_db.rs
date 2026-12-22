@@ -1601,6 +1601,13 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
     ] {
         let _ = conn.execute(col_sql, []);
     }
+    // One-time idempotent backfill from legacy SQLite join tables into unified codex_edges
+    let edges_empty: bool = conn
+        .query_row("SELECT NOT EXISTS (SELECT 1 FROM codex_edges LIMIT 1)", [], |r| r.get(0))
+        .unwrap_or(false);
+    if edges_empty {
+        let _ = backfill_codex_edges(&conn);
+    }
     let _ = conn.execute(
         "ALTER TABLE codex_contributions ADD COLUMN batch_sha256 TEXT NOT NULL DEFAULT ''",
         [],
@@ -4090,6 +4097,82 @@ pub struct CodexEdge {
     pub samples: i64,
     pub meta: String,
     pub updated_at: i64,
+}
+
+/// Idempotently backfills existing legacy SQLite join tables (`codex_npc_drops`,
+/// `codex_object_drops`, `codex_vendor_items`, `codex_quest_items`, `codex_recipes`,
+/// `codex_recipe_reagents`, and `codex_items.start_quest_id`) into the unified
+/// `codex_edges` knowledge graph table.
+pub fn backfill_codex_edges(conn: &Connection) -> rusqlite::Result<usize> {
+    let mut total = 0usize;
+    total += conn.execute(
+        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+         SELECT d.flavor, 'npc', d.npc_id, 'drops', 'item', d.item_id,
+                d.drop_count, COALESCE(n.kill_samples, 0),
+                CASE WHEN COALESCE(d.is_quest_only, 0) != 0 THEN '{\"quest_only\":true}' ELSE '{}' END,
+                0
+         FROM codex_npc_drops d
+         LEFT JOIN codex_npcs n ON n.flavor = d.flavor AND n.npc_id = d.npc_id",
+        [],
+    ).unwrap_or(0);
+    total += conn.execute(
+        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+         SELECT d.flavor, 'object', d.object_id, 'contains', 'item', d.item_id,
+                d.drop_count, COALESCE(o.open_samples, 0),
+                CASE WHEN COALESCE(d.is_quest_only, 0) != 0 THEN '{\"quest_only\":true}' ELSE '{}' END,
+                0
+         FROM codex_object_drops d
+         LEFT JOIN codex_objects o ON o.flavor = d.flavor AND o.object_id = d.object_id",
+        [],
+    ).unwrap_or(0);
+    total += conn.execute(
+        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+         SELECT flavor, 'npc', npc_id, 'sells', 'item', item_id, 1, 0,
+                CASE WHEN price_copper > 0 THEN '{\"price_copper\":' || price_copper || '}' ELSE '{}' END,
+                0
+         FROM codex_vendor_items",
+        [],
+    ).unwrap_or(0);
+    total += conn.execute(
+        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+         SELECT flavor, 'quest', quest_id,
+                CASE role
+                    WHEN 'reward' THEN 'rewards'
+                    WHEN 'choice' THEN 'reward_choice'
+                    WHEN 'objective' THEN 'requires'
+                    ELSE role
+                END,
+                'item', item_id, 1, 0, '{}', 0
+         FROM codex_quest_items",
+        [],
+    ).unwrap_or(0);
+    total += conn.execute(
+        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+         SELECT flavor, 'spell', spell_id, 'creates', 'item', output_item_id,
+                CASE WHEN output_count > 0 THEN output_count ELSE 1 END,
+                0,
+                CASE WHEN profession != '' THEN '{\"profession\":\"' || REPLACE(profession, '\"', '') || '\"}' ELSE '{}' END,
+                updated_at
+         FROM codex_recipes
+         WHERE output_item_id > 0",
+        [],
+    ).unwrap_or(0);
+    total += conn.execute(
+        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+         SELECT flavor, 'spell', spell_id, 'reagent', 'item', item_id,
+                CASE WHEN count > 0 THEN count ELSE 1 END,
+                0, '{}', 0
+         FROM codex_recipe_reagents",
+        [],
+    ).unwrap_or(0);
+    total += conn.execute(
+        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+         SELECT flavor, 'item', item_id, 'starts', 'quest', start_quest_id, 1, 0, '{}', 0
+         FROM codex_items
+         WHERE start_quest_id > 0",
+        [],
+    ).unwrap_or(0);
+    Ok(total)
 }
 
 /// Inserts or updates a directed edge in `codex_edges`.
@@ -9156,5 +9239,62 @@ mod tests {
         assert!(d2.revisions[0].changed_fields.contains(&"itemLevel".to_string()));
         assert!(d2.revisions[0].changed_fields.contains(&"tooltip".to_string()));
         assert!(d2.revisions[0].changed_fields.contains(&"quality".to_string()));
+    }
+
+    #[test]
+    fn backfills_legacy_join_tables_into_codex_edges_and_queries_both_directions() {
+        let dir = std::env::temp_dir().join(format!("liteforge_edges_{}", now_secs()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("codex.db");
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = init_codex_db(&db_path, None).unwrap();
+
+        conn.execute(
+            "INSERT INTO codex_npcs (flavor, npc_id, name, name_lower, kill_samples, updated_at) VALUES ('forever', 101, 'Boss A', 'boss a', 10, 100)",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO codex_npc_drops (flavor, npc_id, item_id, drop_count, updated_at) VALUES ('forever', 101, 13468, 3, 100)",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO codex_vendor_items (flavor, npc_id, item_id, price_copper, updated_at) VALUES ('forever', 202, 13468, 5000, 100)",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO codex_quest_items (flavor, quest_id, item_id, role) VALUES ('forever', 303, 13468, 'objective')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO codex_recipes (flavor, spell_id, name, profession, output_item_id, output_count, updated_at)
+             VALUES ('forever', 17638, 'Flask of Supreme Power', 'Alchemy', 13512, 1, 100)",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO codex_recipe_reagents (flavor, spell_id, item_id, count) VALUES ('forever', 17638, 13468, 1)",
+            [],
+        ).unwrap();
+
+        let n = backfill_codex_edges(&conn).unwrap();
+        assert_eq!(n, 5);
+
+        // Idempotent second pass inserts 0 duplicates
+        let n2 = backfill_codex_edges(&conn).unwrap();
+        assert_eq!(n2, 0);
+
+        // Reverse lookup on Black Lotus (13468): drops, sells, requires, reagent
+        let incoming = query_edges_to(&conn, "forever", "item", 13468, None, 20);
+        assert_eq!(incoming.len(), 4);
+        let rels: Vec<&str> = incoming.iter().map(|e| e.rel.as_str()).collect();
+        assert!(rels.contains(&"drops"));
+        assert!(rels.contains(&"sells"));
+        assert!(rels.contains(&"requires"));
+        assert!(rels.contains(&"reagent"));
+
+        // Outgoing lookup on Flask recipe (17638): creates 13512, reagent 13468
+        let outgoing = query_edges_from(&conn, "forever", "spell", 17638, None, 20);
+        assert_eq!(outgoing.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

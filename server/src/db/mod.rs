@@ -24,7 +24,6 @@ pub mod logs_repo;
 pub mod loot_repo;
 pub mod market_repo;
 pub mod migrations;
-pub mod news_repo;
 pub mod packs_repo;
 pub mod public_raids_repo;
 pub mod wtf_backups_repo;

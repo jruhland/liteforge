@@ -821,17 +821,7 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
     // 3. Hydrate full HTML bodies for top recent Blue Tracker posts
     for pid in to_hydrate_ids.into_iter().take(16) {
         if let Some(cooked_clean) = fetch_single_post_cooked(&state.http, pid).await {
-            let db = state.db.lock().unwrap();
-            let excerpt_if_empty: String = clean_excerpt_text(&cooked_clean)
-                .chars()
-                .take(280)
-                .collect();
-            let _ = crate::db::news_repo::update_body_and_excerpt_if_empty(
-                &db,
-                pid,
-                &cooked_clean,
-                &excerpt_if_empty,
-            );
+            let _ = crate::pg_queries::update_news_body_html(pid, &cooked_clean).await;
         }
     }
 }
@@ -851,6 +841,7 @@ pub fn spawn_background_news_poller(state: Arc<AppState>) {
     });
 }
 
+#[allow(dead_code)]
 pub(crate) fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<NewsPostSummary> {
     Ok(NewsPostSummary {
         post_id: r.get(0)?,
@@ -960,27 +951,15 @@ pub async fn get_news_post_detail(
         .or_else(|| clean.rsplit('-').next().and_then(|tail| tail.parse::<i64>().ok()));
 
     let clean_owned = clean.to_string();
-    let pg_row = crate::pg_queries::get_news_post_detail(parsed_id, &clean_owned).await;
-    let st_read = state.clone();
-    let row_opt: Option<(NewsPostSummary, String, Vec<NewsPostSummary>)> = if pg_row.is_some() {
-        pg_row
-    } else {
-        tokio::task::spawn_blocking(move || {
-            st_read.db_readers.with_conn_blocking(&st_read.db, |db| {
-                let (summary, body) =
-                    crate::db::news_repo::find_by_id_or_slug(db, parsed_id, &clean_owned)?;
-                let related =
-                    crate::db::news_repo::list_related(db, &summary.flavor, summary.post_id, 6);
-                Some((summary, body, related))
-            })
-        })
-        .await
-        .unwrap_or(None)
-    };
+    let row_opt = crate::pg_queries::get_news_post_detail(parsed_id, &clean_owned).await;
 
     let Some((summary, mut body_html, related)) = row_opt else {
         return (
             StatusCode::NOT_FOUND,
+            [
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
             Json(serde_json::json!({ "error": "Blue post not found" })),
         )
             .into_response();
@@ -994,15 +973,17 @@ pub async fn get_news_post_detail(
         let pid = summary.post_id;
         tokio::spawn(async move {
             if let Some(fresh_html) = fetch_single_post_cooked(&st.http, pid).await {
-                let db = st.db.lock().unwrap();
-                let _ = crate::db::news_repo::update_body_html(&db, pid, &fresh_html);
+                let _ = crate::pg_queries::update_news_body_html(pid, &fresh_html).await;
             }
         });
     }
 
     (
         StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
+        [
+            (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
+            (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+        ],
         Json(NewsPostDetail {
             post: summary,
             body_html,

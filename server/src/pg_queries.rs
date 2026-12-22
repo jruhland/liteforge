@@ -78,6 +78,161 @@ pub async fn list_news_posts(
     Some((total, posts))
 }
 
+/// Updates cached `body_html` for a Blizzard blue post in Postgres.
+pub async fn update_news_body_html(post_id: i64, body_html: &str) -> bool {
+    let Some(client) = pg::get_client().await else {
+        return false;
+    };
+    client
+        .execute(
+            "UPDATE news_posts SET body_html = $2 WHERE post_id = $1",
+            &[&post_id, &body_html],
+        )
+        .await
+        .is_ok()
+}
+
+/// Upserts an intraday OHLC market candle into Postgres (`candles`).
+#[allow(dead_code, clippy::too_many_arguments)]
+pub async fn upsert_candle(
+    flavor: &str,
+    region: &str,
+    ruleset: &str,
+    realm: &str,
+    item_id: i64,
+    day: &str,
+    price_copper: i64,
+    volume_qty: Option<i64>,
+    ts: i64,
+) -> bool {
+    let Some(client) = pg::get_client().await else {
+        return false;
+    };
+    client
+        .execute(
+            "INSERT INTO candles (
+                flavor, region, ruleset, realm, item_id, day,
+                open_copper, high_copper, low_copper, close_copper,
+                volume_qty, sample_count, first_seen_ts, last_seen_ts
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$7,$7,$8,1,$9,$9)
+             ON CONFLICT (flavor, region, ruleset, realm, item_id, day) DO UPDATE SET
+                high_copper   = GREATEST(candles.high_copper, EXCLUDED.high_copper),
+                low_copper    = LEAST(candles.low_copper, EXCLUDED.low_copper),
+                close_copper  = EXCLUDED.close_copper,
+                volume_qty    = COALESCE(EXCLUDED.volume_qty, candles.volume_qty),
+                sample_count  = candles.sample_count + 1,
+                last_seen_ts  = GREATEST(candles.last_seen_ts, EXCLUDED.last_seen_ts)",
+            &[&flavor, &region, &ruleset, &realm, &item_id, &day, &price_copper, &volume_qty, &ts],
+        )
+        .await
+        .is_ok()
+}
+
+/// Records an upload log entry in Postgres (`uploads_log`).
+#[allow(dead_code, clippy::too_many_arguments)]
+pub async fn insert_upload_log(
+    flavor: &str,
+    region: &str,
+    ruleset: &str,
+    realm: &str,
+    uploader: &str,
+    item_count: i64,
+    backup_file: &str,
+    uploaded_at: i64,
+) -> bool {
+    let Some(client) = pg::get_client().await else {
+        return false;
+    };
+    client
+        .execute(
+            "INSERT INTO uploads_log (flavor, region, ruleset, realm, uploader, item_count, backup_file, uploaded_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            &[&flavor, &region, &ruleset, &realm, &uploader, &item_count, &backup_file, &uploaded_at],
+        )
+        .await
+        .is_ok()
+}
+
+/// Upserts a Blizzard news post into Postgres (`news_posts`).
+#[allow(dead_code, clippy::too_many_arguments)]
+pub async fn upsert_news_post(
+    post_id: i64,
+    slug: &str,
+    flavor: &str,
+    category_id: i32,
+    category_label: &str,
+    badge: &str,
+    topic_id: i64,
+    post_number: i32,
+    title: &str,
+    excerpt: &str,
+    body_html: &str,
+    author_name: &str,
+    author_role: &str,
+    author_avatar: &str,
+    source_url: &str,
+    reply_count: i32,
+    is_pinned: bool,
+    published_at: i64,
+    fetched_at: i64,
+) -> bool {
+    let Some(client) = pg::get_client().await else {
+        return false;
+    };
+    client
+        .execute(
+            "INSERT INTO news_posts (
+                post_id, slug, flavor, category_id, category_label, badge,
+                topic_id, post_number, title, excerpt, body_html,
+                author_name, author_role, author_avatar, source_url,
+                reply_count, is_pinned, published_at, fetched_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+             ON CONFLICT (post_id) DO UPDATE SET
+                slug           = EXCLUDED.slug,
+                flavor         = EXCLUDED.flavor,
+                category_id    = EXCLUDED.category_id,
+                category_label = EXCLUDED.category_label,
+                badge          = EXCLUDED.badge,
+                title          = EXCLUDED.title,
+                excerpt        = EXCLUDED.excerpt,
+                body_html      = CASE WHEN EXCLUDED.body_html <> '' THEN EXCLUDED.body_html ELSE news_posts.body_html END,
+                author_name    = EXCLUDED.author_name,
+                author_role    = EXCLUDED.author_role,
+                author_avatar  = EXCLUDED.author_avatar,
+                source_url     = EXCLUDED.source_url,
+                reply_count    = GREATEST(news_posts.reply_count, EXCLUDED.reply_count),
+                is_pinned      = EXCLUDED.is_pinned,
+                fetched_at     = EXCLUDED.fetched_at",
+            &[
+                &post_id, &slug, &flavor, &category_id, &category_label, &badge,
+                &topic_id, &post_number, &title, &excerpt, &body_html,
+                &author_name, &author_role, &author_avatar, &source_url,
+                &reply_count, &is_pinned, &published_at, &fetched_at,
+            ],
+        )
+        .await
+        .is_ok()
+}
+
+/// Lists health counts across the single Postgres database.
+#[allow(dead_code)]
+pub async fn load_pg_health_counts() -> Option<(i64, i64, i64, i64, i64)> {
+    let client = pg::get_client().await?;
+    let row = client
+        .query_one(
+            "SELECT
+                (SELECT COUNT(*)::BIGINT FROM news_posts),
+                (SELECT COUNT(*)::BIGINT FROM users),
+                (SELECT COUNT(*)::BIGINT FROM guilds),
+                (SELECT COUNT(*)::BIGINT FROM armory_characters),
+                (SELECT COUNT(*)::BIGINT FROM log_reports)",
+            &[],
+        )
+        .await
+        .ok()?;
+    Some((row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
+}
+
 /// Fetches a single news post + body HTML + related posts from Postgres (`news_posts`).
 pub async fn get_news_post_detail(
     parsed_id: Option<i64>,
