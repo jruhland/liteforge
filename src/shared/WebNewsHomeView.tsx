@@ -2,7 +2,12 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { SearchIcon } from "../icons";
 import { sharedClient } from "./client";
-import { GAME_FLAVORS, getFlavorInfo, normalizeGameFlavor } from "./flavors";
+import {
+  codexKindToUrlSegment,
+  GAME_FLAVORS,
+  getFlavorInfo,
+  normalizeGameFlavor,
+} from "./flavors";
 import type {
   CodexSearchHit,
   DiscordNewsFeed,
@@ -758,7 +763,7 @@ export function WebNewsHomeView(props: {
                     to="/{-$flavor}/codex/$kind/$id"
                     params={{
                       flavor: flInfo.slug,
-                      kind: hit.kind,
+                      kind: codexKindToUrlSegment(hit.kind),
                       id: String(hit.id),
                     }}
                     preload="intent"

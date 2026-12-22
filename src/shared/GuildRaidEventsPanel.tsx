@@ -489,7 +489,7 @@ export function GuildRaidEventsPanel(props: {
                                       {" "}
                                       (SR:{" "}
                                       <a
-                                        href={`/forever/codex/item/${s.srItemId}`}
+                                        href={`/forever/codex/items/${s.srItemId}`}
                                         style={{ color: "#d4a853" }}
                                       >
                                         {s.srItem}

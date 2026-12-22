@@ -229,7 +229,7 @@ pub async fn get_sitemap_xml(
                 let id: i64 = r.get(1);
                 if id > 0 {
                     urls.push((
-                        format!("{origin}/{}/codex/item/{id}", flavor_to_slug(&fl)),
+                        format!("{origin}/{}/codex/items/{id}", flavor_to_slug(&fl)),
                         "weekly",
                         "0.6",
                     ));

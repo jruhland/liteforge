@@ -61,7 +61,7 @@ fn normalize_category(raw: &str) -> &'static str {
     }
 }
 
-/// Extract `/codex/(item|spell|quest|npc|object)/<id>` and `codex:<kind>:<id>` back-links.
+/// Extract `/codex/(items?|spells?|quests?|npcs?|objects?|areas?)/<id>` and `codex:<kind>:<id>` back-links.
 pub fn extract_codex_backlinks(text: &str) -> Vec<(String, i64)> {
     let lower = text.to_lowercase();
     let bytes = lower.as_bytes();
@@ -78,10 +78,16 @@ pub fn extract_codex_backlinks(text: &str) -> Vec<(String, i64)> {
             let Some(kind_end) = rest.find(sep) else {
                 continue;
             };
-            let kind = &rest[..kind_end];
-            if !matches!(kind, "item" | "spell" | "quest" | "npc" | "object") {
-                continue;
-            }
+            let raw_kind = &rest[..kind_end];
+            let kind = match raw_kind {
+                "item" | "items" => "item",
+                "spell" | "spells" => "spell",
+                "quest" | "quests" => "quest",
+                "npc" | "npcs" => "npc",
+                "object" | "objects" => "object",
+                "area" | "areas" => "area",
+                _ => continue,
+            };
             let num_start = start + kind_end + 1;
             let mut num_end = num_start;
             while num_end < bytes.len() && bytes[num_end].is_ascii_digit() {

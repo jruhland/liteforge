@@ -8,7 +8,9 @@ description: Design system, component library, accessibility, and performance ru
 ## 1. Use the Component Library (`src/shared/components`)
 Always import form controls and domain pickers from `src/shared/components` instead of writing bare, unstyled HTML inputs or duplicate dropdowns:
 
-- **Form primitives:** `Input`, `SearchInput`, `Textarea`, `Select`, `Button` (`primary` | `secondary` | `ghost` | `danger`), `Card`, `Badge`, `EmptyState`, `Skeleton`.
+- **Form primitives:** `Input`, `SearchInput`, `Textarea`, `Select`, `Button` (`primary` | `secondary` | `ghost` | `danger`), `Card`, `PageMain`, `Badge`, `EmptyState`, `Skeleton`.
+- **Unified Web Page Container:** `__root.tsx` wraps all route content in `<PageMain>` (`.lf-site-main`: `max-width: 1320px`, consistent `20px 24px 56px` padding matching `.lf-site-topbar-inner`). Never add conflicting narrower `max-width` or redundant top-padding hacks on child pages.
+- **No Raw Database IDs in UI & Pluralized URLs:** Never display internal `#ID` / `AREA #...` / `Area ID` / `Item ID` / `Spell ID` labels anywhere in the UI — IDs belong only in URLs. Always generate pluralized Codex entity URLs (`items/{id}`, `spells/{id}`, `quests/{id}`, `npcs/{id}`, `objects/{id}`, `areas/{id}`) via `buildCodexPath()` / `codexKindToUrlSegment()`, while keeping route loaders backwards-compatible via `normalizeCodexKindParam()` redirects.
 - **Rich domain pickers (NEVER plain `<select>` or free-text inputs for these):**
   - Characters / players → `CharacterPicker` + `CharacterAvatar` (portrait icon, class color, realm, level, spec, ilvl).
   - Items / Soft Reserves / Wishlist → `ItemPicker` (Codex icon, quality color, ilvl/subtype metadata).

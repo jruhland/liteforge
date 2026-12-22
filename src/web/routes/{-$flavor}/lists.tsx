@@ -48,7 +48,7 @@ function MyListsRouteComponent() {
           to: "/{-$flavor}/codex/$kind/$id",
           params: {
             flavor: flavorToSlug(fl || effectiveFlavor),
-            kind: "item",
+            kind: "items",
             id: String(itemId),
           },
         });

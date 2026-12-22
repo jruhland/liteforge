@@ -96,7 +96,7 @@ function ArmoryCharacterRouteComponent() {
           to: "/{-$flavor}/codex/$kind/$id",
           params: {
             flavor: flavorToSlug(fl),
-            kind: "item",
+            kind: "items",
             id: String(itemId),
           },
         });

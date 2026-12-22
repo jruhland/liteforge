@@ -51,6 +51,7 @@ import {
   slugToFlavor,
 } from "../../shared/flavors";
 import { CloudWtfBackupsModal } from "../../shared/CloudWtfBackupsModal";
+import { PageMain } from "../../shared/components";
 import { GuildsModal } from "../../shared/GuildsModal";
 import { CommandPalette } from "../CommandPalette";
 import type { PlannerDraftSeed } from "../../shared/ArmoryView";
@@ -1226,7 +1227,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         </header>
 
         {/* MAIN WEBSITE CONTENT */}
-        <main className="lf-site-main">{children}</main>
+        <PageMain>{children}</PageMain>
 
         {/* ROOT-LEVEL TOAST & MOBILE OVERLAY SHEETS */}
         {toast && (

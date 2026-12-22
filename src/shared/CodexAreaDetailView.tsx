@@ -91,7 +91,6 @@ export function CodexAreaDetailView(props: {
             )}
           </div>
           <div className="lf-quest-meta-row" style={{ marginTop: 6 }}>
-            <span>Area #{area.id}</span>
             {area.parentAreaId > 0 && area.parentName && (
               <span>
                 Part of{" "}
@@ -406,10 +405,6 @@ export function CodexAreaDetailView(props: {
               fontSize: "0.86rem",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <span className="meta">Area ID</span>
-              <span style={{ fontFamily: "monospace" }}>#{area.id}</span>
-            </div>
             {area.explorationLevel > 0 && (
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                 <span className="meta">Level</span>

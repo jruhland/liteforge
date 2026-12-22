@@ -6167,7 +6167,8 @@ body.lf-web-body #app {
   width: 100%;
   max-width: 1320px;
   margin: 0 auto;
-  padding: 0 24px 56px;
+  padding: 20px 24px 56px;
+  box-sizing: border-box;
 }
 
 body.lf-web-body .lf-codex-wrap,
@@ -6178,7 +6179,7 @@ body.lf-web-body .lf-codex-body {
 }
 
 body.lf-web-body .stage-header {
-  padding: 22px 0 16px;
+  padding: 2px 0 16px;
   background: transparent;
   border-bottom: 1px solid var(--web-border);
   margin-bottom: 20px;
@@ -6251,7 +6252,6 @@ body.lf-web-body button.primary:hover:not(:disabled) {
 
 .lf-news-page {
   width: 100%;
-  padding-top: 18px;
 }
 
 .lf-ed-subbar {
@@ -8344,7 +8344,7 @@ body.lf-web-body .lf-blue-prose table {
   }
 
   .lf-site-main {
-    padding: 0 14px 36px;
+    padding: 14px 14px 36px;
   }
 
   body.lf-web-body input,
@@ -11648,9 +11648,7 @@ a.lf-dropdown-sync-btn {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 20px 18px 40px;
+  width: 100%;
 }
 
 .lf-guides-hero {

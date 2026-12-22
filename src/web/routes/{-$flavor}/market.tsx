@@ -46,7 +46,7 @@ export const Route = createFileRoute("/{-$flavor}/market")({
         to: "/{-$flavor}/codex/$kind/$id",
         params: {
           flavor: slug,
-          kind: "item",
+          kind: "items",
           id: String(search.item),
         },
         search: {

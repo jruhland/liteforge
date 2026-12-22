@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { CodexView } from "../../../../shared/CodexView";
 import {
+  codexKindToUrlSegment,
   flavorToSlug,
   getFlavorInfo,
   resolveRouteFlavor,
@@ -238,7 +239,7 @@ function CodexIndexRouteComponent() {
             to: "/{-$flavor}/codex/$kind/$id",
             params: {
               flavor: flSlug,
-              kind: ent.kind,
+              kind: codexKindToUrlSegment(ent.kind),
               id: String(ent.id),
             },
           });

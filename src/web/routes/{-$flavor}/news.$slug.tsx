@@ -54,7 +54,7 @@ function NewsArticleRouteComponent() {
 
   return (
     <div className="lf-news-page">
-      <div className="lf-news-layout" style={{ paddingTop: "24px" }}>
+      <div className="lf-news-layout">
         <article className="lf-news-main">
           <nav className="lf-breadcrumb" aria-label="Breadcrumb">
             <Link to="/{-$flavor}" params={{ flavor: flSlug }} preload="intent">

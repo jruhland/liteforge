@@ -30,7 +30,7 @@ export interface CodexGuideMatchInput {
 }
 
 const CODEX_LINK_RE =
-  /(?:\/codex\/|\bcodex:)(item|spell|quest|npc|object|area)[\/:](\d+)/gi;
+  /(?:\/codex\/|\bcodex:)(items?|spells?|quests?|npcs?|objects?|areas?)[\/:](\d+)/gi;
 
 /** Extracts explicit Codex entity backlinks from any guide text block. */
 export function extractCodexBacklinksFromText(text: string): CodexBacklinkRef[] {
@@ -40,7 +40,8 @@ export function extractCodexBacklinksFromText(text: string): CodexBacklinkRef[] 
   CODEX_LINK_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = CODEX_LINK_RE.exec(text)) !== null) {
-    const kind = m[1].toLowerCase() as Exclude<CodexEntityKind, "all">;
+    const rawKind = m[1].toLowerCase().replace(/s$/, "");
+    const kind = rawKind as Exclude<CodexEntityKind, "all">;
     const id = Number(m[2]);
     if (!Number.isFinite(id) || id <= 0) continue;
     const key = `${kind}:${id}`;

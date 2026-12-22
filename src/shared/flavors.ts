@@ -133,13 +133,84 @@ export function getFlavorInfo(flavor?: string | null): GameFlavorInfo {
   return GAME_FLAVORS.find((f) => f.id === norm) ?? GAME_FLAVORS[0];
 }
 
+export type CodexSingularKind =
+  | "item"
+  | "spell"
+  | "quest"
+  | "npc"
+  | "object"
+  | "area";
+
+export type CodexPluralKind =
+  | "items"
+  | "spells"
+  | "quests"
+  | "npcs"
+  | "objects"
+  | "areas";
+
+/** Converts a singular or plural Codex kind into its canonical plural URL segment (`items`, `spells`, `quests`, `npcs`, `objects`, `areas`). */
+export function codexKindToUrlSegment(kind: string): CodexPluralKind {
+  switch ((kind || "").trim().toLowerCase()) {
+    case "spell":
+    case "spells":
+      return "spells";
+    case "quest":
+    case "quests":
+      return "quests";
+    case "npc":
+    case "npcs":
+      return "npcs";
+    case "object":
+    case "objects":
+      return "objects";
+    case "area":
+    case "areas":
+    case "zone":
+    case "zones":
+      return "areas";
+    default:
+      return "items";
+  }
+}
+
+/** Normalizes either a plural or legacy singular URL kind segment back to the internal singular entity kind. */
+export function normalizeCodexKindParam(
+  raw?: string | null,
+): CodexSingularKind | null {
+  switch ((raw || "").trim().toLowerCase()) {
+    case "item":
+    case "items":
+      return "item";
+    case "spell":
+    case "spells":
+      return "spell";
+    case "quest":
+    case "quests":
+      return "quest";
+    case "npc":
+    case "npcs":
+      return "npc";
+    case "object":
+    case "objects":
+      return "object";
+    case "area":
+    case "areas":
+    case "zone":
+    case "zones":
+      return "area";
+    default:
+      return null;
+  }
+}
+
 export function buildCodexPath(
   flavor: string,
   entity?: { kind: string; id: number } | null,
 ): string {
   const slug = flavorToSlug(flavor);
   if (entity && entity.id > 0) {
-    return `/${slug}/codex/${entity.kind}/${entity.id}`;
+    return `/${slug}/codex/${codexKindToUrlSegment(entity.kind)}/${entity.id}`;
   }
   return `/${slug}/codex`;
 }

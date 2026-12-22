@@ -1,10 +1,30 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { CodexView } from "../../../shared/CodexView";
-import { flavorToSlug } from "../../../shared/flavors";
+import {
+  codexKindToUrlSegment,
+  flavorToSlug,
+  normalizeCodexKindParam,
+  resolveRouteFlavor,
+} from "../../../shared/flavors";
 import { buildCodexOgMeta, loadCodexEntityData } from "../../codexLoader";
 import { useWebShell } from "../../shellContext";
 
 export const Route = createFileRoute("/{-$flavor}/$kind/$id")({
+  beforeLoad: ({ params }) => {
+    const normKind = normalizeCodexKindParam(params.kind);
+    const fl = resolveRouteFlavor(params.flavor);
+    if (normKind && fl) {
+      throw redirect({
+        to: "/{-$flavor}/codex/$kind/$id",
+        params: {
+          flavor: flavorToSlug(fl),
+          kind: codexKindToUrlSegment(normKind),
+          id: params.id,
+        },
+        replace: true,
+      });
+    }
+  },
   loader: ({ params }) =>
     loadCodexEntityData(params.flavor, params.kind, params.id),
   head: ({ loaderData }) => buildCodexOgMeta(loaderData),
@@ -38,7 +58,7 @@ function ShortCodexEntityRouteComponent() {
             to: "/{-$flavor}/codex/$kind/$id",
             params: {
               flavor: flSlug,
-              kind: ent.kind,
+              kind: codexKindToUrlSegment(ent.kind),
               id: String(ent.id),
             },
           });

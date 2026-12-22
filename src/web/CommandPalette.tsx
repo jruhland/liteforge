@@ -324,8 +324,8 @@ export function CommandPalette(props: {
                           </span>
                         </span>
                       </span>
-                      <span className="meta" style={{ fontSize: "0.72rem", flexShrink: 0 }}>
-                        #{hit.id}
+                      <span className="meta" style={{ fontSize: "0.72rem", flexShrink: 0, textTransform: "capitalize" }}>
+                        {hit.kind === "area" ? "Zone" : hit.kind}
                       </span>
                     </Command.Item>
                   );

@@ -5,9 +5,11 @@ import type {
   SelectedCodexEntity,
 } from "../shared/CodexView";
 import type { CodexEntityKind } from "../shared/types";
-import { getFlavorInfo, resolveRouteFlavor } from "../shared/flavors";
-
-const VALID_KINDS = new Set(["item", "spell", "quest", "npc", "object", "area"]);
+import {
+  getFlavorInfo,
+  normalizeCodexKindParam,
+  resolveRouteFlavor,
+} from "../shared/flavors";
 
 export async function loadCodexIndexData(
   flavorParam: string | undefined,
@@ -25,9 +27,7 @@ export async function loadCodexIndexData(
   if (!matchedFlavor) {
     throw notFound();
   }
-  const safeKind: CodexEntityKind = VALID_KINDS.has(kind.toLowerCase())
-    ? (kind.toLowerCase() as CodexEntityKind)
-    : "all";
+  const safeKind: CodexEntityKind = normalizeCodexKindParam(kind) ?? "all";
   const trimmedQ = q.trim();
   const searchRes = trimmedQ
     ? await sharedClient
@@ -95,17 +95,16 @@ export async function loadCodexEntityData(
   themeColor: string;
 }> {
   const matchedFlavor = resolveRouteFlavor(flavorParam);
-  const kindLower = kindParam.toLowerCase();
+  const kind = normalizeCodexKindParam(kindParam);
   const numericId = Number(idParam);
   if (
     !matchedFlavor ||
-    !VALID_KINDS.has(kindLower) ||
+    !kind ||
     !Number.isFinite(numericId) ||
     numericId <= 0
   ) {
     throw notFound();
   }
-  const kind = kindLower as SelectedCodexEntity["kind"];
   const flInfo = getFlavorInfo(matchedFlavor);
 
   const codex: CodexSsrInitialData = {

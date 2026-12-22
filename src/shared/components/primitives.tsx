@@ -110,6 +110,16 @@ export function Card({ className, ...props }: CardProps) {
   return <div className={cx("lf-section-card", className)} {...props} />;
 }
 
+export interface PageMainProps extends HTMLAttributes<HTMLElement> {}
+
+/**
+ * Canonical top-level content container matching the top bar's 1320px / 24px horizontal
+ * grid and enforcing consistent vertical breathing room below the sticky masthead.
+ */
+export function PageMain({ className, ...props }: PageMainProps) {
+  return <main className={cx("lf-site-main", className)} {...props} />;
+}
+
 export function Badge({
   tone = "default",
   className,

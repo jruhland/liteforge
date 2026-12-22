@@ -990,7 +990,7 @@ export function CodexView(props: CodexViewProps) {
                       )}
                     </div>
                     <div className="lf-crafter-card-sub">
-                      <span>{a.parentName || `Area #${a.areaId}`}</span>
+                      <span>{a.parentName || "Zone / Instance"}</span>
                     </div>
                   </a>
                 ))}
@@ -1075,9 +1075,6 @@ export function CodexView(props: CodexViewProps) {
                 ← Back to Results
               </button>
               <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                <span className="meta">
-                  {selected.kind.toUpperCase()} #{selected.id}
-                </span>
                 <button
                   type="button"
                   className="lf-mini-btn"
@@ -1092,7 +1089,7 @@ export function CodexView(props: CodexViewProps) {
             {loadingDetail ? (
               <div className="empty-state">
                 <RefreshIcon />
-                <p>Loading {selected.kind} #{selected.id}...</p>
+                <p>Loading {selected.kind}…</p>
               </div>
             ) : detailError ? (
               <div className="empty-state">
@@ -1317,23 +1314,6 @@ export function CodexView(props: CodexViewProps) {
                           <CopperPrice copper={itemDetail.sellCopper} />
                         </div>
                       )}
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                        <span className="meta">Item ID</span>
-                        <button
-                          type="button"
-                          className="lf-text-link"
-                          style={{ fontFamily: "monospace", fontSize: "0.84rem" }}
-                          onClick={() => {
-                            if (typeof navigator !== "undefined" && navigator.clipboard) {
-                              void navigator.clipboard.writeText(String(itemDetail.id));
-                            }
-                            notify(`Copied item ID ${itemDetail.id}`);
-                          }}
-                          title="Click to copy item ID"
-                        >
-                          #{itemDetail.id}
-                        </button>
-                      </div>
                       {itemDetail.revisions && itemDetail.revisions.length > 0 && (
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                           <span className="meta">Patch</span>
@@ -1732,9 +1712,6 @@ export function CodexView(props: CodexViewProps) {
                   <div className="lf-section-card">
                     <h4>Spell Metadata</h4>
                     <div className="meta" style={{ lineHeight: 1.6 }}>
-                      <div>
-                        Spell ID: <strong>#{spellDetail.id}</strong>
-                      </div>
                       {spellDetail.className && (
                         <div>
                           Class: <strong>{spellDetail.className}</strong>
@@ -2194,7 +2171,7 @@ export function CodexView(props: CodexViewProps) {
                           ))}
                           <div className="lf-link-row current">
                             <strong>● {questDetail.name}</strong>
-                            <span className="meta">#{questDetail.id}</span>
+                            <span className="meta">Current</span>
                           </div>
                           {questDetail.nextQuest && (
                             <button
@@ -2659,7 +2636,7 @@ export function CodexView(props: CodexViewProps) {
                       <CrowdsourcedBadge />
                     </div>
                     <div className="lf-quest-meta-row">
-                      <span>World Object #{objectDetail.id}</span>
+                      <span>World Object</span>
                       {objectDetail.zoneName && (
                         <span>
                           Zone: <strong>{objectDetail.zoneName}</strong>
@@ -3180,8 +3157,7 @@ export function CodexView(props: CodexViewProps) {
                           fontSize: "0.82rem",
                         }}
                       >
-                        <span>#{hit.id}</span>
-                        {hit.subtitle && <span>· {hit.subtitle}</span>}
+                        {hit.subtitle && <span>{hit.subtitle}</span>}
                         {hit.zone && !hit.subtitle.includes(hit.zone) && (
                           <button
                             type="button"
@@ -3191,7 +3167,7 @@ export function CodexView(props: CodexViewProps) {
                               openZoneMinimap(hit.zone);
                             }}
                           >
-                            · {hit.zone}
+                            {hit.subtitle ? "· " : ""}{hit.zone}
                           </button>
                         )}
                       </div>
@@ -3362,7 +3338,6 @@ export function CodexView(props: CodexViewProps) {
                               {hit.name}
                             </a>
                           )}
-                          <span className="meta">#{hit.id}</span>
                           {!hit.crowdsourced &&
                             (hit.kind === "item" || hit.kind === "spell") && (
                               <span

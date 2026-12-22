@@ -1,5 +1,9 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { flavorToSlug, resolveRouteFlavor } from "../../../../shared/flavors";
+import {
+  codexKindToUrlSegment,
+  flavorToSlug,
+  resolveRouteFlavor,
+} from "../../../../shared/flavors";
 
 export const Route = createFileRoute("/{-$flavor}/db/$kind/$id")({
   beforeLoad: ({ params }) => {
@@ -8,7 +12,7 @@ export const Route = createFileRoute("/{-$flavor}/db/$kind/$id")({
       to: "/{-$flavor}/codex/$kind/$id",
       params: {
         flavor: flavorToSlug(fl),
-        kind: params.kind,
+        kind: codexKindToUrlSegment(params.kind),
         id: params.id,
       },
     });

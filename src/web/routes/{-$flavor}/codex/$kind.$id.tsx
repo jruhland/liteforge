@@ -1,7 +1,12 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { CodexView } from "../../../../shared/CodexView";
-import { flavorToSlug } from "../../../../shared/flavors";
+import {
+  codexKindToUrlSegment,
+  flavorToSlug,
+  normalizeCodexKindParam,
+  resolveRouteFlavor,
+} from "../../../../shared/flavors";
 import {
   getClientMarketDays,
   parseMarketDays,
@@ -19,6 +24,24 @@ export const Route = createFileRoute("/{-$flavor}/codex/$kind/$id")({
   validateSearch: (search: Record<string, unknown>): CodexEntitySearch => {
     const days = parseMarketDays(search.days);
     return { ...(days ? { days } : {}) };
+  },
+  beforeLoad: ({ params, search }) => {
+    const normKind = normalizeCodexKindParam(params.kind);
+    if (!normKind) return;
+    const plural = codexKindToUrlSegment(normKind);
+    if (params.kind !== plural) {
+      const fl = resolveRouteFlavor(params.flavor) ?? "forever";
+      throw redirect({
+        to: "/{-$flavor}/codex/$kind/$id",
+        params: {
+          flavor: flavorToSlug(fl),
+          kind: plural,
+          id: params.id,
+        },
+        search,
+        replace: true,
+      });
+    }
   },
   loader: ({ params }) =>
     loadCodexEntityData(params.flavor, params.kind, params.id),
@@ -52,7 +75,7 @@ function CodexEntityRouteComponent() {
           to: "/{-$flavor}/codex/$kind/$id",
           params: {
             flavor: flSlug,
-            kind: entity.kind,
+            kind: codexKindToUrlSegment(entity.kind),
             id: String(entity.id),
           },
           search: { days: nextDays },
@@ -74,7 +97,7 @@ function CodexEntityRouteComponent() {
             to: "/{-$flavor}/codex/$kind/$id",
             params: {
               flavor: flSlug,
-              kind: ent.kind,
+              kind: codexKindToUrlSegment(ent.kind),
               id: String(ent.id),
             },
           });

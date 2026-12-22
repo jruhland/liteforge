@@ -857,8 +857,7 @@ export function WebMarketView(props: WebMarketViewProps) {
                             color: qualityHex(selectedMeta.quality),
                           }}
                         >
-                          {selectedMeta.name}{" "}
-                          <span className="meta">#{selectedItem.id}</span>
+                          {selectedMeta.name}
                         </h3>
                         <div
                           className="meta"
@@ -1130,8 +1129,7 @@ export function WebMarketView(props: WebMarketViewProps) {
                                       style={{ color: qualityHex(meta.quality) }}
                                     >
                                       {meta.name}
-                                    </strong>{" "}
-                                    <span className="meta">#{it.id}</span>
+                                    </strong>
                                   </div>
                                 </WowItemTrigger>
                               </div>

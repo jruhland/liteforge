@@ -1,6 +1,11 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
-import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
+import {
+  codexKindToUrlSegment,
+  flavorToSlug,
+  getFlavorInfo,
+  resolveRouteFlavor,
+} from "../../../shared/flavors";
 import { sanitizeSearchText } from "../../../shared/safeUrl";
 import { WebGuidesView } from "../../../shared/WebGuidesView";
 import { buildOgMeta } from "../../og";
@@ -107,7 +112,11 @@ function GuidesRouteComponent() {
       onOpenCodexEntity={(kind, id) => {
         void navigate({
           to: "/{-$flavor}/codex/$kind/$id",
-          params: { flavor: flSlug, kind, id: String(id) },
+          params: {
+            flavor: flSlug,
+            kind: codexKindToUrlSegment(kind),
+            id: String(id),
+          },
         });
       }}
       onOpenLogs={() => {

@@ -373,7 +373,7 @@ export function CommunityGuidesPanel({ flavor }: { flavor: string }) {
             rows={10}
             value={bodyMd}
             onChange={(e) => setBodyMd(e.target.value)}
-            placeholder="Write markdown… Paste /codex/item/123 or codex:quest:42 links to automatically back-link this guide on those Codex pages."
+            placeholder="Write markdown… Paste /codex/items/123 or codex:quest:42 links to automatically back-link this guide on those Codex pages."
             style={{ fontFamily: "inherit", resize: "vertical" }}
           />
           <div style={{ display: "flex", gap: 8 }}>
