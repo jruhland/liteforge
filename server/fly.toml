@@ -1,4 +1,4 @@
-app = "liteforge-market"
+app = "liteforge"
 primary_region = "sjc"
 
 [build]
@@ -6,16 +6,11 @@ primary_region = "sjc"
 
 [env]
   LITEFORGE_BIND = "0.0.0.0:8080"
-  LITEFORGE_DATA_DIR = "/data"
+  LITEFORGE_DATA_DIR = "/tmp/liteforge-cache"
   LITEFORGE_ENFORCE_HTTPS = "1"
   LITEFORGE_SSR_SCRIPT = "/app/ssr-server.mjs"
   LITEFORGE_WAGO_SYNC = "1"
   LITEFORGE_PUBLIC_URL = "https://lite-forge.app"
-
-[mounts]
-  source = "market_data"
-  destination = "/data"
-  initial_size = "5gb"
 
 [http_service]
   internal_port = 8080

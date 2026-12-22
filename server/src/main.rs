@@ -1692,6 +1692,7 @@ async fn main() {
         .route("/api/v1/db/area/{area_id}", get(pg_codex::get_codex_area_detail))
         .route("/api/v1/db/spawns/{kind}/{id}", get(pg_codex::get_codex_entity_spawns))
         .route("/api/v1/db/edges/{kind}/{id}", get(pg_codex::get_codex_edges))
+        .route("/api/v1/db/sync-status", get(wago_sync::get_wago_sync_status))
         .route(
             "/api/v1/db/comments",
             get(codex_db::list_codex_comments).post(codex_db::post_codex_comment),

@@ -459,15 +459,20 @@ function Core.captureArmorySnapshot(force)
     end
   end
 
-  -- 2. Talents (Classic/Forever 3-tree grid + Retail Specialization fallback)
+  -- 2. Talents (Classic/Forever 3-tree grid + C_Traits modern tree + Retail Specialization fallback)
   local talents = { specName = "", summary = "", trees = {} }
+  local activeGroup = (GetActiveTalentGroup and GetActiveTalentGroup()) or 1
   local numTabs = (GetNumTalentTabs and GetNumTalentTabs()) or 0
+  local totalGridPts = 0
   if type(numTabs) == "number" and numTabs > 0 and GetTalentTabInfo then
     local bestPts = -1
     local bestSpec = ""
     local ptsSummary = {}
     for t = 1, numTabs do
-      local a1, a2, a3, a4, a5 = GetTalentTabInfo(t)
+      local okTab, a1, a2, a3, a4, a5 = pcall(GetTalentTabInfo, t, false, false, activeGroup)
+      if not okTab then
+        okTab, a1, a2, a3, a4, a5 = pcall(GetTalentTabInfo, t)
+      end
       local tabName, tabIcon, tabPts
       if type(a1) == "number" then
         tabName = tostring(a2 or ("Tree " .. tostring(t)))
@@ -483,9 +488,12 @@ function Core.captureArmorySnapshot(force)
       local nTal = (GetNumTalents and GetNumTalents(t)) or 0
       if GetTalentInfo and type(nTal) == "number" and nTal > 0 then
         for ti = 1, nTal do
-          local _, _, tier, col, currRank = GetTalentInfo(t, ti)
+          local okTi, _, _, tier, col, currRank = pcall(GetTalentInfo, t, ti, false, false, activeGroup)
+          if not okTi then
+            okTi, _, _, tier, col, currRank = pcall(GetTalentInfo, t, ti)
+          end
           local rk = tonumber(currRank) or 0
-          if rk > 0 and type(tier) == "number" and type(col) == "number" then
+          if okTi and rk > 0 and type(tier) == "number" and type(col) == "number" then
             local nodeKey = tostring(math.max(0, tier - 1)) .. ":" .. tostring(math.max(0, col - 1))
             ranks[nodeKey] = rk
             countedPts = countedPts + rk
@@ -493,6 +501,7 @@ function Core.captureArmorySnapshot(force)
         end
       end
       if countedPts > tabPts then tabPts = countedPts end
+      totalGridPts = totalGridPts + tabPts
       ptsSummary[#ptsSummary + 1] = tostring(tabPts)
       if tabPts > bestPts and tabPts > 0 then
         bestPts = tabPts
@@ -507,7 +516,64 @@ function Core.captureArmorySnapshot(force)
     end
     talents.specName = bestSpec
     talents.summary = table.concat(ptsSummary, " / ")
-  elseif GetSpecialization and GetSpecializationInfo then
+  end
+
+  -- Modern C_ClassTalents / C_Traits fallback (Retail & WoW Forever 1.60.1 trait trees)
+  if totalGridPts == 0 and C_ClassTalents and C_Traits and C_ClassTalents.GetActiveConfigID and C_Traits.GetConfigInfo and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo then
+    local okCfgId, cfgId = pcall(C_ClassTalents.GetActiveConfigID)
+    if okCfgId and type(cfgId) == "number" and cfgId > 0 then
+      local okCfg, cfgInfo = pcall(C_Traits.GetConfigInfo, cfgId)
+      if okCfg and type(cfgInfo) == "table" and type(cfgInfo.treeIDs) == "table" and #cfgInfo.treeIDs > 0 then
+        local traitTrees = {}
+        local ptsSummary = {}
+        local specName = ""
+        if GetSpecialization and GetSpecializationInfo then
+          local okSp, specIdx = pcall(GetSpecialization)
+          if okSp and type(specIdx) == "number" and specIdx > 0 then
+            local okInfo, _, spName = pcall(GetSpecializationInfo, specIdx)
+            if okInfo and type(spName) == "string" then specName = spName end
+          end
+        end
+        for idxT, treeId in ipairs(cfgInfo.treeIDs) do
+          local okNodes, nodeIds = pcall(C_Traits.GetTreeNodes, treeId)
+          if okNodes and type(nodeIds) == "table" then
+            local ranks = {}
+            local treePts = 0
+            for _, nodeId in ipairs(nodeIds) do
+              local okNi, ni = pcall(C_Traits.GetNodeInfo, cfgId, nodeId)
+              if okNi and type(ni) == "table" then
+                local rk = tonumber(ni.ranksPurchased) or tonumber(ni.activeRank) or 0
+                if rk > 0 then
+                  local key = tostring(nodeId)
+                  if type(ni.posY) == "number" and type(ni.posX) == "number" then
+                    key = tostring(math.floor(ni.posY)) .. ":" .. tostring(math.floor(ni.posX))
+                  end
+                  ranks[key] = rk
+                  treePts = treePts + rk
+                end
+              end
+            end
+            if treePts > 0 or idxT == 1 then
+              ptsSummary[#ptsSummary + 1] = tostring(treePts)
+              traitTrees[#traitTrees + 1] = {
+                name = (idxT == 1 and specName ~= "" and specName) or ("Tree " .. tostring(idxT)),
+                points = treePts,
+                icon = "",
+                ranks = ranks,
+              }
+            end
+          end
+        end
+        if #traitTrees > 0 then
+          talents.trees = traitTrees
+          talents.specName = specName ~= "" and specName or talents.specName
+          talents.summary = table.concat(ptsSummary, " / ")
+        end
+      end
+    end
+  end
+
+  if #talents.trees == 0 and GetSpecialization and GetSpecializationInfo then
     local okSp, specIdx = pcall(GetSpecialization)
     if okSp and type(specIdx) == "number" and specIdx > 0 then
       local okInfo, _, spName, _, spIcon = pcall(GetSpecializationInfo, specIdx)
@@ -677,6 +743,7 @@ function Core.captureArmorySnapshot(force)
     end
   end
 
+  local prevArmory = type(rec.armory) == "table" and rec.armory or nil
   rec.armory = {
     updatedAt = (time and time()) or 0,
     name = name,
@@ -692,6 +759,10 @@ function Core.captureArmorySnapshot(force)
     talents = talents,
     stats = stats,
     professions = professions,
+    -- Preserve fields populated by LiteForgeCompanion_Armory (never wipe on logout/gear swap!)
+    reputations = prevArmory and prevArmory.reputations or nil,
+    pvp = prevArmory and prevArmory.pvp or nil,
+    recipes = prevArmory and prevArmory.recipes or nil,
   }
   return true
 end
@@ -1140,6 +1211,8 @@ pcall(function() coreFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED") end)
 pcall(function() coreFrame:RegisterEvent("PLAYER_LEVEL_UP") end)
 pcall(function() coreFrame:RegisterEvent("CHARACTER_POINTS_CHANGED") end)
 pcall(function() coreFrame:RegisterEvent("PLAYER_TALENT_UPDATE") end)
+pcall(function() coreFrame:RegisterEvent("TRAIT_CONFIG_UPDATED") end)
+pcall(function() coreFrame:RegisterEvent("ACTIVE_COMBAT_CONFIG_CHANGED") end)
 pcall(function() coreFrame:RegisterEvent("PLAYER_REGEN_ENABLED") end)
 pcall(function() coreFrame:RegisterEvent("PLAYER_LOGOUT") end)
 coreFrame:SetScript("OnEvent", function(_, event)
@@ -1153,6 +1226,8 @@ coreFrame:SetScript("OnEvent", function(_, event)
     or event == "PLAYER_LEVEL_UP"
     or event == "CHARACTER_POINTS_CHANGED"
     or event == "PLAYER_TALENT_UPDATE"
+    or event == "TRAIT_CONFIG_UPDATED"
+    or event == "ACTIVE_COMBAT_CONFIG_CHANGED"
   then
     scheduleArmoryCapture(1.5)
   elseif event == "PLAYER_REGEN_ENABLED" and armoryDelayRemaining then

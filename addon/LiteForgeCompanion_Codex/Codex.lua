@@ -22,10 +22,11 @@ local MAX_CODEX_SPELLS = 8000
 local MAX_CODEX_RECIPES = 1500
 local MAX_BACKSCAN_QUEUE = 25000
 local TRIM_EVICT_BATCH = 250
-local NPC_GUID_COOLDOWN_SEC = 30
-local BACKSCAN_TICK_SEC = 1.5
-local BACKSCAN_ITEM_BUDGET = 6
-local BACKSCAN_QUEST_BUDGET = 4
+local NPC_GUID_COOLDOWN_SEC = 15
+local BACKSCAN_TICK_SEC = 0.5
+local BACKSCAN_ITEM_BUDGET = 20
+local BACKSCAN_QUEST_BUDGET = 10
+local lastQuestLogScanAt = 0
 
 local seenLootGuids = {}
 local seenNpcGuidAt = {}
@@ -199,7 +200,7 @@ local function recordSpawnPin(entry, zone, px, py)
   else
     local cnt = 0
     for _ in pairs(entry.spawns) do cnt = cnt + 1 end
-    if cnt < 16 then
+    if cnt < 64 then
       entry.spawns[skey] = { zone = zone, x = rx, y = ry, c = 1 }
     end
   end
@@ -1761,6 +1762,9 @@ for _, ev in ipairs({
   "QUEST_DATA_LOAD_RESULT",
   "TRADE_SKILL_SHOW",
   "TRADE_SKILL_UPDATE",
+  "UNIT_SPELLCAST_SENT",
+  "QUEST_LOG_UPDATE",
+  "INSPECT_READY",
 }) do
   pcall(function() codexFrame:RegisterEvent(ev) end)
 end
@@ -1804,6 +1808,112 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     pcall(scanCodexLoot)
   elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" then
     pcall(scanCodexTradeSkill)
+  elseif event == "UNIT_SPELLCAST_SENT" then
+    -- Capture exact Herb / Mining / Chest / World Object gathering target + player coordinates!
+    if arg1 == "player" and type(arg2) == "string" then
+      local objName = stripColorCodes(arg2)
+      if #objName >= 3 and #objName <= 64 and not (UnitExists and UnitExists("target") and UnitName and UnitName("target") == objName) then
+        lastHoveredWorldObjectName = objName
+        lastHoveredWorldObjectAt = (GetTime and GetTime()) or 0
+        local curZone, _, px, py = getPlayerMapCoords()
+        if type(curZone) == "string" and curZone ~= "" and px and py and px > 0 and py > 0 then
+          local cx = ensureCodexStore()
+          local okKey = "n:" .. string.lower(objName)
+          local oEntry = cx.objects[okKey]
+          local wasNew = (oEntry == nil)
+          if not oEntry then
+            oEntry = { id = 0, name = objName, zone = curZone, opens = 0 }
+          end
+          if not oEntry.zone or oEntry.zone == "" then oEntry.zone = curZone end
+          recordSpawnPin(oEntry, curZone, px, py)
+          oEntry.ts = (time and time()) or 0
+          cx.objects[okKey] = oEntry
+          cx.updatedAt = oEntry.ts
+          trimCodexMap(cx.objects, MAX_CODEX_OBJECTS, wasNew)
+        end
+      end
+    end
+  elseif event == "QUEST_LOG_UPDATE" then
+    -- Passively index active quest log objectives (required items/NPCs) out of combat (throttled 5s)
+    local nowT = (GetTime and GetTime()) or 0
+    if not isPlayerInCombat() and (nowT - lastQuestLogScanAt) >= 5.0 then
+      lastQuestLogScanAt = nowT
+      pcall(function()
+        local cx = ensureCodexStore()
+        local curZone = getPlayerMapCoords()
+        local ts = (time and time()) or 0
+        if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
+          local num = C_QuestLog.GetNumQuestLogEntries() or 0
+          for i = 1, math.min(num, 60) do
+            local info = C_QuestLog.GetInfo(i)
+            if type(info) == "table" and not info.isHeader and info.questID and info.questID > 0 and info.title then
+              local qk = tostring(info.questID)
+              local qEntry = cx.quests[qk]
+              local wasNew = (qEntry == nil)
+              if not qEntry then qEntry = { id = info.questID } end
+              if not qEntry.name or qEntry.name == "" then qEntry.name = info.title end
+              if (not qEntry.lvl or qEntry.lvl == 0) and info.level and info.level > 0 then qEntry.lvl = info.level end
+              if (not qEntry.zone or qEntry.zone == "") and type(curZone) == "string" and curZone ~= "" then qEntry.zone = curZone end
+              if C_QuestLog.GetQuestObjectives then
+                local okO, objs = pcall(C_QuestLog.GetQuestObjectives, info.questID)
+                if okO and type(objs) == "table" and #objs > 0 then
+                  local parts = {}
+                  for _, o in ipairs(objs) do
+                    if type(o) == "table" and type(o.text) == "string" and o.text ~= "" then
+                      parts[#parts + 1] = stripColorCodes(o.text)
+                    end
+                  end
+                  if #parts > 0 then qEntry.obj = table.concat(parts, "\n") end
+                end
+              end
+              qEntry.ts = ts
+              cx.quests[qk] = qEntry
+              trimCodexMap(cx.quests, MAX_CODEX_QUESTS, wasNew)
+            end
+          end
+        elseif GetNumQuestLogEntries and GetQuestLogTitle then
+          local num = GetNumQuestLogEntries() or 0
+          for i = 1, math.min(num, 60) do
+            local title, lvl, _, isHeader, _, _, _, qid = GetQuestLogTitle(i)
+            if not isHeader and type(qid) == "number" and qid > 0 and type(title) == "string" and title ~= "" then
+              local qk = tostring(qid)
+              local qEntry = cx.quests[qk]
+              local wasNew = (qEntry == nil)
+              if not qEntry then qEntry = { id = qid } end
+              if not qEntry.name or qEntry.name == "" then qEntry.name = title end
+              if (not qEntry.lvl or qEntry.lvl == 0) and type(lvl) == "number" and lvl > 0 then qEntry.lvl = lvl end
+              if GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
+                local nObj = GetNumQuestLeaderBoards(i) or 0
+                if nObj > 0 then
+                  local parts = {}
+                  for oi = 1, math.min(nObj, 10) do
+                    local desc = GetQuestLogLeaderBoard(oi, i)
+                    if type(desc) == "string" and desc ~= "" then
+                      parts[#parts + 1] = stripColorCodes(desc)
+                    end
+                  end
+                  if #parts > 0 then qEntry.obj = table.concat(parts, "\n") end
+                end
+              end
+              qEntry.ts = ts
+              cx.quests[qk] = qEntry
+              trimCodexMap(cx.quests, MAX_CODEX_QUESTS, wasNew)
+            end
+          end
+        end
+      end)
+    end
+  elseif event == "INSPECT_READY" then
+    if not isPlayerInCombat() and GetInventoryItemLink then
+      pcall(function()
+        local unit = (UnitExists and UnitExists("target") and UnitIsPlayer and UnitIsPlayer("target")) and "target" or nil
+        if not unit then return end
+        for slot = 1, 19 do
+          local link = GetInventoryItemLink(unit, slot)
+          if link then pcall(recordCodexItem, link) end
+        end
+      end)
+    end
   elseif event == "QUEST_DETAIL" then
     pcall(scanCodexOpenQuest, false)
   elseif event == "QUEST_PROGRESS" or event == "QUEST_COMPLETE" then

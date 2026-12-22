@@ -16,38 +16,81 @@ local function captureReputationsAndPvp()
   if not rec then return end
   if type(rec.armory) ~= "table" then rec.armory = {} end
 
-  -- 1. Reputations (supports both Classic GetFactionInfo and modern C_Reputation.GetFactionDataByIndex)
+  -- 1. Reputations: scan visible list AND sweep GetFactionDataByID / GetFactionInfoByID
+  --    so collapsed faction headers NEVER hide discovered reputations.
   local reputations = {}
+  local seenFactions = {}
+  local function addRep(fName, standingId, barMin, barMax, barValue, factionId)
+    if type(fName) ~= "string" or fName == "" then return end
+    local key = string.lower(fName)
+    if seenFactions[key] then return end
+    seenFactions[key] = true
+    reputations[#reputations + 1] = {
+      name = fName,
+      factionId = factionId and math.floor(tonumber(factionId) or 0) or nil,
+      standingId = math.floor(tonumber(standingId) or 4),
+      barMin = math.floor(tonumber(barMin) or 0),
+      barMax = math.floor(tonumber(barMax) or 0),
+      barValue = math.floor(tonumber(barValue) or 0),
+    }
+  end
+
   if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
     local okF, numFactions = pcall(C_Reputation.GetNumFactions)
     if okF and type(numFactions) == "number" and numFactions > 0 then
-      for fi = 1, math.min(numFactions, 150) do
+      for fi = 1, math.min(numFactions, 250) do
         local okFd, fd = pcall(C_Reputation.GetFactionDataByIndex, fi)
-        if okFd and type(fd) == "table" and not fd.isHeader and type(fd.name) == "string" and fd.name ~= "" then
-          reputations[#reputations + 1] = {
-            name = fd.name,
-            standingId = math.floor(tonumber(fd.reaction) or 4),
-            barMin = math.floor(tonumber(fd.currentReactionThreshold) or 0),
-            barMax = math.floor(tonumber(fd.nextReactionThreshold) or 0),
-            barValue = math.floor(tonumber(fd.currentStanding) or 0),
-          }
+        if okFd and type(fd) == "table" and (not fd.isHeader or fd.isHeaderWithRep) and type(fd.name) == "string" and fd.name ~= "" then
+          addRep(
+            fd.name,
+            fd.reaction,
+            fd.currentReactionThreshold,
+            fd.nextReactionThreshold,
+            fd.currentStanding,
+            fd.factionID
+          )
         end
       end
     end
   end
-  if #reputations == 0 and GetNumFactions and GetFactionInfo then
+  if GetNumFactions and GetFactionInfo then
     local okF, numFactions = pcall(GetNumFactions)
     if okF and type(numFactions) == "number" and numFactions > 0 then
-      for fi = 1, math.min(numFactions, 150) do
-        local okFi, fName, _, standingId, barMin, barMax, barValue, _, _, isHeader = pcall(GetFactionInfo, fi)
-        if okFi and not isHeader and type(fName) == "string" and fName ~= "" then
-          reputations[#reputations + 1] = {
-            name = fName,
-            standingId = math.floor(tonumber(standingId) or 4),
-            barMin = math.floor(tonumber(barMin) or 0),
-            barMax = math.floor(tonumber(barMax) or 0),
-            barValue = math.floor(tonumber(barValue) or 0),
-          }
+      for fi = 1, math.min(numFactions, 250) do
+        local okFi, fName, _, standingId, barMin, barMax, barValue, _, _, isHeader, _, hasRep, _, _, factionId = pcall(GetFactionInfo, fi)
+        if okFi and (not isHeader or hasRep) and type(fName) == "string" and fName ~= "" then
+          addRep(fName, standingId, barMin, barMax, barValue, factionId)
+        end
+      end
+    end
+  end
+  -- Direct by-ID sweep catches every discovered faction even under collapsed headers (no UI mutation)
+  if C_Reputation and C_Reputation.GetFactionDataByID then
+    for fid = 1, 2600 do
+      local okFd, fd = pcall(C_Reputation.GetFactionDataByID, fid)
+      if okFd and type(fd) == "table" and (not fd.isHeader or fd.isHeaderWithRep) and type(fd.name) == "string" and fd.name ~= "" then
+        local st = tonumber(fd.reaction) or 0
+        local cur = tonumber(fd.currentStanding) or 0
+        if st > 0 and (cur ~= 0 or (tonumber(fd.nextReactionThreshold) or 0) > 0) then
+          addRep(
+            fd.name,
+            fd.reaction,
+            fd.currentReactionThreshold,
+            fd.nextReactionThreshold,
+            fd.currentStanding,
+            fd.factionID or fid
+          )
+        end
+      end
+    end
+  elseif GetFactionInfoByID then
+    for fid = 1, 2600 do
+      local okFi, fName, _, standingId, barMin, barMax, barValue, _, _, isHeader, _, hasRep = pcall(GetFactionInfoByID, fid)
+      if okFi and (not isHeader or hasRep) and type(fName) == "string" and fName ~= "" then
+        local st = tonumber(standingId) or 0
+        local cur = tonumber(barValue) or 0
+        if st > 0 and (cur ~= 0 or (tonumber(barMax) or 0) > 0) then
+          addRep(fName, standingId, barMin, barMax, barValue, fid)
         end
       end
     end
@@ -207,6 +250,11 @@ armoryFrame:SetScript("OnEvent", function(_, event)
     pcall(captureKnownTradeSkillRecipes)
   elseif event == "CRAFT_SHOW" then
     pcall(captureKnownCraftRecipes)
+  elseif event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
+    pcall(captureReputationsAndPvp)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(4.5, function() pcall(captureReputationsAndPvp) end)
+    end
   else
     pcall(captureReputationsAndPvp)
   end

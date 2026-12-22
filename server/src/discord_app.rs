@@ -171,7 +171,7 @@ async fn upsert_discord_signup(
 
     let Some(linked_user) = linked else {
         let base = std::env::var("LITEFORGE_PUBLIC_URL")
-            .unwrap_or_else(|_| "https://liteforge-market.fly.dev".to_string());
+            .unwrap_or_else(|_| "https://lite-forge.app".to_string());
         return Err(format!(
             "Your Discord account isn't linked to LiteForge yet. Visit **{base}/forever/guilds** to link Discord and sign up in one click."
         ));
@@ -443,7 +443,7 @@ pub async fn handle_discord_interaction(
                         .flatten();
                     let Some(uid) = uid_opt else {
                         let base = std::env::var("LITEFORGE_PUBLIC_URL")
-                            .unwrap_or_else(|_| "https://liteforge-market.fly.dev".to_string());
+                            .unwrap_or_else(|_| "https://lite-forge.app".to_string());
                         return ephemeral_msg(format!(
                             "Link your Discord account at **{base}/forever/guilds** to view your guild's raids."
                         ));
