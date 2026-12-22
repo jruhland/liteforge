@@ -25,6 +25,7 @@ export interface SearchInputProps extends InputHTMLAttributes<HTMLInputElement> 
 export function SearchInput({
   className,
   containerClassName,
+  style,
   ...props
 }: SearchInputProps) {
   return (
@@ -52,7 +53,7 @@ export function SearchInput({
       <input
         type="search"
         className={cx("lf-input", className)}
-        style={{ paddingLeft: 32, width: "100%", ...props.style }}
+        style={{ paddingLeft: 32, width: "100%", ...style }}
         {...props}
       />
     </div>

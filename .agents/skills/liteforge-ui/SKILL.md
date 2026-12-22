@@ -20,6 +20,7 @@ Always import form controls and domain pickers from `src/shared/components` inst
 - `:root` sets `color-scheme: dark` in `src/styles.css`.
 - Always apply `.lf-input` / `.lf-select` / `.lf-textarea` (or import the matching primitive from `src/shared/components`).
 - Use design tokens: `--lf-surface-input`, `--lf-surface-card`, `--lf-border-subtle`, `--lf-border-focus`, `--lf-gold`, `--lf-gold-bright`, `--lf-ink`, `--lf-ink-muted`.
+- **Zero-specificity form baselines & chromeless embedded inputs:** Global element/attribute form rules in `src/styles.css` (e.g., `input[type="text"]`, `input[type="search"]`, `input:focus`) MUST be wrapped in `:where(...)` so they have `(0, 0, 0)` specificity and never override `.lf-input` or composite search wrappers. Whenever an outer wrapper owns the border/background/`:focus-within` ring (`.lf-omnibar-form`, `.lf-news-mini-search`, `.search-box`, `.lfg-search-box`, `.wcl-url-input-wrap`, `[cmdk-input]`), explicitly reset `border: none; border-radius: 0; background: transparent; padding: 0; box-shadow: none; outline: none;` (including on `:focus`) on the inner `<input>` so nested boxes never appear around placeholder text.
 
 ## 3. Navigation, Links & Accessibility (a11y)
 - Every clickable navigation target (Codex browse rows, guild cards, roster members, raid logs, quest requirements, command palette items) MUST use a real `<a href={...}>` or TanStack `<Link>` so:

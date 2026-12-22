@@ -585,9 +585,7 @@ button.danger:hover:not(:disabled) {
   color: #ffffff;
 }
 
-select,
-input[type="text"],
-input[type="password"] {
+:where(select, input[type="text"], input[type="password"]) {
   background: #0d0d10;
   color: var(--text);
   border: 1px solid var(--border-strong);
@@ -617,8 +615,7 @@ select:hover,
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23e5e7eb' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
 }
 
-select:focus,
-input:focus {
+:where(select:focus, input:focus) {
   border-color: #6366f1;
   box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22);
 }
@@ -1862,7 +1859,9 @@ textarea:focus {
   flex: 1;
   background: transparent;
   border: none;
+  border-radius: 0;
   box-shadow: none;
+  outline: none;
   padding: 2px 0;
   font-size: 13.5px;
   color: var(--text);
@@ -1870,6 +1869,7 @@ textarea:focus {
 
 .palette-input-row input:focus {
   border: none;
+  outline: none;
   box-shadow: none;
 }
 
@@ -2538,14 +2538,27 @@ textarea:focus {
   color: var(--muted);
 }
 
+.wcl-url-input-wrap:focus-within {
+  border-color: rgba(129, 140, 248, 0.6);
+}
+
 .wcl-url-input-wrap input {
   flex: 1;
+  min-width: 0;
   border: none;
+  border-radius: 0;
   background: transparent;
+  box-shadow: none;
   padding: 0;
   height: 100%;
   color: var(--text);
   outline: none;
+}
+
+.wcl-url-input-wrap input:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
 }
 
 .wcl-chips-section {
@@ -3410,13 +3423,27 @@ textarea:focus {
   padding: 6px 10px;
 }
 
+.lfg-search-box:focus-within {
+  border-color: rgba(129, 140, 248, 0.6);
+}
+
 .lfg-search-box input {
   flex: 1;
+  min-width: 0;
   background: transparent;
   border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
   color: var(--text);
   font-size: 12.5px;
   outline: none;
+}
+
+.lfg-search-box input:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
 }
 
 .lfg-vis-pills,
@@ -4561,12 +4588,19 @@ textarea:focus {
   min-width: 0;
   width: 100%;
   border: none !important;
+  border-radius: 0;
   outline: none !important;
   box-shadow: none !important;
   background: transparent !important;
   color: var(--text);
   font-size: 13px;
   padding: 7px 0;
+}
+
+.search-box input:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
 }
 
 .search-box .clear-btn {
@@ -6029,14 +6063,27 @@ body.lf-web-body #app {
   background: #141417;
 }
 
+.lf-omnibar-form svg {
+  flex-shrink: 0;
+}
+
 .lf-omnibar-form input {
   flex: 1;
   min-width: 0;
   border: none;
+  border-radius: 0;
   outline: none;
+  box-shadow: none;
   background: transparent;
+  padding: 0;
   color: var(--web-ink);
   font-size: 12.5px;
+}
+
+.lf-omnibar-form input:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
 }
 
 .lf-omnibar-form input::placeholder {
@@ -6386,13 +6433,28 @@ body.lf-web-body button.primary:hover:not(:disabled) {
   border-color: var(--web-edition-accent);
 }
 
+.lf-news-mini-search svg {
+  flex-shrink: 0;
+}
+
 .lf-news-mini-search input {
+  flex: 1;
+  min-width: 0;
   border: none;
+  border-radius: 0;
   outline: none;
+  box-shadow: none;
   background: transparent;
+  padding: 0;
   color: var(--web-ink);
   font-size: 12px;
-  width: 132px;
+  width: 156px;
+}
+
+.lf-news-mini-search input:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
 }
 
 /* Live Market Movers Pulse Strip */
@@ -8199,12 +8261,19 @@ body.lf-web-body .search-box:focus-within {
   flex: 1;
   min-width: 0;
   border: none !important;
+  border-radius: 0;
   outline: none !important;
   box-shadow: none !important;
   background: transparent !important;
   color: var(--web-ink);
   font-size: 16px;
   padding: 5px 0;
+}
+
+.lf-mobile-search-bar input:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
 }
 
 .lf-mobile-search-clear {
@@ -12047,6 +12116,21 @@ a.lf-dropdown-sync-btn {
 }
 
 /* cmdk Command Palette */
+[cmdk-input] {
+  border: none;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
+}
+
+[cmdk-input]:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+
 [cmdk-group-heading] {
   padding: 6px 10px 4px;
   font-size: 0.7rem;
@@ -12081,18 +12165,21 @@ a.lf-dropdown-sync-btn {
   --lf-ink-muted: #94a3b8;
 }
 
-/* Safe dark baseline for any bare form control */
-input[type="text"],
-input[type="search"],
-input[type="number"],
-input[type="time"],
-input[type="date"],
-input[type="datetime-local"],
-input[type="email"],
-input[type="url"],
-input[type="password"],
-textarea,
-select {
+/* Safe dark baseline for any bare form control.
+   Zero specificity via :where(...) so .lf-input and composite search wrappers always win. */
+:where(
+  input[type="text"],
+  input[type="search"],
+  input[type="number"],
+  input[type="time"],
+  input[type="date"],
+  input[type="datetime-local"],
+  input[type="email"],
+  input[type="url"],
+  input[type="password"],
+  textarea,
+  select
+) {
   color-scheme: dark;
   background-color: var(--lf-surface-input);
   color: var(--lf-ink);
@@ -12101,12 +12188,14 @@ select {
   font-family: inherit;
 }
 
-input[type="text"]::placeholder,
-input[type="search"]::placeholder,
-input[type="email"]::placeholder,
-input[type="url"]::placeholder,
-input[type="password"]::placeholder,
-textarea::placeholder {
+:where(
+  input[type="text"],
+  input[type="search"],
+  input[type="email"],
+  input[type="url"],
+  input[type="password"],
+  textarea
+)::placeholder {
   color: #64748b;
 }
 
