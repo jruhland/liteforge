@@ -1360,161 +1360,30 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        {/* STRUCTURED 4-COLUMN EDITORIAL FOOTER */}
         <footer className="lf-site-footer">
-          <div className="lf-site-footer-grid">
-            <div className="lf-footer-col brand-col">
+          <div className="lf-site-footer-inner">
+            <div className="lf-site-footer-left">
               <div className="lf-footer-brand">
                 <BrandMark />
                 <span className="lf-footer-wordmark">LiteForge</span>
               </div>
-              <p className="lf-footer-copy">
-                Independent World of Warcraft developer Blue Tracker, crowdsourced
-                Codex encyclopedia, Auction House price index, and combat log
-                analytics.
-              </p>
+              <span className="lf-site-footer-disclaimer">
+                World of Warcraft &amp; Battle.net are trademarks of Blizzard Entertainment, Inc.
+              </span>
             </div>
 
-            <div className="lf-footer-col">
-              <div className="lf-footer-heading">Editions</div>
-              {GAME_FLAVORS.map((f) => (
-                <Link
-                  key={f.id}
-                  to="/{-$flavor}"
-                  params={{ flavor: f.slug }}
-                  activeOptions={{ exact: true }}
-                  preload="intent"
-                  className="lf-footer-link"
-                >
-                  <span>{f.shortLabel}</span>
-                  <span className="lf-footer-meta">{f.patchTag}</span>
-                </Link>
-              ))}
-            </div>
-
-            <div className="lf-footer-col">
-              <div className="lf-footer-heading">
-                {currentFlavorInfo.shortLabel} Index
-              </div>
-              <Link
-                to="/{-$flavor}"
-                params={{ flavor: currentFlavorInfo.slug }}
-                activeOptions={{ exact: true }}
-                preload="intent"
-                className="lf-footer-link"
-              >
-                Blue Tracker &amp; News
-              </Link>
-              <Link
-                to="/{-$flavor}/codex"
-                params={{ flavor: currentFlavorInfo.slug }}
-                preload="intent"
-                className="lf-footer-link"
-              >
-                Codex Encyclopedia
-              </Link>
-              <Link
-                to="/{-$flavor}/armory"
-                params={{ flavor: currentFlavorInfo.slug }}
-                preload="intent"
-                className="lf-footer-link"
-              >
-                Character Armory &amp; Planner
-              </Link>
-              <Link
-                to="/{-$flavor}/lists"
-                params={{ flavor: currentFlavorInfo.slug }}
-                preload="intent"
-                className="lf-footer-link"
-              >
-                My Lists &amp; AH Prices
-              </Link>
-              <Link
-                to="/{-$flavor}/logs"
-                params={{ flavor: currentFlavorInfo.slug }}
-                preload="intent"
-                className="lf-footer-link"
-              >
-                Combat Logs &amp; Rankings
-              </Link>
-              <Link
-                to="/{-$flavor}/packs"
-                params={{ flavor: currentFlavorInfo.slug }}
-                preload="intent"
-                className="lf-footer-link"
-              >
-                Leveling &amp; Addon Packs
-              </Link>
-              <Link
-                to="/{-$flavor}/addons"
-                params={{ flavor: currentFlavorInfo.slug }}
-                preload="intent"
-                className="lf-footer-link"
-              >
-                Addon Directory
-              </Link>
-            </div>
-
-            <div className="lf-footer-col">
-              <div className="lf-footer-heading">Tools &amp; Addons</div>
+            <nav className="lf-site-footer-links" aria-label="Footer">
               <Link
                 to="/downloads"
                 preload="intent"
                 className="lf-footer-link"
               >
-                <span>Downloads</span>
-                <span className="lf-footer-meta">Win · Mac · Linux</span>
+                Downloads
               </Link>
-              <a
-                href="/downloads/latest/companion"
-                className="lf-footer-link"
-              >
-                <span>LiteForge Companion</span>
-                <span className="lf-footer-meta">.zip</span>
-              </a>
-              <button
-                type="button"
-                className="lf-footer-btn-link"
-                onClick={() => setGuildsOpen(true)}
-              >
-                Guilds &amp; Private Sharing
-              </button>
-              <a
-                href="https://github.com/jruhland/liteforge"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="lf-footer-link"
-              >
-                <span>Source Repository</span>
-                <span className="lf-footer-meta">GitHub</span>
-              </a>
-            </div>
-          </div>
-
-          <div
-            style={{
-              maxWidth: 1280,
-              margin: "24px auto 0",
-              paddingTop: 16,
-              borderTop: "1px solid var(--border)",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 12,
-              flexWrap: "wrap",
-              fontSize: 12,
-              color: "var(--text-muted, #9ca3af)",
-            }}
-          >
-            <span>
-              Unofficial fan project · World of Warcraft &amp; Battle.net are trademarks of Blizzard Entertainment, Inc.
-            </span>
-            <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
               <Link
                 to="/terms"
                 preload="intent"
                 className="lf-footer-link"
-                style={{ fontSize: 12, padding: 0 }}
               >
                 Terms of Service
               </Link>
@@ -1522,11 +1391,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 to="/privacy"
                 preload="intent"
                 className="lf-footer-link"
-                style={{ fontSize: 12, padding: 0 }}
               >
                 Privacy Policy
               </Link>
-            </div>
+            </nav>
           </div>
         </footer>
 

@@ -53,7 +53,7 @@ const manifest = {
   backendApiVersion,
   sha256,
   bundleUrl:
-    "https://github.com/jruhland/liteforge/releases/latest/download/ui-bundle.zip",
+    "https://downloads.lite-forge.app/latest/download/ui-bundle.zip",
   notes: `LiteForge UI v${pkg.version} (Over-The-Air hot bundle)`,
 };
 

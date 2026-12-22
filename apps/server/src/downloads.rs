@@ -47,7 +47,6 @@ pub struct LatestDownloadsResponse {
 #[derive(Debug, Deserialize)]
 struct GhRelease {
     tag_name: String,
-    html_url: String,
     draft: bool,
     prerelease: bool,
     published_at: Option<String>,
@@ -114,9 +113,7 @@ fn build_downloads_from_releases(releases: &[GhRelease]) -> LatestDownloadsRespo
         published_at: newest
             .and_then(|r| r.published_at.clone())
             .unwrap_or_default(),
-        release_url: newest
-            .map(|r| r.html_url.clone())
-            .unwrap_or_else(|| FALLBACK_RELEASES_PAGE.to_string()),
+        release_url: FALLBACK_RELEASES_PAGE.to_string(),
         windows: None,
         windows_msi: None,
         macos_arm64: None,
@@ -292,7 +289,6 @@ mod tests {
         let releases = vec![
             GhRelease {
                 tag_name: "v0.107.0".into(),
-                html_url: "https://github.com/jruhland/liteforge/releases/tag/v0.107.0".into(),
                 draft: false,
                 prerelease: false,
                 published_at: Some("2026-12-22T22:00:00Z".into()),
@@ -311,7 +307,6 @@ mod tests {
             },
             GhRelease {
                 tag_name: "v0.106.9".into(),
-                html_url: "https://github.com/jruhland/liteforge/releases/tag/v0.106.9".into(),
                 draft: false,
                 prerelease: false,
                 published_at: Some("2026-12-22T20:00:00Z".into()),

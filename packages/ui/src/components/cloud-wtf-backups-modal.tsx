@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import {
   CloudIcon,
   DownloadIcon,
-  ExternalLinkIcon,
   MonitorIcon,
   RefreshIcon,
   TrashIcon,
@@ -279,15 +278,12 @@ export function CloudWtfBackupsModal(props: CloudWtfBackupsModalProps) {
                   sync here automatically with your computer&apos;s info.
                 </p>
                 <a
-                  href="https://github.com/jruhland/liteforge/releases/latest"
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  href="/downloads"
                   className="lf-mini-btn"
                   style={{ display: "inline-flex", textDecoration: "none" }}
                 >
                   <DownloadIcon />
                   <span>Get LiteForge Desktop</span>
-                  <ExternalLinkIcon />
                 </a>
               </div>
             ) : (

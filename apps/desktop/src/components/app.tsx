@@ -4017,15 +4017,6 @@ export function App() {
               {appVersion ? ` (currently v${appVersion})` : ""}
             </span>
             <div className="actions">
-              {appUpdate.fallback && (
-                <button
-                  onClick={() =>
-                    api.openExternal(appUpdate.fallback!.releaseUrl)
-                  }
-                >
-                  Release Notes
-                </button>
-              )}
               <button
                 className="primary"
                 disabled={updatingApp}

@@ -208,15 +208,7 @@ export function LegalPage({
               lineHeight: 1.55,
             }}
           >
-            {attribution}{" "}
-            <a
-              href="https://github.com/jruhland/liteforge"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="lf-text-link"
-            >
-              View source &amp; open an issue on GitHub →
-            </a>
+            {attribution}
           </div>
         </article>
       </div>

@@ -1,6 +1,6 @@
 # LiteForge Companion
 
-A zero-overhead, multi-flavor World of Warcraft companion addon published alongside [LiteForge](https://github.com/jruhland/liteforge).
+A zero-overhead, multi-flavor World of Warcraft companion addon published alongside [LiteForge](https://lite-forge.app).
 
 ## What It Does
 - Automatically tracks **long tradeskill cooldowns (≥ 1 hour)** across **Retail (Midnight / TWW)**, **Classic (Mists of Pandaria / Cataclysm / TBC Anniversary / Era)**, and **WoW Forever**.

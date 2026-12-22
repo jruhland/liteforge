@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CopyIcon, DownloadIcon, ExternalLinkIcon, PackageIcon } from "./icons";
+import { CopyIcon, DownloadIcon, PackageIcon } from "./icons";
 import { resolveApiBase } from "../lib/client";
 
 export interface DownloadArtifact {
@@ -257,18 +257,6 @@ export function DownloadsPageView({
               Direct links always resolve to the newest verified installer
             </span>
           </div>
-          {data?.releaseUrl && (
-            <a
-              href={data.releaseUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="lf-btn-ghost lf-btn-xs"
-              style={{ textDecoration: "none" }}
-            >
-              <span>Release Notes</span>
-              <ExternalLinkIcon />
-            </a>
-          )}
         </div>
 
         <div

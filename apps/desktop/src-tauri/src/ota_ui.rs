@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub const BACKEND_API_VERSION: u32 = 32;
 
 const UI_MANIFEST_URL: &str =
-    "https://github.com/jruhland/liteforge/releases/latest/download/ui-manifest.json";
+    "https://downloads.lite-forge.app/latest/download/ui-manifest.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

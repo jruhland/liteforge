@@ -43,7 +43,7 @@ const COMPANION_LC_LUA: &str =
     include_str!("../../../addon/LiteForgeCompanion_LootCouncil/LootCouncil.lua");
 
 const COMPANION_ZIP_URL: &str =
-    "https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip";
+    "https://downloads.lite-forge.app/latest/download/LiteForgeCompanion.zip";
 const MAX_COOLDOWN_SECS: u64 = 14 * 86_400; // 14 days max valid tradeskill cooldown
 const UINT32_WRAP_SECS: u64 = 4_294_967; // 2^32 ms in seconds (WoW GetTime() uint32 underflow)
 
