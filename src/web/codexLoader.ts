@@ -13,10 +13,12 @@ export async function loadCodexIndexData(
   flavorParam: string | undefined,
   q: string,
   kind = "all",
+  includeUnverified = false,
 ): Promise<{
   flavor: string;
   q: string;
   kind: string;
+  includeUnverified: boolean;
   codex: CodexSsrInitialData;
 }> {
   const matchedFlavor = resolveRouteFlavor(flavorParam);
@@ -34,6 +36,7 @@ export async function loadCodexIndexData(
           kind: safeKind,
           flavor: matchedFlavor,
           limit: 60,
+          includeUnverified,
         })
         .catch(() => ({ query: trimmedQ, total: 0, results: [] }))
     : { query: "", total: 0, results: [] };
@@ -41,6 +44,7 @@ export async function loadCodexIndexData(
     flavor: matchedFlavor,
     q: trimmedQ,
     kind: safeKind,
+    includeUnverified,
     codex: {
       flavor: matchedFlavor,
       zones: [],

@@ -197,6 +197,8 @@ export interface CodexViewProps {
   defaultFlavor?: string;
   initialQuery?: string;
   initialKind?: CodexEntityKind;
+  initialIncludeUnverified?: boolean;
+  onToggleIncludeUnverified?: (next: boolean) => void;
   initialData?: CodexSsrInitialData;
   /** Passed on Desktop so passive LiteForgeCompanionDB.codex observations sync automatically. */
   activeDesktopClient?: unknown | null;
@@ -226,6 +228,18 @@ export function CodexView(props: CodexViewProps) {
   const [kindFilter, setKindFilter] = useState<CodexEntityKind>(
     props.initialKind ?? "all",
   );
+  const [includeUnverified, setIncludeUnverified] = useState<boolean>(
+    Boolean(props.initialIncludeUnverified),
+  );
+  useEffect(() => {
+    if (props.initialIncludeUnverified !== undefined) {
+      setIncludeUnverified(Boolean(props.initialIncludeUnverified));
+    }
+  }, [props.initialIncludeUnverified]);
+  const handleToggleIncludeUnverified = (next: boolean) => {
+    setIncludeUnverified(next);
+    props.onToggleIncludeUnverified?.(next);
+  };
   const [codexUiConfig, setCodexUiConfig] = useState<{
     quickSearches: Array<{ label: string; q: string; kind: CodexEntityKind }>;
     categories: Array<{ kind: CodexEntityKind; label: string; desc: string }>;
@@ -481,6 +495,7 @@ export function CodexView(props: CodexViewProps) {
       normalizeGameFlavor(props.initialData.flavor) === flavor &&
       query.trim() === (props.initialQuery || "").trim() &&
       kindFilter === (props.initialKind || "all") &&
+      includeUnverified === Boolean(props.initialIncludeUnverified) &&
       zoneFilter === ""
     ) {
       setResults(props.initialData.results);
@@ -497,6 +512,7 @@ export function CodexView(props: CodexViewProps) {
           flavor,
           zone: zoneFilter,
           limit: 60,
+          includeUnverified,
         })
         .then((resp) => {
           if (!cancelled) setResults(resp.results);
@@ -513,7 +529,7 @@ export function CodexView(props: CodexViewProps) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, kindFilter, flavor, zoneFilter]);
+  }, [query, kindFilter, flavor, zoneFilter, includeUnverified]);
 
   // Entity detail loader
   useEffect(() => {
@@ -1001,6 +1017,22 @@ export function CodexView(props: CodexViewProps) {
             ) : itemDetail ? (
               <div className="lf-entity-grid">
                 <div className="lf-entity-main">
+                  {!itemDetail.crowdsourced && (
+                    <div
+                      className="meta"
+                      style={{
+                        marginBottom: 10,
+                        padding: "8px 12px",
+                        borderRadius: 8,
+                        background: "rgba(245, 158, 11, 0.08)",
+                        border: "1px solid rgba(245, 158, 11, 0.24)",
+                        color: "#fcd34d",
+                        fontSize: "0.82rem",
+                      }}
+                    >
+                      Datamined from game client files — not yet confirmed in-game by a player.
+                    </div>
+                  )}
                   <WowTooltipCard
                     name={itemDetail.name}
                     quality={itemDetail.quality}
@@ -1377,6 +1409,22 @@ export function CodexView(props: CodexViewProps) {
             ) : spellDetail ? (
               <div className="lf-entity-grid">
                 <div className="lf-entity-main">
+                  {spellDetail.crowdsourced === false && (
+                    <div
+                      className="meta"
+                      style={{
+                        marginBottom: 10,
+                        padding: "8px 12px",
+                        borderRadius: 8,
+                        background: "rgba(245, 158, 11, 0.08)",
+                        border: "1px solid rgba(245, 158, 11, 0.24)",
+                        color: "#fcd34d",
+                        fontSize: "0.82rem",
+                      }}
+                    >
+                      Datamined from game client files — not yet confirmed in-game by a player.
+                    </div>
+                  )}
                   <SpellTooltipCard
                     name={spellDetail.name}
                     rankText={spellDetail.rankText}
@@ -2786,13 +2834,26 @@ export function CodexView(props: CodexViewProps) {
           <div className="empty-state">
             <GlobeIcon />
             <p>
-              No matching entries found for{" "}
+              No {includeUnverified ? "matching" : "in-game verified"} entries found for{" "}
               <strong>{query || zoneFilter}</strong> in{" "}
               <strong>{flavor}</strong>.
             </p>
             <p className="meta" style={{ maxWidth: "520px" }}>
-              Try a broader name, a numeric WoW ID, or switch the category tab above.
+              {includeUnverified
+                ? "Try a broader name, a numeric WoW ID, or switch the category tab above."
+                : "LiteForge hides unverified client-datamined items & spells by default so results only reflect what exists live in-game."}
             </p>
+            {!includeUnverified &&
+              (kindFilter === "all" || kindFilter === "item" || kindFilter === "spell") && (
+                <button
+                  type="button"
+                  className="lf-mini-btn"
+                  style={{ marginTop: 10 }}
+                  onClick={() => handleToggleIncludeUnverified(true)}
+                >
+                  Include unverified datamined entries
+                </button>
+              )}
           </div>
         ) : (
           <div className="lf-codex-results-wrap">
@@ -2856,12 +2917,43 @@ export function CodexView(props: CodexViewProps) {
               </div>
             )}
 
-            <div className="lf-results-caption">
+            <div
+              className="lf-results-caption"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                flexWrap: "wrap",
+              }}
+            >
               <span>
                 {query.trim() || zoneFilter
-                  ? `Showing ${results.length} matches${zoneFilter ? ` in ${zoneFilter}` : ""}`
+                  ? `Showing ${results.length} ${includeUnverified ? "" : "in-game verified "}matches${zoneFilter ? ` in ${zoneFilter}` : ""}`
                   : `Indexed Entries (${results.length})`}
               </span>
+              {(kindFilter === "all" || kindFilter === "item" || kindFilter === "spell") && (
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: "0.8rem",
+                    color: "var(--lf-ink-muted, #94a3b8)",
+                    cursor: "pointer",
+                    userSelect: "none",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeUnverified}
+                    onChange={(e) =>
+                      handleToggleIncludeUnverified(e.currentTarget.checked)
+                    }
+                  />
+                  <span>Include unverified datamined</span>
+                </label>
+              )}
             </div>
             <table className="lf-data-table">
               <thead>
@@ -2899,6 +2991,12 @@ export function CodexView(props: CodexViewProps) {
                     <tr
                       key={`${hit.kind}:${hit.id}`}
                       className="clickable"
+                      style={
+                        !hit.crowdsourced &&
+                        (hit.kind === "item" || hit.kind === "spell")
+                          ? { opacity: 0.72 }
+                          : undefined
+                      }
                       onClick={(e) => {
                         const target = e.target as HTMLElement | null;
                         if (target?.closest("a, button")) return;
@@ -2982,6 +3080,22 @@ export function CodexView(props: CodexViewProps) {
                             </a>
                           )}
                           <span className="meta">#{hit.id}</span>
+                          {!hit.crowdsourced &&
+                            (hit.kind === "item" || hit.kind === "spell") && (
+                              <span
+                                className="meta"
+                                style={{
+                                  fontSize: "0.7rem",
+                                  padding: "1px 6px",
+                                  borderRadius: 4,
+                                  border: "1px solid rgba(245, 158, 11, 0.3)",
+                                  color: "#fbbf24",
+                                }}
+                                title="Present in client files, not yet confirmed in-game by a player"
+                              >
+                                Datamined
+                              </span>
+                            )}
                           {hit.isCustomForever && <ForeverCustomBadge />}
                           {hit.crowdsourced && <CrowdsourcedBadge />}
                           <FactionBadge faction={hit.faction} />

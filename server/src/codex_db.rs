@@ -51,6 +51,10 @@ pub struct CodexSearchQuery {
     pub slot: Option<u8>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// When `false` (default), search hides unverified datamined-only items/spells
+    /// that haven't been observed in-game yet (exact `#ID` lookups still resolve).
+    #[serde(default)]
+    pub include_unverified: bool,
 }
 
 fn default_all_kind() -> String {
@@ -641,6 +645,7 @@ pub struct CodexSpellDetail {
     pub tooltip_lines: Vec<String>,
     pub sample_count: i64,
     pub is_custom_forever: bool,
+    pub crowdsourced: bool,
     #[serde(default)]
     pub ranks: Vec<CodexSpellRankRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2407,6 +2412,7 @@ pub async fn ingest_codex_payload_with_hash(
             "class_name": cls_name,
             "tooltip_lines": lines,
             "tooltip_lower": tooltip_lower,
+            "crowdsourced": true,
             "sample_count": 1
         })
         .to_string();
@@ -2440,6 +2446,7 @@ pub async fn ingest_codex_payload_with_hash(
             merge_map.insert("tooltip_lines".into(), serde_json::json!(lines));
             merge_map.insert("tooltip_lower".into(), serde_json::json!(tooltip_lower));
         }
+        merge_map.insert("crowdsourced".into(), serde_json::json!(true));
         let merge_json = serde_json::Value::Object(merge_map).to_string();
 
         tx.execute(
@@ -2522,6 +2529,115 @@ pub async fn ingest_codex_payload_with_hash(
             }
         }
         recipes_upserted += 1;
+    }
+
+    // 5c. Promote any datamined items & spells proven to exist via Companion drops,
+    // vendors, trainer lists, creature casts, quests, or recipes to verified (`crowdsourced: true`).
+    let mut verified_item_ids: HashSet<i64> = HashSet::new();
+    let mut verified_spell_ids: HashSet<i64> = HashSet::new();
+    for npc in payload.npcs.iter().take(4_000) {
+        for k in npc.drop_deltas.keys().chain(npc.quest_drop_deltas.keys()) {
+            if let Ok(id) = k.parse::<i64>() {
+                if id > 0 {
+                    verified_item_ids.insert(id);
+                }
+            }
+        }
+        for k in npc.vendor_prices.keys() {
+            if let Ok(id) = k.parse::<i64>() {
+                if id > 0 {
+                    verified_item_ids.insert(id);
+                }
+            }
+        }
+        for (item_key, currencies) in &npc.currency_costs {
+            if let Ok(id) = item_key.parse::<i64>() {
+                if id > 0 {
+                    verified_item_ids.insert(id);
+                }
+            }
+            for curr_key in currencies.keys() {
+                if let Ok(id) = curr_key.parse::<i64>() {
+                    if id > 0 {
+                        verified_item_ids.insert(id);
+                    }
+                }
+            }
+        }
+        for &sid in &npc.casts {
+            if sid > 0 {
+                verified_spell_ids.insert(sid);
+            }
+        }
+        for k in npc.teaches.keys() {
+            if let Ok(sid) = k.parse::<i64>() {
+                if sid > 0 {
+                    verified_spell_ids.insert(sid);
+                }
+            }
+        }
+    }
+    for obj in payload.objects.iter().take(4_000) {
+        for k in obj.drop_deltas.keys().chain(obj.quest_drop_deltas.keys()) {
+            if let Ok(id) = k.parse::<i64>() {
+                if id > 0 {
+                    verified_item_ids.insert(id);
+                }
+            }
+        }
+    }
+    for rec in payload.recipes.iter().take(600) {
+        if rec.spell_id > 0 {
+            verified_spell_ids.insert(rec.spell_id);
+        }
+        if rec.output_item_id > 0 {
+            verified_item_ids.insert(rec.output_item_id);
+        }
+        for k in rec.reagents.keys() {
+            if let Ok(id) = k.parse::<i64>() {
+                if id > 0 {
+                    verified_item_ids.insert(id);
+                }
+            }
+        }
+    }
+    for q in payload.quests.iter().take(4_000) {
+        for &id in &q.reward_items {
+            if id > 0 {
+                verified_item_ids.insert(id);
+            }
+        }
+        for &id in &q.choice_items {
+            if id > 0 {
+                verified_item_ids.insert(id);
+            }
+        }
+    }
+    if !verified_item_ids.is_empty() {
+        let ids: Vec<i64> = verified_item_ids.into_iter().collect();
+        let _ = tx
+            .execute(
+                "UPDATE codex_entries
+                 SET data = data || '{\"crowdsourced\": true}'::jsonb
+                 WHERE flavor = $1 AND entry_type = 'item'
+                   AND entry_id = ANY($2)
+                   AND COALESCE(data->>'crowdsourced', '') NOT IN ('true', '1')",
+                &[&flavor, &ids],
+            )
+            .await;
+    }
+    if !verified_spell_ids.is_empty() {
+        let ids: Vec<i64> = verified_spell_ids.into_iter().collect();
+        let _ = tx
+            .execute(
+                "UPDATE codex_entries
+                 SET data = data || '{\"crowdsourced\": true}'::jsonb
+                 WHERE flavor = $1 AND entry_type = 'spell'
+                   AND entry_id = ANY($2)
+                   AND COALESCE(data->>'crowdsourced', '') NOT IN ('true', '1')",
+                &[&flavor, &ids],
+            )
+            .await;
     }
 
     // 6. Zone Map Tile Definitions (codex_zone_maps)
@@ -2735,6 +2851,7 @@ fn map_spell_search_row(r: &tokio_postgres::Row, q_lower: &str) -> CodexSearchHi
     let school = j_str(&data, "school");
     let rlvl = j_i64(&data, "req_level");
     let cls_name = j_str(&data, "class_name");
+    let crowdsourced = j_bool(&data, "crowdsourced");
     let lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
 
     let mut parts = Vec::new();
@@ -2773,7 +2890,7 @@ fn map_spell_search_row(r: &tokio_postgres::Row, q_lower: &str) -> CodexSearchHi
         tooltip_lines: Vec::new(),
         matched_line,
         market_copper: None,
-        crowdsourced: true,
+        crowdsourced,
     }
 }
 
@@ -2945,7 +3062,8 @@ pub async fn query_codex_search(
     zone_filter: &str,
     limit: usize,
 ) -> Vec<CodexSearchHit> {
-    query_codex_search_with_slot(client, flavor, raw_query, kind, zone_filter, None, limit).await
+    query_codex_search_with_slot(client, flavor, raw_query, kind, zone_filter, None, limit, false)
+        .await
 }
 
 /// Builds a safe Postgres prefix `tsquery` (`word1:* & word2:*`) so partial-word
@@ -2981,6 +3099,10 @@ fn map_codex_entry_search_row(
     }
 }
 
+const VERIFIED_ENTRY_SQL: &str = " AND COALESCE(data->>'crowdsourced', '') IN ('true', '1')";
+const VERIFIED_FTS_SQL: &str = " AND (entry_type NOT IN ('item', 'spell') OR COALESCE(data->>'crowdsourced', '') IN ('true', '1'))";
+
+#[allow(clippy::too_many_arguments)]
 pub async fn query_codex_search_with_slot(
     client: &Client,
     flavor: &str,
@@ -2989,6 +3111,7 @@ pub async fn query_codex_search_with_slot(
     zone_filter: &str,
     slot_filter: Option<u8>,
     limit: usize,
+    include_unverified: bool,
 ) -> Vec<CodexSearchHit> {
     let lim = limit.clamp(1, 100);
     let q = raw_query.trim();
@@ -3040,11 +3163,16 @@ pub async fn query_codex_search_with_slot(
     // Fast path A: empty query with explicit slot filter (CodexUpgradeCard) or zone filter
     if q_lower.is_empty() {
         if slot_filter.is_some() {
+            let verified_cond = if include_unverified {
+                ""
+            } else {
+                VERIFIED_ENTRY_SQL
+            };
             let (sql, rows) = if all_flavors {
                 let s = format!(
                     "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
                      FROM codex_entries
-                     WHERE entry_type = 'item'{slot_clause}
+                     WHERE entry_type = 'item'{slot_clause}{verified_cond}
                      ORDER BY ((data->>'quality')::int) DESC NULLS LAST,
                               ((data->>'item_level')::int) DESC NULLS LAST
                      LIMIT $1"
@@ -3055,7 +3183,7 @@ pub async fn query_codex_search_with_slot(
                 let s = format!(
                     "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
                      FROM codex_entries
-                     WHERE flavor = $1 AND entry_type = 'item'{slot_clause}
+                     WHERE flavor = $1 AND entry_type = 'item'{slot_clause}{verified_cond}
                      ORDER BY ((data->>'quality')::int) DESC NULLS LAST,
                               ((data->>'item_level')::int) DESC NULLS LAST
                      LIMIT $2"
@@ -3151,14 +3279,19 @@ pub async fn query_codex_search_with_slot(
         }
     }
 
-    // Fast path C: Prefix match using `idx_codex_entries_type_name` (flavor, entry_type, name_lower text_pattern_ops) — <5ms
+    // Fast path C: Prefix match using `idx_codex_entries_verified_type_name` / `idx_codex_entries_type_name` — <5ms
     for et in &target_types {
         let slot_cond = if *et == "item" { slot_clause } else { "" };
+        let verified_cond = if !include_unverified && (*et == "item" || *et == "spell") {
+            VERIFIED_ENTRY_SQL
+        } else {
+            ""
+        };
         let rows = if all_flavors {
             let sql = format!(
                 "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
                  FROM codex_entries
-                 WHERE entry_type = $1 AND name_lower LIKE $2{slot_cond}
+                 WHERE entry_type = $1 AND name_lower LIKE $2{slot_cond}{verified_cond}
                  LIMIT $3"
             );
             client
@@ -3169,7 +3302,7 @@ pub async fn query_codex_search_with_slot(
             let sql = format!(
                 "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
                  FROM codex_entries
-                 WHERE flavor = $1 AND entry_type = $2 AND name_lower LIKE $3{slot_cond}
+                 WHERE flavor = $1 AND entry_type = $2 AND name_lower LIKE $3{slot_cond}{verified_cond}
                  LIMIT $4"
             );
             client
@@ -3180,7 +3313,7 @@ pub async fn query_codex_search_with_slot(
             let sql = format!(
                 "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
                  FROM codex_entries
-                 WHERE flavor = $1 AND entry_type = $2 AND zone_name = $3 AND name_lower LIKE $4{slot_cond}
+                 WHERE flavor = $1 AND entry_type = $2 AND zone_name = $3 AND name_lower LIKE $4{slot_cond}{verified_cond}
                  LIMIT $5"
             );
             client
@@ -3212,12 +3345,13 @@ pub async fn query_codex_search_with_slot(
             } else {
                 ""
             };
+            let verified_fts = if include_unverified { "" } else { VERIFIED_FTS_SQL };
             let rows = if all_flavors {
                 let sql = format!(
                     "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                      FROM codex_entries
                      WHERE entry_type = ANY($1)
-                       AND search_tsv @@ to_tsquery('english', $2){slot_cond}
+                       AND search_tsv @@ to_tsquery('english', $2){slot_cond}{verified_fts}
                      LIMIT $3"
                 );
                 client.query(sql.as_str(), &[&types_arr, tsq, &fts_lim]).await.ok()
@@ -3226,7 +3360,7 @@ pub async fn query_codex_search_with_slot(
                     "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                      FROM codex_entries
                      WHERE flavor = $1 AND entry_type = ANY($2)
-                       AND search_tsv @@ to_tsquery('english', $3){slot_cond}
+                       AND search_tsv @@ to_tsquery('english', $3){slot_cond}{verified_fts}
                      LIMIT $4"
                 );
                 client
@@ -3238,7 +3372,7 @@ pub async fn query_codex_search_with_slot(
                     "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                      FROM codex_entries
                      WHERE flavor = $1 AND entry_type = ANY($2) AND zone_name = $3
-                       AND search_tsv @@ to_tsquery('english', $4){slot_cond}
+                       AND search_tsv @@ to_tsquery('english', $4){slot_cond}{verified_fts}
                      LIMIT $5"
                 );
                 client
@@ -3272,29 +3406,36 @@ pub async fn query_codex_search_with_slot(
 }
 
 fn compute_hit_rank(h: &CodexSearchHit, q_lower: &str, exact_id: Option<i64>) -> i32 {
+    if exact_id == Some(h.id) {
+        return 0;
+    }
+    let unverified_penalty =
+        if !h.crowdsourced && (h.kind == "item" || h.kind == "spell") {
+            10
+        } else {
+            0
+        };
     if q_lower.is_empty() {
-        return match h.kind.as_str() {
+        let base = match h.kind.as_str() {
             "item" => 0,
             "quest" => 1,
             "npc" => 2,
             "spell" => 3,
             _ => 4,
         };
-    }
-    if exact_id == Some(h.id) {
-        return 0;
+        return base + unverified_penalty;
     }
     let nl = h.name.to_lowercase();
-    if nl == q_lower {
-        return 1;
-    }
-    if nl.starts_with(q_lower) {
-        return 2;
-    }
-    if nl.contains(q_lower) {
-        return 3;
-    }
-    4
+    let base = if nl == q_lower {
+        1
+    } else if nl.starts_with(q_lower) {
+        2
+    } else if nl.contains(q_lower) {
+        3
+    } else {
+        4
+    };
+    base + unverified_penalty
 }
 
 // ============================================================================
@@ -5502,6 +5643,7 @@ pub async fn query_spell_detail(
     let cooldown_text = j_str(&data, "cooldown_text");
     let req_level = j_i64(&data, "req_level");
     let class_name = j_str(&data, "class_name");
+    let crowdsourced = j_bool(&data, "crowdsourced");
     let sample_count = j_i64_or(&data, "sample_count", 1);
     let tooltip_lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
 
@@ -5588,6 +5730,7 @@ pub async fn query_spell_detail(
         tooltip_lines,
         sample_count,
         is_custom_forever: flavor == "forever" && spell_id >= 50_000,
+        crowdsourced,
         ranks,
         crafted_recipe,
         comments,
@@ -6013,12 +6156,13 @@ pub async fn search_codex(
     let limit = q.limit.unwrap_or(48).clamp(1, 100);
     let is_browse = q.q.trim().is_empty();
     let cache_key = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         flavor,
         kind,
         q.zone.trim().to_ascii_lowercase(),
         q.slot.map(|s| s.to_string()).unwrap_or_default(),
         limit,
+        if q.include_unverified { "u1" } else { "u0" },
         q.q.trim().to_ascii_lowercase()
     );
 
@@ -6042,9 +6186,17 @@ pub async fn search_codex(
     }
 
     let results = if let Some(client) = pg::get_client().await {
-        let mut results =
-            query_codex_search_with_slot(&client, &flavor, &q.q, &kind, &q.zone, q.slot, limit)
-                .await;
+        let mut results = query_codex_search_with_slot(
+            &client,
+            &flavor,
+            &q.q,
+            &kind,
+            &q.zone,
+            q.slot,
+            limit,
+            q.include_unverified,
+        )
+        .await;
         let item_ids: Vec<i64> = results
             .iter()
             .filter(|h| h.kind == "item")

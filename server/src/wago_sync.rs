@@ -135,6 +135,46 @@ fn class_name_from_mask(mask: i64) -> &'static str {
     }
 }
 
+/// Returns `true` for unambiguous Blizzard internal/dev/QA/monster/placeholder DB2
+/// entries so Wago DB2 sync never pollutes the Codex with unobtainable dev garbage.
+pub fn is_dev_placeholder_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "test" | "placeholder" | "unused" | "nyi") {
+        return true;
+    }
+    const CONTAINS_MARKERS: &[&str] = &[
+        "[ph]",
+        "[dnt]",
+        "(ph)",
+        "(dnt)",
+        "(test)",
+        "(nyi)",
+        "(deprecated)",
+        "(old)",
+        "do not use",
+        "donotuse",
+    ];
+    if CONTAINS_MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    const PREFIX_MARKERS: &[&str] = &[
+        "zzold",
+        "monster - ",
+        "npc - ",
+        "qa - ",
+        "qa_",
+        "test - ",
+        "old - ",
+        "deprecated",
+        "debug ",
+    ];
+    PREFIX_MARKERS.iter().any(|p| lower.starts_with(p))
+}
+
 fn parse_csv_header_and_offsets(
     csv: &str,
     required_cols: &[&str],
@@ -188,7 +228,7 @@ async fn reconcile_item_sparse_csv_pg(
             let fields = parse_csv_line(line);
             let item_id = col_i64(&fields, &idx, "id");
             let name = col_str(&fields, &idx, "display_lang");
-            if item_id <= 0 || name.is_empty() {
+            if item_id <= 0 || name.is_empty() || is_dev_placeholder_name(name) {
                 continue;
             }
             let name_lower = name.to_ascii_lowercase();
@@ -429,7 +469,7 @@ async fn reconcile_spell_name_csv_pg(flavor: &str, csv: &str, now: i64) -> i64 {
             let fields = parse_csv_line(line);
             let spell_id = col_i64(&fields, &idx, "id");
             let name = col_str(&fields, &idx, "name_lang");
-            if spell_id <= 0 || name.is_empty() {
+            if spell_id <= 0 || name.is_empty() || is_dev_placeholder_name(name) {
                 continue;
             }
             dedup.insert(spell_id, (name.to_string(), name.to_ascii_lowercase()));
@@ -459,7 +499,7 @@ async fn reconcile_spell_name_csv_pg(flavor: &str, csv: &str, now: i64) -> i64 {
             }
             let base = 3 + i * 3;
             sql.push_str(&format!(
-                "($1,'spell',${},${},${},'','','{{}}'::jsonb,$2)",
+                "($1,'spell',${},${},${},'','','{{\"crowdsourced\":false}}'::jsonb,$2)",
                 base,
                 base + 1,
                 base + 2
@@ -1995,5 +2035,23 @@ mod tests {
         assert_eq!(col_i64(&fields, &idx, "id"), 19019);
         assert_eq!(col_str(&fields, &idx, "display_lang"), "Thunderfury");
         assert_eq!(col_i64(&fields, &idx, "overallqualityid"), 5);
+    }
+
+    #[test]
+    fn filters_dev_placeholders_without_touching_real_wow_names() {
+        assert!(is_dev_placeholder_name("[PH] Epic Sword"));
+        assert!(is_dev_placeholder_name("Monster - Shadowfang Axe"));
+        assert!(is_dev_placeholder_name("zzOLD_WarriorTier"));
+        assert!(is_dev_placeholder_name("Spell (DNT)"));
+        assert!(is_dev_placeholder_name("QA - Test Ring"));
+        assert!(is_dev_placeholder_name("DO NOT USE Sword"));
+        assert!(is_dev_placeholder_name("DEPRECATED Flask"));
+        // Real WoW names must never be filtered
+        assert!(!is_dev_placeholder_name("Old Crafty"));
+        assert!(!is_dev_placeholder_name("Old Ironjaw"));
+        assert!(!is_dev_placeholder_name("Old Blanchy's Feed Pouch"));
+        assert!(!is_dev_placeholder_name("Monster Omelette"));
+        assert!(!is_dev_placeholder_name("Test of Faith"));
+        assert!(!is_dev_placeholder_name("Black Lotus"));
     }
 }

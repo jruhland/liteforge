@@ -249,6 +249,7 @@ pub struct CodexResolvedEdge {
     pub icon: String,
     pub zone_name: String,
     pub quality: Option<i64>,
+    pub crowdsourced: bool,
     pub count: i64,
     pub samples: i64,
     pub meta: serde_json::Value,
@@ -273,12 +274,15 @@ pub async fn get_first_level_edges(
                      COALESCE(n.icon, '') AS icon,
                      COALESCE(n.zone_name, '') AS zone_name,
                      (n.data->>'quality')::BIGINT AS quality,
+                     (COALESCE(n.data->>'crowdsourced', '') IN ('true', '1') OR e.samples > 0) AS crowdsourced,
                      e.count, e.samples, e.meta::TEXT AS meta_text
               FROM codex_edges e
               LEFT JOIN codex_entries n
                 ON n.flavor = e.flavor AND n.entry_type = e.to_type AND n.entry_id = e.to_id
               WHERE e.flavor = $1 AND e.from_type = $2 AND e.from_id = $3
-              ORDER BY e.rel ASC, e.count DESC, e.to_id ASC
+              ORDER BY e.rel ASC,
+                       (COALESCE(n.data->>'crowdsourced', '') IN ('true', '1') OR e.samples > 0) DESC,
+                       e.count DESC, e.to_id ASC
               LIMIT $4)
              UNION ALL
              (SELECT 'in'::TEXT AS direction, e.rel, e.from_type AS entity_type, e.from_id AS entity_id,
@@ -286,12 +290,15 @@ pub async fn get_first_level_edges(
                      COALESCE(n.icon, '') AS icon,
                      COALESCE(n.zone_name, '') AS zone_name,
                      (n.data->>'quality')::BIGINT AS quality,
+                     (COALESCE(n.data->>'crowdsourced', '') IN ('true', '1') OR e.samples > 0) AS crowdsourced,
                      e.count, e.samples, e.meta::TEXT AS meta_text
               FROM codex_edges e
               LEFT JOIN codex_entries n
                 ON n.flavor = e.flavor AND n.entry_type = e.from_type AND n.entry_id = e.from_id
               WHERE e.flavor = $1 AND e.to_type = $2 AND e.to_id = $3
-              ORDER BY e.rel ASC, e.count DESC, e.from_id ASC
+              ORDER BY e.rel ASC,
+                       (COALESCE(n.data->>'crowdsourced', '') IN ('true', '1') OR e.samples > 0) DESC,
+                       e.count DESC, e.from_id ASC
               LIMIT $4)",
             &[&flavor, &entry_type, &entry_id, &lim],
         )
@@ -303,7 +310,7 @@ pub async fn get_first_level_edges(
 
     rows.into_iter()
         .map(|r| {
-            let meta_text: String = r.get(10);
+            let meta_text: String = r.get(11);
             let meta = serde_json::from_str(&meta_text).unwrap_or_else(|_| serde_json::json!({}));
             CodexResolvedEdge {
                 direction: r.get(0),
@@ -314,8 +321,9 @@ pub async fn get_first_level_edges(
                 icon: r.get(5),
                 zone_name: r.get(6),
                 quality: r.get(7),
-                count: r.get(8),
-                samples: r.get(9),
+                crowdsourced: r.get(8),
+                count: r.get(9),
+                samples: r.get(10),
                 meta,
             }
         })

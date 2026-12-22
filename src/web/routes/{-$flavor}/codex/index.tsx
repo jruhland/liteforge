@@ -17,6 +17,7 @@ export interface CodexSearchParams {
   maxLvl?: number;
   zone?: string;
   sort?: string;
+  unverified?: boolean;
 }
 
 export const Route = createFileRoute("/{-$flavor}/codex/")({
@@ -50,14 +51,21 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
       ["name", "ilvl", "lvl"].includes(search.sort.trim().toLowerCase())
         ? { sort: search.sort.trim().toLowerCase() }
         : {}),
+      ...(search.unverified === true ||
+      search.unverified === "1" ||
+      search.unverified === "true" ||
+      search.unverified === 1
+        ? { unverified: true }
+        : {}),
     };
   },
   loaderDeps: ({ search }) => ({
     q: search.q ?? "",
     kind: search.kind ?? "all",
+    unverified: Boolean(search.unverified),
   }),
   loader: ({ params, deps }) =>
-    loadCodexIndexData(params.flavor, deps.q, deps.kind),
+    loadCodexIndexData(params.flavor, deps.q, deps.kind, deps.unverified),
   head: ({ loaderData }) => {
     const fl = getFlavorInfo(loaderData?.flavor || "forever");
     const q = loaderData?.q;
@@ -78,7 +86,8 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
 });
 
 function CodexIndexRouteComponent() {
-  const { flavor, q, kind, codex } = Route.useLoaderData();
+  const { flavor, q, kind, includeUnverified, codex } = Route.useLoaderData();
+  const search = Route.useSearch();
   const params = Route.useParams();
   const navigate = useNavigate();
   const { activeFlavor, webSession, showToast } = useWebShell();
@@ -94,6 +103,18 @@ function CodexIndexRouteComponent() {
       initialKind={
         kind as "all" | "item" | "quest" | "npc" | "object" | "spell"
       }
+      initialIncludeUnverified={includeUnverified}
+      onToggleIncludeUnverified={(next) => {
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: {
+            ...search,
+            unverified: next ? true : undefined,
+          },
+          replace: true,
+        });
+      }}
       initialData={codex}
       authUser={webSession?.user ?? null}
       selectedEntity={null}

@@ -429,6 +429,7 @@ async fn ingest_armory_equipment_to_codex(
             let name_lower = clean_name.to_ascii_lowercase();
             let icon = normalize_wow_icon_slug(&eq.icon);
             let mut data_map = serde_json::Map::new();
+            data_map.insert("crowdsourced".into(), Value::Bool(true));
             if eq.quality > 0 {
                 data_map.insert("quality".into(), Value::from(eq.quality));
             }

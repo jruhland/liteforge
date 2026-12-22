@@ -351,11 +351,13 @@ async fn upsert_payload(
         .await
         .map_err(|e| format!("Prepare failed: {}", pg::fmt_pg_err(&e)))?;
 
+    let mut observed_item_ids: Vec<i64> = Vec::new();
     for item in &payload.items {
         if item.item_id == 0 {
             continue;
         }
         let item_id = item.item_id as i64;
+        observed_item_ids.push(item_id);
         if item.current_copper > 0 && item.current_copper <= MAX_REASONABLE_COPPER {
             let p = item.current_copper as i64;
             let qty = item.available_qty.map(|q| q as i64);
@@ -399,6 +401,22 @@ async fn upsert_payload(
             .await
             .map_err(|e| format!("Insert historical candle failed: {}", pg::fmt_pg_err(&e)))?;
         }
+    }
+
+    // Any item observed on a live Auction House is confirmed to exist in-game.
+    if !observed_item_ids.is_empty() {
+        observed_item_ids.sort_unstable();
+        observed_item_ids.dedup();
+        let _ = tx
+            .execute(
+                "UPDATE codex_entries
+                 SET data = data || '{\"crowdsourced\": true}'::jsonb
+                 WHERE flavor = $1 AND entry_type = 'item'
+                   AND entry_id = ANY($2)
+                   AND COALESCE(data->>'crowdsourced', '') NOT IN ('true', '1')",
+                &[&flavor, &observed_item_ids],
+            )
+            .await;
     }
 
     let uploader = payload

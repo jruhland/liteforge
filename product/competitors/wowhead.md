@@ -51,3 +51,4 @@
 3. **Use real `<a href>` / `<Link>` on all NPC, Quest, Object, Spell, and Item rows** with the standard Cmd/Ctrl-click guard.
 4. **Gate `CodexUpgradeCard` fetches on `authUser`** so logged-out visitors never trigger 401/empty network waterfalls.
 5. **Keep Comments high-visibility with an inline anchor link** from the Quick Facts / header (e.g., `Jump to Comments`).
+6. **Beat Wowhead on Signal-to-Noise (In-Game Verified First):** Wowhead dumps raw DB2 tables straight into search, flooding results with cut, QA, test, monster-only, and unreleased items. LiteForge keeps Wago DB2 as an enrichment layer, strips internal placeholder junk, promotes entries observed in-game (Companion, Armory, AH scans, Loot Council, observed drops/vendors/recipes) to `crowdsourced: true`, and defaults all search/pickers to verified in-game entries with an opt-in `?unverified=1` toggle and honest detail notice.

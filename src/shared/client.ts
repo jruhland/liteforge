@@ -242,6 +242,7 @@ export const sharedClient = {
     zone?: string;
     slot?: number;
     limit?: number;
+    includeUnverified?: boolean;
   }): Promise<CodexSearchResponse> {
     const qs = new URLSearchParams();
     if (params.q.trim()) qs.set("q", params.q.trim());
@@ -252,6 +253,7 @@ export const sharedClient = {
       qs.set("slot", String(params.slot));
     }
     if (params.limit) qs.set("limit", String(params.limit));
+    if (params.includeUnverified) qs.set("includeUnverified", "true");
     return getJson<CodexSearchResponse>(`/api/v1/db/search?${qs.toString()}`);
   },
 

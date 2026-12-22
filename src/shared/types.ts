@@ -496,6 +496,7 @@ export interface CodexSpellDetail {
   tooltipLines: string[];
   sampleCount: number;
   isCustomForever: boolean;
+  crowdsourced?: boolean;
   ranks?: CodexSpellRankRow[];
   craftedRecipe?: CodexRecipeSummary | null;
   comments?: CodexComment[];
