@@ -13,7 +13,7 @@ export async function loadCodexIndexData(
   flavorParam: string | undefined,
   q: string,
   kind = "all",
-  includeUnverified = false,
+  includeUnverified = true,
 ): Promise<{
   flavor: string;
   q: string;

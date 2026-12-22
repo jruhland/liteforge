@@ -98,7 +98,7 @@ pub fn pool_status() -> Option<(usize, usize)> {
 
 /// Runs embedded `refinery` migrations inside transactional boundaries.
 pub async fn run_migrations(client: &mut tokio_postgres::Client) -> Result<(), String> {
-    let _ = client.execute("SET lock_timeout = '10s'", &[]).await;
+    let _ = client.execute("SET lock_timeout = '60s'", &[]).await;
     let _ = client.execute("SET statement_timeout = '10min'", &[]).await;
     let res = embedded::migrations::runner()
         .run_async(client)

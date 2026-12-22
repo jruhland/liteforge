@@ -253,7 +253,11 @@ export const sharedClient = {
       qs.set("slot", String(params.slot));
     }
     if (params.limit) qs.set("limit", String(params.limit));
-    if (params.includeUnverified) qs.set("includeUnverified", "true");
+    if (params.includeUnverified === false) {
+      qs.set("includeUnverified", "false");
+    } else if (params.includeUnverified === true) {
+      qs.set("includeUnverified", "true");
+    }
     return getJson<CodexSearchResponse>(`/api/v1/db/search?${qs.toString()}`);
   },
 

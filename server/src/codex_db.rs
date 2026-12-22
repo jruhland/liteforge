@@ -36,6 +36,10 @@ fn default_forever_flavor() -> String {
     "forever".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexSearchQuery {
@@ -51,9 +55,10 @@ pub struct CodexSearchQuery {
     pub slot: Option<u8>,
     #[serde(default)]
     pub limit: Option<usize>,
-    /// When `false` (default), search hides unverified datamined-only items/spells
-    /// that haven't been observed in-game yet (exact `#ID` lookups still resolve).
-    #[serde(default)]
+    /// Defaults to `true` so Omnibar & Codex search return DB2-indexed items/spells
+    /// (with verified in-game entries ranked first and dev placeholders filtered).
+    /// Pass `includeUnverified=false` to restrict to in-game verified observations only.
+    #[serde(default = "default_true")]
     pub include_unverified: bool,
 }
 
@@ -3277,57 +3282,73 @@ pub async fn query_codex_search_with_slot(
                 }
             }
         }
+        // Return immediately on exact numeric ID matches without running prefix/FTS scans.
+        if !hits.is_empty() {
+            hits.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| b.1.quality.cmp(&a.1.quality))
+                    .then_with(|| b.1.level.cmp(&a.1.level))
+            });
+            return hits.into_iter().map(|(_, h)| h).take(lim).collect();
+        }
     }
 
-    // Fast path C: Single prefix query across target types using `idx_codex_entries_verified_type_name` / `idx_codex_entries_type_name`
+    // Fast path C: Single round-trip UNION ALL prefix B-tree Index Scan across target types.
+    // Using literal `entry_type = '...'` per arm guarantees Postgres uses
+    // `idx_codex_entries_type_name (flavor, entry_type, name_lower text_pattern_ops)`.
     {
-        let types_arr: Vec<String> = target_types.iter().map(|s| s.to_string()).collect();
-        let slot_cond = if target_types.len() == 1 && target_types[0] == "item" {
-            slot_clause
+        let per_arm_lim = if target_types.len() == 1 {
+            (lim as i64).max(24)
         } else {
-            ""
+            ((lim as i64) / 2).clamp(8, 24)
         };
-        let verified_cond = if include_unverified {
-            ""
-        } else if target_types.iter().all(|t| *t == "item" || *t == "spell") {
-            VERIFIED_ENTRY_SQL
-        } else {
-            VERIFIED_FTS_SQL
-        };
-        let pref_lim = (lim as i64).max(24);
+        let mut union_arms: Vec<String> = Vec::with_capacity(target_types.len());
+        for et in &target_types {
+            let slot_cond = if *et == "item" { slot_clause } else { "" };
+            let verified_cond = if !include_unverified && (*et == "item" || *et == "spell") {
+                VERIFIED_ENTRY_SQL
+            } else {
+                ""
+            };
+            if all_flavors {
+                union_arms.push(format!(
+                    "(SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
+                      FROM codex_entries
+                      WHERE entry_type = '{et}' AND name_lower LIKE $1{slot_cond}{verified_cond}
+                      LIMIT $2)"
+                ));
+            } else if clean_zone.is_empty() {
+                union_arms.push(format!(
+                    "(SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
+                      FROM codex_entries
+                      WHERE flavor = $1 AND entry_type = '{et}' AND name_lower LIKE $2{slot_cond}{verified_cond}
+                      LIMIT $3)"
+                ));
+            } else {
+                union_arms.push(format!(
+                    "(SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
+                      FROM codex_entries
+                      WHERE flavor = $1 AND entry_type = '{et}' AND zone_name = $2 AND name_lower LIKE $3{slot_cond}{verified_cond}
+                      LIMIT $4)"
+                ));
+            }
+        }
+        let sql = union_arms.join(" UNION ALL ");
         let rows = if all_flavors {
-            let sql = format!(
-                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
-                 FROM codex_entries
-                 WHERE entry_type = ANY($1) AND name_lower LIKE $2{slot_cond}{verified_cond}
-                 LIMIT $3"
-            );
             client
-                .query(sql.as_str(), &[&types_arr, &prefix_pat, &pref_lim])
+                .query(sql.as_str(), &[&prefix_pat, &per_arm_lim])
                 .await
                 .ok()
         } else if clean_zone.is_empty() {
-            let sql = format!(
-                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
-                 FROM codex_entries
-                 WHERE flavor = $1 AND entry_type = ANY($2) AND name_lower LIKE $3{slot_cond}{verified_cond}
-                 LIMIT $4"
-            );
             client
-                .query(sql.as_str(), &[&flavor, &types_arr, &prefix_pat, &pref_lim])
+                .query(sql.as_str(), &[&flavor, &prefix_pat, &per_arm_lim])
                 .await
                 .ok()
         } else {
-            let sql = format!(
-                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
-                 FROM codex_entries
-                 WHERE flavor = $1 AND entry_type = ANY($2) AND zone_name = $3 AND name_lower LIKE $4{slot_cond}{verified_cond}
-                 LIMIT $5"
-            );
             client
                 .query(
                     sql.as_str(),
-                    &[&flavor, &types_arr, &clean_zone, &prefix_pat, &pref_lim],
+                    &[&flavor, &clean_zone, &prefix_pat, &per_arm_lim],
                 )
                 .await
                 .ok()
@@ -3336,6 +3357,12 @@ pub async fn query_codex_search_with_slot(
             for r in rows {
                 let et: String = r.get(6);
                 let h = map_codex_entry_search_row(&r, &et, &q_lower, include_item_tooltips);
+                if !h.crowdsourced
+                    && (h.kind == "item" || h.kind == "spell")
+                    && crate::wago_sync::is_dev_placeholder_name(&h.name)
+                {
+                    continue;
+                }
                 if seen.insert((h.flavor.clone(), h.kind.clone(), h.id)) {
                     let score = compute_hit_rank(&h, &q_lower, exact_id);
                     hits.push((score, h));
@@ -3344,10 +3371,12 @@ pub async fn query_codex_search_with_slot(
         }
     }
 
-    // Fast path D: Single GIN full-text + prefix query across `search_tsv` — <10ms
+    // Fast path D: GIN full-text fallback ONLY when prefix scan returned too few hits
+    // (never hit the 914k-row GIN index when prefix B-tree already found results).
+    let fts_threshold = if lim <= 10 { 1 } else { 4 };
     if let Some(ref tsq) = ts_prefix {
-        if q_lower.len() >= 2 && hits.len() < lim {
-            let fts_lim = (lim as i64).max(48);
+        if q_lower.len() >= 2 && hits.len() < fts_threshold {
+            let fts_lim = (lim as i64).max(24);
             let types_arr: Vec<String> = target_types.iter().map(|s| s.to_string()).collect();
             let slot_cond = if target_types.len() == 1 && target_types[0] == "item" {
                 slot_clause
@@ -3396,6 +3425,12 @@ pub async fn query_codex_search_with_slot(
                 for r in rows {
                     let et: String = r.get(6);
                     let h = map_codex_entry_search_row(&r, &et, &q_lower, include_item_tooltips);
+                    if !h.crowdsourced
+                        && (h.kind == "item" || h.kind == "spell")
+                        && crate::wago_sync::is_dev_placeholder_name(&h.name)
+                    {
+                        continue;
+                    }
                     if seen.insert((h.flavor.clone(), h.kind.clone(), h.id)) {
                         let score = compute_hit_rank(&h, &q_lower, exact_id);
                         hits.push((score, h));

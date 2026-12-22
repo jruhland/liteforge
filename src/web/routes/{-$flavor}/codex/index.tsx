@@ -44,18 +44,18 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
       ...(num(search.maxLvl) ? { maxLvl: num(search.maxLvl) } : {}),
       ...(zone ? { zone } : {}),
       ...(["name", "ilvl", "lvl"].includes(sort) ? { sort } : {}),
-      ...(search.unverified === true ||
-      search.unverified === "1" ||
-      search.unverified === "true" ||
-      search.unverified === 1
-        ? { unverified: true }
+      ...(search.unverified === false ||
+      search.unverified === "0" ||
+      search.unverified === "false" ||
+      search.unverified === 0
+        ? { unverified: false }
         : {}),
     };
   },
   loaderDeps: ({ search }) => ({
     q: search.q ?? "",
     kind: search.kind ?? "all",
-    unverified: Boolean(search.unverified),
+    unverified: search.unverified ?? true,
   }),
   loader: ({ params, deps }) =>
     loadCodexIndexData(params.flavor, deps.q, deps.kind, deps.unverified),
@@ -119,7 +119,7 @@ function CodexIndexRouteComponent() {
           params: { flavor: flSlug },
           search: {
             ...search,
-            unverified: next ? true : undefined,
+            unverified: next ? undefined : false,
           },
           replace: true,
         });

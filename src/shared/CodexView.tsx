@@ -233,7 +233,7 @@ export function CodexView(props: CodexViewProps) {
     props.initialKind ?? "all",
   );
   const [includeUnverified, setIncludeUnverified] = useState<boolean>(
-    Boolean(props.initialIncludeUnverified),
+    props.initialIncludeUnverified ?? true,
   );
   useEffect(() => {
     if (props.initialIncludeUnverified !== undefined) {
