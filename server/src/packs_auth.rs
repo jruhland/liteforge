@@ -1277,7 +1277,9 @@ pub async fn bnet_oauth_callback(
             Ok(tok) => (
                 tok.access_token,
                 tok.expires_in.unwrap_or(86_400),
-                tok.scope.unwrap_or_else(|| "openid wow.profile".to_string()),
+                tok.scope
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "openid wow.profile".to_string()),
             ),
             Err(e) => {
                 return record_oauth_error_and_respond(
@@ -1663,10 +1665,29 @@ pub async fn get_auth_me(
     State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    match crate::pg_auth::authenticate_headers_pg(&headers).await {
-        Some(user) => (StatusCode::OK, Json(serde_json::to_value(user).unwrap())).into_response(),
+    // Distinguish transient DB unavailability (503) from invalid/expired sessions (401)
+    // so clients never wipe a valid login during brief database hiccups.
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err((status, body)) => {
+            return (
+                status,
+                [(header::CACHE_CONTROL, "private, no-store")],
+                body,
+            )
+                .into_response();
+        }
+    };
+    match authenticate_headers(&client, &headers).await {
+        Some(user) => (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "private, no-store")],
+            Json(serde_json::to_value(user).unwrap()),
+        )
+            .into_response(),
         None => (
             StatusCode::UNAUTHORIZED,
+            [(header::CACHE_CONTROL, "private, no-store")],
             Json(serde_json::json!({ "error": "Not signed in" })),
         )
             .into_response(),

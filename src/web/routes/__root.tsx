@@ -1374,7 +1374,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
             </Link>
           </nav>
 
-          {webSession && !hasBnetProfileScope && !scopeBannerDismissed && (
+          {webSession &&
+            !hasBnetProfileScope &&
+            myArmoryChars.length === 0 &&
+            !scopeBannerDismissed && (
             <div
               className="lf-topbar-scope-banner"
               role="region"
