@@ -1,26 +1,14 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { flavorToSlug, resolveRouteFlavor } from "../../../shared/flavors";
 import {
-  flavorToSlug,
-  getFlavorInfo,
-  resolveRouteFlavor,
-} from "../../../shared/flavors";
-import {
-  getClientMarketDays,
-  getClientRegion,
   parseGameRegion,
   parseMarketDays,
-  setClientMarketDays,
-  setClientRegion,
   type GameRegion,
   type MarketDays,
 } from "../../../shared/preferences";
 import { sanitizeSearchText } from "../../../shared/safeUrl";
-import { WebMarketView } from "../../../shared/WebMarketView";
-import { loadMarketSsrData } from "../../marketLoader";
-import { resolveServerMarketPrefs, useWebShell } from "../../shellContext";
 
-interface MarketSearchParams {
+interface MarketRedirectSearch {
   q?: string;
   realm?: string;
   item?: number;
@@ -28,8 +16,13 @@ interface MarketSearchParams {
   region?: GameRegion;
 }
 
+/**
+ * Auction House pricing and saved watchlists now live directly inside Codex
+ * (`/{flavor}/codex` with `?list=<id>`, `/{flavor}/codex/item/<id>`, and `/{flavor}/lists`).
+ * Preserve `/{flavor}/market` as a clean redirect so old bookmarks and links never 404.
+ */
 export const Route = createFileRoute("/{-$flavor}/market")({
-  validateSearch: (search: Record<string, unknown>): MarketSearchParams => {
+  validateSearch: (search: Record<string, unknown>): MarketRedirectSearch => {
     const rawItem = Number(search.item);
     const q = sanitizeSearchText(search.q, 120);
     const realm = sanitizeSearchText(search.realm, 64);
@@ -45,139 +38,32 @@ export const Route = createFileRoute("/{-$flavor}/market")({
       ...(region ? { region } : {}),
     };
   },
-  loaderDeps: ({ search }) => ({
-    realm: search.realm,
-    q: search.q,
-    item: search.item,
-    days: search.days,
-    region: search.region,
-  }),
-  loader: async ({ params, deps }) => {
+  beforeLoad: ({ params, search }) => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
-    let effectiveDays: MarketDays;
-    let effectiveRegion: GameRegion;
-
-    if (typeof window === "undefined") {
-      const resolved = await resolveServerMarketPrefs();
-      effectiveDays = deps.days ?? resolved.days;
-      effectiveRegion = deps.region ?? resolved.region;
-    } else {
-      effectiveDays = deps.days ?? getClientMarketDays();
-      effectiveRegion = deps.region ?? getClientRegion();
-      if (deps.days) setClientMarketDays(deps.days);
-      if (deps.region) setClientRegion(deps.region);
+    const slug = flavorToSlug(fl);
+    if (search.item) {
+      throw redirect({
+        to: "/{-$flavor}/codex/$kind/$id",
+        params: {
+          flavor: slug,
+          kind: "item",
+          id: String(search.item),
+        },
+        search: {
+          ...(search.days ? { days: search.days } : {}),
+        },
+      });
     }
-
-    return loadMarketSsrData(
-      fl,
-      deps.realm,
-      deps.q,
-      deps.item,
-      effectiveDays,
-      effectiveRegion,
-    );
+    throw redirect({
+      to: "/{-$flavor}/codex",
+      params: { flavor: slug },
+      search: {
+        ...(search.q ? { q: search.q } : {}),
+        ...(search.days ? { days: search.days } : {}),
+        ...(search.region ? { region: search.region } : {}),
+        ...(search.realm ? { realm: search.realm } : {}),
+      },
+    });
   },
-  head: ({ params }) => {
-    const flLabel = getFlavorInfo(resolveRouteFlavor(params.flavor)).label;
-    const title = `${flLabel} Auction House Market & Price History — LiteForge`;
-    const desc = `Daily OHLC candlestick charts, supply depth, and ${flLabel} Auction House buyout trends (7d / 14d / 30d) on LiteForge.`;
-    return {
-      meta: [
-        { title },
-        { name: "description", content: desc },
-        { property: "og:title", content: title },
-        { property: "og:description", content: desc },
-      ],
-    };
-  },
-  component: MarketRouteComponent,
+  component: () => null,
 });
-
-function MarketRouteComponent() {
-  const loaderData = Route.useLoaderData();
-  const search = Route.useSearch();
-  const params = Route.useParams();
-  const navigate = useNavigate();
-  const { activeFlavor, activeRegion, setActiveRegion, showToast } =
-    useWebShell();
-  const effectiveFlavor = params.flavor
-    ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
-    : activeFlavor;
-  const flSlug = flavorToSlug(effectiveFlavor);
-
-  // Shared URL query params take precedence and update persisted cookies + shell region
-  useEffect(() => {
-    if (search.days) {
-      setClientMarketDays(search.days);
-    }
-  }, [search.days]);
-
-  useEffect(() => {
-    if (search.region && search.region !== activeRegion) {
-      setActiveRegion(search.region);
-    }
-  }, [search.region]);
-
-  const effectiveDays: MarketDays =
-    search.days ?? loaderData.days ?? getClientMarketDays();
-  const effectiveRegion: GameRegion =
-    search.region ?? activeRegion ?? loaderData.region ?? "us";
-
-  return (
-    <WebMarketView
-      activeFlavor={effectiveFlavor}
-      activeRegion={effectiveRegion}
-      days={effectiveDays}
-      initialQuery={search.q}
-      initialRealm={search.realm}
-      initialItemId={search.item}
-      initialData={loaderData}
-      onChangeDays={(nextDays) => {
-        setClientMarketDays(nextDays);
-        void navigate({
-          to: "/{-$flavor}/market",
-          params: { flavor: flSlug },
-          search: {
-            ...search,
-            days: nextDays,
-          },
-          replace: true,
-        });
-      }}
-      onChangeRegion={(nextRegion) => {
-        setActiveRegion(nextRegion);
-        void navigate({
-          to: "/{-$flavor}/market",
-          params: { flavor: flSlug },
-          search: {
-            ...search,
-            region: nextRegion,
-            realm: undefined,
-          },
-          replace: true,
-        });
-      }}
-      onOpenCodexEntity={(kind, id, fl) => {
-        void navigate({
-          to: "/{-$flavor}/codex/$kind/$id",
-          params: {
-            flavor: flavorToSlug(fl || effectiveFlavor),
-            kind,
-            id: String(id),
-          },
-        });
-      }}
-      onOpenCodexItem={(itemId, fl) => {
-        void navigate({
-          to: "/{-$flavor}/codex/$kind/$id",
-          params: {
-            flavor: flavorToSlug(fl || effectiveFlavor),
-            kind: "item",
-            id: String(itemId),
-          },
-        });
-      }}
-      showToast={showToast}
-    />
-  );
-}

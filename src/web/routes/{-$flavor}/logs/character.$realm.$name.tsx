@@ -45,9 +45,9 @@ function LogsCharacterRoute() {
       }}
       onJumpToMarket={(q) => {
         void navigate({
-          to: "/{-$flavor}/market",
+          to: "/{-$flavor}/codex",
           params: { flavor: flSlug },
-          search: { q },
+          search: { q, kind: "item" },
         });
       }}
       showToast={showToast}

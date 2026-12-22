@@ -144,7 +144,13 @@ function rewritePathForFlavor(pathname: string, nextSlug: string): string {
     return `/${nextSlug}/armory`;
   }
   if (section === "market") {
-    return `/${nextSlug}/market`;
+    return `/${nextSlug}/codex`;
+  }
+  if (section === "characters") {
+    return `/${nextSlug}/characters`;
+  }
+  if (section === "lists") {
+    return `/${nextSlug}/lists`;
   }
   if (section === "guides") {
     return `/${nextSlug}/guides`;
@@ -494,20 +500,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     setActiveRegionState(nextRegion);
     setClientRegion(nextRegion);
     const parts = stripFlavorSubParts(location.pathname);
-    if ((parts[0] || "").toLowerCase() === "market") {
+    if ((parts[0] || "").toLowerCase() === "codex" && parts.length === 1) {
       const sp = new URLSearchParams(location.searchStr || "");
-      sp.set("region", nextRegion);
-      sp.delete("realm");
-      const nextSearch: Record<string, unknown> = {};
-      for (const [k, v] of sp.entries()) {
-        nextSearch[k] = k === "item" || k === "days" ? Number(v) : v;
+      if (sp.has("list") || sp.has("region")) {
+        sp.set("region", nextRegion);
+        sp.delete("realm");
+        const nextSearch: Record<string, unknown> = {};
+        for (const [k, v] of sp.entries()) {
+          nextSearch[k] =
+            k === "days" || k === "minLvl" || k === "maxLvl" ? Number(v) : v;
+        }
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flavorToSlug(activeFlavor) },
+          search: nextSearch as never,
+          replace: true,
+        });
       }
-      void navigate({
-        to: "/{-$flavor}/market",
-        params: { flavor: flavorToSlug(activeFlavor) },
-        search: nextSearch as never,
-        replace: true,
-      });
     }
   }
 
@@ -529,7 +538,6 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const isArmory = topSection === "armory";
   const isAddons = topSection === "addons";
   const isLogs = topSection === "logs";
-  const isMarket = topSection === "market";
   const isGuides = topSection === "guides";
   const isGuilds = topSection === "guilds" || topSection === "guild";
   const isPacks = topSection === "packs";
@@ -798,14 +806,6 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   Armory
                 </Link>
                 <Link
-                  to="/{-$flavor}/market"
-                  params={{ flavor: currentFlavorInfo.slug }}
-                  preload="intent"
-                  className={`lf-topnav-link ${isMarket ? "active" : ""}`}
-                >
-                  Market
-                </Link>
-                <Link
                   to="/{-$flavor}/guides"
                   params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
@@ -981,37 +981,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                       )}
 
                       <Link
-                        to="/{-$flavor}/armory"
+                        to="/{-$flavor}/lists"
                         params={{ flavor: currentFlavorInfo.slug }}
                         preload="intent"
                         className="lf-top-dropdown-item"
                         onClick={() => setOpenUserMenu(false)}
                       >
-                        <span>Character Armory</span>
+                        <span>My Lists</span>
                       </Link>
                       <Link
-                        to="/{-$flavor}/armory/planner"
+                        to="/{-$flavor}/characters"
                         params={{ flavor: currentFlavorInfo.slug }}
                         preload="intent"
                         className="lf-top-dropdown-item"
-                        onClick={() => {
-                          setPlannerSeed(null);
-                          setOpenUserMenu(false);
-                        }}
+                        onClick={() => setOpenUserMenu(false)}
                       >
-                        <span>Gear &amp; Talent Planner</span>
+                        <span>My Characters</span>
                       </Link>
-                      <button
-                        type="button"
-                        className="lf-top-dropdown-item"
-                        onClick={() => {
-                          setOpenUserMenu(false);
-                          setWtfBackupsOpen(true);
-                        }}
-                      >
-                        <CloudIcon />
-                        <span>Cloud WTF Backups</span>
-                      </button>
                       <button
                         type="button"
                         className="lf-top-dropdown-item"
@@ -1041,6 +1027,29 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                       >
                         <span>My Packs</span>
                       </Link>
+                      <Link
+                        to="/{-$flavor}/armory/planner"
+                        params={{ flavor: currentFlavorInfo.slug }}
+                        preload="intent"
+                        className="lf-top-dropdown-item"
+                        onClick={() => {
+                          setPlannerSeed(null);
+                          setOpenUserMenu(false);
+                        }}
+                      >
+                        <span>Gear &amp; Talent Planner</span>
+                      </Link>
+                      <button
+                        type="button"
+                        className="lf-top-dropdown-item"
+                        onClick={() => {
+                          setOpenUserMenu(false);
+                          setWtfBackupsOpen(true);
+                        }}
+                      >
+                        <CloudIcon />
+                        <span>Cloud WTF Backups</span>
+                      </button>
                       <a
                         href="https://github.com/jruhland/liteforge/releases/latest"
                         target="_blank"
@@ -1105,14 +1114,6 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
               className={`lf-topnav-link ${isArmory ? "active" : ""}`}
             >
               Armory
-            </Link>
-            <Link
-              to="/{-$flavor}/market"
-              params={{ flavor: currentFlavorInfo.slug }}
-              preload="intent"
-              className={`lf-topnav-link ${isMarket ? "active" : ""}`}
-            >
-              Market
             </Link>
             <Link
               to="/{-$flavor}/guides"
@@ -1354,37 +1355,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 ) : null}
 
                 <Link
-                  to="/{-$flavor}/armory"
+                  to="/{-$flavor}/lists"
                   params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className="lf-top-dropdown-item"
                   onClick={() => setOpenUserMenu(false)}
                 >
-                  <span>Character Armory</span>
+                  <span>My Lists</span>
                 </Link>
                 <Link
-                  to="/{-$flavor}/armory/planner"
+                  to="/{-$flavor}/characters"
                   params={{ flavor: currentFlavorInfo.slug }}
                   preload="intent"
                   className="lf-top-dropdown-item"
-                  onClick={() => {
-                    setPlannerSeed(null);
-                    setOpenUserMenu(false);
-                  }}
+                  onClick={() => setOpenUserMenu(false)}
                 >
-                  <span>Gear &amp; Talent Planner</span>
+                  <span>My Characters</span>
                 </Link>
-                <button
-                  type="button"
-                  className="lf-top-dropdown-item"
-                  onClick={() => {
-                    setOpenUserMenu(false);
-                    setWtfBackupsOpen(true);
-                  }}
-                >
-                  <CloudIcon />
-                  <span>Cloud WTF Backups</span>
-                </button>
                 <button
                   type="button"
                   className="lf-top-dropdown-item"
@@ -1414,6 +1401,29 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 >
                   <span>My Packs</span>
                 </Link>
+                <Link
+                  to="/{-$flavor}/armory/planner"
+                  params={{ flavor: currentFlavorInfo.slug }}
+                  preload="intent"
+                  className="lf-top-dropdown-item"
+                  onClick={() => {
+                    setPlannerSeed(null);
+                    setOpenUserMenu(false);
+                  }}
+                >
+                  <span>Gear &amp; Talent Planner</span>
+                </Link>
+                <button
+                  type="button"
+                  className="lf-top-dropdown-item"
+                  onClick={() => {
+                    setOpenUserMenu(false);
+                    setWtfBackupsOpen(true);
+                  }}
+                >
+                  <CloudIcon />
+                  <span>Cloud WTF Backups</span>
+                </button>
                 <a
                   href="https://github.com/jruhland/liteforge/releases/latest"
                   target="_blank"
@@ -1504,12 +1514,12 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 Character Armory &amp; Planner
               </Link>
               <Link
-                to="/{-$flavor}/market"
+                to="/{-$flavor}/lists"
                 params={{ flavor: currentFlavorInfo.slug }}
                 preload="intent"
                 className="lf-footer-link"
               >
-                Auction House Market
+                My Lists &amp; AH Prices
               </Link>
               <Link
                 to="/{-$flavor}/logs"

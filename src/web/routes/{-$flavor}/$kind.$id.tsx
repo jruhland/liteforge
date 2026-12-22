@@ -14,13 +14,17 @@ export const Route = createFileRoute("/{-$flavor}/$kind/$id")({
 function ShortCodexEntityRouteComponent() {
   const { flavor, entity, codex } = Route.useLoaderData();
   const navigate = useNavigate();
-  const { webSession, showToast } = useWebShell();
+  const { activeRegion, webSession, focusGlobalSearch, showToast } =
+    useWebShell();
   const flSlug = flavorToSlug(flavor);
 
   return (
     <CodexView
       defaultFlavor={flavor}
       initialData={codex}
+      activeRegion={activeRegion}
+      useGlobalSearchBar
+      onFocusGlobalSearch={focusGlobalSearch}
       authUser={webSession?.user ?? null}
       selectedEntity={entity}
       onSelectEntity={(ent) => {
@@ -39,16 +43,6 @@ function ShortCodexEntityRouteComponent() {
             },
           });
         }
-      }}
-      onJumpToMarket={(itemName, itemId) => {
-        void navigate({
-          to: "/{-$flavor}/market",
-          params: { flavor: flSlug },
-          search: {
-            q: itemName,
-            ...(itemId ? { item: itemId } : {}),
-          },
-        });
       }}
       showToast={showToast}
     />

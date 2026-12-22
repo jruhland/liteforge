@@ -125,7 +125,7 @@ function GuidesRouteComponent() {
       }}
       onOpenMarket={() => {
         void navigate({
-          to: "/{-$flavor}/market",
+          to: "/{-$flavor}/codex",
           params: { flavor: flSlug },
         });
       }}

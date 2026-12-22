@@ -39,8 +39,9 @@ interface PalettePage {
 
 const PALETTE_PAGES: PalettePage[] = [
   { id: "news", label: "Blue Tracker / News", description: "Official Blizzard posts & patch updates", keywords: "home news blue posts patches", path: (f) => `/${f}` },
-  { id: "codex", label: "Codex Database", description: "Search items, quests, NPCs, spells & objects", keywords: "db wowhead database items quests npcs spells", path: (f) => `/${f}/codex` },
-  { id: "market", label: "Auction House Market", description: "Live realm price trends & OHLC charts", keywords: "ah gold prices auction economy", path: (f) => `/${f}/market` },
+  { id: "codex", label: "Codex Database & AH", description: "Search items, quests, NPCs, spells, objects & live AH prices", keywords: "db wowhead database items quests npcs spells market ah gold prices", path: (f) => `/${f}/codex` },
+  { id: "lists", label: "My Lists", description: "Saved Codex item watchlists with live Auction House trends", keywords: "lists market ah watchlists prices auction economy", path: (f) => `/${f}/lists` },
+  { id: "characters", label: "My Characters", description: "Your Battle.net & Companion synced character roster", keywords: "my characters roster synced bnet alts", path: (f) => `/${f}/characters` },
   { id: "guilds", label: "Guild Rankings & LFG", description: "Progression leaderboard, public rosters & players LFG", keywords: "guild rankings roster lfg recruitment", path: (f) => `/${f}/guilds` },
   { id: "raids", label: "Public Raid Finder", description: "Browse open PUG raids & soft-reserve signups", keywords: "pug raid finder sr signup calendar", path: (f) => `/${f}/raids` },
   { id: "logs", label: "Combat Logs & Rankings", description: "Uploaded raid parses, boss replays & speedruns", keywords: "wcl parses dps hps replays", path: (f) => `/${f}/logs` },

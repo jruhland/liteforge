@@ -2,17 +2,32 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CopyIcon,
   GlobeIcon,
+  GridIcon,
+  ListIcon,
   RefreshIcon,
   SearchIcon,
   ShareIcon,
-  TrendingUpIcon,
   UploadIcon,
   UserIcon,
 } from "../icons";
 import { CandlestickChart, CopperPrice } from "../marketHelpers";
 import type { OhlcCandle } from "../types";
 import { CodexCommentsSection, hashZoneEntityId } from "./CodexComments";
+import {
+  CodexItemListSaveCard,
+  CodexLandingLists,
+  CodexListFilterPanel,
+} from "./CodexListMarketPanel";
 import { resolveRelatedGuides, type CodexGuideMatchInput } from "./guideLinks";
+import {
+  DEFAULT_GAME_REGION,
+  DEFAULT_MARKET_DAYS,
+  getClientMarketDays,
+  MARKET_DAYS_OPTIONS,
+  setClientMarketDays,
+  type GameRegion,
+  type MarketDays,
+} from "./preferences";
 import {
   DEFAULT_SERVER_BASE,
   isTauriDesktop,
@@ -199,6 +214,17 @@ export interface CodexViewProps {
   initialKind?: CodexEntityKind;
   initialIncludeUnverified?: boolean;
   onToggleIncludeUnverified?: (next: boolean) => void;
+  /** Rich cards vs simple list view for search results and saved lists. */
+  viewMode?: "cards" | "list";
+  onViewModeChange?: (next: "cards" | "list") => void;
+  /** Saved Codex list ID acting as a saved filter with live AH market data. */
+  activeListId?: string | null;
+  onSelectList?: (listId: string | null) => void;
+  activeRegion?: GameRegion;
+  marketDays?: MarketDays;
+  initialRealm?: string;
+  onChangeMarketDays?: (days: MarketDays) => void;
+  onChangeMarketRealm?: (realm: string) => void;
   /** When true (Web routes), rely on the single global top-bar Omnibar instead of rendering a duplicate Codex search bar. */
   useGlobalSearchBar?: boolean;
   onFocusGlobalSearch?: (prefill?: string) => void;
@@ -244,6 +270,50 @@ export function CodexView(props: CodexViewProps) {
     setIncludeUnverified(next);
     props.onToggleIncludeUnverified?.(next);
   };
+  const [internalViewMode, setInternalViewMode] = useState<"cards" | "list">(
+    props.viewMode ?? "list",
+  );
+  const viewMode: "cards" | "list" = props.viewMode ?? internalViewMode;
+  useEffect(() => {
+    if (props.viewMode) setInternalViewMode(props.viewMode);
+  }, [props.viewMode]);
+  const handleChangeViewMode = (next: "cards" | "list") => {
+    setInternalViewMode(next);
+    props.onViewModeChange?.(next);
+  };
+
+  const [internalListId, setInternalListId] = useState<string | null>(
+    props.activeListId ?? null,
+  );
+  const activeListId =
+    props.activeListId !== undefined ? props.activeListId : internalListId;
+  useEffect(() => {
+    if (props.activeListId !== undefined) {
+      setInternalListId(props.activeListId ?? null);
+    }
+  }, [props.activeListId]);
+  const handleSelectList = (next: string | null) => {
+    setInternalListId(next);
+    props.onSelectList?.(next);
+  };
+
+  const [internalMarketDays, setInternalMarketDays] = useState<MarketDays>(
+    () => props.marketDays ?? getClientMarketDays() ?? DEFAULT_MARKET_DAYS,
+  );
+  const effectiveMarketDays: MarketDays =
+    props.marketDays ?? internalMarketDays;
+  useEffect(() => {
+    if (props.marketDays) setInternalMarketDays(props.marketDays);
+  }, [props.marketDays]);
+  const handleChangeMarketDays = (next: MarketDays) => {
+    setInternalMarketDays(next);
+    setClientMarketDays(next);
+    props.onChangeMarketDays?.(next);
+  };
+
+  const effectiveRegion: GameRegion =
+    props.activeRegion ?? DEFAULT_GAME_REGION;
+
   const [codexUiConfig, setCodexUiConfig] = useState<{
     quickSearches: Array<{ label: string; q: string; kind: CodexEntityKind }>;
     categories: Array<{ kind: CodexEntityKind; label: string; desc: string }>;
@@ -642,7 +712,11 @@ export function CodexView(props: CodexViewProps) {
 
   const itemMarketCandles: OhlcCandle[] = useMemo(() => {
     const raw = itemDetail?.market?.candles ?? [];
-    return raw.map(([day, low, high, close], idx, arr) => ({
+    const sliced =
+      raw.length > effectiveMarketDays
+        ? raw.slice(-effectiveMarketDays)
+        : raw;
+    return sliced.map(([day, low, high, close], idx, arr) => ({
       day,
       open: idx > 0 ? arr[idx - 1][3] : close,
       high,
@@ -652,7 +726,7 @@ export function CodexView(props: CodexViewProps) {
         idx === arr.length - 1 ? (itemDetail?.market?.qty ?? null) : null,
       samples: 1,
     }));
-  }, [itemDetail?.market]);
+  }, [itemDetail?.market, effectiveMarketDays]);
 
   async function handleManualDesktopSync() {
     if (!props.activeDesktopClient) return;
@@ -1279,7 +1353,34 @@ export function CodexView(props: CodexViewProps) {
                   </div>
 
                   <div className="lf-section-card">
-                    <h4>Auction House Market</h4>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <h4 style={{ margin: 0 }}>Auction House Market</h4>
+                      <div
+                        className="lf-kind-pills"
+                        role="group"
+                        aria-label="Market timeframe"
+                      >
+                        {MARKET_DAYS_OPTIONS.map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            className={effectiveMarketDays === d ? "active" : ""}
+                            style={{ padding: "2px 7px", fontSize: "0.74rem" }}
+                            onClick={() => handleChangeMarketDays(d)}
+                          >
+                            {d}d
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     {itemDetail.market ? (
                       <div className="lf-market-mini">
                         <div className="lf-market-price-big">
@@ -1293,9 +1394,22 @@ export function CodexView(props: CodexViewProps) {
                             : ""}
                         </div>
                         <div className="meta" style={{ marginTop: "4px" }}>
-                          30d Range:{" "}
-                          <CopperPrice copper={itemDetail.market.lowCopper} /> –{" "}
-                          <CopperPrice copper={itemDetail.market.highCopper} />
+                          {effectiveMarketDays}d Range:{" "}
+                          <CopperPrice
+                            copper={
+                              itemMarketCandles.length > 0
+                                ? Math.min(...itemMarketCandles.map((c) => c.low))
+                                : itemDetail.market.lowCopper
+                            }
+                          />{" "}
+                          –{" "}
+                          <CopperPrice
+                            copper={
+                              itemMarketCandles.length > 0
+                                ? Math.max(...itemMarketCandles.map((c) => c.high))
+                                : itemDetail.market.highCopper
+                            }
+                          />
                         </div>
                         {itemMarketCandles.length >= 2 && (
                           <div style={{ marginTop: "10px" }}>
@@ -1332,22 +1446,6 @@ export function CodexView(props: CodexViewProps) {
                             ))}
                           </div>
                         )}
-                        {props.onJumpToMarket && (
-                          <button
-                            type="button"
-                            className="lf-mini-btn"
-                            style={{ marginTop: "10px", width: "100%", justifyContent: "center" }}
-                            onClick={() =>
-                              props.onJumpToMarket?.(
-                                itemDetail.name,
-                                itemDetail.id,
-                              )
-                            }
-                          >
-                            <TrendingUpIcon />
-                            <span>Open Full Market Terminal →</span>
-                          </button>
-                        )}
                       </div>
                     ) : (
                       <p className="meta">
@@ -1368,6 +1466,13 @@ export function CodexView(props: CodexViewProps) {
                       </span>
                     </button>
                   </div>
+
+                  <CodexItemListSaveCard
+                    flavor={itemDetail.flavor || flavor}
+                    itemId={itemDetail.id}
+                    itemName={itemDetail.name}
+                    notify={notify}
+                  />
 
                   {itemDetail.startsQuest && (
                     <div className="lf-section-card">
@@ -2762,89 +2867,30 @@ export function CodexView(props: CodexViewProps) {
             ) : null}
           </div>
         ) : kindFilter === "area" || factionsMode ? null : !query.trim() && !zoneFilter ? (
-          <div className="lf-codex-results-wrap" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-                gap: 10,
-              }}
-            >
-              {(
-                codexUiConfig?.categories?.length
-                  ? codexUiConfig.categories
-                  : [
-                      { kind: "item" as const, label: "Items", desc: "Gear, weapons, drops & quest rewards" },
-                      { kind: "quest" as const, label: "Quests", desc: "Chains, XP, objectives & rewards" },
-                      { kind: "npc" as const, label: "NPCs", desc: "Bosses, rares, vendors & drop tables" },
-                      { kind: "spell" as const, label: "Spells", desc: "Abilities, ranks & crafted recipes" },
-                      { kind: "object" as const, label: "Objects", desc: "Chests, nodes & interactive spawns" },
-                      { kind: "area" as const, label: "Zones & Maps", desc: "Zones, dungeons, maps, bosses & herbs" },
-                    ]
-              ).map((cat) => (
-                <button
-                  key={cat.kind}
-                  type="button"
-                  className="lf-section-card"
-                  style={{
-                    textAlign: "left",
-                    cursor: "pointer",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                    margin: 0,
-                    borderColor:
-                      kindFilter === cat.kind ? "var(--lf-gold)" : undefined,
-                  }}
-                  onClick={() => {
-                    setKindFilter(cat.kind);
-                    setZoneFilter("");
-                    props.onSearchQueryChange?.(query, cat.kind);
-                    if (cat.kind !== "area") {
-                      if (props.useGlobalSearchBar && props.onFocusGlobalSearch) {
-                        const prefix =
-                          cat.kind === "all" ? "" : `${cat.kind}: `;
-                        props.onFocusGlobalSearch(prefix);
-                      } else {
-                        requestAnimationFrame(() => searchInputRef.current?.focus());
-                      }
-                    }
-                  }}
-                >
-                  <strong style={{ fontSize: "1.02rem" }}>{cat.label}</strong>
-                  <span className="meta" style={{ fontSize: "0.82rem" }}>{cat.desc}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="lf-section-card" style={{ margin: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-                <strong style={{ fontSize: "0.92rem" }}>
-                  {kindFilter === "all"
-                    ? "Start typing above or pick a Quick Search"
-                    : `Search ${kindFilter.charAt(0).toUpperCase() + kindFilter.slice(1)}s above or pick a Quick Search`}
-                </strong>
-                <span className="meta" style={{ fontSize: "0.8rem" }}>
-                  Tip: search by name or numeric ID (e.g. <code>19019</code>)
-                </span>
-              </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {(codexUiConfig?.quickSearches ?? []).map((chip) => (
-                  <button
-                    key={`${chip.kind}:${chip.label}`}
-                    type="button"
-                    className="lf-mini-btn"
-                    onClick={() => {
-                      setKindFilter(chip.kind);
-                      setQuery(chip.q);
-                    }}
-                  >
-                    {chip.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
+          activeListId ? (
+            <CodexListFilterPanel
+              flavor={flavor}
+              listId={activeListId}
+              region={effectiveRegion}
+              days={effectiveMarketDays}
+              initialRealm={props.initialRealm}
+              viewMode={viewMode}
+              onChangeViewMode={handleChangeViewMode}
+              onChangeDays={handleChangeMarketDays}
+              onChangeRealm={props.onChangeMarketRealm}
+              onExitList={() => handleSelectList(null)}
+              onSelectItem={(itemId) =>
+                selectEntity({ kind: "item", id: itemId })
+              }
+              notify={notify}
+            />
+          ) : (
+            <CodexLandingLists
+              flavor={flavor}
+              onSelectList={(id) => handleSelectList(id)}
+              notify={notify}
+            />
+          )
         ) : loadingList ? (
           <div className="empty-state">
             <RefreshIcon />
@@ -2952,29 +2998,246 @@ export function CodexView(props: CodexViewProps) {
                   ? `Showing ${results.length} ${includeUnverified ? "" : "in-game verified "}matches${zoneFilter ? ` in ${zoneFilter}` : ""}`
                   : `Indexed Entries (${results.length})`}
               </span>
-              {(kindFilter === "all" || kindFilter === "item" || kindFilter === "spell") && (
-                <label
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    fontSize: "0.8rem",
-                    color: "var(--lf-ink-muted, #94a3b8)",
-                    cursor: "pointer",
-                    userSelect: "none",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={includeUnverified}
-                    onChange={(e) =>
-                      handleToggleIncludeUnverified(e.currentTarget.checked)
-                    }
-                  />
-                  <span>Include unverified datamined</span>
-                </label>
-              )}
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                {(kindFilter === "all" || kindFilter === "item" || kindFilter === "spell") && (
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      fontSize: "0.8rem",
+                      color: "var(--lf-ink-muted, #94a3b8)",
+                      cursor: "pointer",
+                      userSelect: "none",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeUnverified}
+                      onChange={(e) =>
+                        handleToggleIncludeUnverified(e.currentTarget.checked)
+                      }
+                    />
+                    <span>Include unverified datamined</span>
+                  </label>
+                )}
+                <div className="lf-view-toggle" role="group" aria-label="View mode">
+                  <button
+                    type="button"
+                    className={`lf-view-toggle-btn ${viewMode === "cards" ? "active" : ""}`}
+                    aria-label="Rich card view"
+                    title="Rich card view"
+                    onClick={() => handleChangeViewMode("cards")}
+                  >
+                    <GridIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className={`lf-view-toggle-btn ${viewMode === "list" ? "active" : ""}`}
+                    aria-label="Simple list view"
+                    title="Simple list view"
+                    onClick={() => handleChangeViewMode("list")}
+                  >
+                    <ListIcon />
+                  </button>
+                </div>
+              </div>
             </div>
+
+            {viewMode === "cards" ? (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))",
+                  gap: 10,
+                }}
+              >
+                {results.map((hit) => {
+                  const href = buildCodexPath(hit.flavor || flavor, {
+                    kind: hit.kind,
+                    id: hit.id,
+                  });
+                  const handleAnchorClick = (
+                    e: React.MouseEvent<HTMLAnchorElement>,
+                  ) => {
+                    if (
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.shiftKey ||
+                      e.altKey ||
+                      e.button !== 0
+                    ) {
+                      return;
+                    }
+                    e.preventDefault();
+                    selectEntity({ kind: hit.kind, id: hit.id });
+                  };
+                  return (
+                    <div
+                      key={`${hit.kind}:${hit.id}`}
+                      className="lf-section-card"
+                      style={{
+                        margin: 0,
+                        cursor: "pointer",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        opacity:
+                          !hit.crowdsourced &&
+                          (hit.kind === "item" || hit.kind === "spell")
+                            ? 0.74
+                            : 1,
+                      }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement)?.closest("a, button")) return;
+                        selectEntity({ kind: hit.kind, id: hit.id });
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                          {hit.kind === "item" ? (
+                            <WowItemTrigger
+                              itemId={hit.id}
+                              flavor={hit.flavor || flavor}
+                              showIcon
+                              iconSize={34}
+                              seed={{
+                                name: hit.name,
+                                quality: hit.quality,
+                                icon: hit.icon,
+                                itemLevel: hit.level,
+                                reqLevel: hit.reqLevel,
+                                typeLabel: hit.subtitle,
+                                marketCopper: hit.marketCopper,
+                              }}
+                            >
+                              <a
+                                href={href}
+                                onClick={handleAnchorClick}
+                                style={{
+                                  color: qualityHex(hit.quality),
+                                  fontWeight: 700,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                {hit.name}
+                              </a>
+                            </WowItemTrigger>
+                          ) : hit.kind === "spell" ? (
+                            <WowSpellTrigger
+                              spellId={hit.id}
+                              flavor={hit.flavor || flavor}
+                              showIcon
+                              iconSize={34}
+                              seedName={hit.name}
+                              seedIcon={hit.icon}
+                            >
+                              <a
+                                href={href}
+                                onClick={handleAnchorClick}
+                                style={{
+                                  color: "#7ccdff",
+                                  fontWeight: 700,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                {hit.name}
+                              </a>
+                            </WowSpellTrigger>
+                          ) : (
+                            <a
+                              href={href}
+                              onClick={handleAnchorClick}
+                              style={{
+                                color: "#eef2f9",
+                                fontWeight: 700,
+                                textDecoration: "none",
+                              }}
+                            >
+                              {hit.name}
+                            </a>
+                          )}
+                        </div>
+                        <span className={`lf-kind-tag ${hit.kind}`}>
+                          {hit.kind.toUpperCase()}
+                        </span>
+                      </div>
+
+                      <div
+                        className="meta"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          flexWrap: "wrap",
+                          fontSize: "0.82rem",
+                        }}
+                      >
+                        <span>#{hit.id}</span>
+                        {hit.subtitle && <span>· {hit.subtitle}</span>}
+                        {hit.zone && !hit.subtitle.includes(hit.zone) && (
+                          <button
+                            type="button"
+                            className="lf-inline-zone-link"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openZoneMinimap(hit.zone);
+                            }}
+                          >
+                            · {hit.zone}
+                          </button>
+                        )}
+                      </div>
+
+                      {hit.matchedLine && (
+                        <div
+                          className="meta"
+                          style={{ color: "#5eead4", fontSize: "12px" }}
+                        >
+                          Matched: &ldquo;{hit.matchedLine}&rdquo;
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          marginTop: "auto",
+                          paddingTop: 6,
+                          borderTop: "1px solid rgba(255,255,255,0.06)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          {hit.level > 0 && (
+                            <span className="meta" style={{ fontSize: "0.8rem" }}>
+                              {hit.kind === "item"
+                                ? `iLvl ${hit.level}`
+                                : `Lv ${hit.level}`}
+                            </span>
+                          )}
+                          {hit.isCustomForever && <ForeverCustomBadge />}
+                          {hit.crowdsourced && <CrowdsourcedBadge />}
+                          <FactionBadge faction={hit.faction} />
+                        </div>
+                        {hit.marketCopper ? (
+                          <CopperPrice copper={hit.marketCopper} />
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <table className="lf-data-table">
               <thead>
                 <tr>
@@ -3189,6 +3452,7 @@ export function CodexView(props: CodexViewProps) {
                 })}
               </tbody>
             </table>
+            )}
 
             {zoneFilter && (
               <CodexCommentsSection

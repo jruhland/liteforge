@@ -1,10 +1,20 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { CodexView } from "../../../../shared/CodexView";
 import {
   flavorToSlug,
   getFlavorInfo,
   resolveRouteFlavor,
 } from "../../../../shared/flavors";
+import {
+  getClientMarketDays,
+  parseGameRegion,
+  parseMarketDays,
+  setClientMarketDays,
+  setClientRegion,
+  type GameRegion,
+  type MarketDays,
+} from "../../../../shared/preferences";
 import { sanitizeSearchText } from "../../../../shared/safeUrl";
 import { loadCodexIndexData } from "../../../codexLoader";
 import { useWebShell } from "../../../shellContext";
@@ -19,6 +29,11 @@ export interface CodexSearchParams {
   zone?: string;
   sort?: string;
   unverified?: boolean;
+  view?: "cards" | "list";
+  list?: string;
+  days?: MarketDays;
+  region?: GameRegion;
+  realm?: string;
 }
 
 export const Route = createFileRoute("/{-$flavor}/codex/")({
@@ -33,6 +48,11 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
     const slot = sanitizeSearchText(search.slot, 32).toUpperCase();
     const zone = sanitizeSearchText(search.zone, 80);
     const sort = sanitizeSearchText(search.sort, 16).toLowerCase();
+    const rawView = sanitizeSearchText(search.view, 12).toLowerCase();
+    const list = sanitizeSearchText(search.list, 64);
+    const days = parseMarketDays(search.days);
+    const region = parseGameRegion(search.region);
+    const realm = sanitizeSearchText(search.realm, 64);
     return {
       ...(q ? { q } : {}),
       ...(["item", "quest", "npc", "spell", "object", "area", "all"].includes(kind)
@@ -50,6 +70,13 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
       search.unverified === 0
         ? { unverified: false }
         : {}),
+      ...(rawView === "cards" || rawView === "list"
+        ? { view: rawView as "cards" | "list" }
+        : {}),
+      ...(list ? { list } : {}),
+      ...(days ? { days } : {}),
+      ...(region ? { region } : {}),
+      ...(realm ? { realm } : {}),
     };
   },
   loaderDeps: ({ search }) => ({
@@ -64,8 +91,8 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
     const q = loaderData?.q;
     const title = q
       ? `"${q}" — ${fl.label} Codex Search — LiteForge`
-      : `${fl.label} Codex Database — Items, Quests, NPCs, Spells & Objects — LiteForge`;
-    const desc = `Open crowdsourced ${fl.label} database (${fl.patchTag}): verified drop rates, quest chains, spell tooltips, spawn coordinates, and community tips.`;
+      : `${fl.label} Codex Database — Items, Quests, NPCs, Spells & Auction House — LiteForge`;
+    const desc = `Open crowdsourced ${fl.label} database (${fl.patchTag}): verified drop rates, quest chains, spell tooltips, live Auction House prices, and saved item lists.`;
     return {
       meta: [
         { title },
@@ -83,12 +110,33 @@ function CodexIndexRouteComponent() {
   const search = Route.useSearch();
   const params = Route.useParams();
   const navigate = useNavigate();
-  const { activeFlavor, webSession, focusGlobalSearch, showToast } =
-    useWebShell();
+  const {
+    activeFlavor,
+    activeRegion,
+    setActiveRegion,
+    webSession,
+    focusGlobalSearch,
+    showToast,
+  } = useWebShell();
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
   const flSlug = flavorToSlug(effectiveFlavor);
+
+  // Query params for shared links take precedence and persist to cookies
+  useEffect(() => {
+    if (search.days) setClientMarketDays(search.days);
+  }, [search.days]);
+
+  useEffect(() => {
+    if (search.region && search.region !== activeRegion) {
+      setClientRegion(search.region);
+      setActiveRegion(search.region);
+    }
+  }, [search.region]);
+
+  const effectiveDays: MarketDays = search.days ?? getClientMarketDays();
+  const effectiveRegion: GameRegion = search.region ?? activeRegion;
 
   return (
     <CodexView
@@ -98,6 +146,57 @@ function CodexIndexRouteComponent() {
         kind as "all" | "item" | "quest" | "npc" | "object" | "spell" | "area"
       }
       initialIncludeUnverified={includeUnverified}
+      viewMode={search.view ?? "list"}
+      onViewModeChange={(nextView) => {
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: {
+            ...search,
+            view: nextView === "cards" ? "cards" : undefined,
+          },
+          replace: true,
+        });
+      }}
+      activeListId={search.list ?? null}
+      onSelectList={(listId) => {
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: {
+            ...search,
+            list: listId || undefined,
+            q: listId ? undefined : search.q,
+          },
+          replace: true,
+        });
+      }}
+      activeRegion={effectiveRegion}
+      marketDays={effectiveDays}
+      initialRealm={search.realm}
+      onChangeMarketDays={(nextDays) => {
+        setClientMarketDays(nextDays);
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: {
+            ...search,
+            days: nextDays,
+          },
+          replace: true,
+        });
+      }}
+      onChangeMarketRealm={(nextRealm) => {
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: {
+            ...search,
+            realm: nextRealm || undefined,
+          },
+          replace: true,
+        });
+      }}
       useGlobalSearchBar
       onFocusGlobalSearch={focusGlobalSearch}
       onSearchQueryChange={(nextQ, nextKind) => {
@@ -109,6 +208,7 @@ function CodexIndexRouteComponent() {
             ...search,
             q: trimmedQ || undefined,
             kind: nextKind && nextKind !== "all" ? nextKind : undefined,
+            list: trimmedQ ? undefined : search.list,
           },
           replace: true,
         });
@@ -143,16 +243,6 @@ function CodexIndexRouteComponent() {
             },
           });
         }
-      }}
-      onJumpToMarket={(itemName, itemId) => {
-        void navigate({
-          to: "/{-$flavor}/market",
-          params: { flavor: flSlug },
-          search: {
-            q: itemName,
-            ...(itemId ? { item: itemId } : {}),
-          },
-        });
       }}
       showToast={showToast}
     />

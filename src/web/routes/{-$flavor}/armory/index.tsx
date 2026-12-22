@@ -5,9 +5,28 @@ import {
   getFlavorInfo,
   resolveRouteFlavor,
 } from "../../../../shared/flavors";
+import { sanitizeSearchText } from "../../../../shared/safeUrl";
 import { useWebShell } from "../../../shellContext";
 
+interface ArmorySearchParams {
+  q?: string;
+  class?: string;
+  view?: "cards" | "list";
+}
+
 export const Route = createFileRoute("/{-$flavor}/armory/")({
+  validateSearch: (search: Record<string, unknown>): ArmorySearchParams => {
+    const q = sanitizeSearchText(search.q, 80);
+    const cls = sanitizeSearchText(search.class, 24);
+    const rawView = sanitizeSearchText(search.view, 12).toLowerCase();
+    return {
+      ...(q ? { q } : {}),
+      ...(cls ? { class: cls } : {}),
+      ...(rawView === "list" || rawView === "cards"
+        ? { view: rawView as "cards" | "list" }
+        : {}),
+    };
+  },
   loader: ({ params }) => {
     const flavor = resolveRouteFlavor(params.flavor);
     if (!flavor) throw notFound();
@@ -15,8 +34,8 @@ export const Route = createFileRoute("/{-$flavor}/armory/")({
   },
   head: ({ loaderData }) => {
     const fl = getFlavorInfo(loaderData?.flavor || "forever");
-    const title = `${fl.label} Character Armory & Gear / Talent Planner — LiteForge`;
-    const desc = `Browse public synced ${fl.label} character Armory profiles, inspect 19-slot equipment & enchants, or theorycraft shareable builds in the standalone Gear & 3-Tree Talent Planner.`;
+    const title = `${fl.label} Character Armory Search — LiteForge`;
+    const desc = `Search live synced ${fl.label} character Armory profiles, inspect 19-slot equipment & enchants, or theorycraft shareable builds in the Gear & 3-Tree Talent Planner.`;
     return {
       meta: [
         { title },
@@ -32,6 +51,7 @@ export const Route = createFileRoute("/{-$flavor}/armory/")({
 function ArmoryIndexRouteComponent() {
   const { flavor } = Route.useLoaderData();
   const params = Route.useParams();
+  const search = Route.useSearch();
   const navigate = useNavigate();
   const {
     activeFlavor,
@@ -47,11 +67,28 @@ function ArmoryIndexRouteComponent() {
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
+  const flSlug = flavorToSlug(effectiveFlavor);
 
   return (
     <ArmoryView
       flavor={effectiveFlavor}
       mode="hub"
+      initialQuery={search.q ?? ""}
+      initialClassFilter={search.class ?? ""}
+      viewMode={search.view ?? "cards"}
+      onHubFilterChange={({ q, className, view }) => {
+        const trimmedQ = (q ?? "").trim();
+        void navigate({
+          to: "/{-$flavor}/armory",
+          params: { flavor: flSlug },
+          search: {
+            ...(trimmedQ ? { q: trimmedQ } : {}),
+            ...(className ? { class: className } : {}),
+            ...(view === "list" ? { view: "list" } : {}),
+          },
+          replace: true,
+        });
+      }}
       authUser={webSession?.user ?? null}
       hasBnetProfileScope={hasBnetProfileScope}
       onRequestSignIn={requestSignIn}
@@ -62,6 +99,12 @@ function ArmoryIndexRouteComponent() {
         void navigate({
           to: "/{-$flavor}/armory",
           params: { flavor: flavorToSlug(nextFl) },
+        });
+      }}
+      onNavigateMyCharacters={(fl) => {
+        void navigate({
+          to: "/{-$flavor}/characters",
+          params: { flavor: flavorToSlug(fl) },
         });
       }}
       onNavigateCharacter={(fl, realmSlug, name) => {

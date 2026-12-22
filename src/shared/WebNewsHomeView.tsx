@@ -289,7 +289,7 @@ export function WebNewsHomeView(props: {
             ["/{-$flavor}/raids", "Raid Finder"],
             ["/{-$flavor}/guilds", "Guilds"],
             ["/{-$flavor}/addons", "Addons"],
-            ["/{-$flavor}/market", "Market"],
+            ["/{-$flavor}/lists", "My Lists"],
           ] as const
         ).map(([to, label]) => (
           <Link
@@ -333,9 +333,8 @@ export function WebNewsHomeView(props: {
             return (
               <Link
                 key={mv.id}
-                to="/{-$flavor}/market"
-                params={{ flavor: flInfo.slug }}
-                search={{ q: mv.name, item: mv.id }}
+                to="/{-$flavor}/codex/$kind/$id"
+                params={{ flavor: flInfo.slug, kind: "item", id: String(mv.id) }}
                 preload="intent"
                 className="lf-pulse-chip"
               >

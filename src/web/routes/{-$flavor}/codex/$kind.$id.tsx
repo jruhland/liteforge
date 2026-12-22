@@ -1,10 +1,25 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { CodexView } from "../../../../shared/CodexView";
 import { flavorToSlug } from "../../../../shared/flavors";
+import {
+  getClientMarketDays,
+  parseMarketDays,
+  setClientMarketDays,
+  type MarketDays,
+} from "../../../../shared/preferences";
 import { buildCodexOgMeta, loadCodexEntityData } from "../../../codexLoader";
 import { useWebShell } from "../../../shellContext";
 
+interface CodexEntitySearch {
+  days?: MarketDays;
+}
+
 export const Route = createFileRoute("/{-$flavor}/codex/$kind/$id")({
+  validateSearch: (search: Record<string, unknown>): CodexEntitySearch => {
+    const days = parseMarketDays(search.days);
+    return { ...(days ? { days } : {}) };
+  },
   loader: ({ params }) =>
     loadCodexEntityData(params.flavor, params.kind, params.id),
   head: ({ loaderData }) => buildCodexOgMeta(loaderData),
@@ -13,14 +28,37 @@ export const Route = createFileRoute("/{-$flavor}/codex/$kind/$id")({
 
 function CodexEntityRouteComponent() {
   const { flavor, entity, codex } = Route.useLoaderData();
+  const search = Route.useSearch();
   const navigate = useNavigate();
-  const { webSession, focusGlobalSearch, showToast } = useWebShell();
+  const { activeRegion, webSession, focusGlobalSearch, showToast } =
+    useWebShell();
   const flSlug = flavorToSlug(flavor);
+
+  useEffect(() => {
+    if (search.days) setClientMarketDays(search.days);
+  }, [search.days]);
+
+  const effectiveDays: MarketDays = search.days ?? getClientMarketDays();
 
   return (
     <CodexView
       defaultFlavor={flavor}
       initialData={codex}
+      activeRegion={activeRegion}
+      marketDays={effectiveDays}
+      onChangeMarketDays={(nextDays) => {
+        setClientMarketDays(nextDays);
+        void navigate({
+          to: "/{-$flavor}/codex/$kind/$id",
+          params: {
+            flavor: flSlug,
+            kind: entity.kind,
+            id: String(entity.id),
+          },
+          search: { days: nextDays },
+          replace: true,
+        });
+      }}
       useGlobalSearchBar
       onFocusGlobalSearch={focusGlobalSearch}
       authUser={webSession?.user ?? null}
@@ -41,16 +79,6 @@ function CodexEntityRouteComponent() {
             },
           });
         }
-      }}
-      onJumpToMarket={(itemName, itemId) => {
-        void navigate({
-          to: "/{-$flavor}/market",
-          params: { flavor: flSlug },
-          search: {
-            q: itemName,
-            ...(itemId ? { item: itemId } : {}),
-          },
-        });
       }}
       showToast={showToast}
     />

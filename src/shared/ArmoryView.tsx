@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { GridIcon, ListIcon, SearchIcon } from "../icons";
 import { CharacterBossKillsCard } from "./CharacterBossKillsCard";
 import { CharacterHubTabs } from "./CharacterHubTabs";
 import {
@@ -92,6 +93,15 @@ export interface ArmoryViewProps {
   initialPlannerSeed?: PlannerDraftSeed | null;
   initialPlannerClass?: string;
   initialSheetTab?: ArmorySheetTab;
+  initialQuery?: string;
+  initialClassFilter?: string;
+  viewMode?: "cards" | "list";
+  onHubFilterChange?: (next: {
+    q?: string;
+    className?: string;
+    view?: "cards" | "list";
+  }) => void;
+  onNavigateMyCharacters?: (flavor: string) => void;
   onPlannerClassChange?: (className: string) => void;
   onSheetTabChange?: (tab: ArmorySheetTab) => void;
   authUser?: SharedAuthUser | null;
@@ -2877,12 +2887,17 @@ export function ArmoryView({
   initialPlannerSeed = null,
   initialPlannerClass,
   initialSheetTab,
+  initialQuery = "",
+  initialClassFilter = "",
+  viewMode: controlledHubView,
+  onHubFilterChange,
+  onNavigateMyCharacters,
   onPlannerClassChange,
   onSheetTabChange,
   authUser = null,
-  hasBnetProfileScope,
+  hasBnetProfileScope: _hasBnetProfileScope,
   onRequestSignIn,
-  onRequestBnetProfileScope,
+  onRequestBnetProfileScope: _onRequestBnetProfileScope,
   onFlavorChange,
   onNavigateCharacter,
   onNavigateBuild,
@@ -2890,7 +2905,7 @@ export function ArmoryView({
   onNavigateHub,
   onNavigateCharacterLogs,
   onNavigateCodexItem,
-  onCharactersSynced,
+  onCharactersSynced: _onCharactersSynced,
 }: ArmoryViewProps) {
   const flavor = normalizeGameFlavor(rawFlavor);
   const flavorInfo =
@@ -2898,17 +2913,42 @@ export function ArmoryView({
 
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
 
-  // Hub state
-  const [myChars, setMyChars] = useState<ArmoryCharacterSummary[]>([]);
-  const [myCharsScope, setMyCharsScope] = useState<string>("all");
+  // Hub state (search-only live typeahead)
   const [publicChars, setPublicChars] = useState<ArmoryCharacterSummary[]>([]);
-  const [communityBuilds, setCommunityBuilds] = useState<ArmoryBuildSummary[]>([]);
-  const [myBuilds, setMyBuilds] = useState<ArmoryBuildSummary[]>([]);
-  const [charQuery, setCharQuery] = useState("");
-  const [classFilter, setClassFilter] = useState("");
+  const [charQuery, setCharQuery] = useState(initialQuery);
+  const [classFilter, setClassFilter] = useState(initialClassFilter);
+  const [internalHubView, setInternalHubView] = useState<"cards" | "list">(
+    controlledHubView ?? "cards",
+  );
+  const hubView = controlledHubView ?? internalHubView;
   const [hubLoading, setHubLoading] = useState(false);
-  const [syncingBnet, setSyncingBnet] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCharQuery(initialQuery);
+  }, [initialQuery]);
+
+  useEffect(() => {
+    setClassFilter(initialClassFilter);
+  }, [initialClassFilter]);
+
+  useEffect(() => {
+    if (controlledHubView) setInternalHubView(controlledHubView);
+  }, [controlledHubView]);
+
+  const updateHubQuery = (nextQ: string) => {
+    setCharQuery(nextQ);
+    onHubFilterChange?.({ q: nextQ, className: classFilter, view: hubView });
+  };
+
+  const updateHubClass = (nextClass: string) => {
+    setClassFilter(nextClass);
+    onHubFilterChange?.({ q: charQuery, className: nextClass, view: hubView });
+  };
+
+  const updateHubView = (nextView: "cards" | "list") => {
+    setInternalHubView(nextView);
+    onHubFilterChange?.({ q: charQuery, className: classFilter, view: nextView });
+  };
 
   // Character detail state
   const [charDetail, setCharDetail] = useState<ArmoryCharacterDetail | null>(
@@ -3051,58 +3091,43 @@ export function ArmoryView({
     setSaveErr(null);
   }, [initialPlannerSeed]);
 
-  // Load Hub data
+  // Live typeahead Armory search (only queries when the user enters a search term or selects a class)
   useEffect(() => {
     if (mode !== "hub") return;
+    const trimmed = charQuery.trim();
+    if (!trimmed && !classFilter) {
+      setPublicChars([]);
+      setHubLoading(false);
+      return;
+    }
     let cancelled = false;
     setHubLoading(true);
 
     const timer = setTimeout(() => {
-      const pPublic = sharedClient
+      sharedClient
         .listArmoryCharacters({
           flavor,
-          q: charQuery,
+          q: trimmed,
           className: classFilter,
-          limit: 36,
+          limit: 40,
         })
-        .catch(() => ({ characters: [] }));
-      const pBuilds = sharedClient
-        .listArmoryBuilds({
-          flavor,
-          className: classFilter,
-          scope: "all",
-          q: charQuery,
-          limit: 18,
-        })
-        .catch(() => ({ builds: [] }));
-      const pMineChars = authUser
-        ? sharedClient
-            .getMyArmoryCharacters()
-            .catch(() => ({ characters: [], hasBnetProfileScope: false }))
-        : Promise.resolve({ characters: [], hasBnetProfileScope: false });
-      const pMineBuilds = authUser
-        ? sharedClient
-            .listArmoryBuilds({ scope: "mine", limit: 12 })
-            .catch(() => ({ builds: [] }))
-        : Promise.resolve({ builds: [] });
-
-      void Promise.all([pPublic, pBuilds, pMineChars, pMineBuilds]).then(
-        ([pubRes, bRes, myCharRes, myBRes]) => {
+        .then((pubRes) => {
           if (cancelled) return;
           setPublicChars(pubRes.characters || []);
-          setCommunityBuilds(bRes.builds || []);
-          setMyChars(myCharRes.characters || []);
-          setMyBuilds(myBRes.builds || []);
           setHubLoading(false);
-        },
-      );
-    }, charQuery.trim() ? 150 : 0);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setPublicChars([]);
+          setHubLoading(false);
+        });
+    }, trimmed ? 140 : 0);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, flavor, charQuery, classFilter, authUser?.id]);
+  }, [mode, flavor, charQuery, classFilter]);
 
   // Sync SSR / client fetch for Character Profile mode
   useEffect(() => {
@@ -3202,42 +3227,6 @@ export function ArmoryView({
     }
     setCopiedMsg(label);
     setTimeout(() => setCopiedMsg(null), 2800);
-  }
-
-  async function handleSyncBattleNet() {
-    if (!authUser) {
-      onRequestSignIn?.();
-      return;
-    }
-    if (hasBnetProfileScope === false && onRequestBnetProfileScope) {
-      onRequestBnetProfileScope();
-      return;
-    }
-    setSyncingBnet(true);
-    setSyncNotice(null);
-    try {
-      const res = await sharedClient.syncBnetCharacters();
-      if (res.requiresReauth) {
-        (onRequestBnetProfileScope ?? onRequestSignIn)?.();
-        return;
-      }
-      if (res.characters) {
-        setMyChars(res.characters);
-        onCharactersSynced?.(res.characters);
-      }
-      const foreverCount = (res.characters || []).filter(
-        (c) => c.flavor === "forever",
-      ).length;
-      setSyncNotice(
-        res.syncedCount > 0
-          ? `Synced ${res.syncedCount} character${res.syncedCount === 1 ? "" : "s"} from Battle.net${foreverCount > 0 ? ` (${foreverCount} WoW Forever)` : ""}!`
-          : "Battle.net sync complete (0 characters returned across WoW Forever, Classic & Retail).",
-      );
-    } catch (e) {
-      setSyncNotice(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSyncingBnet(false);
-    }
   }
 
   async function handlePublishPlannerBuild() {
@@ -4334,22 +4323,22 @@ export function ArmoryView({
   }
 
   // ==========================================================================
-  // Render Mode 4: Armory Hub (`/{-$flavor}/armory`)
+  // Render Mode 4: Armory Search (`/{-$flavor}/armory`)
   // ==========================================================================
+  const hasActiveSearch = Boolean(charQuery.trim() || classFilter);
+  const flSlug = flavorToSlug(flavor);
+
   return (
     <div className="lf-armory-wrap">
       <section className="lf-armory-hero">
         <div className="lf-armory-hero-copy">
           <span className="lf-armory-kicker">
-            CHARACTER ARMORY & GEAR / TALENT PLANNER ·{" "}
-            {flavorInfo.shortLabel.toUpperCase()}
+            CHARACTER ARMORY · {flavorInfo.shortLabel.toUpperCase()}
           </span>
-          <h1>Public Character Armory & Theorycraft Planner</h1>
+          <h1>{flavorInfo.shortLabel} Character Armory</h1>
           <p>
-            Sync your characters from Battle.net or{" "}
-            <strong>LiteForge Companion</strong> for shareable public Armory
-            profiles, or theorycraft any gear &amp; 3-tree talent build in the
-            standalone planner.
+            Search live synced characters by name, realm, or guild to inspect
+            equipment, talents, reputations, and raid history.
           </p>
         </div>
 
@@ -4359,24 +4348,37 @@ export function ArmoryView({
             className="lf-btn-primary"
             onClick={() => onNavigatePlanner?.(flavor, null)}
           >
-            ⚒ Open Gear & Talent Planner
+            ⚒ Gear &amp; Talent Planner
           </button>
           {authUser ? (
-            <button
-              type="button"
+            <a
+              href={`/${flSlug}/characters`}
               className="lf-btn-ghost"
-              disabled={syncingBnet}
-              onClick={() => void handleSyncBattleNet()}
+              style={{ textDecoration: "none" }}
+              onClick={(e) => {
+                if (
+                  !onNavigateMyCharacters ||
+                  e.metaKey ||
+                  e.ctrlKey ||
+                  e.shiftKey ||
+                  e.altKey ||
+                  e.button !== 0
+                ) {
+                  return;
+                }
+                e.preventDefault();
+                onNavigateMyCharacters(flavor);
+              }}
             >
-              {syncingBnet ? "Syncing Battle.net..." : "↻ Sync Battle.net Characters"}
-            </button>
+              My Characters
+            </a>
           ) : onRequestSignIn ? (
             <button
               type="button"
               className="lf-btn-ghost"
               onClick={onRequestSignIn}
             >
-              Sign in with Battle.net to Sync Characters
+              Sign in with Battle.net
             </button>
           ) : null}
         </div>
@@ -4386,279 +4388,65 @@ export function ArmoryView({
         <div className="lf-armory-alert ok">✓ {copiedMsg}</div>
       ) : null}
 
-      {syncNotice ? (
-        <div className="lf-armory-alert info">
-          <span>{syncNotice}</span>
-        </div>
-      ) : null}
-
-      {/* Signed-in User's Synced Characters */}
-      {authUser ? (() => {
-        const sortedAllMyChars = [...myChars].sort(
-          (a, b) =>
-            b.level - a.level ||
-            b.avgItemLevel - a.avgItemLevel ||
-            a.name.localeCompare(b.name),
-        );
-        const flavorCounts = new Map<string, number>();
-        for (const c of sortedAllMyChars) {
-          flavorCounts.set(c.flavor, (flavorCounts.get(c.flavor) ?? 0) + 1);
-        }
-        const flavorTabs = Array.from(flavorCounts.entries())
-          .map(([fl, count]) => ({
-            flavor: fl,
-            label: GAME_FLAVORS.find((f) => f.id === fl)?.shortLabel ?? fl,
-            count,
-          }))
-          .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-
-        const effectiveScope =
-          myCharsScope !== "all" && flavorCounts.has(myCharsScope)
-            ? myCharsScope
-            : "all";
-        const visibleMyChars =
-          effectiveScope === "all"
-            ? sortedAllMyChars
-            : sortedAllMyChars.filter((c) => c.flavor === effectiveScope);
-
-        return (
-          <section className="lf-armory-block">
-            <div className="lf-armory-block-head">
-              <div>
-                <h2>My Synced Characters</h2>
-                <span>
-                  Accessible anytime from your Battle.net dropdown menu · Click any character to view or share their public Armory link
-                </span>
-              </div>
-              {flavorTabs.length > 1 && (
-                <div className="lf-kind-pills">
-                  {flavorTabs.map((t) => (
-                    <button
-                      key={t.flavor}
-                      type="button"
-                      className={effectiveScope === t.flavor ? "active" : ""}
-                      onClick={() => setMyCharsScope(t.flavor)}
-                    >
-                      {t.label} ({t.count})
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className={effectiveScope === "all" ? "active" : ""}
-                    onClick={() => setMyCharsScope("all")}
-                  >
-                    All ({sortedAllMyChars.length})
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {visibleMyChars.length === 0 ? (
-              <div className="lf-armory-empty-box">
-                <p>
-                  No characters synced to{" "}
-                  <strong>{formatPublicHandle(authUser.battletag)}</strong> yet.
-                </p>
-                <p style={{ fontSize: 13, opacity: 0.8, marginTop: 4 }}>
-                  Click <strong>Sync Battle.net Characters</strong> above to
-                  import your <strong>WoW Forever</strong>, Classic &amp; Retail
-                  characters from Blizzard, or run{" "}
-                  <code>LiteForgeCompanion</code> with LiteForge Desktop for
-                  live in-game snapshots!
-                </p>
-              </div>
-            ) : (
-              <div className="lf-armory-cards-grid">
-                {visibleMyChars.map((ch) => {
-                  const col = wowClassColor(ch.className);
-                  const relPath = buildPublicCharacterArmoryPath(
-                    ch.flavor,
-                    ch.realmSlug,
-                    ch.name,
-                  );
-                  const navName =
-                    ch.flavor === "forever"
-                      ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
-                      : ch.name;
-                  return (
-                    <div
-                      key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
-                      className="lf-armory-char-card"
-                      style={{ borderColor: `${col}44` }}
-                      onClick={() =>
-                        onNavigateCharacter?.(ch.flavor, ch.realmSlug, navName)
-                      }
-                    >
-                      <div className="lf-armory-card-main">
-                        {ch.avatarUrl ? (
-                          <img
-                            src={ch.avatarUrl}
-                            alt={ch.name}
-                            className="lf-armory-card-avatar"
-                            style={{ borderColor: col }}
-                          />
-                        ) : (
-                          <WowIcon
-                            icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
-                            size={38}
-                            alt={ch.className}
-                          />
-                        )}
-                        <div className="lf-armory-card-meta">
-                          <div className="lf-armory-card-top">
-                            <strong style={{ color: col }}>{ch.name}</strong>
-                            {ch.avgItemLevel > 0 ? (
-                              <span className="lf-armory-ilvl-chip">
-                                iLvl {ch.avgItemLevel}
-                              </span>
-                            ) : null}
-                          </div>
-                          <span>
-                            Lv {ch.level} {ch.race} {ch.className}
-                            {ch.specName ? ` · ${ch.specName}` : ""}
-                          </span>
-                          <span className="lf-armory-card-sub">
-                            {ch.realm} ·{" "}
-                            {GAME_FLAVORS.find((f) => f.id === ch.flavor)
-                              ?.shortLabel || ch.flavor}
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="lf-btn-ghost lf-btn-xs"
-                        title="Copy Public Armory URL"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          copyPublicUrl(relPath);
-                        }}
-                      >
-                        🔗 Share
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        );
-      })() : null}
-
-      {/* Standalone Gear & Talent Planner Builds */}
       <section className="lf-armory-block">
-        <div className="lf-armory-block-head">
-          <div>
-            <h2>Standalone Gear &amp; Talent Builds</h2>
-            <span>
-              Public theorycrafted builds not tied to an in-game character
-            </span>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            flexWrap: "wrap",
+            marginBottom: 14,
+          }}
+        >
+          <div className="search-box" style={{ flex: "1 1 300px" }}>
+            <SearchIcon />
+            <input
+              type="search"
+              value={charQuery}
+              onChange={(e) => updateHubQuery(e.target.value)}
+              placeholder={`Search ${flavorInfo.shortLabel} characters by name, realm, or guild...`}
+              aria-label={`Search ${flavorInfo.shortLabel} Armory`}
+              autoFocus
+            />
+            {charQuery && (
+              <button
+                type="button"
+                className="clear-btn"
+                aria-label="Clear Armory search"
+                onClick={() => updateHubQuery("")}
+              >
+                ×
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            className="lf-btn-primary lf-btn-xs"
-            onClick={() => onNavigatePlanner?.(flavor, null)}
-          >
-            + Create New Build
-          </button>
-        </div>
 
-        {myBuilds.length === 0 && communityBuilds.length === 0 ? (
-          <div className="lf-armory-empty-box">
-            No public Gear &amp; Talent builds saved for{" "}
-            {flavorInfo.shortLabel} yet. Launch the{" "}
+          <div className="lf-view-toggle" role="group" aria-label="View mode">
             <button
               type="button"
-              className="lf-inline-link-btn"
-              onClick={() => onNavigatePlanner?.(flavor, null)}
+              className={`lf-view-toggle-btn ${hubView === "cards" ? "active" : ""}`}
+              aria-label="Rich card view"
+              title="Rich card view"
+              onClick={() => updateHubView("cards")}
             >
-              Standalone Gear &amp; Talent Planner
-            </button>{" "}
-            to publish the first shareable build!
+              <GridIcon />
+            </button>
+            <button
+              type="button"
+              className={`lf-view-toggle-btn ${hubView === "list" ? "active" : ""}`}
+              aria-label="Simple list view"
+              title="Simple list view"
+              onClick={() => updateHubView("list")}
+            >
+              <ListIcon />
+            </button>
           </div>
-        ) : (
-          <div className="lf-armory-cards-grid">
-            {[
-              ...myBuilds,
-              ...communityBuilds.filter(
-                (b) => !myBuilds.some((mb) => mb.code === b.code),
-              ),
-            ]
-              .slice(0, 12)
-              .map((b) => {
-                const col = wowClassColor(b.className);
-                const relPath = buildPublicArmoryBuildPath(b.flavor, b.code);
-                return (
-                  <div
-                    key={b.code}
-                    className="lf-armory-char-card"
-                    style={{ borderColor: `${col}44` }}
-                    onClick={() => onNavigateBuild?.(b.flavor, b.code)}
-                  >
-                    <div className="lf-armory-card-main">
-                      <WowIcon
-                        icon={`classicon_${b.className.toLowerCase().replace(/\s+/g, "")}`}
-                        size={38}
-                        alt={b.className}
-                      />
-                      <div className="lf-armory-card-meta">
-                        <div className="lf-armory-card-top">
-                          <strong style={{ color: col }}>{b.title}</strong>
-                          {b.avgItemLevel > 0 ? (
-                            <span className="lf-armory-ilvl-chip">
-                              iLvl {b.avgItemLevel}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span>
-                          Lv {b.level} {b.className}
-                          {b.specName ? ` · ${b.specName}` : ""}
-                          {b.talentSummary ? ` (${b.talentSummary})` : ""}
-                        </span>
-                        <span className="lf-armory-card-sub">
-                          {b.equippedCount} items · by{" "}
-                          {formatPublicHandle(b.authorName)} · {b.views} views
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="lf-btn-ghost lf-btn-xs"
-                      title="Copy Public Build URL"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        copyPublicUrl(relPath, "Public build link copied!");
-                      }}
-                    >
-                      🔗 Share
-                    </button>
-                  </div>
-                );
-              })}
-          </div>
-        )}
-      </section>
-
-      {/* Public Character Armory Directory */}
-      <section className="lf-armory-block">
-        <div className="lf-armory-block-head">
-          <div>
-            <h2>{flavorInfo.shortLabel} Character Directory</h2>
-            <span>Browse public synced characters across realms &amp; guilds</span>
-          </div>
-          <input
-            type="search"
-            value={charQuery}
-            onChange={(e) => setCharQuery(e.target.value)}
-            placeholder="Search character, realm, or guild..."
-            className="lf-input lf-armory-dir-search"
-          />
         </div>
 
-        <div className="lf-armory-class-pills" style={{ marginBottom: 14 }}>
+        <div className="lf-armory-class-pills" style={{ marginBottom: 16 }}>
           <button
             type="button"
             className={`lf-armory-class-pill ${classFilter === "" ? "active" : ""}`}
-            onClick={() => setClassFilter("")}
+            onClick={() => updateHubClass("")}
           >
             All Classes
           </button>
@@ -4675,7 +4463,7 @@ export function ArmoryView({
                     ? { borderColor: col, color: col, background: `${col}1c` }
                     : undefined
                 }
-                onClick={() => setClassFilter(active ? "" : c.name)}
+                onClick={() => updateHubClass(active ? "" : c.name)}
               >
                 <WowIcon icon={c.icon} size={18} alt={c.name} />
                 <span>{c.name}</span>
@@ -4684,13 +4472,126 @@ export function ArmoryView({
           })}
         </div>
 
-        {hubLoading ? (
-          <div className="lf-armory-empty-box">Loading Armory directory...</div>
+        {!hasActiveSearch ? (
+          <div className="lf-armory-empty-box" style={{ padding: "30px 20px" }}>
+            <p style={{ margin: "0 0 6px", fontWeight: 600 }}>
+              Search the {flavorInfo.shortLabel} Armory
+            </p>
+            <p className="meta" style={{ margin: 0 }}>
+              Start typing a character name, realm, or guild — or filter by
+              class above — to view live Armory profiles.
+            </p>
+          </div>
+        ) : hubLoading ? (
+          <div className="lf-armory-empty-box">Searching Armory...</div>
         ) : publicChars.length === 0 ? (
           <div className="lf-armory-empty-box">
-            No public characters indexed for {flavorInfo.shortLabel} matching
-            your filter yet.
+            No characters found in {flavorInfo.shortLabel} for{" "}
+            <strong>{charQuery.trim() || classFilter}</strong>.
           </div>
+        ) : hubView === "list" ? (
+          <table className="lf-data-table">
+            <thead>
+              <tr>
+                <th>Character</th>
+                <th>Class / Spec</th>
+                <th>Guild &amp; Realm</th>
+                <th style={{ textAlign: "right" }}>Level / iLvl</th>
+                <th style={{ width: 76, textAlign: "right" }}>Share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {publicChars.map((ch) => {
+                const col = wowClassColor(ch.className);
+                const relPath = buildPublicCharacterArmoryPath(
+                  ch.flavor,
+                  ch.realmSlug,
+                  ch.name,
+                );
+                const navName =
+                  ch.flavor === "forever"
+                    ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
+                    : ch.name;
+                return (
+                  <tr
+                    key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
+                    className="clickable"
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement)?.closest("a, button")) return;
+                      onNavigateCharacter?.(ch.flavor, ch.realmSlug, navName);
+                    }}
+                  >
+                    <td>
+                      <a
+                        href={relPath}
+                        onClick={(e) => {
+                          if (
+                            !onNavigateCharacter ||
+                            e.metaKey ||
+                            e.ctrlKey ||
+                            e.shiftKey ||
+                            e.altKey ||
+                            e.button !== 0
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
+                          onNavigateCharacter(ch.flavor, ch.realmSlug, navName);
+                        }}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 8,
+                          color: col,
+                          fontWeight: 700,
+                          textDecoration: "none",
+                        }}
+                      >
+                        <WowIcon
+                          icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
+                          size={22}
+                          alt={ch.className}
+                        />
+                        <span>{ch.name}</span>
+                      </a>
+                    </td>
+                    <td>
+                      {ch.race} {ch.className}
+                      {ch.specName ? ` · ${ch.specName}` : ""}
+                    </td>
+                    <td className="meta">
+                      {ch.guildName ? `<${ch.guildName}> · ` : ""}
+                      {ch.realm}
+                    </td>
+                    <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      <span>Lv {ch.level}</span>
+                      {ch.avgItemLevel > 0 ? (
+                        <span
+                          className="lf-armory-ilvl-chip"
+                          style={{ marginLeft: 8 }}
+                        >
+                          iLvl {ch.avgItemLevel}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td style={{ textAlign: "right" }}>
+                      <button
+                        type="button"
+                        className="lf-btn-ghost lf-btn-xs"
+                        title="Copy Public Armory URL"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          copyPublicUrl(relPath);
+                        }}
+                      >
+                        Share
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         ) : (
           <div className="lf-armory-cards-grid">
             {publicChars.map((ch) => {
@@ -4700,16 +4601,39 @@ export function ArmoryView({
                 ch.realmSlug,
                 ch.name,
               );
+              const navName =
+                ch.flavor === "forever"
+                  ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
+                  : ch.name;
               return (
                 <div
                   key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
                   className="lf-armory-char-card"
                   style={{ borderColor: `${col}44` }}
-                  onClick={() =>
-                    onNavigateCharacter?.(ch.flavor, ch.realmSlug, ch.name)
-                  }
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement)?.closest("a, button")) return;
+                    onNavigateCharacter?.(ch.flavor, ch.realmSlug, navName);
+                  }}
                 >
-                  <div className="lf-armory-card-main">
+                  <a
+                    href={relPath}
+                    className="lf-armory-card-main"
+                    style={{ textDecoration: "none", color: "inherit", flex: 1, minWidth: 0 }}
+                    onClick={(e) => {
+                      if (
+                        !onNavigateCharacter ||
+                        e.metaKey ||
+                        e.ctrlKey ||
+                        e.shiftKey ||
+                        e.altKey ||
+                        e.button !== 0
+                      ) {
+                        return;
+                      }
+                      e.preventDefault();
+                      onNavigateCharacter(ch.flavor, ch.realmSlug, navName);
+                    }}
+                  >
                     {ch.avatarUrl ? (
                       <img
                         src={ch.avatarUrl}
@@ -4742,7 +4666,7 @@ export function ArmoryView({
                         {ch.realm}
                       </span>
                     </div>
-                  </div>
+                  </a>
                   <button
                     type="button"
                     className="lf-btn-ghost lf-btn-xs"
@@ -4752,7 +4676,7 @@ export function ArmoryView({
                       copyPublicUrl(relPath);
                     }}
                   >
-                    🔗
+                    Share
                   </button>
                 </div>
               );
@@ -4760,12 +4684,6 @@ export function ArmoryView({
           </div>
         )}
       </section>
-
-      <CrafterFinderSection
-        flavor={flavor}
-        flavorLabel={flavorInfo.shortLabel}
-        onNavigateCharacter={onNavigateCharacter}
-      />
     </div>
   );
 }
@@ -4902,7 +4820,7 @@ function ArmoryReputationsAndPvpPanel({
   );
 }
 
-function CrafterFinderSection({
+export function CrafterFinderSection({
   flavor,
   flavorLabel,
   onNavigateCharacter,
