@@ -44,6 +44,7 @@ Always import form controls and domain pickers from `src/shared/components` inst
   - Always sanitize URL search params in TanStack Router `validateSearch` with `sanitizeSearchText(raw, maxLen)` to strip control/bidi characters and cap length.
   - Validate every dynamic external `href` with `safeExternalHref()` / `safeLinkHref()` (never bare `href.startsWith("/")`, which allows `//evil.com`).
   - Wrap any `dangerouslySetInnerHTML` with `sanitizeClientHtml()` (backed by server-side `security::sanitize_untrusted_html()` allowlist sanitization), and serialize JSON-LD via `safeJsonLd()`.
+- **Direct Web Battle.net Sign-In:** Always use `useWebShell().bnetSignInUrl` / `useWebShell().requestSignIn` (or `sharedClient.getWebBnetSignInUrl(returnTo)` in shared components), which point directly to `/api/v1/auth/bnet/authorize?return_to=...` as a same-origin relative link (SSR-safe, no `127.0.0.1` hydration mismatch). Never link Web buttons to `/auth/login` — that interstitial page is Desktop-only (`app_callback`).
 
 ## 5. Verification Before Release
 Run all three builds before committing:

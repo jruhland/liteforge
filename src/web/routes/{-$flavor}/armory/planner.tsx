@@ -1,6 +1,5 @@
 import { createFileRoute, notFound, useNavigate } from "@tanstack/react-router";
 import { ArmoryView, type ArmorySheetTab } from "../../../../shared/ArmoryView";
-import { sharedClient } from "../../../../shared/client";
 import {
   flavorToSlug,
   getFlavorInfo,
@@ -61,6 +60,7 @@ function ArmoryPlannerRouteComponent() {
     activeFlavor,
     setActiveFlavor,
     webSession,
+    requestSignIn,
     plannerSeed,
     setPlannerSeed,
   } = useWebShell();
@@ -68,9 +68,6 @@ function ArmoryPlannerRouteComponent() {
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
-  const loginUrl = sharedClient.getWebServerLoginUrl(
-    `/${flavorToSlug(effectiveFlavor)}/armory/planner`,
-  );
 
   return (
     <ArmoryView
@@ -102,9 +99,7 @@ function ArmoryPlannerRouteComponent() {
         });
       }}
       authUser={webSession?.user ?? null}
-      onRequestSignIn={() => {
-        if (typeof window !== "undefined") window.location.href = loginUrl;
-      }}
+      onRequestSignIn={requestSignIn}
       onFlavorChange={(nextFl) => {
         setActiveFlavor(nextFl);
         void navigate({

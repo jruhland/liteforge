@@ -1656,7 +1656,7 @@ export function LogsView(props: LogsViewProps) {
                             typeof window !== "undefined"
                           ) {
                             window.location.href =
-                              sharedClient.getWebServerLoginUrl(
+                              sharedClient.getWebBnetSignInUrl(
                                 window.location.pathname +
                                   window.location.search,
                               );

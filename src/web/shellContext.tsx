@@ -97,6 +97,8 @@ export interface WebShellContextValue {
   setActiveRegion: (region: GameRegion) => void;
   webSession: SharedAuthSession | null;
   setWebSession: (sess: SharedAuthSession | null) => void;
+  bnetSignInUrl: string;
+  requestSignIn: () => void;
   hasBnetProfileScope: boolean;
   requestBnetProfileScope: () => void;
   myArmoryChars: ArmoryCharacterSummary[];
@@ -115,6 +117,8 @@ export const WebShellContext = createContext<WebShellContextValue>({
   setActiveRegion: () => {},
   webSession: null,
   setWebSession: () => {},
+  bnetSignInUrl: "/api/v1/auth/bnet/authorize?return_to=%2F",
+  requestSignIn: () => {},
   hasBnetProfileScope: true,
   requestBnetProfileScope: () => {},
   myArmoryChars: [],

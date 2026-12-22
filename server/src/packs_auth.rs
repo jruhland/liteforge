@@ -648,40 +648,77 @@ pub async fn get_auth_config(headers: HeaderMap) -> impl IntoResponse {
     })
 }
 
-/// Hosted Server Login Page (`GET /auth/login`):
-/// Both the LiteForge Desktop App (passing `?app_callback=...&state=...`) and the LiteForge Web App
-/// (passing `?return_to=/packs`) send users here to sign in using the server's single global
-/// Battle.net Client ID & Secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedBnetAuthParams {
+    app_callback: Option<String>,
+    app_state: Option<String>,
+    return_to: String,
+}
+
+fn normalize_bnet_auth_params(q: &ServerLoginPageQuery) -> NormalizedBnetAuthParams {
+    let app_callback = q
+        .app_callback
+        .as_deref()
+        .and_then(validate_app_callback_url);
+    let app_state = q
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(96)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty());
+    let return_to = validate_web_return_to(q.return_to.as_deref());
+    NormalizedBnetAuthParams {
+        app_callback,
+        app_state,
+        return_to,
+    }
+}
+
+/// Canonical Battle.net OAuth entrypoint shared by direct Web sign-in and the Desktop `/auth/login` page.
+fn build_bnet_authorize_href(params: &NormalizedBnetAuthParams) -> String {
+    append_query_params(
+        "/api/v1/auth/bnet/authorize",
+        &[
+            ("app_callback", params.app_callback.as_deref().unwrap_or("")),
+            ("state", params.app_state.as_deref().unwrap_or("")),
+            ("return_to", &params.return_to),
+        ],
+    )
+}
+
+fn build_blizzard_oauth_authorize_url(
+    client_id: &str,
+    oauth_state: &str,
+    server_callback: &str,
+) -> String {
+    format!(
+        "{}/authorize?client_id={}&scope=openid%20wow.profile&state={}&redirect_uri={}&response_type=code",
+        BNET_OAUTH_BASE,
+        url_encode(client_id),
+        url_encode(oauth_state),
+        url_encode(server_callback)
+    )
+}
+
+/// Hosted Desktop Login Page (`GET /auth/login`):
+/// The LiteForge Desktop App sends users here with `?app_callback=...&state=...` so an already
+/// signed-in browser session can auto-SSO back to Desktop or render the Desktop sign-in page.
+/// Direct Web visitors without `app_callback` are redirected straight into Battle.net OAuth
+/// (or back to `return_to` if already signed in) via the same centralized authorize link.
 pub async fn serve_bnet_login_page(
     State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ServerLoginPageQuery>,
 ) -> impl IntoResponse {
     let configured = server_bnet_credentials().is_some();
-    let app_cb = q
-        .app_callback
-        .as_deref()
-        .and_then(validate_app_callback_url)
-        .unwrap_or_default();
-    let app_state = q
-        .state
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(96)
-        .collect::<String>();
-    let return_to = validate_web_return_to(q.return_to.as_deref());
-
-    let authorize_href = append_query_params(
-        "/api/v1/auth/bnet/authorize",
-        &[
-            ("app_callback", &app_cb),
-            ("state", &app_state),
-            ("return_to", &return_to),
-        ],
-    );
+    let params = normalize_bnet_auth_params(&q);
+    let authorize_href = build_bnet_authorize_href(&params);
 
     // Instant SSO vs. Direct Scope Upgrade:
     // - If the browser already has a valid `lf_session` cookie AND already holds an active
@@ -695,15 +732,18 @@ pub async fn serve_bnet_login_page(
 
         if let Some(user) = existing_user {
             if !q.force_reauth() && user.has_wow_profile_scope {
-                if !app_cb.is_empty() {
+                if let Some(app_cb) = params.app_callback.as_deref() {
                     let maybe_ex_code = match create_session_for_user(&client, user.id, now).await {
                         Ok(tok) => issue_one_time_exchange_code(&client, &tok, now).await.ok(),
                         Err(_) => None,
                     };
                     if let Some(ex_code) = maybe_ex_code {
                         let target = append_query_params(
-                            &app_cb,
-                            &[("code", &ex_code), ("state", &app_state)],
+                            app_cb,
+                            &[
+                                ("code", &ex_code),
+                                ("state", params.app_state.as_deref().unwrap_or("")),
+                            ],
                         );
                         return render_oauth_result_html(
                             true,
@@ -714,13 +754,19 @@ pub async fn serve_bnet_login_page(
                         .into_response();
                     }
                 }
-                return Redirect::to(&return_to).into_response();
+                return Redirect::to(&params.return_to).into_response();
             }
 
             if configured {
                 return Redirect::to(&authorize_href).into_response();
             }
         }
+    }
+
+    // The hosted `/auth/login` interstitial page is only needed for the Desktop App
+    // (`app_callback` present). Web requests jump straight into Battle.net OAuth.
+    if params.app_callback.is_none() && configured {
+        return Redirect::to(&authorize_href).into_response();
     }
 
     let esc = |s: &str| -> String {
@@ -868,25 +914,12 @@ pub async fn authorize_bnet_redirect(
         .into_response();
     };
 
-    let app_cb = q
-        .app_callback
-        .as_deref()
-        .and_then(validate_app_callback_url);
-    let app_state = q
-        .state
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            s.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .take(96)
-                .collect::<String>()
-        });
-    let return_to = Some(validate_web_return_to(q.return_to.as_deref()));
+    let params = normalize_bnet_auth_params(&q);
+    let app_cb = params.app_callback;
+    let app_state = params.app_state;
+    let return_to = Some(params.return_to);
 
     let region = "us".to_string();
-    let oauth_base = BNET_OAUTH_BASE;
 
     let oauth_state = random_hex(24);
     let poll_token = random_hex(32);
@@ -933,13 +966,8 @@ pub async fn authorize_bnet_redirect(
         .into_response();
     }
 
-    let authorize_url = format!(
-        "{}/authorize?client_id={}&scope=openid%20wow.profile&state={}&redirect_uri={}&response_type=code",
-        oauth_base,
-        url_encode(&client_id),
-        url_encode(&oauth_state),
-        url_encode(&server_callback)
-    );
+    let authorize_url =
+        build_blizzard_oauth_authorize_url(&client_id, &oauth_state, &server_callback);
 
     Redirect::to(&authorize_url).into_response()
 }
@@ -1452,7 +1480,7 @@ pub async fn bnet_oauth_callback(
                     .into_response();
             }
 
-            // 2. Web App redirect on our server (when return_to was captured via `/auth/login`).
+            // 2. Web App redirect on our server (when return_to was captured via direct `/api/v1/auth/bnet/authorize` or `/auth/login`).
             // Render a 200 OK first-party HTML document with `Set-Cookie` before jumping via
             // `window.location.replace` so Safari ITP & strict cookie browsers persist `lf_session`
             // cleanly outside the cross-site `battle.net` redirect chain.
@@ -3494,6 +3522,35 @@ mod tests {
             ..Default::default()
         };
         assert!(q_force.force_reauth());
+
+        let web_params = normalize_bnet_auth_params(&ServerLoginPageQuery {
+            return_to: Some("/forever/codex?q=thunderfury".into()),
+            ..Default::default()
+        });
+        assert_eq!(web_params.app_callback, None);
+        assert_eq!(web_params.return_to, "/forever/codex?q=thunderfury");
+        assert_eq!(
+            build_bnet_authorize_href(&web_params),
+            "/api/v1/auth/bnet/authorize?return_to=%2Fforever%2Fcodex%3Fq%3Dthunderfury"
+        );
+
+        let desktop_params = normalize_bnet_auth_params(&ServerLoginPageQuery {
+            app_callback: Some("http://127.0.0.1:49210/auth/callback".into()),
+            state: Some("abc_123-xyz".into()),
+            return_to: Some("//evil.example.com".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            desktop_params.app_callback.as_deref(),
+            Some("http://127.0.0.1:49210/auth/callback")
+        );
+        assert_eq!(desktop_params.app_state.as_deref(), Some("abc_123-xyz"));
+        assert_eq!(desktop_params.return_to, "/");
+        assert!(
+            build_bnet_authorize_href(&desktop_params).starts_with(
+                "/api/v1/auth/bnet/authorize?app_callback=http%3A%2F%2F127.0.0.1%3A49210%2Fauth%2Fcallback&state=abc_123-xyz&return_to=%2F"
+            )
+        );
 
         let addon_payload = serde_json::json!({
             "version": 1,

@@ -358,7 +358,7 @@ export function CodexCommentsSection(props: {
       return;
     }
     if (!isTauriDesktop() && typeof window !== "undefined") {
-      window.location.href = sharedClient.getWebServerLoginUrl(
+      window.location.href = sharedClient.getWebBnetSignInUrl(
         window.location.pathname + window.location.search,
       );
       return;
@@ -862,7 +862,7 @@ export function CodexCommentsSection(props: {
             </button>
           ) : !isTauriDesktop() ? (
             <a
-              href={sharedClient.getWebServerLoginUrl(
+              href={sharedClient.getWebBnetSignInUrl(
                 typeof window !== "undefined"
                   ? window.location.pathname + window.location.search
                   : `/${flInfo.slug}/codex`,

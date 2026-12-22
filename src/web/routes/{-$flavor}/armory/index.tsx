@@ -1,6 +1,5 @@
 import { createFileRoute, notFound, useNavigate } from "@tanstack/react-router";
 import { ArmoryView } from "../../../../shared/ArmoryView";
-import { sharedClient } from "../../../../shared/client";
 import {
   flavorToSlug,
   getFlavorInfo,
@@ -38,6 +37,7 @@ function ArmoryIndexRouteComponent() {
     activeFlavor,
     setActiveFlavor,
     webSession,
+    requestSignIn,
     hasBnetProfileScope,
     requestBnetProfileScope,
     setMyArmoryChars,
@@ -47,9 +47,6 @@ function ArmoryIndexRouteComponent() {
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
-  const loginUrl = sharedClient.getWebServerLoginUrl(
-    `/${flavorToSlug(effectiveFlavor)}/armory`,
-  );
 
   return (
     <ArmoryView
@@ -57,9 +54,7 @@ function ArmoryIndexRouteComponent() {
       mode="hub"
       authUser={webSession?.user ?? null}
       hasBnetProfileScope={hasBnetProfileScope}
-      onRequestSignIn={() => {
-        if (typeof window !== "undefined") window.location.href = loginUrl;
-      }}
+      onRequestSignIn={requestSignIn}
       onRequestBnetProfileScope={requestBnetProfileScope}
       onCharactersSynced={(chars) => setMyArmoryChars(chars)}
       onFlavorChange={(nextFl) => {

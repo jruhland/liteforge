@@ -658,8 +658,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     location.href || location.pathname,
     "/",
   );
-  const loginUrl = sharedClient.getWebServerLoginUrl(returnToPath);
-  const bnetAuthorizeUrl = sharedClient.getWebBnetAuthorizeUrl(returnToPath);
+  const bnetSignInUrl = sharedClient.getWebBnetSignInUrl(returnToPath);
 
   useEffect(() => {
     if (typeof window === "undefined" || !webSession?.user?.id) {
@@ -688,12 +687,16 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     }
   }
 
+  function requestSignIn() {
+    if (typeof window !== "undefined") {
+      window.location.href = bnetSignInUrl;
+    }
+  }
+
   function requestBnetProfileScope() {
     setHasBnetProfileScope(false);
     setScopeBannerDismissed(false);
-    if (typeof window !== "undefined") {
-      window.location.href = bnetAuthorizeUrl;
-    }
+    requestSignIn();
   }
 
   useEffect(() => {
@@ -771,6 +774,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
       },
       webSession,
       setWebSession,
+      bnetSignInUrl,
+      requestSignIn,
       hasBnetProfileScope,
       requestBnetProfileScope,
       myArmoryChars,
@@ -802,7 +807,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
       activeRegion,
       webSession,
       hasBnetProfileScope,
-      bnetAuthorizeUrl,
+      bnetSignInUrl,
       myArmoryChars,
       plannerSeed,
     ],
@@ -1194,7 +1199,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                           </button>
                         ) : (
                           <a
-                            href={bnetAuthorizeUrl}
+                            href={bnetSignInUrl}
                             className="lf-dropdown-sync-btn"
                           >
                             Authorize BNet →
@@ -1350,7 +1355,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   )}
                 </div>
               ) : (
-                <a href={loginUrl} className="lf-top-signin-btn">
+                <a href={bnetSignInUrl} className="lf-top-signin-btn">
                   <UserIcon />
                   <span>Sign In</span>
                 </a>
@@ -1456,7 +1461,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   </span>
                 </div>
                 <div className="lf-topbar-scope-actions">
-                  <a href={bnetAuthorizeUrl} className="lf-topbar-scope-cta">
+                  <a href={bnetSignInUrl} className="lf-topbar-scope-cta">
                     Authorize WoW Profile →
                   </a>
                   <button
@@ -1581,7 +1586,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                     </button>
                   ) : (
                     <a
-                      href={bnetAuthorizeUrl}
+                      href={bnetSignInUrl}
                       className="lf-dropdown-sync-btn"
                     >
                       Authorize BNet →
@@ -2035,7 +2040,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
           onClose={() => setGuildsOpen(false)}
           activeFlavor={activeFlavor}
           authUser={webSession?.user ?? null}
-          loginUrl={loginUrl}
+          loginUrl={bnetSignInUrl}
           showToast={showToast}
         />
         <CloudWtfBackupsModal
@@ -2043,7 +2048,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
           onClose={() => setWtfBackupsOpen(false)}
           activeFlavor={activeFlavor}
           authUser={webSession?.user ?? null}
-          loginUrl={loginUrl}
+          loginUrl={bnetSignInUrl}
           showToast={showToast}
         />
         <CommandPalette

@@ -1,3 +1,4 @@
+import { safeInternalPath } from "./safeUrl";
 import type {
   ArmoryBnetSyncResponse,
   ArmoryBuildDetail,
@@ -130,6 +131,19 @@ export function resolveApiBase(): string {
     }
   }
   return DEFAULT_SERVER_BASE;
+}
+
+/**
+ * Single canonical Battle.net OAuth sign-in / authorization URL for LiteForge Web.
+ * Always hits `/api/v1/auth/bnet/authorize` directly (bypassing the desktop-only `/auth/login`
+ * interstitial page) and stays relative during both SSR and browser hydration so the server
+ * never emits `127.0.0.1:8080` into `<a href>` links.
+ */
+export function buildWebBnetSignInUrl(returnToPath = "/"): string {
+  const safeReturn = safeInternalPath(returnToPath, "/");
+  const base =
+    customServerBase || (isTauriDesktop() ? DEFAULT_SERVER_BASE : "");
+  return `${base}/api/v1/auth/bnet/authorize?return_to=${encodeURIComponent(safeReturn)}`;
 }
 
 const inflightGetRequests = new Map<string, Promise<unknown>>();
@@ -1457,18 +1471,11 @@ export const sharedClient = {
   },
 
   // ==========================================================================
-  // Hosted Server Battle.net Auth Helpers (Web SPA)
+  // Direct Battle.net OAuth Helpers (Web SPA)
   // ==========================================================================
 
-  getWebServerLoginUrl(returnToPath = "/", force = false): string {
-    const safeReturn = returnToPath.startsWith("/") ? returnToPath : "/";
-    const forceParam = force ? "&force=1" : "";
-    return `${resolveApiBase()}/auth/login?return_to=${encodeURIComponent(safeReturn)}${forceParam}`;
-  },
-
-  getWebBnetAuthorizeUrl(returnToPath = "/"): string {
-    const safeReturn = returnToPath.startsWith("/") ? returnToPath : "/";
-    return `${resolveApiBase()}/api/v1/auth/bnet/authorize?return_to=${encodeURIComponent(safeReturn)}`;
+  getWebBnetSignInUrl(returnToPath = "/"): string {
+    return buildWebBnetSignInUrl(returnToPath);
   },
 
   async exchangeWebAuthCode(code: string): Promise<SharedAuthSession> {
