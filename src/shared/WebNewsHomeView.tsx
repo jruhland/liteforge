@@ -429,9 +429,8 @@ export function WebNewsHomeView(props: {
                   >
                     {leadPost.badge}
                   </span>
-                  <span className="lf-blue-cat">{leadPost.categoryLabel}</span>
                   <span className="lf-blue-time">
-                    · {fmtWireDate(leadPost.publishedAt)}
+                    {fmtWireDate(leadPost.publishedAt)}
                   </span>
                   {leadPost.replyCount > 0 && (
                     <span className="lf-blue-time">
@@ -533,22 +532,27 @@ export function WebNewsHomeView(props: {
                             <span className="lf-ed-wire-date">
                               {fmtWireDate(post.publishedAt)}
                             </span>
-                            <span className={`lf-blue-badge ${bCls}`}>
-                              {post.badge}
-                            </span>
                           </div>
 
                           <div className="lf-ed-wire-body">
                             <h3 className="lf-ed-wire-title">{post.title}</h3>
 
-                            <p className="lf-ed-wire-excerpt">{post.excerpt}</p>
+                            {post.excerpt && (
+                              <p className="lf-ed-wire-excerpt">
+                                {post.excerpt}
+                              </p>
+                            )}
 
                             <div className="lf-ed-wire-foot">
                               <span className="lf-ed-wire-author">
                                 {post.authorName}
                               </span>
-                              <span>·</span>
-                              <span>{post.categoryLabel}</span>
+                              {post.isPinned && (
+                                <span className="lf-pinned-pill">Pinned</span>
+                              )}
+                              <span className={`lf-blue-badge ${bCls}`}>
+                                {post.badge}
+                              </span>
                               {post.replyCount > 0 && (
                                 <>
                                   <span>·</span>

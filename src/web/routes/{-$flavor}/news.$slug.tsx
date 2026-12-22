@@ -71,7 +71,6 @@ function NewsArticleRouteComponent() {
           <div className="lf-blue-article-card">
             <div className="lf-blue-meta-top">
               <span className="lf-blue-badge">{post.badge}</span>
-              <span className="lf-blue-cat">{post.categoryLabel}</span>
               <span className="lf-blue-time">{pubDate}</span>
             </div>
 
