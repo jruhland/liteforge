@@ -1,12 +1,13 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { ExternalLinkIcon } from "@liteforge/ui/components/icons";
+import { NewsArticleBody } from "@liteforge/ui/components/news-article-body";
 import { sharedClient } from "@liteforge/ui/lib/client";
 import {
   flavorToSlug,
   getFlavorInfo,
   resolveRouteFlavor,
 } from "@liteforge/ui/lib/flavors";
-import { safeExternalHref, sanitizeClientHtml } from "@liteforge/ui/lib/safe-url";
+import { safeExternalHref } from "@liteforge/ui/lib/safe-url";
 
 export const Route = createFileRoute("/{-$flavor}/news/$slug")({
   loader: async ({ params }) => {
@@ -107,10 +108,7 @@ function NewsArticleRouteComponent() {
               )}
             </div>
 
-            <div
-              className="lf-blue-prose"
-              dangerouslySetInnerHTML={{ __html: sanitizeClientHtml(bodyHtml) }}
-            />
+            <NewsArticleBody html={bodyHtml} />
           </div>
         </article>
 

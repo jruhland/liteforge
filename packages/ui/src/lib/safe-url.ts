@@ -240,3 +240,170 @@ export function sanitizeClientHtml(raw: string): string {
   }
   return container.innerHTML;
 }
+
+export interface ParsedYouTubeVideo {
+  videoId: string;
+  startSeconds?: number;
+  embedUrl: string;
+  watchUrl: string;
+}
+
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+function parseYouTubeTimestamp(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return n > 0 && n < 86_400 ? n : undefined;
+  }
+  const m = trimmed.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+  if (!m) return undefined;
+  const secs =
+    (Number(m[1] || 0) * 3600) +
+    (Number(m[2] || 0) * 60) +
+    Number(m[3] || 0);
+  return secs > 0 && secs < 86_400 ? secs : undefined;
+}
+
+/**
+ * Extracts a validated 11-character YouTube video ID and optional start time from any
+ * standard YouTube URL (`watch?v=`, `youtu.be/`, `/embed/`, `/shorts/`, `/live/`).
+ * Returns a privacy-enhanced `youtube-nocookie.com/embed/...` URL.
+ */
+export function parseYouTubeVideo(rawUrl: string): ParsedYouTubeVideo | null {
+  const safe = safeExternalHref(rawUrl);
+  if (!safe) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(safe);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+  let videoId: string | null = null;
+
+  if (host === "youtu.be") {
+    const seg = parsed.pathname.split("/").filter(Boolean)[0] || "";
+    videoId = seg;
+  } else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+    const segs = parsed.pathname.split("/").filter(Boolean);
+    if (segs[0] === "watch") {
+      videoId = parsed.searchParams.get("v");
+    } else if (
+      (segs[0] === "embed" || segs[0] === "shorts" || segs[0] === "live" || segs[0] === "v") &&
+      segs[1]
+    ) {
+      videoId = segs[1];
+    }
+  } else {
+    return null;
+  }
+
+  if (!videoId || !YOUTUBE_ID_RE.test(videoId)) return null;
+
+  const startSeconds =
+    parseYouTubeTimestamp(parsed.searchParams.get("start")) ??
+    parseYouTubeTimestamp(parsed.searchParams.get("t"));
+  const qs = new URLSearchParams({ rel: "0" });
+  if (startSeconds) qs.set("start", String(startSeconds));
+
+  return {
+    videoId,
+    ...(startSeconds ? { startSeconds } : {}),
+    embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?${qs.toString()}`,
+    watchUrl: `https://www.youtube.com/watch?v=${videoId}${startSeconds ? `&t=${startSeconds}s` : ""}`,
+  };
+}
+
+export type NewsBodySegment =
+  | { type: "html"; html: string }
+  | {
+      type: "youtube";
+      videoId: string;
+      startSeconds?: number;
+      embedUrl: string;
+      watchUrl: string;
+      title?: string;
+    };
+
+const YOUTUBE_ANCHOR_OR_BARE_RE =
+  /<a\b[^>]*\bhref\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/a>|(?<![="'/])(https?:\/\/(?:(?:www\.|m\.)?youtube(?:-nocookie)?\.com\/(?:watch\?[^\s<>"']+|(?:embed|shorts|live)\/[A-Za-z0-9_-]{11}[^\s<>"']*)|youtu\.be\/[A-Za-z0-9_-]{11}[^\s<>"']*))/gi;
+
+function stripTagsToText(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Splits already-sanitized news HTML into alternating safe HTML chunks and inline
+ * playable YouTube video embeds (deterministic on both SSR and client).
+ *
+ * - Converts `<a href="...youtube...">` links and bare YouTube URLs into inline embeds.
+ * - Deduplicates repeated consecutive references to the same video (e.g. Discourse Onebox
+ *   thumbnail + title links for the same video).
+ */
+export function splitHtmlWithYouTubeEmbeds(
+  sanitizedHtml: string,
+): NewsBodySegment[] {
+  if (!sanitizedHtml) return [];
+  const out: NewsBodySegment[] = [];
+  const seenEmbedIds = new Set<string>();
+  let cursor = 0;
+
+  YOUTUBE_ANCHOR_OR_BARE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = YOUTUBE_ANCHOR_OR_BARE_RE.exec(sanitizedHtml)) !== null) {
+    const isAnchor = m[1] !== undefined;
+    const candidateUrl = (isAnchor ? m[1] : m[3] || "")
+      .replace(/&amp;/g, "&")
+      .replace(/[.,);!?]+$/, "");
+    const yt = parseYouTubeVideo(candidateUrl);
+    if (!yt) continue;
+
+    const matchStart = m.index;
+    const matchEnd = matchStart + m[0].length;
+    const anchorText = isAnchor ? stripTagsToText(m[2] || "") : "";
+    const looksLikeRawUrl =
+      !anchorText || /^https?:\/\//i.test(anchorText) || anchorText.includes("youtube.com") || anchorText.includes("youtu.be");
+
+    // If this video was already embedded earlier in the post:
+    // - skip duplicate Discourse onebox/raw-URL links cleanly
+    // - preserve normal descriptive prose links
+    if (seenEmbedIds.has(yt.videoId)) {
+      if (looksLikeRawUrl) {
+        const before = sanitizedHtml.slice(cursor, matchStart);
+        if (before.trim()) out.push({ type: "html", html: before });
+        cursor = matchEnd;
+      }
+      continue;
+    }
+
+    seenEmbedIds.add(yt.videoId);
+    const before = sanitizedHtml.slice(cursor, matchStart);
+    if (before.trim()) {
+      out.push({ type: "html", html: before });
+    }
+    out.push({
+      type: "youtube",
+      videoId: yt.videoId,
+      ...(yt.startSeconds ? { startSeconds: yt.startSeconds } : {}),
+      embedUrl: yt.embedUrl,
+      watchUrl: yt.watchUrl,
+      ...(!looksLikeRawUrl && anchorText ? { title: anchorText } : {}),
+    });
+    cursor = matchEnd;
+  }
+
+  const tail = sanitizedHtml.slice(cursor);
+  if (tail.trim()) {
+    out.push({ type: "html", html: tail });
+  }
+
+  return out;
+}

@@ -489,12 +489,104 @@ fn clean_excerpt_text(raw: &str) -> String {
         .join(" ")
 }
 
+fn is_valid_youtube_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Preserves YouTube video references embedded via raw `<iframe>` or Discourse
+/// `data-video-id="..."` containers as standard `<a>` links *before* strict HTML
+/// sanitization strips `<iframe>` tags, so the client can render safe inline
+/// `youtube-nocookie.com` embeds.
+fn preserve_youtube_embeds_as_links(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+
+    while let Some(iframe_pos) = rest.to_ascii_lowercase().find("<iframe") {
+        out.push_str(&rest[..iframe_pos]);
+        let after_start = &rest[iframe_pos..];
+        let low = after_start.to_ascii_lowercase();
+        let end_pos = if let Some(close_idx) = low.find("</iframe>") {
+            close_idx + "</iframe>".len()
+        } else if let Some(gt_idx) = after_start.find('>') {
+            gt_idx + 1
+        } else {
+            after_start.len()
+        };
+        let snippet = &after_start[..end_pos];
+
+        // Look for `youtube.com/embed/<ID>` or `youtube-nocookie.com/embed/<ID>`
+        let mut extracted_id: Option<&str> = None;
+        for marker in [
+            "youtube.com/embed/",
+            "youtube-nocookie.com/embed/",
+            "youtu.be/",
+        ] {
+            if let Some(mpos) = snippet.to_ascii_lowercase().find(marker) {
+                let candidate_start = mpos + marker.len();
+                let tail = &snippet[candidate_start..];
+                let id_end = tail
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                    .unwrap_or(tail.len());
+                let cand = &tail[..id_end];
+                if is_valid_youtube_id(cand) {
+                    extracted_id = Some(cand);
+                    break;
+                }
+            }
+        }
+        if let Some(vid) = extracted_id {
+            out.push_str(&format!(
+                "<p><a href=\"https://www.youtube.com/watch?v={0}\">https://www.youtube.com/watch?v={0}</a></p>",
+                vid
+            ));
+        }
+        rest = &after_start[end_pos..];
+    }
+    out.push_str(rest);
+
+    // Also handle Discourse lazy-video containers (`data-video-id="XXXXXXXXXXX"`)
+    // that may omit an explicit inner `<a href="...youtube...">` link.
+    let mut final_out = String::with_capacity(out.len());
+    let mut scan = out.as_str();
+    while let Some(pos) = scan.to_ascii_lowercase().find("data-video-id=\"") {
+        let id_start = pos + "data-video-id=\"".len();
+        let after = &scan[id_start..];
+        let id_end = after.find('"').unwrap_or(0);
+        let cand = &after[..id_end];
+        if is_valid_youtube_id(cand) {
+            if let Some(gt_rel) = after[id_end..].find('>') {
+                let tag_close = id_start + id_end + gt_rel + 1;
+                final_out.push_str(&scan[..tag_close]);
+                // Only inject if the link isn't already present immediately after
+                let lookahead = &scan[tag_close..scan.len().min(tag_close + 400)];
+                if !lookahead.contains(cand) {
+                    final_out.push_str(&format!(
+                        "<p><a href=\"https://www.youtube.com/watch?v={0}\">https://www.youtube.com/watch?v={0}</a></p>",
+                        cand
+                    ));
+                }
+                scan = &scan[tag_close..];
+                continue;
+            }
+        }
+        final_out.push_str(&scan[..id_start]);
+        scan = after;
+    }
+    final_out.push_str(scan);
+    final_out
+}
+
 /// Strict server-side sanitizer for Discourse `cooked` HTML:
+/// - Preserves YouTube iframe video IDs as standard links before stripping untrusted `<iframe>` tags.
 /// - Strips dangerous tags/attributes/URIs via `security::sanitize_untrusted_html`.
 /// - Rewrites protocol-relative `//...` and forum-relative `/...` URLs using the post's regional Blizzard host.
 pub fn sanitize_blue_post_html(region: &str, raw: &str) -> String {
     let base = forum_base_for_region(region);
-    let normalized = raw
+    let with_yt_links = preserve_youtube_embeds_as_links(raw);
+    let normalized = with_yt_links
         .replace("src=\"//", "src=\"https://")
         .replace("href=\"//", "href=\"https://")
         .replace("src=\"/en/wow/", &format!("src=\"{}/", base))
@@ -1987,6 +2079,12 @@ mod tests {
 
         let clean_eu = sanitize_blue_post_html("eu", dirty);
         assert!(clean_eu.contains("https://eu.forums.blizzard.com/en/wow/t/foo/123"));
+
+        let yt_dirty = r#"<p>Watch the trailer:</p><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0" onload="evil()"></iframe><iframe src="https://evil.example/phish"></iframe>"#;
+        let yt_clean = sanitize_blue_post_html("us", yt_dirty);
+        assert!(!yt_clean.contains("<iframe"));
+        assert!(!yt_clean.contains("evil.example"));
+        assert!(yt_clean.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
 
         let ts = parse_iso8601_to_unix("2026-12-19T01:26:25.028Z").unwrap();
         assert!(ts > 1_790_000_000);
