@@ -3,9 +3,31 @@ import { useEffect, useState } from "react";
 import { SearchIcon } from "../icons";
 import { sharedClient } from "../shared/client";
 import { buildCodexPath, flavorToSlug, GAME_FLAVORS, getFlavorInfo } from "../shared/flavors";
+import { sanitizeSearchText } from "../shared/safeUrl";
 import type { CodexSearchHit } from "../shared/types";
 import { qualityHex } from "../shared/ui";
 import { WowIcon } from "../shared/WowTooltip";
+
+export function parseCommandSearchPrefix(raw: string): {
+  kind: "all" | "item" | "spell" | "quest" | "npc" | "object" | "guide";
+  term: string;
+} {
+  const clean = sanitizeSearchText(raw, 120);
+  const m = clean.match(/^(item|quest|spell|npc|object|guide):\s*(.*)$/i);
+  if (!m) {
+    return { kind: "all", term: clean };
+  }
+  return {
+    kind: m[1].toLowerCase() as
+      | "item"
+      | "spell"
+      | "quest"
+      | "npc"
+      | "object"
+      | "guide",
+    term: sanitizeSearchText(m[2], 120),
+  };
+}
 
 interface PalettePage {
   id: string;
@@ -34,57 +56,89 @@ const PALETTE_PAGES: PalettePage[] = [
 export function CommandPalette(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialQuery?: string;
   activeFlavor: string;
   onNavigatePath: (path: string) => void;
   onSelectFlavor: (flavorId: string) => void;
   onOpenGuildsModal?: () => void;
   onOpenWtfBackups?: () => void;
 }) {
-  const { open, onOpenChange, activeFlavor } = props;
+  const { open, onOpenChange, initialQuery, activeFlavor } = props;
   const [search, setSearch] = useState("");
   const [hits, setHits] = useState<CodexSearchHit[]>([]);
   const [loading, setLoading] = useState(false);
 
   const flInfo = getFlavorInfo(activeFlavor);
   const flSlug = flavorToSlug(activeFlavor);
+  const parsedSearch = parseCommandSearchPrefix(search);
 
-  // Global Cmd+K / Ctrl+K shortcut
+  // Global Cmd+K / Ctrl+K, `/`, and Escape shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         onOpenChange(!open);
+        return;
+      }
+      if (
+        e.key === "/" &&
+        !open &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        const active = document.activeElement as HTMLElement | null;
+        const tag = active?.tagName;
+        if (
+          tag !== "INPUT" &&
+          tag !== "TEXTAREA" &&
+          tag !== "SELECT" &&
+          !active?.isContentEditable
+        ) {
+          e.preventDefault();
+          onOpenChange(true);
+        }
+        return;
+      }
+      if (e.key === "Escape" && open) {
+        e.preventDefault();
+        onOpenChange(false);
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open, onOpenChange]);
 
-  // Reset search when closed
+  // Seed or reset search when opened/closed
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      if (initialQuery) {
+        setSearch(initialQuery);
+      }
+    } else {
       setSearch("");
       setHits([]);
       setLoading(false);
     }
-  }, [open]);
+  }, [open, initialQuery]);
 
-  // Debounced live Codex search
+  // Debounced live Codex search (supports item:, quest:, spell:, npc:, object:, guide: prefixes)
   useEffect(() => {
-    const q = search.trim();
-    if (!open || q.length < 2) {
+    const parsed = parseCommandSearchPrefix(search);
+    if (!open || parsed.kind === "guide" || parsed.term.length < 2) {
       setHits([]);
       setLoading(false);
       return;
     }
+    const codexKind = parsed.kind;
     let cancelled = false;
     setLoading(true);
     const t = setTimeout(() => {
       void sharedClient
         .searchCodex({
           flavor: activeFlavor,
-          q,
-          kind: "all",
+          q: parsed.term,
+          kind: codexKind,
           limit: 8,
         })
         .then((res) => {
@@ -96,7 +150,7 @@ export function CommandPalette(props: {
         .finally(() => {
           if (!cancelled) setLoading(false);
         });
-    }, 150);
+    }, 130);
     return () => {
       cancelled = true;
       clearTimeout(t);
@@ -108,6 +162,17 @@ export function CommandPalette(props: {
   const go = (path: string) => {
     onOpenChange(false);
     props.onNavigatePath(path);
+  };
+
+  const fullSearchPath = () => {
+    if (parsedSearch.kind === "guide") {
+      return `/${flSlug}/guides`;
+    }
+    const qs = new URLSearchParams();
+    if (parsedSearch.term) qs.set("q", parsedSearch.term);
+    if (parsedSearch.kind !== "all") qs.set("kind", parsedSearch.kind);
+    const queryStr = qs.toString();
+    return queryStr ? `/${flSlug}/codex?${queryStr}` : `/${flSlug}/codex`;
   };
 
   return (
@@ -155,7 +220,7 @@ export function CommandPalette(props: {
               autoFocus
               value={search}
               onValueChange={setSearch}
-              placeholder={`Search ${flInfo.shortLabel} Codex, jump to a page, or switch game…`}
+              placeholder={`Search ${flInfo.shortLabel} (item:, quest:, spell:, npc:, guide:) or jump to a page…`}
               style={{
                 flex: 1,
                 background: "transparent",
@@ -265,13 +330,11 @@ export function CommandPalette(props: {
               </Command.Group>
             ) : null}
 
-            {search.trim().length >= 2 ? (
+            {parsedSearch.term.length >= 2 || parsedSearch.kind === "guide" ? (
               <Command.Group heading="Search Codex" style={{ marginBottom: 8 }}>
                 <Command.Item
                   value={`search full codex ${search}`}
-                  onSelect={() =>
-                    go(`/${flSlug}/codex?q=${encodeURIComponent(search.trim())}`)
-                  }
+                  onSelect={() => go(fullSearchPath())}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -282,7 +345,9 @@ export function CommandPalette(props: {
                   }}
                 >
                   <span style={{ fontSize: "0.88rem", color: "#e5c171", fontWeight: 600 }}>
-                    Search all {flInfo.shortLabel} Codex for “{search.trim()}”
+                    {parsedSearch.kind === "guide"
+                      ? `Browse ${flInfo.shortLabel} Guides`
+                      : `Search all ${flInfo.shortLabel} Codex${parsedSearch.kind !== "all" ? ` (${parsedSearch.kind}s)` : ""} for “${parsedSearch.term}”`}
                   </span>
                   <span className="meta" style={{ fontSize: "0.74rem" }}>Enter →</span>
                 </Command.Item>
@@ -360,7 +425,7 @@ export function CommandPalette(props: {
                       color: "#cbd5e1",
                     }}
                   >
-                    Manage My Guilds &amp; Invite Codes
+                    My Guilds &amp; Invite Codes
                   </Command.Item>
                 ) : null}
                 {props.onOpenWtfBackups ? (
