@@ -130,6 +130,7 @@ pub fn spawn_pg_connector(state: Arc<AppState>) {
                 eprintln!("[pg] WARN backfill stopped: {e}");
             }
             crate::pg_backfill_market::run_market_core_backfills(&state, &client).await;
+            crate::pg_backfill_domain::run_domain_backfills(&state, &client).await;
         }
     });
 }

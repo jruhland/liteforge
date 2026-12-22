@@ -10,7 +10,7 @@ use crate::AppState;
 
 const CHUNK: i64 = 100;
 
-async fn is_completed(client: &tokio_postgres::Client, job: &str) -> bool {
+pub(crate) async fn is_completed(client: &tokio_postgres::Client, job: &str) -> bool {
     client
         .query_opt(
             "SELECT status FROM data_backfill_state WHERE job_name = $1",
@@ -23,7 +23,7 @@ async fn is_completed(client: &tokio_postgres::Client, job: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn mark_completed(client: &tokio_postgres::Client, job: &str, rows: i64) {
+pub(crate) async fn mark_completed(client: &tokio_postgres::Client, job: &str, rows: i64) {
     let _ = client
         .execute(
             "INSERT INTO data_backfill_state (job_name, status, rows_processed, last_error, updated_at)
@@ -36,7 +36,7 @@ async fn mark_completed(client: &tokio_postgres::Client, job: &str, rows: i64) {
         .await;
 }
 
-async fn mark_paused(client: &tokio_postgres::Client, job: &str, rows: i64, err: &str) {
+pub(crate) async fn mark_paused(client: &tokio_postgres::Client, job: &str, rows: i64, err: &str) {
     let _ = client
         .execute(
             "INSERT INTO data_backfill_state (job_name, status, rows_processed, last_error, updated_at)
