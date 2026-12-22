@@ -113,61 +113,293 @@ async fn backfill_all_codex_to_pg(state: &Arc<AppState>, client: &tokio_postgres
     Ok(())
 }
 
-/// Consolidates `codex_spells` into the unified `codex_entries` JSONB table in gentle
-/// 1,000-row chunks inside `sjc`, guarded by `lock_timeout` / `statement_timeout` so
-/// no single chunk can ever hang silently.
+/// Fetches column names for a public table so consolidation never breaks on optional columns.
+async fn pg_table_columns(
+    client: &tokio_postgres::Client,
+    table: &str,
+) -> std::collections::HashSet<String> {
+    client
+        .query(
+            "SELECT column_name FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = $1",
+            &[&table],
+        )
+        .await
+        .map(|rows| rows.into_iter().map(|r| r.get::<_, String>(0)).collect())
+        .unwrap_or_default()
+}
+
+fn spell_jsonb_expr(cols: &std::collections::HashSet<String>) -> String {
+    let mut parts = Vec::new();
+    for c in [
+        "rank_text",
+        "school",
+        "req_level",
+        "class_name",
+        "tooltip_json",
+        "tooltip_lower",
+    ] {
+        if cols.contains(c) {
+            parts.push(format!("'{c}', {c}"));
+        }
+    }
+    if parts.is_empty() {
+        "'{}'::jsonb".to_string()
+    } else {
+        format!("jsonb_build_object({})", parts.join(", "))
+    }
+}
+
+/// Keyset-paginated spell consolidation (`O(log N)` per chunk instead of `OFFSET` scans).
+/// Returns `Ok(rows_processed)` or `Err(pg_err)` on the first failure.
+async fn consolidate_spells_into(
+    client: &tokio_postgres::Client,
+    target: &str,
+    jsonb_expr: &str,
+    chunk: i64,
+) -> Result<i64, String> {
+    let mut last_flavor = String::new();
+    let mut last_id = -1i64;
+    let mut total_processed = 0i64;
+    let mut loops = 0usize;
+    let sql = format!(
+        "WITH batch AS (
+             SELECT flavor, spell_id, name, name_lower, icon, {jsonb_expr} AS data, updated_at
+             FROM codex_spells
+             WHERE (flavor, spell_id) > ($1, $2)
+             ORDER BY flavor, spell_id
+             LIMIT $3
+         ),
+         ins AS (
+             INSERT INTO {target} (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+             SELECT flavor, 'spell', spell_id, name, name_lower, icon, '', data, updated_at
+             FROM batch
+             ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+         )
+         SELECT
+             COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, spell_id DESC LIMIT 1), ''),
+             COALESCE((SELECT spell_id FROM batch ORDER BY flavor DESC, spell_id DESC LIMIT 1), -1),
+             (SELECT COUNT(*)::BIGINT FROM batch)"
+    );
+
+    loop {
+        let row = client
+            .query_one(&sql, &[&last_flavor, &last_id, &chunk])
+            .await
+            .map_err(|e| format!("chunk after ({last_flavor},{last_id}) failed: {e}"))?;
+        let next_flavor: String = row.get(0);
+        let next_id: i64 = row.get(1);
+        let batch_len: i64 = row.get(2);
+        if batch_len == 0 {
+            break;
+        }
+        total_processed += batch_len;
+        last_flavor = next_flavor;
+        last_id = next_id;
+        loops += 1;
+        if loops == 1 || loops % 15 == 0 {
+            eprintln!("[pg] {target} spells progress: processed={total_processed} cursor=({last_flavor},{last_id})");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Ok(total_processed)
+}
+
+/// Keyset-paginated item load into the fresh unindexed `codex_catalog` table.
+async fn consolidate_items_into_catalog(
+    client: &tokio_postgres::Client,
+    chunk: i64,
+) -> Result<i64, String> {
+    let mut last_flavor = String::new();
+    let mut last_id = -1i64;
+    let mut total_processed = 0i64;
+    let mut loops = 0usize;
+    let cols = pg_table_columns(client, "codex_items").await;
+    let mut json_parts = Vec::new();
+    for c in [
+        "quality",
+        "item_level",
+        "req_level",
+        "sell_copper",
+        "subtype_label",
+        "tooltip_lower",
+    ] {
+        if cols.contains(c) {
+            json_parts.push(format!("'{c}', {c}"));
+        }
+    }
+    let jsonb_expr = if json_parts.is_empty() {
+        "'{}'::jsonb".to_string()
+    } else {
+        format!("jsonb_build_object({})", json_parts.join(", "))
+    };
+    let sql = format!(
+        "WITH batch AS (
+             SELECT flavor, item_id, name, name_lower, icon, {jsonb_expr} AS data, updated_at
+             FROM codex_items
+             WHERE (flavor, item_id) > ($1, $2)
+             ORDER BY flavor, item_id
+             LIMIT $3
+         ),
+         ins AS (
+             INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+             SELECT flavor, 'item', item_id, name, name_lower, icon, '', data, updated_at
+             FROM batch
+             ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+         )
+         SELECT
+             COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, item_id DESC LIMIT 1), ''),
+             COALESCE((SELECT item_id FROM batch ORDER BY flavor DESC, item_id DESC LIMIT 1), -1),
+             (SELECT COUNT(*)::BIGINT FROM batch)"
+    );
+    loop {
+        let row = client
+            .query_one(&sql, &[&last_flavor, &last_id, &chunk])
+            .await
+            .map_err(|e| format!("item chunk after ({last_flavor},{last_id}) failed: {e}"))?;
+        let next_flavor: String = row.get(0);
+        let next_id: i64 = row.get(1);
+        let batch_len: i64 = row.get(2);
+        if batch_len == 0 {
+            break;
+        }
+        total_processed += batch_len;
+        last_flavor = next_flavor;
+        last_id = next_id;
+        loops += 1;
+        if loops == 1 || loops % 15 == 0 {
+            eprintln!("[pg] codex_catalog items progress: processed={total_processed} cursor=({last_flavor},{last_id})");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Ok(total_processed)
+}
+
+/// Builds the fresh unindexed `codex_catalog` table, loads all 6 typed tables using keyset
+/// pagination with zero GIN write amplification, then adds `search_tsv` + indexes once.
+async fn build_and_load_codex_catalog(
+    client: &tokio_postgres::Client,
+    spell_jsonb_expr: &str,
+) -> Result<(), String> {
+    eprintln!("[pg] codex_catalog fallback: creating unindexed table");
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS codex_catalog (
+                flavor TEXT NOT NULL,
+                entry_type TEXT NOT NULL,
+                entry_id BIGINT NOT NULL,
+                name TEXT NOT NULL,
+                name_lower TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '',
+                zone_name TEXT NOT NULL DEFAULT '',
+                data JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at BIGINT NOT NULL DEFAULT 0,
+                PRIMARY KEY (flavor, entry_type, entry_id)
+            );",
+        )
+        .await
+        .map_err(|e| format!("create codex_catalog failed: {e}"))?;
+
+    for (label, sql) in [
+        (
+            "area",
+            "INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+             SELECT flavor, 'area', area_id, name, LOWER(name), '', zone_key,
+                    jsonb_build_object('continent_id', continent_id, 'parent_area_id', parent_area_id, 'exploration_level', exploration_level),
+                    updated_at
+             FROM codex_areas
+             ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING",
+        ),
+        (
+            "quest",
+            "INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+             SELECT flavor, 'quest', quest_id, name, name_lower, '', zone_name,
+                    jsonb_build_object('req_level', req_level, 'quest_level', quest_level, 'objectives', objectives, 'description', description),
+                    updated_at
+             FROM codex_quests
+             ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING",
+        ),
+        (
+            "npc",
+            "INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+             SELECT flavor, 'npc', npc_id, name, name_lower, '', zone_name,
+                    jsonb_build_object('min_level', min_level, 'max_level', max_level, 'creature_type', creature_type, 'classification', classification),
+                    updated_at
+             FROM codex_npcs
+             ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING",
+        ),
+        (
+            "object",
+            "INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+             SELECT flavor, 'object', object_id, name, name_lower, '', zone_name,
+                    jsonb_build_object('object_type', object_type),
+                    updated_at
+             FROM codex_objects
+             ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING",
+        ),
+    ] {
+        match client.execute(sql, &[]).await {
+            Ok(n) => eprintln!("[pg] codex_catalog {label}s loaded (+{n})"),
+            Err(e) => eprintln!("[pg] WARN codex_catalog {label}s failed: {e}"),
+        }
+    }
+
+    let items = consolidate_items_into_catalog(client, 2_000).await?;
+    eprintln!("[pg] codex_catalog items complete (processed={items})");
+    let spells = consolidate_spells_into(client, "codex_catalog", spell_jsonb_expr, 2_000).await?;
+    eprintln!("[pg] codex_catalog spells complete (processed={spells})");
+
+    // Temporarily lift statement_timeout only for the single end-of-load index build.
+    let _ = client.execute("SET statement_timeout = '10min'", &[]).await;
+    eprintln!("[pg] codex_catalog building search_tsv + indexes...");
+    let idx_res = client
+        .batch_execute(
+            "ALTER TABLE codex_catalog
+             ADD COLUMN IF NOT EXISTS search_tsv tsvector
+             GENERATED ALWAYS AS (
+                 to_tsvector('english', COALESCE(name, '') || ' ' || COALESCE(zone_name, ''))
+             ) STORED;
+             CREATE INDEX IF NOT EXISTS idx_codex_catalog_search_tsv ON codex_catalog USING GIN (search_tsv);
+             CREATE INDEX IF NOT EXISTS idx_codex_catalog_type_name ON codex_catalog (flavor, entry_type, name_lower text_pattern_ops);
+             ANALYZE codex_catalog;",
+        )
+        .await;
+    match idx_res {
+        Ok(()) => eprintln!("[pg] codex_catalog indexes + ANALYZE complete"),
+        Err(e) => eprintln!("[pg] WARN codex_catalog index build failed: {e}"),
+    }
+    let _ = client.execute("RESET statement_timeout", &[]).await;
+    Ok(())
+}
+
+/// Consolidates typed Codex tables into a single unified JSONB table using keyset pagination,
+/// guarded by `lock_timeout` / `statement_timeout`. If `codex_entries` is locked or too slow
+/// due to live GIN index maintenance on `dev-256`, automatically falls back to loading a fresh
+/// unindexed `codex_catalog` table and building indexes once at the end.
 async fn consolidate_codex_entries(client: &tokio_postgres::Client) -> Result<(), String> {
     let _ = client.execute("SET lock_timeout = '5s'", &[]).await;
     let _ = client.execute("SET statement_timeout = '30s'", &[]).await;
-    let spells_total = pg_table_count(client, "codex_spells").await;
-    const CHUNK: i64 = 1_000;
-    let mut offset = 0i64;
-    let mut loops = 0usize;
-    eprintln!("[pg] codex_entries spell consolidation starting (total={spells_total}, chunk={CHUNK})");
-    while offset < spells_total {
-        let res = client
-            .execute(
-                "INSERT INTO codex_entries (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
-                 SELECT flavor, 'spell', spell_id, name, name_lower, icon, '',
-                        jsonb_build_object(
-                            'rank_text', rank_text,
-                            'school', school,
-                            'req_level', req_level,
-                            'class_name', class_name,
-                            'tooltip_json', tooltip_json,
-                            'tooltip_lower', tooltip_lower
-                        ),
-                        updated_at
-                 FROM codex_spells
-                 ORDER BY flavor, spell_id
-                 LIMIT $1 OFFSET $2
-                 ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING",
-                &[&CHUNK, &offset],
-            )
-            .await;
-        match res {
-            Ok(inserted) => {
-                if loops == 0 || loops % 25 == 0 || offset + CHUNK >= spells_total {
-                    eprintln!(
-                        "[pg] codex_entries spells: offset={}/{} (+{inserted})",
-                        offset + CHUNK.min(spells_total - offset),
-                        spells_total
-                    );
-                }
-            }
-            Err(e) => {
-                eprintln!("[pg] WARN codex_entries chunk at {offset} failed: {e}");
-                break;
-            }
+    let spell_cols = pg_table_columns(client, "codex_spells").await;
+    let jsonb_expr = spell_jsonb_expr(&spell_cols);
+    eprintln!("[pg] codex_entries keyset spell consolidation starting (chunk=1000)");
+
+    match consolidate_spells_into(client, "codex_entries", &jsonb_expr, 1_000).await {
+        Ok(processed) => {
+            eprintln!("[pg] codex_entries spells complete (processed={processed})");
+            let _ = client.execute("RESET statement_timeout", &[]).await;
+            let _ = client.execute("RESET lock_timeout", &[]).await;
+            let _ = client.execute("ANALYZE codex_entries", &[]).await;
+            eprintln!("[pg] codex_entries consolidation complete + ANALYZE done");
         }
-        offset += CHUNK;
-        loops += 1;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        Err(e) => {
+            eprintln!("[pg] WARN codex_entries blocked ({e}); switching to fresh unindexed codex_catalog");
+            if let Err(fe) = build_and_load_codex_catalog(client, &jsonb_expr).await {
+                eprintln!("[pg] WARN codex_catalog fallback failed: {fe}");
+            }
+            let _ = client.execute("RESET statement_timeout", &[]).await;
+            let _ = client.execute("RESET lock_timeout", &[]).await;
+        }
     }
-    let _ = client.execute("RESET statement_timeout", &[]).await;
-    let _ = client.execute("RESET lock_timeout", &[]).await;
-    let _ = client.execute("ANALYZE codex_entries", &[]).await;
-    eprintln!("[pg] codex_entries consolidation complete + ANALYZE done");
     Ok(())
 }
 
