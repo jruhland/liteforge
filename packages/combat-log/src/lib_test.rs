@@ -149,4 +149,26 @@ fn parses_forever_two_word_names_combatant_info_gear_casts_and_multi_instance_zo
         split_player_name_realm("Antonio-Sanctus-PvP-US"),
         ("Antonio Sanctus".to_string(), "PvP".to_string(), Some("us".to_string()))
     );
+
+    // Smart session splitter cleanly separates Onyxia's Lair and Hyjal Summit into 2 reports
+    // while preserving each fight's exact raw_start_line..raw_end_line pointers!
+    let orig_hyjal_start_line = report.fights[1].summary.raw_start_line;
+    let sessions = split_parsed_report_by_session(report);
+    assert_eq!(sessions.len(), 2);
+
+    assert_eq!(sessions[0].zone_name, "Onyxia's Lair");
+    assert_eq!(sessions[0].boss_kills, 1);
+    assert_eq!(sessions[0].wipes, 0);
+    assert_eq!(sessions[0].fights.len(), 1);
+    assert_eq!(sessions[0].fights[0].summary.fight_id, 1);
+    assert_eq!(sessions[0].participants.len(), 2);
+
+    assert_eq!(sessions[1].zone_name, "Hyjal Summit");
+    assert_eq!(sessions[1].boss_kills, 1);
+    assert_eq!(sessions[1].wipes, 1);
+    assert_eq!(sessions[1].fights.len(), 2);
+    assert_eq!(sessions[1].fights[0].summary.fight_id, 1);
+    assert_eq!(sessions[1].fights[1].summary.fight_id, 2);
+    assert_eq!(sessions[1].fights[0].summary.raw_start_line, orig_hyjal_start_line);
+    assert_eq!(sessions[1].participants.len(), 1);
 }

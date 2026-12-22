@@ -29,11 +29,18 @@ import {
 import {
   AbilityBreakdownTable,
   buildArmoryCharacterHref,
+  buildCodexAreaHref,
+  buildCodexItemSearchHref,
+  buildCodexNpcHref,
+  buildPlayerParseHref,
   CastsBreakdownTable,
+  CodexAuraChip,
   CodexSpellLink,
+  EquippedGearGrid,
   PlayerDrilldownPanel,
 } from "./logs-player-drilldown";
 import type {
+  ArmoryCharacterDetail,
   DesktopClientLoggingStatus,
   DesktopLocalCombatLogPreview,
   LiteForgeGuild,
@@ -317,16 +324,19 @@ function RaidPrepCostChecker({
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <div
+                <a
+                  href={buildCodexItemSearchHref(flavor, it.name)}
+                  className="lf-log-codex-link"
                   style={{
                     fontWeight: 600,
                     whiteSpace: "nowrap",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
+                    display: "block",
                   }}
                 >
                   {it.name}
-                </div>
+                </a>
                 <div className="meta" style={{ fontSize: "11px" }}>
                   {it.usedCount}/{prepSummary.totalPlayers} used
                   {it.missingCount > 0 ? ` · ${it.missingCount} missing` : ""}
@@ -354,6 +364,7 @@ export interface LogsViewProps {
   defaultFlavor?: string;
   initialReports?: LogReportListItem[];
   initialOverview?: LogReportOverview | null;
+  initialFightDetail?: LogFightDetailPayload | null;
   activeDesktopClient?: unknown | null;
   knownCharacters?: { name: string; realm: string; className?: string }[];
   loggedInUserId?: number | null;
@@ -722,7 +733,7 @@ export function LogsView(props: LogsViewProps) {
     () => props.initialOverview ?? null,
   );
   const [fightDetail, setFightDetail] = useState<LogFightDetailPayload | null>(
-    null,
+    () => props.initialFightDetail ?? null,
   );
   const [loadingReport, setLoadingReport] = useState(false);
   const [loadingFight, setLoadingFight] = useState(false);
@@ -842,6 +853,15 @@ export function LogsView(props: LogsViewProps) {
         null;
       setFightDetail(found);
       setExpandedPlayer(null);
+      return;
+    }
+    if (
+      props.initialFightDetail &&
+      props.initialOverview?.code.toUpperCase() === overview.code.toUpperCase() &&
+      props.initialFightDetail.summary.fightId === activeFightId
+    ) {
+      setFightDetail(props.initialFightDetail);
+      setLoadingFight(false);
       return;
     }
     let cancelled = false;
@@ -990,12 +1010,16 @@ export function LogsView(props: LogsViewProps) {
   const [charProfile, setCharProfile] = useState<LogCharacterProfile | null>(
     null,
   );
+  const [charArmory, setCharArmory] = useState<ArmoryCharacterDetail | null>(
+    null,
+  );
   const [loadingChar, setLoadingChar] = useState(false);
 
   async function loadCharacter(name: string, realm: string) {
     if (!name.trim()) return;
     setLoadingChar(true);
     setCharProfile(null);
+    setCharArmory(null);
     try {
       const prof = await sharedClient.getCharacterLogsProfile({
         flavor,
@@ -1003,6 +1027,12 @@ export function LogsView(props: LogsViewProps) {
         name,
       });
       setCharProfile(prof);
+      // Opportunistically fetch the player's auto-profiled Armory snapshot
+      const effRealm = prof.realm || realm || (flavor === "forever" ? "pvp" : "forever");
+      void sharedClient
+        .getArmoryCharacter(effRealm, prof.name, flavor)
+        .then((arm) => setCharArmory(arm))
+        .catch(() => {});
     } catch (err) {
       notify(String(err), true);
     } finally {
@@ -1081,13 +1111,20 @@ export function LogsView(props: LogsViewProps) {
           ? " & rotated local log into LiteForgeArchive (.txt.gz)"
           : " & saved local .txt.gz archive"
         : "";
+      const splitList = res.createdReports ?? [];
+      const splitMsg =
+        splitList.length > 1
+          ? `Split 1 file into ${splitList.length} instance reports: ${splitList.map((r) => r.zoneName).join(", ")}`
+          : null;
       const dedupMsg = res.merged
         ? ` — merged (+${res.newFightsAdded ?? 0} new, ${res.duplicateFightsSkipped ?? 0} dupes skipped)`
         : res.deduplicated
           ? " — already uploaded (deduplicated)"
           : "";
       notify(
-        `Cloud Report ${res.code} (${res.overview.title})${dedupMsg}${archiveMsg}`,
+        splitMsg
+          ? `${splitMsg}${archiveMsg}`
+          : `Uploaded ${res.overview.title}${dedupMsg}${archiveMsg}`,
       );
       await refreshDesktopLogs();
       setOverview(res.overview);
@@ -1252,12 +1289,17 @@ export function LogsView(props: LogsViewProps) {
             : null,
       });
       setUploadTitleDraft("");
+      const splitList = res.createdReports ?? [];
       const dedupMsg = res.merged
         ? ` — merged (+${res.newFightsAdded ?? 0} new, ${res.duplicateFightsSkipped ?? 0} dupes skipped)`
         : res.deduplicated
           ? " — already uploaded (deduplicated)"
           : "";
-      notify(`Cloud Report ${res.code}${dedupMsg}!`);
+      notify(
+        splitList.length > 1
+          ? `Split 1 log into ${splitList.length} instance reports: ${splitList.map((r) => r.zoneName).join(", ")}!`
+          : `Uploaded ${res.overview.title}${dedupMsg}!`,
+      );
       setOverview(res.overview);
       setRoute({
         mode: "reports",
@@ -2054,9 +2096,13 @@ export function LogsView(props: LogsViewProps) {
                             )}
                           </td>
                           <td>
-                            <span className="lf-codex-chip forever">
+                            <a
+                              href={buildCodexAreaHref(r.flavor || flavor, r.zoneName)}
+                              className="lf-codex-chip forever lf-log-codex-chip-link"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               {r.zoneName}
-                            </span>{" "}
+                            </a>{" "}
                             <span className="meta">{r.realm}</span>
                           </td>
                           <td>
@@ -2250,6 +2296,54 @@ export function LogsView(props: LogsViewProps) {
               )}
             </div>
 
+            {/* Sibling Instance Switcher (when 1 uploaded log was smart-split into multiple raids/dungeons) */}
+            {overview &&
+              overview.siblingReports &&
+              overview.siblingReports.length > 0 && (
+                <div className="lf-sibling-session-bar">
+                  <span className="meta" style={{ fontWeight: 600 }}>
+                    Same Session:
+                  </span>
+                  <span className="lf-codex-chip forever">
+                    {overview.zoneName} ({overview.bossKills}K
+                    {overview.wipes > 0 ? ` · ${overview.wipes}W` : ""})
+                  </span>
+                  {overview.siblingReports.map((sib) => {
+                    const sibHref = `/${flSlug}/logs/report/${sib.code}`;
+                    return (
+                      <a
+                        key={sib.code}
+                        href={sibHref}
+                        className="lf-mini-btn"
+                        onClick={(e) => {
+                          if (
+                            e.metaKey ||
+                            e.ctrlKey ||
+                            e.shiftKey ||
+                            e.altKey ||
+                            e.button !== 0
+                          )
+                            return;
+                          e.preventDefault();
+                          setRoute({
+                            mode: "reports",
+                            reportCode: sib.code,
+                            fightId: null,
+                            player: null,
+                          });
+                        }}
+                      >
+                        <strong>{sib.zoneName}</strong>
+                        <span className="meta">
+                          {sib.bossKills}K
+                          {sib.wipes > 0 ? ` · ${sib.wipes}W` : ""}
+                        </span>
+                      </a>
+                    );
+                  })}
+                </div>
+              )}
+
             {loadingReport || !overview ? (
               <div className="empty-state">
                 <RefreshIcon />
@@ -2262,15 +2356,27 @@ export function LogsView(props: LogsViewProps) {
               </div>
             ) : activePlayerObj ? (
               /* =============================================================
-                 INDIVIDUAL PLAYER DRILLDOWN MODE (Gear, Casts, Stats, Codex, Armory)
+                 DEDICATED INDIVIDUAL PLAYER PARSE PAGE
                  ============================================================= */
               <PlayerDrilldownPanel
                 player={activePlayerObj}
+                overview={overview}
                 fightDetail={fightDetail}
                 flavor={effectiveFlavor}
                 defaultRealm={overview.realm}
                 activeTab={fightTab}
                 onSelectTab={(t) => setFightTab(t as FightAnalysisTab)}
+                onSelectPlayer={(name) =>
+                  selectPlayerDrilldown(name, fightTab)
+                }
+                onSelectFightForPlayer={(fid) =>
+                  setRoute({
+                    ...route,
+                    fightId: fid,
+                    player: activePlayerObj.name,
+                    tab: "summary",
+                  })
+                }
                 onClearPlayer={() => selectPlayerDrilldown(null)}
                 onOpenCharacterParses={(name, realm) =>
                   setRoute({
@@ -2448,17 +2554,34 @@ export function LogsView(props: LogsViewProps) {
                               {p.parsePct != null && (
                                 <ParsePercentileBadge pct={p.parsePct} />
                               )}
-                              <button
-                                type="button"
+                              <a
+                                href={buildPlayerParseHref(
+                                  effectiveFlavor,
+                                  overview.code,
+                                  fightDetail.summary.fightId,
+                                  p.name,
+                                  "summary",
+                                )}
                                 className="lf-player-name-btn"
                                 style={{ color: wowClassColor(p.className) }}
                                 onClick={(e) => {
+                                  if (
+                                    e.metaKey ||
+                                    e.ctrlKey ||
+                                    e.shiftKey ||
+                                    e.altKey ||
+                                    e.button !== 0
+                                  ) {
+                                    e.stopPropagation();
+                                    return;
+                                  }
+                                  e.preventDefault();
                                   e.stopPropagation();
                                   selectPlayerDrilldown(p.name, "summary");
                                 }}
                               >
                                 {p.name}
-                              </button>
+                              </a>
                               <span className="meta">{p.specName}</span>
                               {p.avgItemLevel && p.avgItemLevel > 0 ? (
                                 <span className="lf-log-ilvl-mini">
@@ -2610,12 +2733,29 @@ export function LogsView(props: LogsViewProps) {
                                         flexWrap: "wrap",
                                       }}
                                     >
-                                      <button
-                                        type="button"
+                                      <a
+                                        href={buildPlayerParseHref(
+                                          effectiveFlavor,
+                                          overview.code,
+                                          fightDetail.summary.fightId,
+                                          p.name,
+                                          "summary",
+                                        )}
                                         className="lf-player-name-btn"
                                         style={{ color: cCol }}
-                                        title={`Inspect ${p.name}'s gear, casts & breakdown`}
+                                        title={`Open ${p.name}'s dedicated parse page (gear, casts & breakdown)`}
                                         onClick={(ev) => {
+                                          if (
+                                            ev.metaKey ||
+                                            ev.ctrlKey ||
+                                            ev.shiftKey ||
+                                            ev.altKey ||
+                                            ev.button !== 0
+                                          ) {
+                                            ev.stopPropagation();
+                                            return;
+                                          }
+                                          ev.preventDefault();
                                           ev.stopPropagation();
                                           selectPlayerDrilldown(
                                             p.name,
@@ -2624,7 +2764,7 @@ export function LogsView(props: LogsViewProps) {
                                         }}
                                       >
                                         {p.name}
-                                      </button>
+                                      </a>
                                       <span className="meta">{p.specName}</span>
                                       {p.avgItemLevel && p.avgItemLevel > 0 ? (
                                         <span
@@ -2753,13 +2893,30 @@ export function LogsView(props: LogsViewProps) {
                                   <span className="lf-death-time">
                                     {fmtOffsetSec(d.offsetMs)}
                                   </span>
-                                  <button
-                                    type="button"
+                                  <a
+                                    href={buildPlayerParseHref(
+                                      effectiveFlavor,
+                                      overview.code,
+                                      fightDetail.summary.fightId,
+                                      d.playerName,
+                                      "deaths",
+                                    )}
                                     className="lf-player-name-btn"
                                     style={{
                                       color: wowClassColor(d.playerClass),
                                     }}
                                     onClick={(e) => {
+                                      if (
+                                        e.metaKey ||
+                                        e.ctrlKey ||
+                                        e.shiftKey ||
+                                        e.altKey ||
+                                        e.button !== 0
+                                      ) {
+                                        e.stopPropagation();
+                                        return;
+                                      }
+                                      e.preventDefault();
                                       e.stopPropagation();
                                       selectPlayerDrilldown(
                                         d.playerName,
@@ -2768,11 +2925,24 @@ export function LogsView(props: LogsViewProps) {
                                     }}
                                   >
                                     {d.playerName}
-                                  </button>{" "}
+                                  </a>{" "}
                                   <span className="meta">
                                     killed by{" "}
-                                    <strong>{d.killingAbility}</strong> (
-                                    {d.killingSource}
+                                    <CodexSpellLink
+                                      name={d.killingAbility}
+                                      flavor={effectiveFlavor}
+                                    />{" "}
+                                    (
+                                    <a
+                                      href={buildCodexNpcHref(
+                                        effectiveFlavor,
+                                        d.killingSource,
+                                      )}
+                                      className="lf-log-codex-link"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      {d.killingSource}
+                                    </a>
                                     {d.killingAmount > 0
                                       ? ` · ${d.killingAmount.toLocaleString()} dmg`
                                       : ""}
@@ -2841,7 +3011,15 @@ export function LogsView(props: LogsViewProps) {
                                           )}
                                         </td>
                                         <td className="meta">
-                                          {ev.sourceName}
+                                          <a
+                                            href={buildCodexNpcHref(
+                                              effectiveFlavor,
+                                              ev.sourceName,
+                                            )}
+                                            className="lf-log-codex-link"
+                                          >
+                                            {ev.sourceName}
+                                          </a>
                                         </td>
                                         <td
                                           style={{
@@ -2894,28 +3072,44 @@ export function LogsView(props: LogsViewProps) {
                         {fightDetail.players.map((p) => (
                           <tr key={p.guid}>
                             <td>
-                              <button
-                                type="button"
+                              <a
+                                href={buildPlayerParseHref(
+                                  effectiveFlavor,
+                                  overview.code,
+                                  fightDetail.summary.fightId,
+                                  p.name,
+                                  "buffs",
+                                )}
                                 className="lf-player-name-btn"
                                 style={{ color: wowClassColor(p.className) }}
-                                onClick={() =>
-                                  selectPlayerDrilldown(p.name, "buffs")
-                                }
+                                onClick={(e) => {
+                                  if (
+                                    e.metaKey ||
+                                    e.ctrlKey ||
+                                    e.shiftKey ||
+                                    e.altKey ||
+                                    e.button !== 0
+                                  )
+                                    return;
+                                  e.preventDefault();
+                                  selectPlayerDrilldown(p.name, "buffs");
+                                }}
                               >
                                 {p.name}
-                              </button>
+                              </a>
                               <div className="meta">{p.specName}</div>
                             </td>
                             <td>
                               {p.worldBuffs.length > 0 ? (
                                 <div className="lf-badge-wrap">
                                   {p.worldBuffs.map((wb) => (
-                                    <span
+                                    <CodexAuraChip
                                       key={wb}
-                                      className="lf-codex-chip forever"
-                                    >
-                                      {wb}
-                                    </span>
+                                      name={wb}
+                                      flavor={effectiveFlavor}
+                                      buffs={p.buffs}
+                                      variant="forever"
+                                    />
                                   ))}
                                 </div>
                               ) : (
@@ -2926,12 +3120,13 @@ export function LogsView(props: LogsViewProps) {
                               {p.consumables.length > 0 ? (
                                 <div className="lf-badge-wrap">
                                   {p.consumables.map((c) => (
-                                    <span
+                                    <CodexAuraChip
                                       key={c}
-                                      className="lf-codex-chip live"
-                                    >
-                                      {c}
-                                    </span>
+                                      name={c}
+                                      flavor={effectiveFlavor}
+                                      buffs={p.buffs}
+                                      variant="live"
+                                    />
                                   ))}
                                 </div>
                               ) : (
@@ -2993,19 +3188,36 @@ export function LogsView(props: LogsViewProps) {
                                   }
                                 >
                                   <td>
-                                    <button
-                                      type="button"
+                                    <a
+                                      href={buildPlayerParseHref(
+                                        effectiveFlavor,
+                                        overview.code,
+                                        fightDetail.summary.fightId,
+                                        p.name,
+                                        "casts",
+                                      )}
                                       className="lf-player-name-btn"
                                       style={{
                                         color: wowClassColor(p.className),
                                       }}
                                       onClick={(e) => {
+                                        if (
+                                          e.metaKey ||
+                                          e.ctrlKey ||
+                                          e.shiftKey ||
+                                          e.altKey ||
+                                          e.button !== 0
+                                        ) {
+                                          e.stopPropagation();
+                                          return;
+                                        }
+                                        e.preventDefault();
                                         e.stopPropagation();
                                         selectPlayerDrilldown(p.name, "casts");
                                       }}
                                     >
                                       {p.name}
-                                    </button>{" "}
+                                    </a>{" "}
                                     <span className="meta">{p.specName}</span>
                                   </td>
                                   <td style={{ textAlign: "right" }}>
@@ -3071,21 +3283,36 @@ export function LogsView(props: LogsViewProps) {
                                   {fmtOffsetSec(m.offsetMs)}
                                 </td>
                                 <td>
-                                  <button
-                                    type="button"
+                                  <a
+                                    href={buildPlayerParseHref(
+                                      effectiveFlavor,
+                                      overview.code,
+                                      fightDetail.summary.fightId,
+                                      m.actorName,
+                                      "casts",
+                                    )}
                                     className="lf-player-name-btn"
                                     style={{
                                       color: wowClassColor(m.actorClass),
                                     }}
-                                    onClick={() =>
+                                    onClick={(e) => {
+                                      if (
+                                        e.metaKey ||
+                                        e.ctrlKey ||
+                                        e.shiftKey ||
+                                        e.altKey ||
+                                        e.button !== 0
+                                      )
+                                        return;
+                                      e.preventDefault();
                                       selectPlayerDrilldown(
                                         m.actorName,
                                         "casts",
-                                      )
-                                    }
+                                      );
+                                    }}
                                   >
                                     {m.actorName}
-                                  </button>
+                                  </a>
                                 </td>
                                 <td>
                                   <span className="lf-codex-chip">
@@ -3093,9 +3320,21 @@ export function LogsView(props: LogsViewProps) {
                                   </span>
                                 </td>
                                 <td>
-                                  <strong>{m.extraSpellName}</strong>{" "}
+                                  <CodexSpellLink
+                                    name={m.extraSpellName}
+                                    flavor={effectiveFlavor}
+                                  />{" "}
                                   <span className="meta">
-                                    on {m.targetName}
+                                    on{" "}
+                                    <a
+                                      href={buildCodexNpcHref(
+                                        effectiveFlavor,
+                                        m.targetName,
+                                      )}
+                                      className="lf-log-codex-link"
+                                    >
+                                      {m.targetName}
+                                    </a>
                                   </span>
                                 </td>
                               </tr>
@@ -3744,106 +3983,215 @@ export function LogsView(props: LogsViewProps) {
                 <p>Loading character parses...</p>
               </div>
             ) : charProfile ? (
-              <div className="lf-section-card">
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: "12px",
-                    marginBottom: "14px",
-                  }}
-                >
-                  <div>
-                    <h2
-                      style={{
-                        margin: 0,
-                        color: wowClassColor(charProfile.className),
-                      }}
-                    >
-                      {charProfile.name}{" "}
-                      <span className="meta" style={{ fontSize: "14px" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                <div className="lf-section-card">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "12px",
+                      marginBottom: "14px",
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <h2
+                          style={{
+                            margin: 0,
+                            color: wowClassColor(charProfile.className),
+                          }}
+                        >
+                          {charProfile.name}
+                        </h2>
+                        {charArmory && charArmory.avgItemLevel > 0 && (
+                          <span className="lf-codex-chip forever">
+                            iLvl {charArmory.avgItemLevel}
+                          </span>
+                        )}
+                        {charArmory?.guildName && (
+                          <span className="lf-codex-chip">
+                            &lt;{charArmory.guildName}&gt;
+                          </span>
+                        )}
+                      </div>
+                      <div className="meta" style={{ marginTop: "3px" }}>
                         {charProfile.realm} • {charProfile.specName}{" "}
                         {charProfile.className}
-                      </span>
-                    </h2>
+                        {charArmory?.faction ? ` • ${charArmory.faction}` : ""}
+                      </div>
+                    </div>
+
+                    <div className="lf-kpi-row">
+                      <div className="lf-kpi-box">
+                        <span className="meta">Best Perf. Avg</span>
+                        <strong
+                          style={{
+                            color: parseBracketColor(charProfile.bestAvgParse),
+                          }}
+                        >
+                          {charProfile.bestAvgParse.toFixed(1)}
+                        </strong>
+                      </div>
+                      <div className="lf-kpi-box">
+                        <span className="meta">Median %</span>
+                        <strong
+                          style={{
+                            color: parseBracketColor(charProfile.medianParse),
+                          }}
+                        >
+                          {charProfile.medianParse.toFixed(0)}
+                        </strong>
+                      </div>
+                      <div className="lf-kpi-box">
+                        <span className="meta">Total Kills</span>
+                        <strong>{charProfile.totalKills}</strong>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="lf-kpi-row">
-                    <div className="lf-kpi-box">
-                      <span className="meta">Best Perf. Avg</span>
-                      <strong
-                        style={{
-                          color: parseBracketColor(charProfile.bestAvgParse),
-                        }}
-                      >
-                        {charProfile.bestAvgParse.toFixed(1)}
-                      </strong>
-                    </div>
-                    <div className="lf-kpi-box">
-                      <span className="meta">Median %</span>
-                      <strong
-                        style={{
-                          color: parseBracketColor(charProfile.medianParse),
-                        }}
-                      >
-                        {charProfile.medianParse.toFixed(0)}
-                      </strong>
-                    </div>
-                    <div className="lf-kpi-box">
-                      <span className="meta">Total Kills</span>
-                      <strong>{charProfile.totalKills}</strong>
-                    </div>
-                  </div>
+                  <table className="lf-data-table">
+                    <thead>
+                      <tr>
+                        <th>Boss</th>
+                        <th>Instance</th>
+                        <th>Best %</th>
+                        <th style={{ textAlign: "right" }}>Best DPS</th>
+                        <th style={{ textAlign: "right" }}>Kills</th>
+                        <th style={{ textAlign: "right" }}>Fastest</th>
+                        <th style={{ textAlign: "right" }}>Parse</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {charProfile.bosses.map((b) => {
+                        const parseHref = buildPlayerParseHref(
+                          flavor,
+                          b.bestReportCode,
+                          b.bestFightId,
+                          charProfile.name,
+                          "summary",
+                        );
+                        return (
+                          <tr
+                            key={b.encounterId}
+                            className="clickable"
+                            onClick={() =>
+                              setRoute({
+                                mode: "reports",
+                                reportCode: b.bestReportCode,
+                                fightId: b.bestFightId,
+                                player: charProfile.name,
+                                tab: "summary",
+                              })
+                            }
+                          >
+                            <td>
+                              <a
+                                href={buildCodexNpcHref(flavor, b.bossName)}
+                                className="lf-log-codex-link"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <strong className="lf-log-codex-spell-name">
+                                  {b.bossName}
+                                </strong>
+                              </a>
+                            </td>
+                            <td>
+                              <a
+                                href={buildCodexAreaHref(flavor, b.zoneName)}
+                                className="lf-codex-chip forever lf-log-codex-chip-link"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {b.zoneName}
+                              </a>
+                            </td>
+                            <td>
+                              <ParsePercentileBadge pct={b.bestParsePct} />
+                            </td>
+                            <td style={{ textAlign: "right" }}>
+                              <strong>
+                                {Math.max(b.bestDps, b.bestHps).toFixed(1)}
+                              </strong>
+                            </td>
+                            <td style={{ textAlign: "right" }}>{b.kills}</td>
+                            <td style={{ textAlign: "right" }} className="meta">
+                              {fmtDur(b.fastestMs)}
+                            </td>
+                            <td style={{ textAlign: "right" }}>
+                              <a
+                                href={parseHref}
+                                className="lf-log-row-link meta"
+                                onClick={(e) => {
+                                  if (
+                                    e.metaKey ||
+                                    e.ctrlKey ||
+                                    e.shiftKey ||
+                                    e.altKey ||
+                                    e.button !== 0
+                                  ) {
+                                    e.stopPropagation();
+                                    return;
+                                  }
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setRoute({
+                                    mode: "reports",
+                                    reportCode: b.bestReportCode,
+                                    fightId: b.bestFightId,
+                                    player: charProfile.name,
+                                    tab: "summary",
+                                  });
+                                }}
+                              >
+                                Inspect →
+                              </a>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
 
-                <table className="lf-data-table">
-                  <thead>
-                    <tr>
-                      <th>Boss</th>
-                      <th>Instance</th>
-                      <th>Best %</th>
-                      <th style={{ textAlign: "right" }}>Best DPS</th>
-                      <th style={{ textAlign: "right" }}>Kills</th>
-                      <th style={{ textAlign: "right" }}>Fastest</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {charProfile.bosses.map((b) => (
-                      <tr
-                        key={b.encounterId}
-                        className="clickable"
-                        onClick={() =>
-                          setRoute({
-                            mode: "reports",
-                            reportCode: b.bestReportCode,
-                            fightId: b.bestFightId,
-                            player: charProfile.name,
-                            tab: "summary",
-                          })
-                        }
+                {charArmory && charArmory.equipment.length > 0 && (
+                  <div className="lf-section-card">
+                    <div className="lf-section-head-row">
+                      <div>
+                        <h3 style={{ margin: 0 }}>
+                          Armory Equipped Gear ({charArmory.equipment.length}{" "}
+                          slots)
+                        </h3>
+                        <div className="meta">
+                          Latest indexed gear from Armory &amp; combat logs
+                        </div>
+                      </div>
+                      <a
+                        href={buildArmoryCharacterHref(
+                          flavor,
+                          charProfile.realm,
+                          charProfile.name,
+                        )}
+                        className="lf-mini-btn lf-armory-cta"
                       >
-                        <td>
-                          <strong>{b.bossName}</strong>
-                        </td>
-                        <td className="meta">{b.zoneName}</td>
-                        <td>
-                          <ParsePercentileBadge pct={b.bestParsePct} />
-                        </td>
-                        <td style={{ textAlign: "right" }}>
-                          <strong>
-                            {Math.max(b.bestDps, b.bestHps).toFixed(1)}
-                          </strong>
-                        </td>
-                        <td style={{ textAlign: "right" }}>{b.kills}</td>
-                        <td style={{ textAlign: "right" }} className="meta">
-                          {fmtDur(b.fastestMs)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        <ShieldIcon />
+                        <span>Full Armory Profile →</span>
+                      </a>
+                    </div>
+                    <EquippedGearGrid
+                      gear={charArmory.equipment.map((eq) => ({
+                        slot: eq.slot,
+                        itemId: eq.itemId,
+                        itemLevel: eq.itemLevel,
+                        enchantId: eq.enchantId,
+                        name: eq.name,
+                        icon: eq.icon,
+                        quality: eq.quality,
+                      }))}
+                      flavor={flavor}
+                    />
+                  </div>
+                )}
               </div>
             ) : (
               <div className="empty-state">

@@ -42,6 +42,7 @@ import { Route as Char123FlavorChar125ArmoryCharacterRealmNameRouteImport } from
 import { Route as Char123FlavorChar125LogsCharacterRealmNameRouteImport } from './routes/{-$flavor}/logs/character.$realm.$name'
 import { Route as Char123FlavorChar125LogsReportCodeIndexRouteImport } from './routes/{-$flavor}/logs/report.$code.index'
 import { Route as Char123FlavorChar125LogsReportCodeFightRouteImport } from './routes/{-$flavor}/logs/report.$code.$fight'
+import { Route as Char123FlavorChar125LogsReportCodeFightPlayerPlayerRouteImport } from './routes/{-$flavor}/logs/report.$code.$fight.player.$player'
 
 const AppRoute = AppRouteImport.update({
   id: '/app',
@@ -237,6 +238,12 @@ const Char123FlavorChar125LogsReportCodeFightRoute =
     path: '/logs/report/$code/$fight',
     getParentRoute: () => Char123FlavorChar125RouteRoute,
   } as any)
+const Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute =
+  Char123FlavorChar125LogsReportCodeFightPlayerPlayerRouteImport.update({
+    id: '/player/$player',
+    path: '/player/$player',
+    getParentRoute: () => Char123FlavorChar125LogsReportCodeFightRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
@@ -270,8 +277,9 @@ export interface FileRoutesByFullPath {
   '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
   '/{-$flavor}/armory/character/$realm/$name': typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
-  '/{-$flavor}/logs/report/$code/$fight': typeof Char123FlavorChar125LogsReportCodeFightRoute
+  '/{-$flavor}/logs/report/$code/$fight': typeof Char123FlavorChar125LogsReportCodeFightRouteWithChildren
   '/{-$flavor}/logs/report/$code/': typeof Char123FlavorChar125LogsReportCodeIndexRoute
+  '/{-$flavor}/logs/report/$code/$fight/player/$player': typeof Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute
 }
 export interface FileRoutesByTo {
   '/app': typeof AppRoute
@@ -304,8 +312,9 @@ export interface FileRoutesByTo {
   '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
   '/{-$flavor}/armory/character/$realm/$name': typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
-  '/{-$flavor}/logs/report/$code/$fight': typeof Char123FlavorChar125LogsReportCodeFightRoute
+  '/{-$flavor}/logs/report/$code/$fight': typeof Char123FlavorChar125LogsReportCodeFightRouteWithChildren
   '/{-$flavor}/logs/report/$code': typeof Char123FlavorChar125LogsReportCodeIndexRoute
+  '/{-$flavor}/logs/report/$code/$fight/player/$player': typeof Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -340,8 +349,9 @@ export interface FileRoutesById {
   '/{-$flavor}/db/$kind/$id': typeof Char123FlavorChar125DbKindIdRoute
   '/{-$flavor}/armory/character/$realm/$name': typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   '/{-$flavor}/logs/character/$realm/$name': typeof Char123FlavorChar125LogsCharacterRealmNameRoute
-  '/{-$flavor}/logs/report/$code/$fight': typeof Char123FlavorChar125LogsReportCodeFightRoute
+  '/{-$flavor}/logs/report/$code/$fight': typeof Char123FlavorChar125LogsReportCodeFightRouteWithChildren
   '/{-$flavor}/logs/report/$code/': typeof Char123FlavorChar125LogsReportCodeIndexRoute
+  '/{-$flavor}/logs/report/$code/$fight/player/$player': typeof Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -379,6 +389,7 @@ export interface FileRouteTypes {
     | '/{-$flavor}/logs/character/$realm/$name'
     | '/{-$flavor}/logs/report/$code/$fight'
     | '/{-$flavor}/logs/report/$code/'
+    | '/{-$flavor}/logs/report/$code/$fight/player/$player'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/app'
@@ -413,6 +424,7 @@ export interface FileRouteTypes {
     | '/{-$flavor}/logs/character/$realm/$name'
     | '/{-$flavor}/logs/report/$code/$fight'
     | '/{-$flavor}/logs/report/$code'
+    | '/{-$flavor}/logs/report/$code/$fight/player/$player'
   id:
     | '__root__'
     | '/{-$flavor}'
@@ -448,6 +460,7 @@ export interface FileRouteTypes {
     | '/{-$flavor}/logs/character/$realm/$name'
     | '/{-$flavor}/logs/report/$code/$fight'
     | '/{-$flavor}/logs/report/$code/'
+    | '/{-$flavor}/logs/report/$code/$fight/player/$player'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -691,6 +704,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof Char123FlavorChar125LogsReportCodeFightRouteImport
       parentRoute: typeof Char123FlavorChar125RouteRoute
     }
+    '/{-$flavor}/logs/report/$code/$fight/player/$player': {
+      id: '/{-$flavor}/logs/report/$code/$fight/player/$player'
+      path: '/player/$player'
+      fullPath: '/{-$flavor}/logs/report/$code/$fight/player/$player'
+      preLoaderRoute: typeof Char123FlavorChar125LogsReportCodeFightPlayerPlayerRouteImport
+      parentRoute: typeof Char123FlavorChar125LogsReportCodeFightRoute
+    }
   }
 }
 
@@ -706,6 +726,21 @@ const Char123FlavorChar125AddonsRouteChildren: Char123FlavorChar125AddonsRouteCh
 const Char123FlavorChar125AddonsRouteWithChildren =
   Char123FlavorChar125AddonsRoute._addFileChildren(
     Char123FlavorChar125AddonsRouteChildren,
+  )
+
+interface Char123FlavorChar125LogsReportCodeFightRouteChildren {
+  Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute: typeof Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute
+}
+
+const Char123FlavorChar125LogsReportCodeFightRouteChildren: Char123FlavorChar125LogsReportCodeFightRouteChildren =
+  {
+    Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute:
+      Char123FlavorChar125LogsReportCodeFightPlayerPlayerRoute,
+  }
+
+const Char123FlavorChar125LogsReportCodeFightRouteWithChildren =
+  Char123FlavorChar125LogsReportCodeFightRoute._addFileChildren(
+    Char123FlavorChar125LogsReportCodeFightRouteChildren,
   )
 
 interface Char123FlavorChar125RouteRouteChildren {
@@ -734,7 +769,7 @@ interface Char123FlavorChar125RouteRouteChildren {
   Char123FlavorChar125DbKindIdRoute: typeof Char123FlavorChar125DbKindIdRoute
   Char123FlavorChar125ArmoryCharacterRealmNameRoute: typeof Char123FlavorChar125ArmoryCharacterRealmNameRoute
   Char123FlavorChar125LogsCharacterRealmNameRoute: typeof Char123FlavorChar125LogsCharacterRealmNameRoute
-  Char123FlavorChar125LogsReportCodeFightRoute: typeof Char123FlavorChar125LogsReportCodeFightRoute
+  Char123FlavorChar125LogsReportCodeFightRoute: typeof Char123FlavorChar125LogsReportCodeFightRouteWithChildren
   Char123FlavorChar125LogsReportCodeIndexRoute: typeof Char123FlavorChar125LogsReportCodeIndexRoute
 }
 
@@ -772,7 +807,7 @@ const Char123FlavorChar125RouteRouteChildren: Char123FlavorChar125RouteRouteChil
     Char123FlavorChar125LogsCharacterRealmNameRoute:
       Char123FlavorChar125LogsCharacterRealmNameRoute,
     Char123FlavorChar125LogsReportCodeFightRoute:
-      Char123FlavorChar125LogsReportCodeFightRoute,
+      Char123FlavorChar125LogsReportCodeFightRouteWithChildren,
     Char123FlavorChar125LogsReportCodeIndexRoute:
       Char123FlavorChar125LogsReportCodeIndexRoute,
   }

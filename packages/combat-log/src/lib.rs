@@ -2498,6 +2498,191 @@ fn generate_fight_coach_tips(
 }
 
 // ============================================================================
+// Multi-Instance / Multi-Session Smart Log Splitter
+// ============================================================================
+
+/// Splits a single uploaded `ParsedCombatReport` into discrete per-instance / per-session
+/// reports whenever the log spans multiple raid/dungeon instances (e.g. `Onyxia's Lair` then
+/// `Hyjal Summit`) or contains a wall-clock break longer than 2 hours between pulls.
+///
+/// Each resulting report re-indexes `fight_id` starting at 1, rebases `start_offset_ms` and
+/// `started_at_unix`, recomputes `boss_kills`, `wipes`, `duration_ms`, and `participants`,
+/// while preserving each fight's exact `raw_start_line` and `raw_end_line` into the shared raw log.
+pub fn split_parsed_report_by_session(report: ParsedCombatReport) -> Vec<ParsedCombatReport> {
+    if report.fights.len() <= 1 {
+        return vec![report];
+    }
+
+    const SESSION_GAP_MS: i64 = 2 * 60 * 60 * 1000; // 2 hours
+
+    let mut buckets: Vec<Vec<FightDetailPayload>> = Vec::new();
+    let mut cur_bucket: Vec<FightDetailPayload> = Vec::new();
+    let mut cur_inst_id: u32 = 0;
+    let mut cur_zone_low = String::new();
+    let mut prev_end_ms: i64 = 0;
+
+    for fight in report.fights.into_iter() {
+        let f_inst = fight.summary.instance_id;
+        let f_zone_low = fight.summary.zone_name.trim().to_ascii_lowercase();
+        let f_start = fight.summary.start_offset_ms;
+        let f_end = f_start + fight.summary.duration_ms as i64;
+
+        let should_split = if cur_bucket.is_empty() {
+            false
+        } else {
+            let time_gap = f_start - prev_end_ms > SESSION_GAP_MS;
+            let inst_changed = if cur_inst_id > 0 && f_inst > 0 {
+                cur_inst_id != f_inst
+            } else if !cur_zone_low.is_empty() && !f_zone_low.is_empty() {
+                cur_zone_low != f_zone_low
+            } else {
+                false
+            };
+            time_gap || inst_changed
+        };
+
+        if should_split {
+            buckets.push(std::mem::take(&mut cur_bucket));
+            cur_inst_id = 0;
+            cur_zone_low.clear();
+        }
+
+        if cur_inst_id == 0 && f_inst > 0 {
+            cur_inst_id = f_inst;
+        }
+        if cur_zone_low.is_empty() && !f_zone_low.is_empty() {
+            cur_zone_low = f_zone_low;
+        }
+        prev_end_ms = f_end;
+        cur_bucket.push(fight);
+    }
+
+    if !cur_bucket.is_empty() {
+        buckets.push(cur_bucket);
+    }
+
+    // If all fights stayed in one session, reconstruct cleanly without changing title
+    if buckets.len() <= 1 {
+        let fights = buckets.into_iter().next().unwrap_or_default();
+        return vec![ParsedCombatReport { fights, ..report }];
+    }
+
+    let base_title = report.title.trim().to_string();
+    let base_zone = report.zone_name.trim().to_string();
+    let has_custom_title = !base_title.is_empty()
+        && !base_title.eq_ignore_ascii_case(&format!("{} Combat Log", base_zone))
+        && !base_title.eq_ignore_ascii_case(&base_zone)
+        && !base_title.to_ascii_lowercase().contains("combat log");
+
+    let mut out = Vec::with_capacity(buckets.len());
+
+    for mut session_fights in buckets {
+        let session_zone = session_fights
+            .iter()
+            .find(|f| !f.summary.zone_name.trim().is_empty())
+            .map(|f| f.summary.zone_name.trim().to_string())
+            .unwrap_or_else(|| {
+                if !base_zone.is_empty() {
+                    base_zone.clone()
+                } else {
+                    "Raid / Dungeon".to_string()
+                }
+            });
+
+        let first_offset_ms = session_fights
+            .first()
+            .map(|f| f.summary.start_offset_ms)
+            .unwrap_or(0);
+        let last_end_ms = session_fights
+            .last()
+            .map(|f| f.summary.start_offset_ms + f.summary.duration_ms as i64)
+            .unwrap_or(first_offset_ms);
+        let session_started_at = if report.started_at_unix > 0 {
+            report.started_at_unix + (first_offset_ms / 1000)
+        } else {
+            0
+        };
+        let session_duration_ms = (last_end_ms - first_offset_ms).max(0) as u64;
+
+        let mut boss_kills = 0u32;
+        let mut wipes = 0u32;
+        let mut part_map: HashMap<String, ReportParticipantSummary> = HashMap::new();
+
+        for (idx, fight) in session_fights.iter_mut().enumerate() {
+            fight.summary.fight_id = (idx + 1) as u32;
+            fight.summary.start_offset_ms = (fight.summary.start_offset_ms - first_offset_ms).max(0);
+            if fight.summary.zone_name.trim().is_empty() {
+                fight.summary.zone_name = session_zone.clone();
+            }
+            if fight.summary.is_boss {
+                if fight.summary.kill {
+                    boss_kills += 1;
+                } else {
+                    wipes += 1;
+                }
+            }
+            for p in &fight.players {
+                let key = p.name.to_lowercase();
+                let entry = part_map.entry(key).or_insert_with(|| ReportParticipantSummary {
+                    name: p.name.clone(),
+                    realm: p.realm.clone(),
+                    faction: p.faction.clone(),
+                    class_name: p.class_name.clone(),
+                    spec_name: p.spec_name.clone(),
+                    role: p.role.clone(),
+                    avg_item_level: p.avg_item_level,
+                    total_damage: 0,
+                    total_healing: 0,
+                    deaths: 0,
+                });
+                entry.total_damage = entry.total_damage.saturating_add(p.damage_done);
+                entry.total_healing = entry.total_healing.saturating_add(p.healing_done);
+                entry.deaths = entry.deaths.saturating_add(p.deaths);
+                if entry.avg_item_level == 0 && p.avg_item_level > 0 {
+                    entry.avg_item_level = p.avg_item_level;
+                }
+                if entry.faction.is_empty() && !p.faction.is_empty() {
+                    entry.faction = p.faction.clone();
+                }
+                if entry.realm.is_empty() && !p.realm.is_empty() {
+                    entry.realm = p.realm.clone();
+                }
+                if entry.class_name.eq_ignore_ascii_case("unknown")
+                    && !p.class_name.eq_ignore_ascii_case("unknown")
+                {
+                    entry.class_name = p.class_name.clone();
+                }
+            }
+        }
+
+        let mut participants: Vec<ReportParticipantSummary> = part_map.into_values().collect();
+        participants.sort_by(|a, b| b.total_damage.cmp(&a.total_damage));
+
+        let session_title = if has_custom_title {
+            format!("{} — {}", base_title, session_zone)
+        } else {
+            format!("{} Combat Log", session_zone)
+        };
+
+        out.push(ParsedCombatReport {
+            title: session_title,
+            flavor: report.flavor.clone(),
+            realm: report.realm.clone(),
+            region: report.region.clone(),
+            zone_name: session_zone,
+            started_at_unix: session_started_at,
+            duration_ms: session_duration_ms,
+            boss_kills,
+            wipes,
+            participants,
+            fights: session_fights,
+        });
+    }
+
+    out
+}
+
+// ============================================================================
 // Streaming Cloud Raw Events Explorer Query
 // ============================================================================
 

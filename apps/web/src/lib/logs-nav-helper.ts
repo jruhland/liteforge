@@ -15,12 +15,20 @@ export function buildLogsPathFromState(
     return `${prefix}/logs/character/${realm}/${name}`;
   }
   if (next.reportCode && next.reportCode !== "LOCAL") {
+    const cleanPlayer = next.player?.trim();
+    if (cleanPlayer && next.fightId) {
+      const base = `${prefix}/logs/report/${next.reportCode}/${next.fightId}/player/${encodeURIComponent(cleanPlayer)}`;
+      if (next.tab && next.tab !== "summary") {
+        return `${base}?tab=${encodeURIComponent(next.tab)}`;
+      }
+      return base;
+    }
     const base = next.fightId
       ? `${prefix}/logs/report/${next.reportCode}/${next.fightId}`
       : `${prefix}/logs/report/${next.reportCode}`;
     const qs = new URLSearchParams();
-    if (next.player && next.player.trim()) {
-      qs.set("player", next.player.trim());
+    if (cleanPlayer) {
+      qs.set("player", cleanPlayer);
     }
     if (next.tab && next.tab !== "damage") {
       qs.set("tab", next.tab);

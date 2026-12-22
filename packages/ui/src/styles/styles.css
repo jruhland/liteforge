@@ -5978,6 +5978,84 @@ textarea:focus {
   color: #4ade80;
 }
 
+.lf-player-page-h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+}
+
+.lf-player-hero-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.lf-dot-sep {
+  opacity: 0.45;
+}
+
+.lf-player-consumes-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.lf-other-pulls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 8px;
+}
+
+.lf-other-pull-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #121622;
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.lf-other-pull-card:hover {
+  border-color: rgba(212, 168, 83, 0.48);
+  background: #161b2a;
+}
+
+.lf-other-pull-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lf-sibling-session-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(212, 168, 83, 0.06);
+  border: 1px solid rgba(212, 168, 83, 0.22);
+}
+
+.lf-log-step-btn.disabled {
+  opacity: 0.3;
+  pointer-events: none;
+}
+
 @media (max-width: 720px) {
   .lf-log-pivot-bar {
     padding: 8px 10px;

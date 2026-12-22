@@ -176,8 +176,39 @@ fn sign_s3_headers(
     )
 }
 
+/// Returns `true` when Tigris/S3 object storage credentials are configured in the environment.
+pub fn is_configured() -> bool {
+    ObjectStoreConfig::from_env().is_some()
+}
+
+/// Canonical content-addressed object key for a compressed raw combat log in Tigris.
+/// Multiple split reports created from the same uploaded file share this single pointer.
+pub fn content_addressed_raw_log_key(raw_sha256: &str) -> String {
+    let clean: String = raw_sha256
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if clean.len() >= 4 {
+        format!("logs/raw/{}/{}.log.gz", &clean[..2], clean)
+    } else {
+        format!("logs/raw/misc/{}.log.gz", if clean.is_empty() { "unknown" } else { &clean })
+    }
+}
+
 /// Fetches an object from Tigris (returns `None` if unconfigured, missing, or transient error).
 pub async fn get_object(http: &reqwest::Client, key: &str) -> Option<Vec<u8>> {
+    get_object_with_timeout(http, key, 8).await
+}
+
+/// Fetches an object from Tigris with an explicit timeout (e.g. 45s for large raw combat logs).
+pub async fn get_object_with_timeout(
+    http: &reqwest::Client,
+    key: &str,
+    timeout_secs: u64,
+) -> Option<Vec<u8>> {
     let cfg = ObjectStoreConfig::from_env()?;
     let (url, canonical_uri) = cfg.object_url(key);
     let payload_hash = sha256_hex(&[]);
@@ -188,7 +219,7 @@ pub async fn get_object(http: &reqwest::Client, key: &str) -> Option<Vec<u8>> {
         .header("x-amz-date", &amz_date)
         .header("x-amz-content-sha256", &payload_hash)
         .header("Authorization", auth)
-        .timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
         .send()
         .await
         .ok()?;
@@ -205,6 +236,17 @@ pub async fn put_object(
     content_type: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
+    put_object_with_timeout(http, key, content_type, bytes, 15).await
+}
+
+/// Uploads an object to Tigris with an explicit timeout (e.g. 60s for large raw combat logs).
+pub async fn put_object_with_timeout(
+    http: &reqwest::Client,
+    key: &str,
+    content_type: &str,
+    bytes: &[u8],
+    timeout_secs: u64,
+) -> Result<(), String> {
     let Some(cfg) = ObjectStoreConfig::from_env() else {
         return Ok(());
     };
@@ -219,7 +261,7 @@ pub async fn put_object(
         .header("Content-Type", content_type)
         .header("Authorization", auth)
         .body(bytes.to_vec())
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
         .send()
         .await
         .map_err(|e| format!("Tigris PUT failed: {e}"))?;

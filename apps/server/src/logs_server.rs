@@ -16,8 +16,9 @@ use std::sync::{Arc, OnceLock};
 use tokio_postgres::Client;
 
 use liteforge_combat_log::{
-    parse_combat_log_reader, query_raw_log_events, FightDetailPayload, FightSummaryCard,
-    ParsedCombatReport, RawEventsPage, ReportParticipantSummary,
+    parse_combat_log_reader, query_raw_log_events, split_parsed_report_by_session,
+    FightDetailPayload, FightSummaryCard, ParsedCombatReport, RawEventsPage,
+    ReportParticipantSummary,
 };
 use crate::{now_secs, packs_auth, sanitize_part, AppState};
 
@@ -59,6 +60,17 @@ pub struct LogReportListItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SiblingReportLink {
+    pub code: String,
+    pub title: String,
+    pub zone_name: String,
+    pub boss_kills: u32,
+    pub wipes: u32,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LogReportOverview {
     pub code: String,
     pub title: String,
@@ -75,6 +87,12 @@ pub struct LogReportOverview {
     pub has_raw_log: bool,
     #[serde(default)]
     pub raw_gz_bytes: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub raw_object_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_group: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sibling_reports: Vec<SiblingReportLink>,
     #[serde(default = "default_public_vis")]
     pub visibility: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +139,8 @@ pub struct LogUploadResponse {
     #[serde(default)]
     pub duplicate_fights_skipped: u32,
     pub overview: LogReportOverview,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_reports: Vec<LogReportOverview>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -749,6 +769,8 @@ pub async fn store_parsed_report(
         preallocated_code,
         raw_gz_bytes,
         "",
+        "",
+        "",
         report,
         author_user_id,
         author_name,
@@ -769,6 +791,8 @@ pub async fn store_or_merge_report(
     preallocated_code: Option<String>,
     raw_gz_bytes: u64,
     raw_sha256: &str,
+    raw_object_key: &str,
+    session_group: &str,
     mut report: ParsedCombatReport,
     author_user_id: Option<i64>,
     author_name: &str,
@@ -1145,8 +1169,9 @@ pub async fn store_or_merge_report(
                         has_raw_log = CASE WHEN $5 THEN TRUE ELSE has_raw_log END,
                         raw_gz_bytes = $6,
                         raw_sha256 = CASE WHEN $7 <> '' THEN $7 ELSE raw_sha256 END,
-                        overview_gz = $8
-                     WHERE code = $9",
+                        raw_object_key = CASE WHEN $8 <> '' THEN $8 ELSE raw_object_key END,
+                        overview_gz = $9
+                     WHERE code = $10",
                     &[
                         &ov_dur,
                         &ov_kills,
@@ -1155,6 +1180,7 @@ pub async fn store_or_merge_report(
                         &has_raw_log,
                         &stored_raw_bytes,
                         &raw_sha256,
+                        &raw_object_key,
                         &new_overview_gz,
                         &target_code,
                     ],
@@ -1204,6 +1230,9 @@ pub async fn store_or_merge_report(
         wipes: report.wipes,
         has_raw_log,
         raw_gz_bytes,
+        raw_object_key: raw_object_key.to_string(),
+        session_group: session_group.to_string(),
+        sibling_reports: Vec::new(),
         visibility: visibility.to_string(),
         guild_id: effective_guild_id,
         guild_name: effective_guild_name,
@@ -1232,8 +1261,9 @@ pub async fn store_or_merge_report(
             "INSERT INTO log_reports (
                 code, title, zone_name, flavor, realm, author_user_id, author_name,
                 started_at, duration_ms, boss_kills, wipes, player_count,
-                has_raw_log, raw_gz_bytes, visibility, guild_id, raw_sha256, overview_gz, created_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
+                has_raw_log, raw_gz_bytes, visibility, guild_id, raw_sha256,
+                raw_object_key, session_group, overview_gz, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)",
             &[
                 &code,
                 &clean_title,
@@ -1252,6 +1282,8 @@ pub async fn store_or_merge_report(
                 &visibility,
                 &effective_guild_id,
                 &raw_sha256,
+                &raw_object_key,
+                &session_group,
                 &overview_gz,
                 &now,
             ],
@@ -1658,8 +1690,8 @@ async fn maybe_upgrade_legacy_report(
         }
     }
 
-    let Some(raw_path) =
-        ensure_log_blob_local(&state.http, &state.logs_dir, &code, "raw.log.gz").await
+    let Some(raw_bytes) =
+        fetch_raw_log_gz_bytes(&state.http, &state.logs_dir, &code, &ov.raw_object_key).await
     else {
         return false;
     };
@@ -1668,21 +1700,44 @@ async fn maybe_upgrade_legacy_report(
     let old_realm = ov.realm.clone();
     let old_zone = ov.zone_name.clone();
     let old_title = ov.title.clone();
-    let raw_for_parse = raw_path.clone();
+    let raw_for_parse = raw_bytes.clone();
 
-    let parsed_res = tokio::task::spawn_blocking(move || -> Result<ParsedCombatReport, String> {
-        let file = fs::File::open(&raw_for_parse)
-            .map_err(|e| format!("Failed opening raw.log.gz: {}", e))?;
-        let dec = GzDecoder::new(file).take(crate::security::MAX_DECOMPRESSED_RAW_LOG_BYTES);
-        let reader = BufReader::with_capacity(64 * 1024, dec);
-        parse_combat_log_reader(reader, &flavor, "", None)
-    })
-    .await;
+    let parsed_res =
+        tokio::task::spawn_blocking(move || -> Result<(ParsedCombatReport, String), String> {
+            let dec = GzDecoder::new(std::io::Cursor::new(raw_for_parse))
+                .take(crate::security::MAX_DECOMPRESSED_RAW_LOG_BYTES);
+            let mut hashing = HashingReader::new(dec);
+            let parsed = {
+                let reader = BufReader::with_capacity(64 * 1024, &mut hashing);
+                parse_combat_log_reader(reader, &flavor, "", None)?
+            };
+            Ok((parsed, hashing.finalize_hex()))
+        })
+        .await;
 
-    let mut report = match parsed_res {
+    let (mut report, computed_sha256) = match parsed_res {
         Ok(Ok(r)) => r,
         _ => return false,
     };
+
+    // Migrate legacy raw.log.gz to content-addressed Tigris pointer and free local Fly disk
+    let mut upgraded_raw_key = ov.raw_object_key.clone();
+    if upgraded_raw_key.is_empty() && !computed_sha256.is_empty() && crate::object_store::is_configured() {
+        let key = crate::object_store::content_addressed_raw_log_key(&computed_sha256);
+        if crate::object_store::put_object_with_timeout(
+            &state.http,
+            &key,
+            "application/gzip",
+            &raw_bytes,
+            60,
+        )
+        .await
+        .is_ok()
+        {
+            upgraded_raw_key = key;
+            let _ = fs::remove_file(state.logs_dir.join(&code).join("raw.log.gz"));
+        }
+    }
 
     let clean_realm = if !report.realm.trim().is_empty() {
         report.realm.trim().chars().take(40).collect::<String>()
@@ -1737,6 +1792,7 @@ async fn maybe_upgrade_legacy_report(
     upgraded_ov.duration_ms = report.duration_ms;
     upgraded_ov.boss_kills = report.boss_kills;
     upgraded_ov.wipes = report.wipes;
+    upgraded_ov.raw_object_key = upgraded_raw_key.clone();
     upgraded_ov.participants = report.participants;
     upgraded_ov.fights = summary_cards;
 
@@ -1754,8 +1810,9 @@ async fn maybe_upgrade_legacy_report(
                 "UPDATE log_reports SET
                     title = $1, zone_name = $2, realm = $3, started_at = $4,
                     duration_ms = $5, boss_kills = $6, wipes = $7,
-                    player_count = $8, overview_gz = $9
-                 WHERE code = $10",
+                    player_count = $8, raw_object_key = CASE WHEN $9 <> '' THEN $9 ELSE raw_object_key END,
+                    overview_gz = $10
+                 WHERE code = $11",
                 &[
                     &clean_title,
                     &clean_zone,
@@ -1765,6 +1822,7 @@ async fn maybe_upgrade_legacy_report(
                     &kills_i32,
                     &wipes_i32,
                     &pcount_i32,
+                    &upgraded_raw_key,
                     &overview_gz,
                     &code,
                 ],
@@ -1930,12 +1988,14 @@ async fn enrich_fight_parse_percentiles(
 // Axum HTTP Handlers
 // ============================================================================
 
+/// Uploads compressed fight blobs in `logs_dir/{report_code}` to Tigris and removes
+/// local copies once every PUT succeeds so Fly's local disk stays lean.
 fn spawn_mirror_report_blobs_to_tigris(
     http: reqwest::Client,
     logs_dir: std::path::PathBuf,
     report_code: String,
 ) {
-    if crate::object_store::ObjectStoreConfig::from_env().is_none() {
+    if !crate::object_store::is_configured() {
         return;
     }
     tokio::spawn(async move {
@@ -1943,6 +2003,7 @@ fn spawn_mirror_report_blobs_to_tigris(
         let Ok(entries) = fs::read_dir(&dir) else {
             return;
         };
+        let mut all_ok = true;
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_file() {
@@ -1953,38 +2014,111 @@ fn spawn_mirror_report_blobs_to_tigris(
             };
             if let Ok(bytes) = tokio::fs::read(&path).await {
                 let s3_key = format!("logs/{report_code}/{fname}");
-                let _ = crate::object_store::put_object(
+                if crate::object_store::put_object_with_timeout(
                     &http,
                     &s3_key,
                     "application/gzip",
                     &bytes,
+                    30,
                 )
-                .await;
+                .await
+                .is_ok()
+                {
+                    let _ = tokio::fs::remove_file(&path).await;
+                } else {
+                    all_ok = false;
+                }
             }
+        }
+        if all_ok {
+            let _ = tokio::fs::remove_dir(&dir).await;
         }
     });
 }
 
-async fn ensure_log_blob_local(
+/// Persists a compressed raw combat log ONCE to content-addressed Tigris storage
+/// (`logs/raw/{sha2}/{sha256}.log.gz`) and deletes the temporary local file immediately.
+/// Falls back to local `logs_dir/logs/raw/...` only when Tigris env vars aren't configured.
+async fn persist_raw_log_to_tigris_or_local(
+    http: &reqwest::Client,
+    logs_dir: &Path,
+    temp_gz_path: &Path,
+    raw_sha256: &str,
+) -> Result<String, String> {
+    let key = crate::object_store::content_addressed_raw_log_key(raw_sha256);
+    if crate::object_store::is_configured() {
+        let bytes = tokio::fs::read(temp_gz_path)
+            .await
+            .map_err(|e| format!("Failed reading compressed raw log for Tigris upload: {}", e))?;
+        crate::object_store::put_object_with_timeout(http, &key, "application/gzip", &bytes, 60)
+            .await?;
+        let _ = tokio::fs::remove_file(temp_gz_path).await;
+        Ok(key)
+    } else {
+        let dest = logs_dir.join(&key);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating local raw log dir: {}", e))?;
+        }
+        if !dest.is_file() {
+            fs::rename(temp_gz_path, &dest)
+                .or_else(|_| fs::copy(temp_gz_path, &dest).map(|_| ()))
+                .map_err(|e| format!("Failed storing local raw log: {}", e))?;
+        }
+        let _ = fs::remove_file(temp_gz_path);
+        Ok(key)
+    }
+}
+
+/// Fetches compressed raw combat log bytes using the stored Tigris pointer (`raw_object_key`),
+/// with automatic fallback to legacy `logs/{code}/raw.log.gz` (never writing permanently to Fly disk).
+async fn fetch_raw_log_gz_bytes(
     http: &reqwest::Client,
     logs_dir: &Path,
     report_code: &str,
-    filename: &str,
-) -> Option<std::path::PathBuf> {
-    let path = logs_dir.join(report_code).join(filename);
-    if path.is_file() {
-        return Some(path);
+    raw_object_key: &str,
+) -> Option<Vec<u8>> {
+    let clean_key = raw_object_key.trim();
+    if !clean_key.is_empty() {
+        let local_ptr = logs_dir.join(clean_key);
+        if local_ptr.is_file() {
+            if let Ok(b) = tokio::fs::read(&local_ptr).await {
+                return Some(b);
+            }
+        }
+        if let Some(remote) =
+            crate::object_store::get_object_with_timeout(http, clean_key, 45).await
+        {
+            return Some(remote);
+        }
     }
-    let s3_key = format!("logs/{report_code}/{filename}");
-    let remote = crate::object_store::get_object(http, &s3_key).await?;
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    // Legacy pre-V013 fallback
+    let legacy_local = logs_dir.join(report_code).join("raw.log.gz");
+    if legacy_local.is_file() {
+        if let Ok(b) = tokio::fs::read(&legacy_local).await {
+            return Some(b);
+        }
     }
-    if fs::write(&path, &remote).is_ok() {
-        Some(path)
-    } else {
-        None
+    let legacy_s3 = format!("logs/{report_code}/raw.log.gz");
+    crate::object_store::get_object_with_timeout(http, &legacy_s3, 45).await
+}
+
+/// Fetches a compressed `fight_{id}.json.gz` blob from local cache or Tigris.
+async fn fetch_fight_blob_gz_bytes(
+    http: &reqwest::Client,
+    logs_dir: &Path,
+    report_code: &str,
+    fight_id: u32,
+) -> Option<Vec<u8>> {
+    let fname = format!("fight_{}.json.gz", fight_id);
+    let local_path = logs_dir.join(report_code).join(&fname);
+    if local_path.is_file() {
+        if let Ok(b) = tokio::fs::read(&local_path).await {
+            return Some(b);
+        }
     }
+    let s3_key = format!("logs/{report_code}/{fname}");
+    crate::object_store::get_object_with_timeout(http, &s3_key, 20).await
 }
 
 pub async fn upload_parsed_log(
@@ -2044,6 +2178,8 @@ pub async fn upload_parsed_log(
         None,
         0,
         "",
+        "",
+        "",
         parsed,
         Some(auth_user.id),
         &auth_user.battletag,
@@ -2071,6 +2207,7 @@ pub async fn upload_parsed_log(
                         merged: outcome.merged,
                         new_fights_added: outcome.new_fights_added,
                         duplicate_fights_skipped: outcome.duplicate_fights_skipped,
+                        created_reports: vec![outcome.overview.clone()],
                         overview: outcome.overview,
                     })
                     .unwrap(),
@@ -2117,35 +2254,35 @@ pub async fn upload_raw_combat_log(
         .unwrap_or(false)
         || (body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b);
 
-    let code = generate_report_code();
-    let report_folder = state.logs_dir.join(&code);
-    if let Err(e) = fs::create_dir_all(&report_folder) {
+    let tmp_dir = state.logs_dir.join("_tmp");
+    if let Err(e) = fs::create_dir_all(&tmp_dir) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("Failed creating cloud log folder: {}", e) })),
+            Json(serde_json::json!({ "error": format!("Failed creating temp upload folder: {}", e) })),
         )
             .into_response();
     }
-    let raw_gz_path = report_folder.join("raw.log.gz");
+    let temp_id = generate_report_code();
+    let temp_gz_path = tmp_dir.join(format!("{}.log.gz", temp_id));
 
-    // Persist compressed raw.log.gz to disk first and drop the HTTP body buffer immediately
-    // so streaming parsing keeps peak RAM well under Fly.io's 256 MB limit.
-    let raw_gz_for_write = raw_gz_path.clone();
+    // Stream compressed raw log into a temporary file first and drop the HTTP body immediately
+    // so peak RAM stays well under Fly.io's 256-512 MB limit.
+    let temp_for_write = temp_gz_path.clone();
     let write_res = tokio::task::spawn_blocking(move || -> Result<u64, String> {
         if is_gzip {
-            fs::write(&raw_gz_for_write, &body)
-                .map_err(|e| format!("Failed writing raw.log.gz: {}", e))?;
+            fs::write(&temp_for_write, &body)
+                .map_err(|e| format!("Failed writing temp raw.log.gz: {}", e))?;
         } else {
-            let file = fs::File::create(&raw_gz_for_write)
-                .map_err(|e| format!("Failed creating raw.log.gz: {}", e))?;
+            let file = fs::File::create(&temp_for_write)
+                .map_err(|e| format!("Failed creating temp raw.log.gz: {}", e))?;
             let mut enc = GzEncoder::new(file, Compression::default());
             enc.write_all(&body)
                 .map_err(|e| format!("Failed compressing raw combat log: {}", e))?;
             enc.finish()
-                .map_err(|e| format!("Failed finalizing raw.log.gz: {}", e))?;
+                .map_err(|e| format!("Failed finalizing temp raw.log.gz: {}", e))?;
         }
         drop(body);
-        let len = fs::metadata(&raw_gz_for_write)
+        let len = fs::metadata(&temp_for_write)
             .map(|m| m.len())
             .unwrap_or(0);
         Ok(len)
@@ -2155,7 +2292,7 @@ pub async fn upload_raw_combat_log(
     let raw_gz_bytes = match write_res {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(e)) => {
-            let _ = fs::remove_dir_all(&report_folder);
+            let _ = fs::remove_file(&temp_gz_path);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e })),
@@ -2163,7 +2300,7 @@ pub async fn upload_raw_combat_log(
                 .into_response();
         }
         Err(e) => {
-            let _ = fs::remove_dir_all(&report_folder);
+            let _ = fs::remove_file(&temp_gz_path);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": format!("Upload write task failed: {}", e) })),
@@ -2172,27 +2309,28 @@ pub async fn upload_raw_combat_log(
         }
     };
 
-    let raw_gz_for_parse = raw_gz_path.clone();
+    let temp_for_parse = temp_gz_path.clone();
     let q_flavor = q.flavor.clone();
     let q_realm = q.realm.clone();
     let q_title = q.title.clone();
-    let parse_res = tokio::task::spawn_blocking(move || -> Result<(ParsedCombatReport, String), String> {
-        let file = fs::File::open(&raw_gz_for_parse)
-            .map_err(|e| format!("Failed opening stored raw.log.gz: {}", e))?;
-        let dec = GzDecoder::new(file).take(crate::security::MAX_DECOMPRESSED_RAW_LOG_BYTES);
-        let mut hashing = HashingReader::new(dec);
-        let parsed = {
-            let reader = BufReader::with_capacity(64 * 1024, &mut hashing);
-            parse_combat_log_reader(reader, &q_flavor, &q_realm, q_title.as_deref())?
-        };
-        Ok((parsed, hashing.finalize_hex()))
-    })
-    .await;
+    let parse_res =
+        tokio::task::spawn_blocking(move || -> Result<(ParsedCombatReport, String), String> {
+            let file = fs::File::open(&temp_for_parse)
+                .map_err(|e| format!("Failed opening temp raw.log.gz: {}", e))?;
+            let dec = GzDecoder::new(file).take(crate::security::MAX_DECOMPRESSED_RAW_LOG_BYTES);
+            let mut hashing = HashingReader::new(dec);
+            let parsed = {
+                let reader = BufReader::with_capacity(64 * 1024, &mut hashing);
+                parse_combat_log_reader(reader, &q_flavor, &q_realm, q_title.as_deref())?
+            };
+            Ok((parsed, hashing.finalize_hex()))
+        })
+        .await;
 
     let (parsed, raw_sha256) = match parse_res {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {
-            let _ = fs::remove_dir_all(&report_folder);
+            let _ = fs::remove_file(&temp_gz_path);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": e })),
@@ -2200,7 +2338,7 @@ pub async fn upload_raw_combat_log(
                 .into_response();
         }
         Err(e) => {
-            let _ = fs::remove_dir_all(&report_folder);
+            let _ = fs::remove_file(&temp_gz_path);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": format!("Parse task failed: {}", e) })),
@@ -2209,66 +2347,166 @@ pub async fn upload_raw_combat_log(
         }
     };
 
-    let mut client = match crate::pg::require_client().await {
-        Ok(c) => c,
-        Err(err) => {
-            let _ = fs::remove_dir_all(&report_folder);
-            return err.into_response();
-        }
-    };
-    match store_or_merge_report(
-        &mut client,
+    // Store raw compressed log ONCE in content-addressed Tigris (`logs/raw/{sha2}/{sha256}.log.gz`)
+    // and delete the temp file immediately — Postgres keeps ONLY the lightweight pointer.
+    let raw_object_key = match persist_raw_log_to_tigris_or_local(
+        &state.http,
         &state.logs_dir,
-        Some(code),
-        raw_gz_bytes,
+        &temp_gz_path,
         &raw_sha256,
-        parsed,
-        Some(auth_user.id),
-        &auth_user.battletag,
-        q.visibility.as_deref(),
-        q.guild_id,
-        q.report_code.as_deref(),
-        q.auto_merge.unwrap_or(true),
-        now_secs() as i64,
     )
     .await
     {
-        Ok(outcome) => {
-            if outcome.deduplicated && !outcome.merged {
-                let _ = fs::remove_dir_all(&report_folder);
-            } else {
-                spawn_mirror_report_blobs_to_tigris(
-                    state.http.clone(),
-                    state.logs_dir.clone(),
-                    outcome.overview.code.clone(),
-                );
-            }
-            (
-                StatusCode::OK,
-                Json(
-                    serde_json::to_value(LogUploadResponse {
-                        ok: true,
-                        code: outcome.overview.code.clone(),
-                        deduplicated: outcome.deduplicated,
-                        merged: outcome.merged,
-                        new_fights_added: outcome.new_fights_added,
-                        duplicate_fights_skipped: outcome.duplicate_fights_skipped,
-                        overview: outcome.overview,
-                    })
-                    .unwrap(),
-                ),
-            )
-                .into_response()
-        }
+        Ok(k) => k,
         Err(e) => {
-            let _ = fs::remove_dir_all(&report_folder);
-            (
+            let _ = fs::remove_file(&temp_gz_path);
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e })),
             )
-                .into_response()
+                .into_response();
+        }
+    };
+
+    // Smart multi-instance / multi-session splitting: when a single WoWCombatLog.txt spans
+    // multiple raids/dungeons (e.g. Onyxia's Lair + Hyjal Summit) or >2h gaps, create crisp
+    // independent reports linked by `session_group` sharing the single Tigris `raw_object_key`!
+    let is_live_append = q
+        .report_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+    let sessions = if is_live_append {
+        vec![parsed]
+    } else {
+        split_parsed_report_by_session(parsed)
+    };
+    let session_group = if sessions.len() > 1 {
+        generate_report_code()
+    } else {
+        String::new()
+    };
+
+    let mut client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
+    let now_ts = now_secs() as i64;
+    let total_sessions = sessions.len();
+    let mut outcomes: Vec<StoreReportOutcome> = Vec::with_capacity(total_sessions);
+
+    for (idx, session_report) in sessions.into_iter().enumerate() {
+        let session_sha = if total_sessions == 1 {
+            raw_sha256.clone()
+        } else {
+            format!("{}:s{}", raw_sha256, idx)
+        };
+        match store_or_merge_report(
+            &mut client,
+            &state.logs_dir,
+            None,
+            raw_gz_bytes,
+            &session_sha,
+            &raw_object_key,
+            &session_group,
+            session_report,
+            Some(auth_user.id),
+            &auth_user.battletag,
+            q.visibility.as_deref(),
+            q.guild_id,
+            q.report_code.as_deref(),
+            q.auto_merge.unwrap_or(true),
+            now_ts,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                if !outcome.deduplicated || outcome.merged {
+                    spawn_mirror_report_blobs_to_tigris(
+                        state.http.clone(),
+                        state.logs_dir.clone(),
+                        outcome.overview.code.clone(),
+                    );
+                }
+                outcomes.push(outcome);
+            }
+            Err(e) => {
+                if outcomes.is_empty() {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e })),
+                    )
+                        .into_response();
+                }
+            }
         }
     }
+
+    if outcomes.is_empty() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed storing parsed combat log sessions." })),
+        )
+            .into_response();
+    }
+
+    // Populate sibling links across all split reports
+    let all_siblings: Vec<SiblingReportLink> = outcomes
+        .iter()
+        .map(|o| SiblingReportLink {
+            code: o.overview.code.clone(),
+            title: o.overview.title.clone(),
+            zone_name: o.overview.zone_name.clone(),
+            boss_kills: o.overview.boss_kills,
+            wipes: o.overview.wipes,
+            duration_ms: o.overview.duration_ms,
+        })
+        .collect();
+    if all_siblings.len() > 1 {
+        for o in &mut outcomes {
+            o.overview.sibling_reports = all_siblings
+                .iter()
+                .filter(|s| s.code != o.overview.code)
+                .cloned()
+                .collect();
+        }
+    }
+
+    // Choose the primary report to focus (most boss kills, tie-breaking on the latest session)
+    let primary_idx = outcomes
+        .iter()
+        .enumerate()
+        .max_by_key(|(idx, o)| (o.overview.boss_kills, o.overview.fights.len(), *idx))
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+
+    let created_reports: Vec<LogReportOverview> =
+        outcomes.iter().map(|o| o.overview.clone()).collect();
+    let total_new_fights: u32 = outcomes.iter().map(|o| o.new_fights_added).sum();
+    let total_dup_fights: u32 = outcomes.iter().map(|o| o.duplicate_fights_skipped).sum();
+    let all_dedup = outcomes.iter().all(|o| o.deduplicated);
+    let any_merged = outcomes.iter().any(|o| o.merged);
+    let primary = outcomes.swap_remove(primary_idx);
+
+    (
+        StatusCode::OK,
+        Json(
+            serde_json::to_value(LogUploadResponse {
+                ok: true,
+                code: primary.overview.code.clone(),
+                deduplicated: all_dedup,
+                merged: any_merged,
+                new_fights_added: total_new_fights,
+                duplicate_fights_skipped: total_dup_fights,
+                overview: primary.overview,
+                created_reports,
+            })
+            .unwrap(),
+        ),
+    )
+        .into_response()
 }
 
 fn row_to_log_report_list_item(r: &tokio_postgres::Row) -> LogReportListItem {
@@ -2422,14 +2660,27 @@ pub async fn list_log_reports(
     Json(out).into_response()
 }
 
+struct ReportAccessRecord {
+    code: String,
+    flavor: String,
+    visibility: String,
+    guild_id: Option<i64>,
+    guild_name: Option<String>,
+    overview_gz: Vec<u8>,
+    raw_object_key: String,
+    session_group: String,
+}
+
 async fn check_report_access(
     client: &Client,
     clean_code: &str,
     viewer_uid: Option<i64>,
-) -> Result<(String, String, String, Option<i64>, Option<String>, Vec<u8>), (StatusCode, &'static str)> {
+) -> Result<ReportAccessRecord, (StatusCode, &'static str)> {
     let row = client
         .query_opt(
-            "SELECT r.code, r.flavor, r.author_user_id, COALESCE(r.visibility, 'public'), r.guild_id, g.name, r.overview_gz
+            "SELECT r.code, r.flavor, r.author_user_id, COALESCE(r.visibility, 'public'),
+                    r.guild_id, g.name, r.overview_gz,
+                    COALESCE(r.raw_object_key, ''), COALESCE(r.session_group, '')
              FROM log_reports r
              LEFT JOIN guilds g ON g.id = r.guild_id
              WHERE UPPER(r.code) = UPPER($1)",
@@ -2449,6 +2700,8 @@ async fn check_report_access(
     let gid: Option<i64> = r.get(4);
     let gname: Option<String> = r.get(5);
     let ov_gz: Vec<u8> = r.get(6);
+    let raw_object_key: String = r.get(7);
+    let session_group: String = r.get(8);
 
     if !can_access_shared_item_pg(client, &vis, author_uid, gid, viewer_uid).await {
         return Err((
@@ -2457,7 +2710,55 @@ async fn check_report_access(
         ));
     }
 
-    Ok((real_code, flavor, vis, gid, gname, ov_gz))
+    Ok(ReportAccessRecord {
+        code: real_code,
+        flavor,
+        visibility: vis,
+        guild_id: gid,
+        guild_name: gname,
+        overview_gz: ov_gz,
+        raw_object_key,
+        session_group,
+    })
+}
+
+async fn load_sibling_reports(
+    client: &Client,
+    session_group: &str,
+    exclude_code: &str,
+    viewer_uid: Option<i64>,
+) -> Vec<SiblingReportLink> {
+    if session_group.trim().is_empty() {
+        return Vec::new();
+    }
+    let rows = client
+        .query(
+            "SELECT code, title, zone_name, boss_kills, wipes, duration_ms,
+                    COALESCE(visibility, 'public'), author_user_id, guild_id
+             FROM log_reports
+             WHERE session_group = $1 AND code <> $2
+             ORDER BY started_at ASC",
+            &[&session_group, &exclude_code],
+        )
+        .await
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for r in rows {
+        let vis: String = r.get(6);
+        let author_uid: Option<i64> = r.get(7);
+        let gid: Option<i64> = r.get(8);
+        if can_access_shared_item_pg(client, &vis, author_uid, gid, viewer_uid).await {
+            out.push(SiblingReportLink {
+                code: r.get(0),
+                title: r.get(1),
+                zone_name: r.get(2),
+                boss_kills: r.get::<_, i32>(3).max(0) as u32,
+                wipes: r.get::<_, i32>(4).max(0) as u32,
+                duration_ms: r.get::<_, i64>(5).max(0) as u64,
+            });
+        }
+    }
+    out
 }
 
 pub async fn update_log_report_visibility(
@@ -2591,21 +2892,25 @@ pub async fn get_log_report_overview(
         Ok(c) => c,
         Err(err) => return err.into_response(),
     };
-    let (_real_code, _flavor, vis, gid, gname, gz) =
-        match check_report_access(&client, &clean_code, viewer_uid).await {
-            Ok(t) => t,
-            Err((st, msg)) => {
-                return (st, Json(serde_json::json!({ "error": msg }))).into_response();
-            }
-        };
+    let access = match check_report_access(&client, &clean_code, viewer_uid).await {
+        Ok(t) => t,
+        Err((st, msg)) => {
+            return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+        }
+    };
 
-    match gunzip_json::<LogReportOverview>(&gz) {
+    match gunzip_json::<LogReportOverview>(&access.overview_gz) {
         Ok(mut ov) => {
             // Never expose uploader BattleTags on report overview payloads.
             ov.author_name = String::new();
-            ov.visibility = vis;
-            ov.guild_id = gid;
-            ov.guild_name = gname;
+            ov.visibility = access.visibility;
+            ov.guild_id = access.guild_id;
+            ov.guild_name = access.guild_name;
+            if !access.raw_object_key.is_empty() {
+                ov.raw_object_key = access.raw_object_key;
+                ov.has_raw_log = true;
+            }
+            ov.session_group = access.session_group.clone();
             if !ov.has_raw_log {
                 let raw_path = state.logs_dir.join(&ov.code).join("raw.log.gz");
                 if let Ok(meta) = fs::metadata(&raw_path) {
@@ -2616,6 +2921,8 @@ pub async fn get_log_report_overview(
                 }
             }
             let _ = maybe_upgrade_legacy_report(&state, &mut client, &mut ov).await;
+            ov.sibling_reports =
+                load_sibling_reports(&client, &ov.session_group, &ov.code, viewer_uid).await;
             ov.author_name = String::new();
             (StatusCode::OK, Json(serde_json::to_value(ov).unwrap())).into_response()
         }
@@ -2646,36 +2953,33 @@ pub async fn get_log_fight_detail(
         Ok(c) => c,
         Err(err) => return err.into_response(),
     };
-    let (real_code, flavor, vis, gid, gname, ov_gz) =
-        match check_report_access(&client, &clean_code, viewer_uid).await {
-            Ok(t) => t,
-            Err((st, msg)) => {
-                return (st, Json(serde_json::json!({ "error": msg }))).into_response();
-            }
-        };
+    let access = match check_report_access(&client, &clean_code, viewer_uid).await {
+        Ok(t) => t,
+        Err((st, msg)) => {
+            return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+        }
+    };
+    let real_code = access.code;
+    let flavor = access.flavor;
 
     // Transparently upgrade legacy reports before reading fight_<id>.json.gz so direct deep-links
     // (e.g. /logs/report/CODE/3) immediately get gear, casts, full names, and instance zones.
-    if let Ok(mut ov) = gunzip_json::<LogReportOverview>(&ov_gz) {
-        ov.visibility = vis;
-        ov.guild_id = gid;
-        ov.guild_name = gname;
+    if let Ok(mut ov) = gunzip_json::<LogReportOverview>(&access.overview_gz) {
+        ov.visibility = access.visibility;
+        ov.guild_id = access.guild_id;
+        ov.guild_name = access.guild_name;
+        if !access.raw_object_key.is_empty() {
+            ov.raw_object_key = access.raw_object_key;
+            ov.has_raw_log = true;
+        }
         if report_needs_parser_upgrade(&ov) {
             let _ = maybe_upgrade_legacy_report(&state, &mut client, &mut ov).await;
         }
     }
 
-    let fight_filename = format!("fight_{}.json.gz", fight_id);
-    let Some(fight_path) =
-        ensure_log_blob_local(&state.http, &state.logs_dir, &real_code, &fight_filename).await
+    let Some(gz) =
+        fetch_fight_blob_gz_bytes(&state.http, &state.logs_dir, &real_code, fight_id).await
     else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": format!("Fight #{} not found", fight_id) })),
-        )
-            .into_response();
-    };
-    let Ok(gz) = fs::read(&fight_path) else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("Fight #{} not found", fight_id) })),
@@ -3218,22 +3522,45 @@ pub async fn get_log_raw_events(
         Ok(c) => c,
         Err(err) => return err.into_response(),
     };
-    let (real_code, overview_gz) = match check_report_access(&client, &clean_code, viewer_uid).await
-    {
-        Ok((rc, _, _, _, _, gz)) => (rc, gz),
+    let access = match check_report_access(&client, &clean_code, viewer_uid).await {
+        Ok(a) => a,
         Err((st, msg)) => {
             return (st, Json(serde_json::json!({ "error": msg }))).into_response();
         }
     };
+    let real_code = access.code;
+    let overview_gz = access.overview_gz;
+    let raw_object_key = access.raw_object_key;
 
     let mut start_line: Option<u64> = None;
     let mut end_line: Option<u64> = None;
-    if let Some(fid) = q.fight_id.filter(|id| *id > 0) {
-        if let Ok(ov) = gunzip_json::<LogReportOverview>(&overview_gz) {
+    if let Ok(ov) = gunzip_json::<LogReportOverview>(&overview_gz) {
+        if let Some(fid) = q.fight_id.filter(|id| *id > 0) {
             if let Some(f) = ov.fights.iter().find(|x| x.fight_id == fid) {
                 if f.raw_start_line > 0 && f.raw_end_line >= f.raw_start_line {
                     start_line = Some(f.raw_start_line);
                     end_line = Some(f.raw_end_line);
+                }
+            }
+        } else if !ov.fights.is_empty() {
+            // For split reports sharing a single raw Tigris object, scope "Entire Report"
+            // cleanly to this report's own line range!
+            let min_l = ov
+                .fights
+                .iter()
+                .filter(|f| f.raw_start_line > 0)
+                .map(|f| f.raw_start_line)
+                .min();
+            let max_l = ov
+                .fights
+                .iter()
+                .filter(|f| f.raw_end_line > 0)
+                .map(|f| f.raw_end_line)
+                .max();
+            if let (Some(a), Some(b)) = (min_l, max_l) {
+                if b >= a {
+                    start_line = Some(a);
+                    end_line = Some(b);
                 }
             }
         }
@@ -3241,8 +3568,8 @@ pub async fn get_log_raw_events(
 
     let offset = q.offset.unwrap_or(0);
     let limit = q.limit.unwrap_or(150).clamp(1, 400);
-    let Some(raw_gz_path) =
-        ensure_log_blob_local(&state.http, &state.logs_dir, &real_code, "raw.log.gz").await
+    let Some(raw_gz_bytes) =
+        fetch_raw_log_gz_bytes(&state.http, &state.logs_dir, &real_code, &raw_object_key).await
     else {
         let empty = RawEventsPage {
             has_raw_log: false,
@@ -3258,9 +3585,7 @@ pub async fn get_log_raw_events(
     let actor = q.actor.clone();
     let text_q = q.q.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<RawEventsPage, String> {
-        let file = fs::File::open(&raw_gz_path)
-            .map_err(|e| format!("Failed opening archived raw.log.gz: {}", e))?;
-        let dec = GzDecoder::new(file);
+        let dec = GzDecoder::new(std::io::Cursor::new(raw_gz_bytes));
         let reader = BufReader::with_capacity(64 * 1024, dec);
         Ok(query_raw_log_events(
             reader,
@@ -3309,28 +3634,21 @@ pub async fn download_raw_combat_log(
         Ok(c) => c,
         Err(err) => return err.into_response(),
     };
-    let real_code = match check_report_access(&client, &clean_code, viewer_uid).await {
-        Ok((rc, _, _, _, _, _)) => rc,
+    let access = match check_report_access(&client, &clean_code, viewer_uid).await {
+        Ok(a) => a,
         Err((st, msg)) => {
             return (st, Json(serde_json::json!({ "error": msg }))).into_response();
         }
     };
+    let real_code = access.code;
+    let raw_object_key = access.raw_object_key;
 
-    let Some(raw_gz_path) =
-        ensure_log_blob_local(&state.http, &state.logs_dir, &real_code, "raw.log.gz").await
+    let Some(gz_bytes) =
+        fetch_raw_log_gz_bytes(&state.http, &state.logs_dir, &real_code, &raw_object_key).await
     else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Raw log archive is not stored for this report." })),
-        )
-            .into_response();
-    };
-
-    let read_res = tokio::task::spawn_blocking(move || fs::read(&raw_gz_path)).await;
-    let Ok(Ok(gz_bytes)) = read_res else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Failed reading raw.log.gz archive." })),
         )
             .into_response();
     };

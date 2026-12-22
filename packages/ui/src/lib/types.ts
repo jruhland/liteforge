@@ -933,6 +933,15 @@ export interface LogReportListItem {
   createdAt: number;
 }
 
+export interface LogSiblingReportLink {
+  code: string;
+  title: string;
+  zoneName: string;
+  bossKills: number;
+  wipes: number;
+  durationMs: number;
+}
+
 export interface LogReportOverview {
   code: string;
   title: string;
@@ -947,6 +956,9 @@ export interface LogReportOverview {
   wipes: number;
   hasRawLog?: boolean;
   rawGzBytes?: number;
+  rawObjectKey?: string;
+  sessionGroup?: string;
+  siblingReports?: LogSiblingReportLink[];
   visibility?: ShareVisibility;
   guildId?: number | null;
   guildName?: string | null;
@@ -963,6 +975,7 @@ export interface LogUploadResponse {
   newFightsAdded?: number;
   duplicateFightsSkipped?: number;
   overview: LogReportOverview;
+  createdReports?: LogReportOverview[];
   archivedLocalPath?: string;
   rotatedActiveLog?: boolean;
 }
