@@ -13,6 +13,7 @@ WORKDIR /build
 COPY crates/combat-log ./crates/combat-log
 COPY crates/addon-client ./crates/addon-client
 COPY server/Cargo.toml server/Cargo.lock ./server/
+COPY server/migrations ./server/migrations
 COPY server/src ./server/src
 WORKDIR /build/server
 RUN cargo build --release
