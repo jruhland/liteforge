@@ -114,9 +114,11 @@ async fn backfill_all_codex_to_pg(state: &Arc<AppState>, client: &tokio_postgres
 }
 
 /// Consolidates `codex_spells` into the unified `codex_entries` JSONB table in gentle
-/// 1,000-row chunks inside `sjc` (small enough that GIN/expression indexes stay within
-/// `dev-256` 256 MB RAM without stalling).
+/// 1,000-row chunks inside `sjc`, guarded by `lock_timeout` / `statement_timeout` so
+/// no single chunk can ever hang silently.
 async fn consolidate_codex_entries(client: &tokio_postgres::Client) -> Result<(), String> {
+    let _ = client.execute("SET lock_timeout = '5s'", &[]).await;
+    let _ = client.execute("SET statement_timeout = '30s'", &[]).await;
     let spells_total = pg_table_count(client, "codex_spells").await;
     const CHUNK: i64 = 1_000;
     let mut offset = 0i64;
@@ -162,6 +164,8 @@ async fn consolidate_codex_entries(client: &tokio_postgres::Client) -> Result<()
         loops += 1;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    let _ = client.execute("RESET statement_timeout", &[]).await;
+    let _ = client.execute("RESET lock_timeout", &[]).await;
     let _ = client.execute("ANALYZE codex_entries", &[]).await;
     eprintln!("[pg] codex_entries consolidation complete + ANALYZE done");
     Ok(())
