@@ -2373,6 +2373,7 @@ refreshGuideHUD = function()
   local stepNumById = {}
   for i = 1, #route do
     local st = route[i]
+    if st.cat == "turnin" then st.cat = "turn-in" end
     stepNumById[st.id] = i
     local status = getStepStatus(progress, st)
     if status == "done" then

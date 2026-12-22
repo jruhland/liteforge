@@ -738,8 +738,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1104/salt-flat-venom",
           "coordinates": [
-            78.0,
-            77.0
+            78,
+            77
           ],
           "entityType": "npc"
         }
@@ -765,7 +765,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1105/hardened-shells",
           "coordinates": [
             78.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -895,7 +895,7 @@
           "purpose": "Objective location",
           "coordinates": [
             78.5,
-            68.0
+            68
           ]
         }
       ]
@@ -945,8 +945,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1104/salt-flat-venom",
           "coordinates": [
-            78.0,
-            77.0
+            78,
+            77
           ],
           "entityType": "npc"
         }
@@ -972,7 +972,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1105/hardened-shells",
           "coordinates": [
             78.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -997,8 +997,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1106/martek-the-exiled",
           "coordinates": [
-            78.0,
-            77.0
+            78,
+            77
           ],
           "entityType": "npc"
         }
@@ -1024,7 +1024,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1107/encrusted-tail-fins",
           "coordinates": [
             78.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -1739,8 +1739,8 @@
           "zone": "The Barrens",
           "purpose": "Objective location",
           "coordinates": [
-            44.0,
-            88.0
+            44,
+            88
           ]
         }
       ]
@@ -1846,8 +1846,8 @@
           "zone": "Thousand Needles",
           "purpose": "Objective location",
           "coordinates": [
-            44.0,
-            48.0
+            44,
+            48
           ]
         }
       ]
@@ -2181,7 +2181,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -2241,7 +2241,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1801/tome-of-the-cabal",
           "coordinates": [
             85.2,
-            26.0
+            26
           ],
           "entityType": "npc"
         }
@@ -2272,7 +2272,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1803/tome-of-the-cabal",
           "coordinates": [
             85.2,
-            26.0
+            26
           ],
           "entityType": "npc"
         }
@@ -2297,7 +2297,7 @@
           "purpose": "Innkeeper",
           "coordinates": [
             62.8,
-            19.0
+            19
           ],
           "entityType": "npc"
         }
@@ -2480,7 +2480,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=7321/soothing-turtle-bisque",
           "coordinates": [
             62.4,
-            19.0
+            19
           ],
           "entityType": "npc"
         }
@@ -2730,7 +2730,7 @@
           "purpose": "Innkeeper",
           "coordinates": [
             62.8,
-            19.0
+            19
           ],
           "entityType": "npc"
         }
@@ -2756,7 +2756,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=7321/soothing-turtle-bisque",
           "coordinates": [
             62.4,
-            19.0
+            19
           ],
           "entityType": "npc"
         }
@@ -3309,8 +3309,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96987/opportunistic-education",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -3403,8 +3403,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96987/opportunistic-education",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -3725,8 +3725,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1051/vorrels-revenge",
           "coordinates": [
-            63.0,
-            20.0
+            63,
+            20
           ],
           "entityType": "npc"
         }
@@ -3809,7 +3809,7 @@
           "zone": "Arathi Highlands",
           "purpose": "Destination",
           "coordinates": [
-            73.0,
+            73,
             32.6
           ]
         }
@@ -3832,7 +3832,7 @@
           "zone": "Arathi Highlands",
           "purpose": "Flight Master",
           "coordinates": [
-            73.0,
+            73,
             32.6
           ],
           "essential": true,
@@ -3860,7 +3860,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=655/hammerfall",
           "coordinates": [
             72.6,
-            34.0
+            34
           ],
           "entityType": "npc"
         }
@@ -3995,8 +3995,8 @@
           "zone": "Arathi Highlands",
           "purpose": "Objective location",
           "coordinates": [
-            54.0,
-            48.0
+            54,
+            48
           ]
         }
       ]
@@ -4073,7 +4073,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=674/raising-spirits",
           "coordinates": [
             72.6,
-            34.0
+            34
           ],
           "entityType": "npc"
         }
@@ -4099,7 +4099,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=675/raising-spirits",
           "coordinates": [
             72.6,
-            34.0
+            34
           ],
           "entityType": "npc"
         }
@@ -4237,8 +4237,8 @@
           "zone": "Arathi Highlands",
           "purpose": "Objective location",
           "coordinates": [
-            66.0,
-            50.0
+            66,
+            50
           ]
         }
       ]
@@ -4395,7 +4395,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=4606",
           "coordinates": [
-            49.0,
+            49,
             18.2
           ],
           "entityId": 4606,
@@ -4413,7 +4413,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/npc=4584",
           "coordinates": [
             83.8,
-            72.0
+            72
           ],
           "entityId": 4584,
           "entityType": "npc",
@@ -4533,7 +4533,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1803/tome-of-the-cabal",
           "coordinates": [
             85.2,
-            26.0
+            26
           ],
           "entityType": "npc"
         }
@@ -4565,7 +4565,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1805/tome-of-the-cabal",
           "coordinates": [
             85.2,
-            26.0
+            26
           ],
           "entityType": "npc"
         }
@@ -4605,8 +4605,8 @@
           "zone": "Arathi Highlands",
           "purpose": "Objective location",
           "coordinates": [
-            65.0,
-            65.0
+            65,
+            65
           ]
         }
       ]
@@ -5186,7 +5186,7 @@
           "zone": "Desolace",
           "purpose": "Destination",
           "coordinates": [
-            24.0,
+            24,
             71.4
           ]
         }
@@ -5210,7 +5210,7 @@
           "purpose": "Flight Master",
           "coordinates": [
             21.6,
-            74.0
+            74
           ],
           "essential": true,
           "entityType": "npc"
@@ -5235,7 +5235,7 @@
           "zone": "Desolace",
           "purpose": "Innkeeper",
           "coordinates": [
-            24.0,
+            24,
             68.2
           ],
           "entityType": "npc"
@@ -5325,7 +5325,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=6142/clam-bait",
           "coordinates": [
             22.6,
-            72.0
+            72
           ],
           "entityType": "npc"
         }
@@ -5351,7 +5351,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5763/hunting-in-stranglethorn",
           "coordinates": [
-            25.0,
+            25,
             72.2
           ],
           "entityType": "npc"
@@ -5418,8 +5418,8 @@
           "zone": "Desolace",
           "purpose": "Objective location",
           "coordinates": [
-            51.0,
-            59.0
+            51,
+            59
           ]
         }
       ]
@@ -5557,8 +5557,8 @@
           "zone": "Desolace",
           "purpose": "Objective location",
           "coordinates": [
-            70.0,
-            74.0
+            70,
+            74
           ]
         }
       ]
@@ -5720,7 +5720,7 @@
           "purpose": "Objective location",
           "coordinates": [
             41.5,
-            34.0
+            34
           ]
         }
       ]
@@ -5806,7 +5806,7 @@
           "purpose": "Objective location",
           "coordinates": [
             45.5,
-            74.0
+            74
           ]
         }
       ]
@@ -5960,7 +5960,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=99257/a-heart-of-crystal",
           "coordinates": [
-            46.0,
+            46,
             78.2
           ],
           "entityType": "npc"
@@ -5986,8 +5986,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=93450/phantasmal-problems",
           "coordinates": [
-            42.0,
-            79.0
+            42,
+            79
           ],
           "entityType": "npc"
         }
@@ -6013,7 +6013,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93341/forlorn-gardens",
           "coordinates": [
             53.3,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -6069,8 +6069,8 @@
           "zone": "Shen'dralas",
           "purpose": "Objective location",
           "coordinates": [
-            56.0,
-            77.0
+            56,
+            77
           ]
         }
       ]
@@ -6094,7 +6094,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=99257/a-heart-of-crystal",
           "coordinates": [
-            46.0,
+            46,
             78.2
           ],
           "entityType": "npc"
@@ -6120,7 +6120,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=99258/mana-mania",
           "coordinates": [
-            46.0,
+            46,
             78.2
           ],
           "entityType": "npc"
@@ -6146,8 +6146,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=93450/phantasmal-problems",
           "coordinates": [
-            42.0,
-            79.0
+            42,
+            79
           ],
           "entityType": "npc"
         }
@@ -6172,8 +6172,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=93546/spectral-iron-ore",
           "coordinates": [
-            42.0,
-            79.0
+            42,
+            79
           ],
           "entityType": "npc"
         }
@@ -6199,7 +6199,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93341/forlorn-gardens",
           "coordinates": [
             53.3,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -6225,7 +6225,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93362/what-theyve-done-to-my-peonies",
           "coordinates": [
             53.3,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -6251,7 +6251,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93594/word-of-the-woods",
           "coordinates": [
             53.3,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -6307,8 +6307,8 @@
           "zone": "Shen'dralas",
           "purpose": "Objective location",
           "coordinates": [
-            60.0,
-            76.0
+            60,
+            76
           ]
         }
       ]
@@ -6360,7 +6360,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93362/what-theyve-done-to-my-peonies",
           "coordinates": [
             53.3,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -6385,7 +6385,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=99258/mana-mania",
           "coordinates": [
-            46.0,
+            46,
             78.2
           ],
           "entityType": "npc"
@@ -6411,8 +6411,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=93546/spectral-iron-ore",
           "coordinates": [
-            42.0,
-            79.0
+            42,
+            79
           ],
           "entityType": "npc"
         }
@@ -6740,7 +6740,7 @@
           "zone": "Desolace",
           "purpose": "Innkeeper",
           "coordinates": [
-            24.0,
+            24,
             68.2
           ],
           "entityType": "npc"
@@ -6819,7 +6819,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=6142/clam-bait",
           "coordinates": [
             22.6,
-            72.0
+            72
           ],
           "entityType": "npc"
         }
@@ -7053,7 +7053,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -7315,7 +7315,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=570/mokthardins-enchantment",
           "coordinates": [
-            32.0,
+            32,
             29.2
           ],
           "entityType": "npc"
@@ -7567,8 +7567,8 @@
           "zone": "Stranglethorn Vale",
           "purpose": "Objective location",
           "coordinates": [
-            35.0,
-            14.0
+            35,
+            14
           ]
         }
       ]
@@ -8460,7 +8460,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=570/mokthardins-enchantment",
           "coordinates": [
-            32.0,
+            32,
             29.2
           ],
           "entityType": "npc"
@@ -8938,7 +8938,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -9226,7 +9226,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1177/hungry",
           "coordinates": [
             35.4,
-            38.0
+            38
           ],
           "entityType": "npc"
         }
@@ -9303,8 +9303,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1169/identifying-the-brood",
           "coordinates": [
-            37.0,
-            33.0
+            37,
+            33
           ],
           "entityType": "npc"
         }
@@ -9380,8 +9380,8 @@
           "zone": "Dustwallow Marsh",
           "purpose": "Objective location",
           "coordinates": [
-            46.0,
-            34.0
+            46,
+            34
           ]
         }
       ]
@@ -9406,7 +9406,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1177/hungry",
           "coordinates": [
             35.4,
-            38.0
+            38
           ],
           "entityType": "npc"
         }
@@ -9509,8 +9509,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1169/identifying-the-brood",
           "coordinates": [
-            37.0,
-            33.0
+            37,
+            33
           ],
           "entityType": "npc"
         }
@@ -9643,7 +9643,7 @@
           "zone": "Riverglades",
           "purpose": "Innkeeper",
           "coordinates": [
-            58.0,
+            58,
             45.1
           ],
           "entityType": "npc"
@@ -9748,7 +9748,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93788/borrowed-blades",
           "coordinates": [
             59.9,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -9804,8 +9804,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            62.0,
-            42.0
+            62,
+            42
           ]
         }
       ]
@@ -9934,7 +9934,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93788/borrowed-blades",
           "coordinates": [
             59.9,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -9960,7 +9960,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93976/the-goblin-trader",
           "coordinates": [
             59.9,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -10058,8 +10058,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            61.0,
-            56.0
+            61,
+            56
           ]
         }
       ]
@@ -10135,7 +10135,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95121/a-taste-of-the-sea",
           "coordinates": [
-            79.0,
+            79,
             54.2
           ],
           "entityType": "npc"
@@ -10183,7 +10183,7 @@
           "purpose": "Objective location",
           "coordinates": [
             80.5,
-            49.0
+            49
           ]
         }
       ]
@@ -10233,7 +10233,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95121/a-taste-of-the-sea",
           "coordinates": [
-            79.0,
+            79,
             54.2
           ],
           "entityType": "npc"
@@ -10258,7 +10258,7 @@
           "zone": "Riverglades",
           "purpose": "Innkeeper",
           "coordinates": [
-            58.0,
+            58,
             45.1
           ],
           "entityType": "npc"
@@ -10337,7 +10337,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94672/encroaching-twilight",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -10363,7 +10363,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94680/twilight-missives",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -10409,8 +10409,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            50.0,
-            46.0
+            50,
+            46
           ]
         }
       ]
@@ -10435,7 +10435,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94672/encroaching-twilight",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -10461,7 +10461,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94680/twilight-missives",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -10487,7 +10487,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94727/digging-for-answers",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -10547,8 +10547,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            57.0,
-            48.0
+            57,
+            48
           ]
         }
       ]
@@ -10633,8 +10633,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            55.0,
-            50.0
+            55,
+            50
           ]
         }
       ]
@@ -10719,8 +10719,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            56.0,
-            47.0
+            56,
+            47
           ]
         }
       ]
@@ -10823,7 +10823,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94535/bristle-hills-bandits",
           "coordinates": [
             59.9,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -10848,8 +10848,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=94727/digging-for-answers",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -10874,8 +10874,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95417/the-purple-ones",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -10900,8 +10900,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95602/sickening-lights",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -10926,8 +10926,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95417/the-purple-ones",
           "coordinates": [
-            48.0,
-            48.0
+            48,
+            48
           ],
           "entityType": "npc"
         }
@@ -10952,8 +10952,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95601/the-purple-ones",
           "coordinates": [
-            48.0,
-            48.0
+            48,
+            48
           ],
           "entityType": "npc"
         }
@@ -11029,8 +11029,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            49.0,
-            44.0
+            49,
+            44
           ]
         }
       ]
@@ -11054,8 +11054,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95601/the-purple-ones",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -11080,8 +11080,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95602/sickening-lights",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -11106,8 +11106,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95427/twilight-no-more",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -11166,8 +11166,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95427/twilight-no-more",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -11192,8 +11192,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95418/spread-the-word",
           "coordinates": [
-            50.0,
-            47.0
+            50,
+            47
           ],
           "entityType": "npc"
         }
@@ -11271,7 +11271,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94535/bristle-hills-bandits",
           "coordinates": [
             59.9,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -11297,7 +11297,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=95418/spread-the-word",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -11323,7 +11323,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=95420/land-of-giants",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -11448,7 +11448,7 @@
           "purpose": "Objective location",
           "coordinates": [
             64.5,
-            16.0
+            16
           ]
         }
       ]
@@ -11701,7 +11701,7 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            36.0,
+            36,
             37.5
           ]
         }
@@ -11813,8 +11813,8 @@
           "zone": "Riverglades",
           "purpose": "Objective location",
           "coordinates": [
-            37.0,
-            37.0
+            37,
+            37
           ]
         }
       ]
@@ -11946,7 +11946,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94972/tome-of-twilight",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -12107,7 +12107,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=94972/tome-of-twilight",
           "coordinates": [
             59.5,
-            44.0
+            44
           ],
           "entityType": "npc"
         }
@@ -12277,7 +12277,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=97196/the-coldbringers-eye",
           "coordinates": [
             34.6,
-            23.0
+            23
           ],
           "entityType": "npc"
         }
@@ -12304,7 +12304,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3341/bring-the-end",
           "coordinates": [
-            74.0,
+            74,
             32.8
           ],
           "entityType": "npc"
@@ -12328,7 +12328,7 @@
           "zone": "The Barrens",
           "purpose": "Destination",
           "coordinates": [
-            49.0,
+            49,
             93.9
           ]
         }
@@ -12354,7 +12354,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=6626/a-host-of-evil",
           "coordinates": [
-            49.0,
+            49,
             94.2
           ],
           "entityType": "npc"
@@ -12382,7 +12382,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3523/scourge-of-the-downs",
           "coordinates": [
-            49.0,
+            49,
             93.9
           ],
           "entityType": "npc"
@@ -12409,7 +12409,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3523/scourge-of-the-downs",
           "coordinates": [
-            49.0,
+            49,
             93.9
           ],
           "entityType": "npc"
@@ -12436,7 +12436,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3525/extinguishing-the-idol",
           "coordinates": [
-            49.0,
+            49,
             93.9
           ],
           "entityType": "npc"
@@ -12504,7 +12504,7 @@
           "zone": "The Barrens",
           "purpose": "Objective location",
           "coordinates": [
-            49.0,
+            49,
             93.9
           ]
         }
@@ -12530,7 +12530,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3525/extinguishing-the-idol",
           "coordinates": [
-            49.0,
+            49,
             93.9
           ],
           "entityType": "npc"
@@ -12557,7 +12557,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=6626/a-host-of-evil",
           "coordinates": [
-            49.0,
+            49,
             94.2
           ],
           "entityType": "npc"
@@ -12585,7 +12585,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=97196/the-coldbringers-eye",
           "coordinates": [
             34.6,
-            23.0
+            23
           ],
           "entityType": "npc"
         }
@@ -12611,7 +12611,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3341/bring-the-end",
           "coordinates": [
-            74.0,
+            74,
             32.8
           ],
           "entityType": "npc"
@@ -12786,7 +12786,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=4489/summon-felsteed",
           "coordinates": [
-            86.0,
+            86,
             15.6
           ],
           "entityType": "npc"
@@ -13209,7 +13209,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -13238,7 +13238,7 @@
           "zone": "Swamp of Sorrows",
           "purpose": "Destination",
           "coordinates": [
-            46.0,
+            46,
             54.6
           ]
         }
@@ -13261,7 +13261,7 @@
           "zone": "Swamp of Sorrows",
           "purpose": "Flight Master",
           "coordinates": [
-            46.0,
+            46,
             54.6
           ],
           "essential": true,
@@ -13394,7 +13394,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1389/draenethyst-crystals",
           "coordinates": [
-            26.0,
+            26,
             31.4
           ],
           "entityType": "npc"
@@ -13461,8 +13461,8 @@
           "zone": "Swamp of Sorrows",
           "purpose": "Objective location",
           "coordinates": [
-            63.0,
-            52.0
+            63,
+            52
           ]
         }
       ]
@@ -13626,8 +13626,8 @@
           "zone": "Swamp of Sorrows",
           "purpose": "Objective location",
           "coordinates": [
-            86.0,
-            62.0
+            86,
+            62
           ]
         }
       ]
@@ -13677,7 +13677,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1389/draenethyst-crystals",
           "coordinates": [
-            26.0,
+            26,
             31.4
           ],
           "entityType": "npc"
@@ -13700,7 +13700,7 @@
           "zone": "Badlands",
           "purpose": "Destination",
           "coordinates": [
-            4.0,
+            4,
             44.8
           ]
         }
@@ -13723,7 +13723,7 @@
           "zone": "Badlands",
           "purpose": "Flight Master",
           "coordinates": [
-            4.0,
+            4,
             44.8
           ],
           "essential": true,
@@ -13750,7 +13750,7 @@
           "purpose": "Innkeeper",
           "coordinates": [
             2.8,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -13776,7 +13776,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1418/neeka-bloodscar",
           "coordinates": [
             6.4,
-            47.0
+            47
           ],
           "entityType": "npc"
         }
@@ -13802,7 +13802,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1419/coyote-thieves",
           "coordinates": [
             6.4,
-            47.0
+            47
           ],
           "entityType": "npc"
         }
@@ -13829,7 +13829,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1420/report-to-helgrum",
           "coordinates": [
             6.4,
-            47.0
+            47
           ],
           "entityType": "npc"
         }
@@ -13855,7 +13855,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=782/broken-alliances",
           "coordinates": [
             2.8,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -13881,7 +13881,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=2258/badlands-reagent-run",
           "coordinates": [
             2.6,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -13985,7 +13985,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=710/study-of-the-elements-rock",
           "coordinates": [
             25.8,
-            45.0
+            45
           ],
           "entityType": "npc"
         }
@@ -14082,8 +14082,8 @@
           "zone": "Badlands",
           "purpose": "Objective location",
           "coordinates": [
-            26.0,
-            56.0
+            26,
+            56
           ]
         }
       ]
@@ -14108,7 +14108,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=710/study-of-the-elements-rock",
           "coordinates": [
             25.8,
-            45.0
+            45
           ],
           "entityType": "npc"
         }
@@ -14134,7 +14134,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=711/study-of-the-elements-rock",
           "coordinates": [
             25.8,
-            45.0
+            45
           ],
           "entityType": "npc"
         }
@@ -14168,8 +14168,8 @@
           "zone": "Badlands",
           "purpose": "Objective location",
           "coordinates": [
-            40.0,
-            30.0
+            40,
+            30
           ]
         }
       ]
@@ -14194,7 +14194,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=711/study-of-the-elements-rock",
           "coordinates": [
             25.8,
-            45.0
+            45
           ],
           "entityType": "npc"
         }
@@ -14220,7 +14220,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=712/study-of-the-elements-rock",
           "coordinates": [
             25.8,
-            45.0
+            45
           ],
           "entityType": "npc"
         }
@@ -14281,7 +14281,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=712/study-of-the-elements-rock",
           "coordinates": [
             25.8,
-            45.0
+            45
           ],
           "entityType": "npc"
         }
@@ -14385,7 +14385,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1419/coyote-thieves",
           "coordinates": [
             6.4,
-            47.0
+            47
           ],
           "entityType": "npc"
         }
@@ -14411,7 +14411,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=782/broken-alliances",
           "coordinates": [
             2.8,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -14437,7 +14437,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=2258/badlands-reagent-run",
           "coordinates": [
             2.6,
-            46.0
+            46
           ],
           "entityType": "npc"
         }
@@ -14569,7 +14569,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=4606",
           "coordinates": [
-            49.0,
+            49,
             18.2
           ],
           "entityId": 4606,
@@ -14587,7 +14587,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/npc=4584",
           "coordinates": [
             83.8,
-            72.0
+            72
           ],
           "entityId": 4584,
           "entityType": "npc",
@@ -14707,7 +14707,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=82084/a-lesson-in-literacy",
           "coordinates": [
             73.4,
-            33.0
+            33
           ],
           "entityType": "npc"
         }
@@ -14747,7 +14747,7 @@
           "purpose": "Objective location",
           "coordinates": [
             73.4,
-            33.0
+            33
           ]
         }
       ]
@@ -14777,7 +14777,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=82084/a-lesson-in-literacy",
           "coordinates": [
             73.4,
-            33.0
+            33
           ],
           "entityType": "npc"
         }
@@ -14955,7 +14955,7 @@
           "purpose": "Destination",
           "coordinates": [
             26.8,
-            77.0
+            77
           ]
         }
       ]
@@ -15030,7 +15030,7 @@
           "purpose": "Flight Master",
           "coordinates": [
             26.8,
-            77.0
+            77
           ],
           "essential": true,
           "entityType": "npc"
@@ -15055,7 +15055,7 @@
           "zone": "Stranglethorn Vale",
           "purpose": "Innkeeper",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -15108,7 +15108,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=606/scaring-shaky",
           "coordinates": [
             27.8,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -15133,7 +15133,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=595/the-bloodsail-buccaneers",
           "coordinates": [
-            28.0,
+            28,
             76.2
           ],
           "entityType": "npc"
@@ -15159,7 +15159,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=605/singing-blue-shards",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -15185,7 +15185,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=621/zanzils-secret",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -15238,7 +15238,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=580/whiskey-slims-lost-grog",
           "coordinates": [
-            27.0,
+            27,
             77.4
           ],
           "entityType": "npc"
@@ -15295,8 +15295,8 @@
           "zone": "Stranglethorn Vale",
           "purpose": "Objective location",
           "coordinates": [
-            30.0,
-            70.0
+            30,
+            70
           ]
         }
       ]
@@ -15425,7 +15425,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=607/return-to-mackinley",
           "coordinates": [
             27.8,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -15451,7 +15451,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=609/voodoo-dues",
           "coordinates": [
             27.8,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -15502,7 +15502,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=605/singing-blue-shards",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -15528,7 +15528,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=600/venture-company-mining",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -15554,7 +15554,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=597/the-bloodsail-buccaneers",
           "coordinates": [
-            28.0,
+            28,
             76.2
           ],
           "entityType": "npc"
@@ -15580,7 +15580,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=599/the-bloodsail-buccaneers",
           "coordinates": [
-            28.0,
+            28,
             76.2
           ],
           "entityType": "npc"
@@ -15633,7 +15633,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=599/the-bloodsail-buccaneers",
           "coordinates": [
             27.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -15659,7 +15659,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=604/the-bloodsail-buccaneers",
           "coordinates": [
             27.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -15776,8 +15776,8 @@
           "zone": "Stranglethorn Vale",
           "purpose": "Objective location",
           "coordinates": [
-            38.0,
-            56.0
+            38,
+            56
           ]
         }
       ]
@@ -15914,8 +15914,8 @@
           "zone": "Stranglethorn Vale",
           "purpose": "Objective location",
           "coordinates": [
-            43.0,
-            47.0
+            43,
+            47
           ]
         }
       ]
@@ -15990,7 +15990,7 @@
           "zone": "Stranglethorn Vale",
           "purpose": "Innkeeper",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -16017,7 +16017,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=604/the-bloodsail-buccaneers",
           "coordinates": [
             27.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -16069,7 +16069,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=609/voodoo-dues",
           "coordinates": [
             27.8,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -16094,7 +16094,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=621/zanzils-secret",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -16120,7 +16120,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=600/venture-company-mining",
           "coordinates": [
-            27.0,
+            27,
             77.2
           ],
           "entityType": "npc"
@@ -16355,7 +16355,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -16384,8 +16384,8 @@
           "zone": "Thousand Needles",
           "purpose": "Destination",
           "coordinates": [
-            78.0,
-            77.0
+            78,
+            77
           ]
         }
       ]
@@ -16435,8 +16435,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=1137/news-for-fizzle",
           "coordinates": [
-            78.0,
-            77.0
+            78,
+            77
           ],
           "entityType": "npc"
         }
@@ -16462,7 +16462,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=1107/encrusted-tail-fins",
           "coordinates": [
             78.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -16565,7 +16565,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=2781/wanted-caliph-scorpidsting",
           "coordinates": [
             51.8,
-            27.0
+            27
           ],
           "entityType": "npc"
         }
@@ -16591,7 +16591,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=2875/wanted-andre-firebeard",
           "coordinates": [
             51.8,
-            27.0
+            27
           ],
           "entityType": "npc"
         }
@@ -16639,7 +16639,7 @@
           "zone": "Tanaris",
           "purpose": "Destination",
           "coordinates": [
-            67.0,
+            67,
             22.4
           ]
         }
@@ -16690,7 +16690,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=8366/southsea-shakedown",
           "coordinates": [
-            67.0,
+            67,
             23.8
           ],
           "entityType": "npc"
@@ -16717,7 +16717,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3520/screecher-spirits",
           "coordinates": [
-            67.0,
+            67,
             22.4
           ],
           "entityType": "npc"
@@ -16743,7 +16743,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2873/stoleys-shipment",
           "coordinates": [
-            67.0,
+            67,
             23.8
           ],
           "entityType": "npc"
@@ -16865,7 +16865,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2875/wanted-andre-firebeard",
           "coordinates": [
-            67.0,
+            67,
             23.8
           ],
           "entityType": "npc"
@@ -16917,7 +16917,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=8366/southsea-shakedown",
           "coordinates": [
-            67.0,
+            67,
             23.8
           ],
           "entityType": "npc"
@@ -16943,7 +16943,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2873/stoleys-shipment",
           "coordinates": [
-            67.0,
+            67,
             23.8
           ],
           "entityType": "npc"
@@ -16969,7 +16969,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2874/deliver-to-mackinley",
           "coordinates": [
-            67.0,
+            67,
             23.8
           ],
           "entityType": "npc"
@@ -17269,7 +17269,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2973/a-new-cloaks-sheen",
           "coordinates": [
-            76.0,
+            76,
             42.8
           ],
           "entityType": "npc"
@@ -17487,8 +17487,8 @@
           "zone": "Feralas",
           "purpose": "Objective location",
           "coordinates": [
-            68.0,
-            48.0
+            68,
+            48
           ]
         }
       ]
@@ -17537,7 +17537,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2973/a-new-cloaks-sheen",
           "coordinates": [
-            76.0,
+            76,
             42.8
           ],
           "entityType": "npc"
@@ -17737,7 +17737,7 @@
       "text": "Turn in Snickerfang Jowls (3× Snickerfang Jowl, 2× Blasted Boar Lung, 1× Scorpok Pincer) to Bloodmage Drazial.",
       "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
       "chapter": "level-45",
-      "category": "turnin",
+      "category": "turn-in",
       "secondaryCategories": [],
       "conditions": [],
       "questId": 2581,
@@ -17760,7 +17760,7 @@
       "text": "Turn in A Boar’s Vitality (3× Blasted Boar Lung, 2× Scorpok Pincer, 1× Snickerfang Jowl) to Bloodmage Drazial.",
       "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
       "chapter": "level-45",
-      "category": "turnin",
+      "category": "turn-in",
       "secondaryCategories": [],
       "conditions": [],
       "questId": 2583,
@@ -17783,7 +17783,7 @@
       "text": "Turn in The Decisive Strike (3× Scorpok Pincer, 2× Vulture Gizzard, 1× Blasted Boar Lung) to Bloodmage Drazial.",
       "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
       "chapter": "level-45",
-      "category": "turnin",
+      "category": "turn-in",
       "secondaryCategories": [],
       "conditions": [],
       "questId": 2585,
@@ -17806,7 +17806,7 @@
       "text": "Turn in The Basilisk’s Bite (10× Basilisk Brain, 2× Vulture Gizzard) to Bloodmage Lynnore.",
       "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
       "chapter": "level-45",
-      "category": "turnin",
+      "category": "turn-in",
       "secondaryCategories": [],
       "conditions": [],
       "questId": 2601,
@@ -17829,7 +17829,7 @@
       "text": "Turn in Vulture’s Vigor (10× Vulture Gizzard, 2× Snickerfang Jowl) to Bloodmage Lynnore.",
       "section": "Blasted Lands (Lv 45 AH Turn-In Blitz): Free Buyable XP",
       "chapter": "level-45",
-      "category": "turnin",
+      "category": "turn-in",
       "secondaryCategories": [],
       "conditions": [],
       "questId": 2603,
@@ -18075,7 +18075,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -18162,7 +18162,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3520/screecher-spirits",
           "coordinates": [
-            67.0,
+            67,
             22.4
           ],
           "entityType": "npc"
@@ -18189,7 +18189,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3527/the-prophecy-of-mosharu",
           "coordinates": [
-            67.0,
+            67,
             22.4
           ],
           "entityType": "npc"
@@ -18297,8 +18297,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2846/tiara-of-the-deep",
           "coordinates": [
-            46.0,
-            57.0
+            46,
+            57
           ],
           "entityType": "npc"
         }
@@ -18326,7 +18326,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=2770/gahzrilla",
           "coordinates": [
             78.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -18530,7 +18530,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3527/the-prophecy-of-mosharu",
           "coordinates": [
-            67.0,
+            67,
             22.4
           ],
           "entityType": "npc"
@@ -18557,7 +18557,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=4787/the-ancient-egg",
           "coordinates": [
-            67.0,
+            67,
             22.4
           ],
           "entityType": "npc"
@@ -18586,7 +18586,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=2770/gahzrilla",
           "coordinates": [
             78.2,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -18612,8 +18612,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2846/tiara-of-the-deep",
           "coordinates": [
-            46.0,
-            57.0
+            46,
+            57
           ],
           "entityType": "npc"
         }
@@ -18687,7 +18687,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3062/dark-heart",
           "coordinates": [
-            76.0,
+            76,
             43.8
           ],
           "entityType": "npc"
@@ -18713,7 +18713,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3063/vengeance-on-the-northspring",
           "coordinates": [
-            76.0,
+            76,
             43.8
           ],
           "entityType": "npc"
@@ -19006,8 +19006,8 @@
           "zone": "Feralas",
           "purpose": "Objective location",
           "coordinates": [
-            59.0,
-            68.0
+            59,
+            68
           ]
         }
       ]
@@ -19134,7 +19134,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3062/dark-heart",
           "coordinates": [
-            76.0,
+            76,
             43.8
           ],
           "entityType": "npc"
@@ -19160,7 +19160,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3063/vengeance-on-the-northspring",
           "coordinates": [
-            76.0,
+            76,
             43.8
           ],
           "entityType": "npc"
@@ -19363,7 +19363,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7828/stalking-the-stalkers",
           "coordinates": [
-            79.0,
+            79,
             79.4
           ],
           "entityType": "npc"
@@ -19389,7 +19389,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7829/hunt-the-savages",
           "coordinates": [
-            79.0,
+            79,
             79.4
           ],
           "entityType": "npc"
@@ -19442,7 +19442,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=7841/message-to-the-wildhammer",
           "coordinates": [
             79.2,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -19493,8 +19493,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7861/wanted-vile-priestess-hexx-and-her-minions",
           "coordinates": [
-            79.0,
-            79.0
+            79,
+            79
           ],
           "entityType": "npc"
         }
@@ -19560,8 +19560,8 @@
           "zone": "The Hinterlands",
           "purpose": "Objective location",
           "coordinates": [
-            81.0,
-            58.0
+            81,
+            58
           ]
         }
       ]
@@ -19646,8 +19646,8 @@
           "zone": "The Hinterlands",
           "purpose": "Objective location",
           "coordinates": [
-            54.0,
-            56.0
+            54,
+            56
           ]
         }
       ]
@@ -19801,7 +19801,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7828/stalking-the-stalkers",
           "coordinates": [
-            79.0,
+            79,
             79.4
           ],
           "entityType": "npc"
@@ -19827,7 +19827,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7830/avenging-the-fallen",
           "coordinates": [
-            79.0,
+            79,
             79.4
           ],
           "entityType": "npc"
@@ -19853,7 +19853,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7829/hunt-the-savages",
           "coordinates": [
-            79.0,
+            79,
             79.4
           ],
           "entityType": "npc"
@@ -19906,7 +19906,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=7841/message-to-the-wildhammer",
           "coordinates": [
             79.2,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -20014,8 +20014,8 @@
           "zone": "The Hinterlands",
           "purpose": "Objective location",
           "coordinates": [
-            62.0,
-            75.0
+            62,
+            75
           ]
         }
       ]
@@ -20065,7 +20065,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7830/avenging-the-fallen",
           "coordinates": [
-            79.0,
+            79,
             79.4
           ],
           "entityType": "npc"
@@ -20151,8 +20151,8 @@
           "zone": "The Hinterlands",
           "purpose": "Objective location",
           "coordinates": [
-            62.0,
-            75.0
+            62,
+            75
           ]
         }
       ]
@@ -20337,7 +20337,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=4606",
           "coordinates": [
-            49.0,
+            49,
             18.2
           ],
           "entityId": 4606,
@@ -20355,7 +20355,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/npc=4584",
           "coordinates": [
             83.8,
-            72.0
+            72
           ],
           "entityId": 4584,
           "entityType": "npc",
@@ -20465,7 +20465,7 @@
           "zone": "Stranglethorn Vale",
           "purpose": "Destination",
           "coordinates": [
-            27.0,
+            27,
             77.4
           ]
         }
@@ -20490,7 +20490,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=580/whiskey-slims-lost-grog",
           "coordinates": [
-            27.0,
+            27,
             77.4
           ],
           "entityType": "npc"
@@ -20517,7 +20517,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=2874/deliver-to-mackinley",
           "coordinates": [
             27.8,
-            77.0
+            77
           ],
           "entityType": "npc"
         }
@@ -20570,7 +20570,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=4787/the-ancient-egg",
           "coordinates": [
-            67.0,
+            67,
             22.4
           ],
           "entityType": "npc"
@@ -20767,8 +20767,8 @@
           "zone": "Tanaris",
           "purpose": "Objective location",
           "coordinates": [
-            36.0,
-            60.0
+            36,
+            60
           ]
         }
       ]
@@ -20818,7 +20818,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=82/noxious-lair-investigation",
           "coordinates": [
             50.8,
-            27.0
+            27
           ],
           "entityType": "npc"
         }
@@ -20895,7 +20895,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=2606/in-good-taste",
           "coordinates": [
-            51.0,
+            51,
             26.8
           ],
           "entityType": "npc"
@@ -21030,7 +21030,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7068/shadowshard-fragments",
           "coordinates": [
-            39.0,
+            39,
             86.2
           ],
           "entityType": "npc"
@@ -21085,7 +21085,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7064/corruption-of-earth-and-seed",
           "coordinates": [
-            27.0,
+            27,
             56.6
           ],
           "entityType": "npc"
@@ -21307,7 +21307,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7064/corruption-of-earth-and-seed",
           "coordinates": [
-            27.0,
+            27,
             56.6
           ],
           "entityType": "npc"
@@ -21415,7 +21415,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7068/shadowshard-fragments",
           "coordinates": [
-            39.0,
+            39,
             86.2
           ],
           "entityType": "npc"
@@ -21655,8 +21655,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96335/the-man-in-the-iron-chains",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -21682,8 +21682,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95309/no-orc-left-behind",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -21709,8 +21709,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95454/the-honor-of-the-korkron",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -21803,8 +21803,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95454/the-honor-of-the-korkron",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -21830,8 +21830,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96369/bad-news-for-folkar",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -21857,8 +21857,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96369/bad-news-for-folkar",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -21884,8 +21884,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95483/thrall-needs-to-know",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -21911,8 +21911,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96335/the-man-in-the-iron-chains",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -22075,8 +22075,8 @@
           "zone": "Searing Gorge",
           "purpose": "Objective location",
           "coordinates": [
-            64.0,
-            62.0
+            64,
+            62
           ]
         }
       ]
@@ -22152,7 +22152,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3441/divine-retribution",
           "coordinates": [
-            39.0,
+            39,
             38.8
           ],
           "entityType": "npc"
@@ -22178,7 +22178,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3441/divine-retribution",
           "coordinates": [
-            39.0,
+            39,
             38.8
           ],
           "entityType": "npc"
@@ -22204,7 +22204,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3442/the-flawless-flame",
           "coordinates": [
-            39.0,
+            39,
             38.8
           ],
           "entityType": "npc"
@@ -22446,8 +22446,8 @@
           "zone": "Searing Gorge",
           "purpose": "Objective location",
           "coordinates": [
-            42.0,
-            46.0
+            42,
+            46
           ]
         }
       ]
@@ -22471,7 +22471,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3442/the-flawless-flame",
           "coordinates": [
-            39.0,
+            39,
             38.8
           ],
           "entityType": "npc"
@@ -22497,7 +22497,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3443/forging-the-shaft",
           "coordinates": [
-            39.0,
+            39,
             38.8
           ],
           "entityType": "npc"
@@ -22532,8 +22532,8 @@
           "zone": "Searing Gorge",
           "purpose": "Objective location",
           "coordinates": [
-            42.0,
-            52.0
+            42,
+            52
           ]
         }
       ]
@@ -22557,7 +22557,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3443/forging-the-shaft",
           "coordinates": [
-            39.0,
+            39,
             38.8
           ],
           "entityType": "npc"
@@ -22661,7 +22661,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7728/stolen-smithing-tuyere-and-lookouts-spyglass",
           "coordinates": [
-            39.0,
+            39,
             27.6
           ],
           "entityType": "npc"
@@ -22687,7 +22687,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7729/job-opportunity-culling-the-competition",
           "coordinates": [
-            39.0,
+            39,
             27.6
           ],
           "entityType": "npc"
@@ -22949,7 +22949,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -23027,8 +23027,8 @@
           "zone": "Azshara",
           "purpose": "Objective location",
           "coordinates": [
-            42.0,
-            35.0
+            42,
+            35
           ]
         }
       ]
@@ -23081,7 +23081,7 @@
           "zone": "Azshara",
           "purpose": "Destination",
           "coordinates": [
-            22.0,
+            22,
             49.6
           ]
         }
@@ -23156,7 +23156,7 @@
           "zone": "Azshara",
           "purpose": "Flight Master",
           "coordinates": [
-            22.0,
+            22,
             49.6
           ],
           "essential": true,
@@ -23363,7 +23363,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86746/the-legashi-threat",
           "coordinates": [
-            42.0,
+            42,
             38.9
           ],
           "entityType": "npc"
@@ -23446,8 +23446,8 @@
           "zone": "Azshara",
           "purpose": "Objective location",
           "coordinates": [
-            56.0,
-            29.0
+            56,
+            29
           ]
         }
       ]
@@ -23549,7 +23549,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86746/the-legashi-threat",
           "coordinates": [
-            42.0,
+            42,
             38.9
           ],
           "entityType": "npc"
@@ -23575,7 +23575,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86752/report-to-rageroar",
           "coordinates": [
-            42.0,
+            42,
             38.9
           ],
           "entityType": "npc"
@@ -23705,7 +23705,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86791/missing-blackmaw-scouts",
           "coordinates": [
-            63.0,
+            63,
             21.4
           ],
           "entityType": "npc"
@@ -23731,7 +23731,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86777/master-feardred",
           "coordinates": [
-            63.0,
+            63,
             21.4
           ],
           "entityType": "npc"
@@ -23757,7 +23757,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86792/thinning-their-forces",
           "coordinates": [
-            63.0,
+            63,
             21.4
           ],
           "entityType": "npc"
@@ -23804,8 +23804,8 @@
           "zone": "Azshara",
           "purpose": "Objective location",
           "coordinates": [
-            64.0,
-            20.0
+            64,
+            20
           ]
         }
       ]
@@ -23829,7 +23829,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86777/master-feardred",
           "coordinates": [
-            63.0,
+            63,
             21.4
           ],
           "entityType": "npc"
@@ -23855,7 +23855,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86792/thinning-their-forces",
           "coordinates": [
-            63.0,
+            63,
             21.4
           ],
           "entityType": "npc"
@@ -23881,7 +23881,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=86797/return-to-rageroar",
           "coordinates": [
-            63.0,
+            63,
             21.4
           ],
           "entityType": "npc"
@@ -24073,8 +24073,8 @@
           "zone": "Azshara",
           "purpose": "Objective location",
           "coordinates": [
-            39.0,
-            72.0
+            39,
+            72
           ]
         }
       ]
@@ -24541,7 +24541,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -24597,7 +24597,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4289/the-apes-of-ungoro",
           "coordinates": [
             71.6,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -24623,7 +24623,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4290/the-fare-of-larkorwi",
           "coordinates": [
             71.6,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -24675,7 +24675,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=3844/its-a-secret-to-everybody",
           "coordinates": [
             63.1,
-            69.0
+            69
           ],
           "entityType": "npc"
         }
@@ -24701,7 +24701,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=3845/its-a-secret-to-everybody",
           "coordinates": [
             63.1,
-            69.0
+            69
           ],
           "entityType": "npc"
         }
@@ -25124,8 +25124,8 @@
           "zone": "Un'Goro Crater",
           "purpose": "Objective location",
           "coordinates": [
-            50.0,
-            46.0
+            50,
+            46
           ]
         }
       ]
@@ -25176,7 +25176,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4289/the-apes-of-ungoro",
           "coordinates": [
             71.6,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -25202,7 +25202,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4290/the-fare-of-larkorwi",
           "coordinates": [
             71.6,
-            76.0
+            76
           ],
           "entityType": "npc"
         }
@@ -25671,7 +25671,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -25778,7 +25778,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=3821/dreadmaul-rock",
           "coordinates": [
             3.4,
-            48.0
+            48
           ],
           "entityType": "npc"
         }
@@ -25910,7 +25910,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4729/kiblers-exotic-pets",
           "coordinates": [
             65.8,
-            22.0
+            22
           ],
           "entityType": "npc"
         }
@@ -25935,7 +25935,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3821/dreadmaul-rock",
           "coordinates": [
-            80.0,
+            80,
             45.4
           ],
           "entityType": "npc"
@@ -25961,7 +25961,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=3822/kromgrul",
           "coordinates": [
-            80.0,
+            80,
             45.4
           ],
           "entityType": "npc"
@@ -26018,8 +26018,8 @@
           "zone": "Burning Steppes",
           "purpose": "Objective location",
           "coordinates": [
-            76.0,
-            42.0
+            76,
+            42
           ]
         }
       ]
@@ -26097,7 +26097,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=3822/kromgrul",
           "coordinates": [
             3.4,
-            48.0
+            48
           ],
           "entityType": "npc"
         }
@@ -26218,8 +26218,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=82062/ever-after",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -26312,8 +26312,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=82062/ever-after",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -26416,7 +26416,7 @@
           "zone": "Tirisfal Glades",
           "purpose": "Destination",
           "coordinates": [
-            83.0,
+            83,
             68.8
           ]
         }
@@ -26612,7 +26612,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5228/the-scourge-cauldrons",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -26639,7 +26639,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5229/target-felstone-field",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -26781,7 +26781,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5230/return-to-the-bulwark",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -26808,7 +26808,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5231/target-dalsons-tears",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -26857,7 +26857,7 @@
           "purpose": "Objective location",
           "coordinates": [
             46.2,
-            52.0
+            52
           ]
         }
       ]
@@ -26883,7 +26883,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=5231/target-dalsons-tears",
           "coordinates": [
             46.2,
-            52.0
+            52
           ],
           "entityType": "npc"
         }
@@ -26910,7 +26910,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=5232/return-to-the-bulwark",
           "coordinates": [
             46.2,
-            52.0
+            52
           ],
           "entityType": "npc"
         }
@@ -26988,7 +26988,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5232/return-to-the-bulwark",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -27015,7 +27015,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5233/target-writhing-haunt",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -27073,7 +27073,7 @@
           "zone": "Western Plaguelands",
           "purpose": "Objective location",
           "coordinates": [
-            53.0,
+            53,
             65.8
           ]
         }
@@ -27099,7 +27099,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5233/target-writhing-haunt",
           "coordinates": [
-            53.0,
+            53,
             65.8
           ],
           "entityType": "npc"
@@ -27126,7 +27126,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5234/return-to-the-bulwark",
           "coordinates": [
-            53.0,
+            53,
             65.8
           ],
           "entityType": "npc"
@@ -27283,7 +27283,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5234/return-to-the-bulwark",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -27310,7 +27310,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5235/target-gahrrons-withering",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -27464,7 +27464,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5236/return-to-the-bulwark",
           "coordinates": [
-            83.0,
+            83,
             71.8
           ],
           "entityType": "npc"
@@ -27652,7 +27652,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=4606",
           "coordinates": [
-            49.0,
+            49,
             18.2
           ],
           "entityId": 4606,
@@ -27670,7 +27670,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/npc=4584",
           "coordinates": [
             83.8,
-            72.0
+            72
           ],
           "entityId": 4584,
           "entityType": "npc",
@@ -27781,7 +27781,7 @@
           "purpose": "Destination",
           "coordinates": [
             51.2,
-            82.0
+            82
           ]
         }
       ]
@@ -27808,7 +27808,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=8460/timbermaw-ally",
           "coordinates": [
             50.8,
-            85.0
+            85
           ],
           "entityType": "npc"
         }
@@ -27887,8 +27887,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5156/verifying-the-corruption",
           "coordinates": [
-            51.0,
-            82.0
+            51,
+            82
           ],
           "entityType": "npc"
         }
@@ -27914,7 +27914,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4102/cleansing-felwood",
           "coordinates": [
             46.8,
-            83.0
+            83
           ],
           "entityType": "npc"
         }
@@ -27937,7 +27937,7 @@
           "purpose": "Destination",
           "coordinates": [
             34.4,
-            54.0
+            54
           ]
         }
       ]
@@ -27960,7 +27960,7 @@
           "purpose": "Flight Master",
           "coordinates": [
             34.4,
-            54.0
+            54
           ],
           "essential": true,
           "entityType": "npc"
@@ -28127,8 +28127,8 @@
           "zone": "Felwood",
           "purpose": "Objective location",
           "coordinates": [
-            37.0,
-            62.0
+            37,
+            62
           ]
         }
       ]
@@ -28155,7 +28155,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=8460/timbermaw-ally",
           "coordinates": [
             50.8,
-            85.0
+            85
           ],
           "entityType": "npc"
         }
@@ -28206,8 +28206,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=5156/verifying-the-corruption",
           "coordinates": [
-            51.0,
-            82.0
+            51,
+            82
           ],
           "entityType": "npc"
         }
@@ -28233,7 +28233,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4102/cleansing-felwood",
           "coordinates": [
             46.8,
-            83.0
+            83
           ],
           "entityType": "npc"
         }
@@ -28373,7 +28373,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=97327/blackmaw-pouches",
           "coordinates": [
-            42.0,
+            42,
             38.9
           ],
           "entityType": "npc"
@@ -28478,8 +28478,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=92067/feeding-time",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -28623,8 +28623,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=92067/feeding-time",
           "coordinates": [
-            50.0,
-            50.0
+            50,
+            50
           ],
           "entityType": "npc"
         }
@@ -28677,7 +28677,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=97327/blackmaw-pouches",
           "coordinates": [
-            42.0,
+            42,
             38.9
           ],
           "entityType": "npc"
@@ -29145,8 +29145,8 @@
           "zone": "Winterspring",
           "purpose": "Objective location",
           "coordinates": [
-            62.0,
-            34.0
+            62,
+            34
           ]
         }
       ]
@@ -29560,7 +29560,7 @@
           "zone": "Mount Hyjal",
           "purpose": "Destination",
           "coordinates": [
-            55.0,
+            55,
             82.8
           ]
         }
@@ -29583,7 +29583,7 @@
           "zone": "Mount Hyjal",
           "purpose": "Flight Master",
           "coordinates": [
-            55.0,
+            55,
             82.8
           ],
           "essential": true,
@@ -29610,7 +29610,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=91754/rub-some-dirt-in-it",
           "coordinates": [
-            54.0,
+            54,
             84.4
           ],
           "entityType": "npc"
@@ -29636,7 +29636,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=91755/leaves-to-ligatures",
           "coordinates": [
-            54.0,
+            54,
             84.4
           ],
           "entityType": "npc"
@@ -29829,8 +29829,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            58.0,
-            80.0
+            58,
+            80
           ]
         }
       ]
@@ -29854,7 +29854,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=91754/rub-some-dirt-in-it",
           "coordinates": [
-            54.0,
+            54,
             84.4
           ],
           "entityType": "npc"
@@ -29880,7 +29880,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=91755/leaves-to-ligatures",
           "coordinates": [
-            54.0,
+            54,
             84.4
           ],
           "entityType": "npc"
@@ -29906,7 +29906,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=91770/bark-bite",
           "coordinates": [
-            54.0,
+            54,
             84.4
           ],
           "entityType": "npc"
@@ -30288,7 +30288,7 @@
           "purpose": "Objective location",
           "coordinates": [
             48.5,
-            76.0
+            76
           ]
         }
       ]
@@ -30425,8 +30425,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            47.0,
-            79.0
+            47,
+            79
           ]
         }
       ]
@@ -30646,8 +30646,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            68.0,
-            78.0
+            68,
+            78
           ]
         }
       ]
@@ -30773,7 +30773,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=91883/spear-of-the-skylord",
           "coordinates": [
             54.3,
-            64.0
+            64
           ],
           "entityType": "npc"
         }
@@ -31068,7 +31068,7 @@
           "purpose": "Objective location",
           "coordinates": [
             60.5,
-            31.0
+            31
           ]
         }
       ]
@@ -31302,8 +31302,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            55.0,
-            62.0
+            55,
+            62
           ]
         }
       ]
@@ -31380,7 +31380,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=91883/spear-of-the-skylord",
           "coordinates": [
             54.3,
-            64.0
+            64
           ],
           "entityType": "npc"
         }
@@ -31579,7 +31579,7 @@
           "purpose": "Objective location",
           "coordinates": [
             59.5,
-            66.0
+            66
           ]
         }
       ]
@@ -31678,7 +31678,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93828/herbs-of-the-hollow",
           "coordinates": [
             20.2,
-            78.0
+            78
           ],
           "entityType": "npc"
         }
@@ -31704,7 +31704,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93830/water-of-hyjal",
           "coordinates": [
             20.2,
-            78.0
+            78
           ],
           "entityType": "npc"
         }
@@ -31859,7 +31859,7 @@
           "purpose": "Objective location",
           "coordinates": [
             22.5,
-            74.0
+            74
           ]
         }
       ]
@@ -31936,7 +31936,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93828/herbs-of-the-hollow",
           "coordinates": [
             20.2,
-            78.0
+            78
           ],
           "entityType": "npc"
         }
@@ -31962,7 +31962,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93830/water-of-hyjal",
           "coordinates": [
             20.2,
-            78.0
+            78
           ],
           "entityType": "npc"
         }
@@ -32100,8 +32100,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            24.0,
-            77.0
+            24,
+            77
           ]
         }
       ]
@@ -32178,7 +32178,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=91697/meet-the-elders",
           "coordinates": [
             21.8,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -32204,7 +32204,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93826/deal-dread-to-deadwood",
           "coordinates": [
             21.8,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -32230,7 +32230,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=95107/deeproar-down",
           "coordinates": [
             21.8,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -32256,7 +32256,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93832/shatter-the-stonewatchers",
           "coordinates": [
             21.8,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -32430,8 +32430,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            23.0,
-            69.0
+            23,
+            69
           ]
         }
       ]
@@ -32508,7 +32508,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=93832/shatter-the-stonewatchers",
           "coordinates": [
             21.8,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -32534,7 +32534,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=95108/mystic-mix",
           "coordinates": [
             21.8,
-            79.0
+            79
           ],
           "entityType": "npc"
         }
@@ -32846,7 +32846,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -32902,7 +32902,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=90865/eyes-of-the-watchers",
           "coordinates": [
             18.8,
-            62.0
+            62
           ],
           "entityType": "npc"
         }
@@ -33281,8 +33281,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            19.0,
-            52.0
+            19,
+            52
           ]
         }
       ]
@@ -33307,7 +33307,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=90865/eyes-of-the-watchers",
           "coordinates": [
             18.8,
-            62.0
+            62
           ],
           "entityType": "npc"
         }
@@ -33849,8 +33849,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            53.0,
-            29.0
+            53,
+            29
           ]
         }
       ]
@@ -34087,8 +34087,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            54.0,
-            27.0
+            54,
+            27
           ]
         }
       ]
@@ -34242,8 +34242,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=95248/to-the-summit-of-eternity",
           "coordinates": [
-            69.0,
-            50.0
+            69,
+            50
           ],
           "entityType": "npc"
         }
@@ -34268,8 +34268,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96025/as-the-crow-flies",
           "coordinates": [
-            69.0,
-            50.0
+            69,
+            50
           ],
           "entityType": "npc"
         }
@@ -34321,8 +34321,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=93584/cult-closure",
           "coordinates": [
-            69.0,
-            50.0
+            69,
+            50
           ],
           "entityType": "npc"
         }
@@ -34504,8 +34504,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            64.0,
-            44.0
+            64,
+            44
           ]
         }
       ]
@@ -34529,8 +34529,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=93584/cult-closure",
           "coordinates": [
-            69.0,
-            50.0
+            69,
+            50
           ],
           "entityType": "npc"
         }
@@ -34555,8 +34555,8 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96303/memory-mist",
           "coordinates": [
-            69.0,
-            50.0
+            69,
+            50
           ],
           "entityType": "npc"
         }
@@ -34878,7 +34878,7 @@
           "purpose": "Objective location",
           "coordinates": [
             68.5,
-            48.0
+            48
           ]
         }
       ]
@@ -34902,8 +34902,8 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=96303/memory-mist",
           "coordinates": [
-            69.0,
-            50.0
+            69,
+            50
           ],
           "entityType": "npc"
         }
@@ -35093,8 +35093,8 @@
           "zone": "Mount Hyjal",
           "purpose": "Objective location",
           "coordinates": [
-            68.0,
-            49.0
+            68,
+            49
           ]
         }
       ]
@@ -35355,7 +35355,7 @@
           "purpose": "Trainer",
           "sourceUrl": "https://www.wowhead.com/forever/npc=3324/groldar",
           "coordinates": [
-            48.0,
+            48,
             46.8
           ],
           "entityId": 3324,
@@ -35489,7 +35489,7 @@
           "purpose": "Flight Master",
           "coordinates": [
             80.2,
-            57.0
+            57
           ],
           "essential": true,
           "entityType": "npc"
@@ -35546,8 +35546,8 @@
           "zone": "Eastern Plaguelands",
           "purpose": "Objective location",
           "coordinates": [
-            28.0,
-            62.0
+            28,
+            62
           ]
         }
       ]
@@ -35699,7 +35699,7 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=4729/kiblers-exotic-pets",
           "coordinates": [
             65.8,
-            22.0
+            22
           ],
           "entityType": "npc"
         }
@@ -35903,7 +35903,7 @@
           "purpose": "Pick up",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7489/lethtendriss-web",
           "coordinates": [
-            76.0,
+            76,
             43.8
           ],
           "entityType": "npc"
@@ -35965,7 +35965,7 @@
           "purpose": "Turn in",
           "sourceUrl": "https://www.wowhead.com/forever/quest=7489/lethtendriss-web",
           "coordinates": [
-            76.0,
+            76,
             43.8
           ],
           "entityType": "npc"

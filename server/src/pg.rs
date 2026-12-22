@@ -566,6 +566,55 @@ async fn backfill_spells(state: &Arc<AppState>, client: &tokio_postgres::Client)
     Ok(())
 }
 
+/// Unified `codex_entries` search using the single `TSVECTOR` GIN index + JSONB metadata.
+#[allow(dead_code)]
+pub async fn search_entries_unified(
+    flavor: &str,
+    entry_type: Option<&str>,
+    query: &str,
+    limit: i64,
+) -> Option<Vec<(String, i64, String, String, String, serde_json::Value)>> {
+    let client = get_client().await?;
+    let rows = match entry_type {
+        Some(et) if !et.is_empty() && et != "all" => {
+            client
+                .query(
+                    "SELECT entry_type, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE flavor = $1 AND entry_type = $2
+                       AND search_tsv @@ plainto_tsquery('english', $3)
+                     ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $3)) DESC, updated_at DESC
+                     LIMIT $4",
+                    &[&flavor, &et, &query, &limit],
+                )
+                .await
+                .ok()?
+        }
+        _ => {
+            client
+                .query(
+                    "SELECT entry_type, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE flavor = $1 AND search_tsv @@ plainto_tsquery('english', $2)
+                     ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $2)) DESC, updated_at DESC
+                     LIMIT $3",
+                    &[&flavor, &query, &limit],
+                )
+                .await
+                .ok()?
+        }
+    };
+    Some(
+        rows.into_iter()
+            .map(|r| {
+                let data_text: String = r.get::<_, String>(5);
+                let data_val = serde_json::from_str(&data_text).unwrap_or(serde_json::json!({}));
+                (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), data_val)
+            })
+            .collect(),
+    )
+}
+
 /// Native Postgres `TSVECTOR` GIN search helper for Codex items.
 #[allow(dead_code)]
 pub async fn search_items_tsvector(

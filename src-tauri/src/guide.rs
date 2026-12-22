@@ -3886,6 +3886,45 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn bundled_guide_steps_pass_structural_schema_validation() {
+        let valid_cats = [
+            "accept",
+            "turn-in",
+            "objectives",
+            "train",
+            "supplies",
+            "travel",
+            "note",
+        ];
+        for (name, raw) in [
+            ("forever_guide.json", BUNDLED_GUIDE_JSON),
+            ("forever_guide_30_60.json", BUNDLED_GUIDE_30_60_JSON),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let steps = v["steps"].as_array().unwrap();
+            let mut seen_ids = std::collections::HashSet::new();
+            for st in steps {
+                let id = st["id"].as_str().expect("step must have string id");
+                assert!(
+                    seen_ids.insert(id.to_string()),
+                    "duplicate step id {id} in {name}"
+                );
+                let cat = st["category"].as_str().expect("step must have category");
+                assert!(
+                    valid_cats.contains(&cat),
+                    "invalid category '{cat}' on step {id} in {name}"
+                );
+                if let Some(lvl) = st["targetLevel"].as_i64() {
+                    assert!(
+                        (1..=60).contains(&lvl),
+                        "out-of-range targetLevel {lvl} on step {id} in {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bundled_forever_guide_parses_and_resolves_routes_for_all_race_class_combos() {
         let raw_ds: GuideDataset =
             serde_json::from_str(BUNDLED_GUIDE_JSON).expect("valid bundled JSON");
