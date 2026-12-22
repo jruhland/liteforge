@@ -95,7 +95,7 @@ pub async fn run_migrations(client: &mut tokio_postgres::Client) -> Result<(), S
     Ok(())
 }
 
-pub fn spawn_pg_connector(_state: Arc<AppState>) {
+pub fn spawn_pg_connector(state: Arc<AppState>) {
     let Some(url) = database_url() else {
         return;
     };
@@ -129,6 +129,7 @@ pub fn spawn_pg_connector(_state: Arc<AppState>) {
             if let Err(e) = run_all_codex_entries_backfills(&client).await {
                 eprintln!("[pg] WARN backfill stopped: {e}");
             }
+            crate::pg_backfill_market::run_market_core_backfills(&state, &client).await;
         }
     });
 }

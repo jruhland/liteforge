@@ -43,6 +43,7 @@ mod object_store;
 mod news;
 mod packs_auth;
 mod pg;
+mod pg_backfill_market;
 mod security;
 mod seo;
 mod ttl_cache;
