@@ -1535,15 +1535,23 @@ local function setGuideStepManual(stepId, newStatus)
   ensureStepLookups()
   local step = cachedStepById and cachedStepById[stepId]
   pushGuideUndo(rec)
+  if type(rec.guide.manualSkips) ~= "table" then rec.guide.manualSkips = {} end
   if newStatus == nil then
     rec.guide.progress[stepId] = nil
+    rec.guide.manualSkips[stepId] = nil
     if step and type(step.from) == "table" then
       for i = 1, #step.from do
         rec.guide.progress[step.from[i]] = nil
+        rec.guide.manualSkips[step.from[i]] = nil
       end
     end
   else
     rec.guide.progress[stepId] = newStatus
+    if newStatus == "skipped" then
+      rec.guide.manualSkips[stepId] = true
+    else
+      rec.guide.manualSkips[stepId] = nil
+    end
   end
   rec.guide.updatedAt = time()
   if refreshGuideHUD then pcall(refreshGuideHUD) end
@@ -1913,26 +1921,8 @@ local function createGuideHUD()
     "Scans your completed quests, active quest log, level & zone to jump the guide to where you actually are. Click Undo anytime to revert."
   )
 
-  local laterBtn = makeFlatButton(hdr, "Later (0)", 54, 20)
-  laterBtn:SetPoint("RIGHT", syncBtn, "LEFT", -3, 0)
-  laterBtn:SetScript("OnClick", function()
-    showDeferredDrawer = not showDeferredDrawer
-    if showDeferredDrawer then
-      showRouteDrawer = false
-      showCharDrawer = false
-      showBuildDrawer = false
-    end
-    refreshGuideHUD()
-  end)
-  attachTooltip(
-    laterBtn,
-    "Do Later Queue",
-    "View steps you deferred for later. You can resume, complete, or skip them here."
-  )
-  f.laterBtn = laterBtn
-
   local routeBtn = makeFlatButton(hdr, "Route", 40, 20)
-  routeBtn:SetPoint("RIGHT", laterBtn, "LEFT", -3, 0)
+  routeBtn:SetPoint("RIGHT", syncBtn, "LEFT", -3, 0)
   routeBtn:SetScript("OnClick", function()
     showRouteDrawer = not showRouteDrawer
     if showRouteDrawer then
@@ -2253,21 +2243,15 @@ local function createGuideHUD()
   actRow:SetPoint("BOTTOMRIGHT", -8, 8)
   f.actRow = actRow
 
-  local undoB = makeFlatButton(actRow, "↶ Undo", 54, 20)
+  local undoB = makeFlatButton(actRow, "↶ Undo", 60, 20)
   undoB:SetPoint("LEFT", 0, 0)
   undoB:SetScript("OnClick", undoGuideStepManual)
+  attachTooltip(undoB, "Undo", "Restore your previous step action.")
   f.undoBtn = undoB
 
-  local compB = makeFlatButton(actRow, "✓ Complete", 104, 20, "green")
-  compB:SetPoint("LEFT", undoB, "RIGHT", 5, 0)
-  f.compBtn = compB
-
-  local deferB = makeFlatButton(actRow, "Do Later", 72, 20)
-  deferB:SetPoint("LEFT", compB, "RIGHT", 5, 0)
-  f.deferBtn = deferB
-
-  local skipActB = makeFlatButton(actRow, "Skip", 58, 20)
+  local skipActB = makeFlatButton(actRow, "Skip →", 72, 20)
   skipActB:SetPoint("RIGHT", 0, 0)
+  attachTooltip(skipActB, "Skip Step", "Skip this step for this character (stays skipped; Undo restores).")
   f.skipBtn = skipActB
 
   -- Upcoming Step List (clickable to jump directly to any step)
@@ -2372,12 +2356,13 @@ refreshGuideHUD = function()
   end
 
   local recLvlCheck = tonumber(rec.level) or 0
-  -- Auto-heal any previously mis-skipped steps that are at or above the player's current level
-  -- (recovers characters stranded on "Level to 34" by the old unbounded frontier sweep bug).
+  -- Auto-heal ONLY non-manual (old unbounded-frontier) skips at or above player level;
+  -- NEVER wipe out steps the user manually clicked Skip on!
+  local manualSkips = (type(rec.guide.manualSkips) == "table") and rec.guide.manualSkips or {}
   if isViewingPlayer and recLvlCheck > 0 then
     for i = 1, #route do
       local st = route[i]
-      if progress[st.id] == "skipped" then
+      if progress[st.id] == "skipped" and not manualSkips[st.id] then
         local stLvl = tonumber(st.lvl) or 0
         local trLvl = (st.cat == "train") and parseTrainLevelRequirement(st) or nil
         if stLvl >= recLvlCheck and not (trLvl and trLvl < recLvlCheck) then
@@ -2438,7 +2423,7 @@ refreshGuideHUD = function()
   f.progFs:SetText(ready and string.format("%d/%d (%d%%)", finished, total, pct) or "Choose Route")
   local maxBarW = f:GetWidth() - 2
   f.barFill:SetWidth(math.max(1, math.floor(maxBarW * ((total > 0) and (finished / total) or 0))))
-  f.laterBtn.label:SetText(string.format("Later (%d)", #deferredList))
+  showDeferredDrawer = false
   f.autoBtn.label:SetText((playerRec.guide.hud.autoSync ~= false) and "Auto: ON" or "Auto: OFF")
 
   if playerRec.guide.hud.collapsed then
@@ -2940,11 +2925,9 @@ refreshGuideHUD = function()
 
   -- Catch-up is automatic on scan/login/level-up (no manual button needed)
 
-  -- Action Bar
+  -- Action Bar (completion is auto-detected from WoW quest IDs/events; manual controls are Undo & Skip)
   f.actRow:Show()
   f.undoBtn:SetAlpha((#rec.guide.history > 0) and 1.0 or 0.45)
-  f.compBtn:SetScript("OnClick", function() setGuideStepManual(activeStep.id, "done") end)
-  f.deferBtn:SetScript("OnClick", function() setGuideStepManual(activeStep.id, "deferred") end)
   f.skipBtn:SetScript("OnClick", function() setGuideStepManual(activeStep.id, "skipped") end)
 
   local cardHeight = math.abs(innerY) + 34
@@ -2986,7 +2969,7 @@ refreshGuideHUD = function()
         "Jump to Step #" .. tostring(stepNumById[nextStep.id] or 0),
         "Click to skip ahead to this step. Click Undo on the active card to restore."
       )
-      uRow.checkBtn:SetScript("OnClick", function() setGuideStepManual(nextStep.id, "done") end)
+      uRow.checkBtn:Hide()
       uRow:Show()
       yCursor = yCursor - 27
     else
