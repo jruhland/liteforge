@@ -491,17 +491,12 @@ export function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [apiKeyStatus, setApiKeyStatus] = useState<ApiKeyStatus | null>(null);
   const [cfKeyDraft, setCfKeyDraft] = useState("");
-  const [channelDraft, setChannelDraft] = useState<ReleaseChannel>("release");
-  const [closeToTrayDraft, setCloseToTrayDraft] = useState(true);
-  const [preferredDraft, setPreferredDraft] =
-    useState<ProviderKind>("curse_forge");
-  const [autoBackupDraft, setAutoBackupDraft] = useState(false);
-  const [cloudSyncWtfDraft, setCloudSyncWtfDraft] = useState(true);
-  const [bgAutoUpdateDraft, setBgAutoUpdateDraft] = useState(false);
   const [marketServerUrlDraft, setMarketServerUrlDraft] = useState("");
-  const [marketRegionDraft, setMarketRegionDraft] = useState("us");
   const [wclClientIdDraft, setWclClientIdDraft] = useState("");
   const [wclClientSecretDraft, setWclClientSecretDraft] = useState("");
+  const [settingsSaveState, setSettingsSaveState] = useState<
+    "idle" | "saving" | "saved"
+  >("idle");
   const [openParsesHelpOnEnter, setOpenParsesHelpOnEnter] = useState(false);
   const [confirmUninstallApp, setConfirmUninstallApp] = useState(false);
 
@@ -629,6 +624,19 @@ export function App() {
   const activeCooldownsRef = useRef<Set<string>>(new Set());
   const appUpdateInFlightRef = useRef(false);
   const autoUpdatedCompanionRef = useRef<Set<string>>(new Set());
+  const configSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const settingsSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const textSettingsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const textDraftsRef = useRef({
+    cfKey: "",
+    marketServerUrl: "",
+    wclClientId: "",
+    wclClientSecret: "",
+  });
 
   async function handleDiscoveredAppUpdate(upd: AppUpdateCheckResult) {
     if (upd.kind === "ota_ui" || upd.kind === "binary_ota") {
@@ -991,17 +999,20 @@ export function App() {
         setMarketCatalog(catalog);
         setConfig(cfg);
         configRef.current = cfg;
-        setCfKeyDraft(cfg.curseforgeApiKey ?? "");
-        setChannelDraft(cfg.defaultChannel);
-        setCloseToTrayDraft(cfg.closeToTray);
-        setPreferredDraft(cfg.preferredProvider);
-        setAutoBackupDraft(cfg.autoBackupWtf);
-        setCloudSyncWtfDraft(cfg.cloudSyncWtfBackups ?? true);
-        setBgAutoUpdateDraft(cfg.autoUpdateInBackground);
-        setMarketServerUrlDraft(cfg.marketServerUrl ?? "");
-        setMarketRegionDraft(cfg.marketRegion ?? "us");
-        setWclClientIdDraft(cfg.wclClientId ?? "");
-        setWclClientSecretDraft(cfg.wclClientSecret ?? "");
+        const initCfKey = cfg.curseforgeApiKey ?? "";
+        const initMarketUrl = cfg.marketServerUrl ?? "";
+        const initWclId = cfg.wclClientId ?? "";
+        const initWclSecret = cfg.wclClientSecret ?? "";
+        textDraftsRef.current = {
+          cfKey: initCfKey,
+          marketServerUrl: initMarketUrl,
+          wclClientId: initWclId,
+          wclClientSecret: initWclSecret,
+        };
+        setCfKeyDraft(initCfKey);
+        setMarketServerUrlDraft(initMarketUrl);
+        setWclClientIdDraft(initWclId);
+        setWclClientSecretDraft(initWclSecret);
         setApiKeyStatus(keyStat);
         void api
           .getLiteForgeAuthStatus(true)
@@ -2883,16 +2894,9 @@ export function App() {
     }
   }
 
-  async function handleToggleCloudSyncInline(enabled: boolean) {
-    setCloudSyncWtfDraft(enabled);
-    if (!config) return;
-    const next: AppConfig = {
-      ...config,
-      cloudSyncWtfBackups: enabled,
-    };
-    setConfig(next);
-    configRef.current = next;
-    await api.saveConfig(next).catch(() => {});
+  function handleToggleCloudSyncInline(enabled: boolean) {
+    if (!configRef.current) return;
+    persistConfigPatch({ cloudSyncWtfBackups: enabled });
     setStatusMsg(
       enabled
         ? "Enabled automatic Cloud WTF backup sync"
@@ -2996,40 +3000,174 @@ export function App() {
     }
   }
 
-  async function handleSaveSettings() {
-    if (!config) return;
+  function persistConfigPatch(
+    patch: Partial<AppConfig>,
+    opts?: {
+      refreshApiKey?: boolean;
+      syncWcl?: boolean;
+      refreshInstalled?: boolean;
+    },
+  ) {
+    const base = configRef.current;
+    if (!base) return;
     const next: AppConfig = {
-      ...config,
-      curseforgeApiKey: cfKeyDraft.trim() || null,
-      defaultChannel: channelDraft,
-      closeToTray: closeToTrayDraft,
-      preferredProvider: preferredDraft,
-      autoBackupWtf: autoBackupDraft,
-      cloudSyncWtfBackups: cloudSyncWtfDraft,
+      ...base,
+      ...patch,
       backgroundCheckMinutes: 0,
-      autoUpdateInBackground: bgAutoUpdateDraft,
-      marketServerUrl: marketServerUrlDraft.trim() || null,
-      marketRegion: marketRegionDraft,
-      wclClientId: wclClientIdDraft.trim() || null,
-      wclClientSecret: wclClientSecretDraft.trim() || null,
     };
-    await api.saveConfig(next);
-    if (activeClient && (wclClientIdDraft.trim() || config.wclClientId)) {
-      void api.saveWclCredentials(
-        wclClientIdDraft.trim() || null,
-        wclClientSecretDraft.trim() || null,
-        activeClient.flavor,
-      );
-    }
+    configRef.current = next;
     setConfig(next);
-    const keyStat = await api.getApiKeyStatus();
-    setApiKeyStatus(keyStat);
     setConfirmUninstallApp(false);
-    setStatusMsg("Settings saved");
-    if (activeClient) {
-      refreshInstalled(activeClient, true);
+    setSettingsSaveState("saving");
+    if (settingsSavedTimerRef.current) {
+      clearTimeout(settingsSavedTimerRef.current);
+      settingsSavedTimerRef.current = null;
+    }
+
+    configSaveQueueRef.current = configSaveQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        await api.saveConfig(next);
+        if (opts?.syncWcl && activeClientRef.current) {
+          void api.saveWclCredentials(
+            next.wclClientId ?? null,
+            next.wclClientSecret ?? null,
+            activeClientRef.current.flavor,
+          );
+        }
+        if (opts?.refreshApiKey) {
+          const keyStat = await api.getApiKeyStatus();
+          setApiKeyStatus(keyStat);
+        }
+        if (opts?.refreshInstalled && activeClientRef.current) {
+          void refreshInstalled(activeClientRef.current, true);
+        }
+        setSettingsSaveState("saved");
+        settingsSavedTimerRef.current = setTimeout(() => {
+          setSettingsSaveState("idle");
+        }, 1800);
+      })
+      .catch((err) => {
+        setSettingsSaveState("idle");
+        setError(friendlyError(err));
+      });
+  }
+
+  function flushPendingTextSettings() {
+    if (textSettingsTimerRef.current) {
+      clearTimeout(textSettingsTimerRef.current);
+      textSettingsTimerRef.current = null;
+    }
+    const base = configRef.current;
+    if (!base) return;
+
+    const nextCfKey = textDraftsRef.current.cfKey.trim() || null;
+    const nextMarketUrl = textDraftsRef.current.marketServerUrl.trim() || null;
+    const nextWclId = textDraftsRef.current.wclClientId.trim() || null;
+    const nextWclSecret = textDraftsRef.current.wclClientSecret.trim() || null;
+
+    const patch: Partial<AppConfig> = {};
+    let changed = false;
+    let refreshApiKey = false;
+    let syncWcl = false;
+    let refreshInstalledFlag = false;
+
+    if ((base.curseforgeApiKey ?? null) !== nextCfKey) {
+      patch.curseforgeApiKey = nextCfKey;
+      changed = true;
+      refreshApiKey = true;
+      refreshInstalledFlag = true;
+    }
+    if ((base.marketServerUrl ?? null) !== nextMarketUrl) {
+      patch.marketServerUrl = nextMarketUrl;
+      changed = true;
+    }
+    if ((base.wclClientId ?? null) !== nextWclId) {
+      patch.wclClientId = nextWclId;
+      changed = true;
+      syncWcl = true;
+    }
+    if ((base.wclClientSecret ?? null) !== nextWclSecret) {
+      patch.wclClientSecret = nextWclSecret;
+      changed = true;
+      syncWcl = true;
+    }
+
+    if (changed) {
+      persistConfigPatch(patch, {
+        refreshApiKey,
+        syncWcl,
+        refreshInstalled: refreshInstalledFlag,
+      });
     }
   }
+
+  function updateTextSetting(
+    field: "cfKey" | "marketServerUrl" | "wclClientId" | "wclClientSecret",
+    value: string,
+  ) {
+    textDraftsRef.current[field] = value;
+    if (field === "cfKey") setCfKeyDraft(value);
+    else if (field === "marketServerUrl") setMarketServerUrlDraft(value);
+    else if (field === "wclClientId") setWclClientIdDraft(value);
+    else setWclClientSecretDraft(value);
+
+    if (textSettingsTimerRef.current) {
+      clearTimeout(textSettingsTimerRef.current);
+    }
+    textSettingsTimerRef.current = setTimeout(() => {
+      flushPendingTextSettings();
+    }, 450);
+  }
+
+  useEffect(() => {
+    if (pageView !== "settings") {
+      flushPendingTextSettings();
+    }
+  }, [pageView]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      flushPendingTextSettings();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      flushPendingTextSettings();
+      if (settingsSavedTimerRef.current) {
+        clearTimeout(settingsSavedTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!config || textSettingsTimerRef.current) return;
+    const nextCfKey = config.curseforgeApiKey ?? "";
+    const nextMarketUrl = config.marketServerUrl ?? "";
+    const nextWclId = config.wclClientId ?? "";
+    const nextWclSecret = config.wclClientSecret ?? "";
+    if (textDraftsRef.current.cfKey !== nextCfKey) {
+      textDraftsRef.current.cfKey = nextCfKey;
+      setCfKeyDraft(nextCfKey);
+    }
+    if (textDraftsRef.current.marketServerUrl !== nextMarketUrl) {
+      textDraftsRef.current.marketServerUrl = nextMarketUrl;
+      setMarketServerUrlDraft(nextMarketUrl);
+    }
+    if (textDraftsRef.current.wclClientId !== nextWclId) {
+      textDraftsRef.current.wclClientId = nextWclId;
+      setWclClientIdDraft(nextWclId);
+    }
+    if (textDraftsRef.current.wclClientSecret !== nextWclSecret) {
+      textDraftsRef.current.wclClientSecret = nextWclSecret;
+      setWclClientSecretDraft(nextWclSecret);
+    }
+  }, [
+    config?.curseforgeApiKey,
+    config?.marketServerUrl,
+    config?.wclClientId,
+    config?.wclClientSecret,
+  ]);
 
   async function handleUninstallLiteForge() {
     try {
@@ -3918,9 +4056,15 @@ export function App() {
                 </div>
               </div>
               <div className="header-actions">
-                <button className="primary" onClick={handleSaveSettings}>
-                  Save Changes
-                </button>
+                {settingsSaveState === "saving" ? (
+                  <span className="pill">Saving…</span>
+                ) : settingsSaveState === "saved" ? (
+                  <span className="pill ok">Saved</span>
+                ) : (
+                  <span className="meta" style={{ fontSize: "12px" }}>
+                    Changes save automatically
+                  </span>
+                )}
               </div>
             </div>
 
@@ -3935,10 +4079,14 @@ export function App() {
                         addons
                       </label>
                       <select
-                        value={preferredDraft}
+                        value={config.preferredProvider}
                         onChange={(e) =>
-                          setPreferredDraft(
-                            e.currentTarget.value as ProviderKind,
+                          persistConfigPatch(
+                            {
+                              preferredProvider: e.currentTarget
+                                .value as ProviderKind,
+                            },
+                            { refreshInstalled: true },
                           )
                         }
                       >
@@ -3952,10 +4100,14 @@ export function App() {
                     <div className="field">
                       <label>Default Release Channel</label>
                       <select
-                        value={channelDraft}
+                        value={config.defaultChannel}
                         onChange={(e) =>
-                          setChannelDraft(
-                            e.currentTarget.value as ReleaseChannel,
+                          persistConfigPatch(
+                            {
+                              defaultChannel: e.currentTarget
+                                .value as ReleaseChannel,
+                            },
+                            { refreshInstalled: true },
                           )
                         }
                       >
@@ -3978,7 +4130,10 @@ export function App() {
                         type="password"
                         placeholder="Optional: paste a personal CurseForge API key"
                         value={cfKeyDraft}
-                        onChange={(e) => setCfKeyDraft(e.currentTarget.value)}
+                        onChange={(e) =>
+                          updateTextSetting("cfKey", e.currentTarget.value)
+                        }
+                        onBlur={flushPendingTextSettings}
                       />
                     </div>
                   </div>
@@ -4008,8 +4163,12 @@ export function App() {
                         placeholder="Paste WCL v2 Client ID"
                         value={wclClientIdDraft}
                         onChange={(e) =>
-                          setWclClientIdDraft(e.currentTarget.value)
+                          updateTextSetting(
+                            "wclClientId",
+                            e.currentTarget.value,
+                          )
                         }
+                        onBlur={flushPendingTextSettings}
                       />
                     </div>
                     <div className="field">
@@ -4019,8 +4178,12 @@ export function App() {
                         placeholder="Paste WCL v2 Client Secret"
                         value={wclClientSecretDraft}
                         onChange={(e) =>
-                          setWclClientSecretDraft(e.currentTarget.value)
+                          updateTextSetting(
+                            "wclClientSecret",
+                            e.currentTarget.value,
+                          )
                         }
+                        onBlur={flushPendingTextSettings}
                       />
                     </div>
                   </div>
@@ -4030,9 +4193,11 @@ export function App() {
                     <label className="checkbox-row">
                       <input
                         type="checkbox"
-                        checked={closeToTrayDraft}
+                        checked={config.closeToTray}
                         onChange={(e) =>
-                          setCloseToTrayDraft(e.currentTarget.checked)
+                          persistConfigPatch({
+                            closeToTray: e.currentTarget.checked,
+                          })
                         }
                       />
                       <span>
@@ -4043,9 +4208,11 @@ export function App() {
                     <label className="checkbox-row">
                       <input
                         type="checkbox"
-                        checked={autoBackupDraft}
+                        checked={config.autoBackupWtf}
                         onChange={(e) =>
-                          setAutoBackupDraft(e.currentTarget.checked)
+                          persistConfigPatch({
+                            autoBackupWtf: e.currentTarget.checked,
+                          })
                         }
                       />
                       <span>
@@ -4055,9 +4222,11 @@ export function App() {
                     <label className="checkbox-row">
                       <input
                         type="checkbox"
-                        checked={cloudSyncWtfDraft}
+                        checked={config.cloudSyncWtfBackups ?? true}
                         onChange={(e) =>
-                          setCloudSyncWtfDraft(e.currentTarget.checked)
+                          persistConfigPatch({
+                            cloudSyncWtfBackups: e.currentTarget.checked,
+                          })
                         }
                       />
                       <span>
@@ -4073,9 +4242,11 @@ export function App() {
                     <label className="checkbox-row">
                       <input
                         type="checkbox"
-                        checked={bgAutoUpdateDraft}
+                        checked={config.autoUpdateInBackground}
                         onChange={(e) =>
-                          setBgAutoUpdateDraft(e.currentTarget.checked)
+                          persistConfigPatch({
+                            autoUpdateInBackground: e.currentTarget.checked,
+                          })
                         }
                       />
                       <span>
@@ -4124,16 +4295,22 @@ export function App() {
                         placeholder="https://lite-forge.app"
                         value={marketServerUrlDraft}
                         onChange={(e) =>
-                          setMarketServerUrlDraft(e.currentTarget.value)
+                          updateTextSetting(
+                            "marketServerUrl",
+                            e.currentTarget.value,
+                          )
                         }
+                        onBlur={flushPendingTextSettings}
                       />
                     </div>
                     <div className="field">
                       <label>Region</label>
                       <select
-                        value={marketRegionDraft}
+                        value={config.marketRegion ?? "us"}
                         onChange={(e) =>
-                          setMarketRegionDraft(e.currentTarget.value)
+                          persistConfigPatch({
+                            marketRegion: e.currentTarget.value,
+                          })
                         }
                       >
                         <option value="us">US</option>

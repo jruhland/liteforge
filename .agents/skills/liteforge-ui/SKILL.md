@@ -44,6 +44,7 @@ Always import form controls and domain pickers from `src/shared/components` inst
   - Validate every dynamic external `href` with `safeExternalHref()` / `safeLinkHref()` (never bare `href.startsWith("/")`, which allows `//evil.com`).
   - Wrap any `dangerouslySetInnerHTML` with `sanitizeClientHtml()` (backed by server-side `security::sanitize_untrusted_html()` allowlist sanitization), and serialize JSON-LD via `safeJsonLd()`.
 - **Direct Web Battle.net Sign-In:** Always use `useWebShell().bnetSignInUrl` / `useWebShell().requestSignIn` (or `sharedClient.getWebBnetSignInUrl(returnTo)` in shared components), which point directly to `/api/v1/auth/bnet/authorize?return_to=...` as a same-origin relative link (SSR-safe, no `127.0.0.1` hydration mismatch). Never link Web buttons to `/auth/login` — that interstitial page is Desktop-only (`app_callback`).
+- **Live-Save Settings & Preferences:** App settings and user preferences (toggles, selects, text inputs) must persist automatically on change — instant save for discrete controls, short debounce + immediate flush on blur/navigation/unload for text inputs — through a serialized write queue with a subtle `Saving…` / `Saved` indicator. Never require clicking a manual "Save Changes" button for settings.
 
 ## 5. Verification Before Release
 Run all three builds before committing:
