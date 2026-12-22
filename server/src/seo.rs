@@ -150,7 +150,7 @@ pub async fn get_llms_txt(headers: HeaderMap) -> Response {
 }
 
 pub async fn get_sitemap_xml(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
     let origin = resolve_public_origin(&headers);
@@ -173,61 +173,66 @@ pub async fn get_sitemap_xml(
         urls.push((format!("{origin}/{fl}/packs"), "daily", "0.7"));
     }
 
-    // Dynamic News / Blue Posts
-    if let Ok(db) = state.db.lock() {
-        if let Ok(mut stmt) = db.prepare(
-            "SELECT flavor, slug FROM news_posts ORDER BY post_id DESC LIMIT 200",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            }) {
-                for (fl, slug) in rows.flatten() {
-                    if !slug.trim().is_empty() {
-                        urls.push((
-                            format!("{origin}/{}/news/{}", flavor_to_slug(&fl), slug.trim()),
-                            "weekly",
-                            "0.7",
-                        ));
-                    }
+    // Dynamic News / Blue Posts, Public Guild hubs, and Top Codex items from Postgres
+    if let Some(client) = crate::pg::get_client().await {
+        if let Ok(rows) = client
+            .query(
+                "SELECT flavor, slug FROM news_posts ORDER BY post_id DESC LIMIT 200",
+                &[],
+            )
+            .await
+        {
+            for r in rows {
+                let fl: String = r.get(0);
+                let slug: String = r.get(1);
+                if !slug.trim().is_empty() {
+                    urls.push((
+                        format!("{origin}/{}/news/{}", flavor_to_slug(&fl), slug.trim()),
+                        "weekly",
+                        "0.7",
+                    ));
                 }
             }
         }
-        // Public Guild hubs
-        if let Ok(mut stmt) = db.prepare(
-            "SELECT flavor, slug FROM guilds ORDER BY id DESC LIMIT 100",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            }) {
-                for (fl, slug) in rows.flatten() {
-                    if !slug.trim().is_empty() {
-                        urls.push((
-                            format!("{origin}/{}/guild/{}", flavor_to_slug(&fl), slug.trim()),
-                            "daily",
-                            "0.6",
-                        ));
-                    }
+        if let Ok(rows) = client
+            .query(
+                "SELECT flavor, slug FROM guilds ORDER BY id DESC LIMIT 100",
+                &[],
+            )
+            .await
+        {
+            for r in rows {
+                let fl: String = r.get(0);
+                let slug: String = r.get(1);
+                if !slug.trim().is_empty() {
+                    urls.push((
+                        format!("{origin}/{}/guild/{}", flavor_to_slug(&fl), slug.trim()),
+                        "daily",
+                        "0.6",
+                    ));
                 }
             }
         }
-    }
-
-    // Top Codex items
-    if let Ok(cdb) = state.codex_db.lock() {
-        if let Ok(mut stmt) = cdb.prepare(
-            "SELECT flavor, item_id FROM codex_items ORDER BY item_level DESC, item_id DESC LIMIT 250",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            }) {
-                for (fl, id) in rows.flatten() {
-                    if id > 0 {
-                        urls.push((
-                            format!("{origin}/{}/codex/item/{id}", flavor_to_slug(&fl)),
-                            "weekly",
-                            "0.6",
-                        ));
-                    }
+        if let Ok(rows) = client
+            .query(
+                "SELECT flavor, entry_id
+                 FROM codex_entries
+                 WHERE entry_type = 'item'
+                 ORDER BY COALESCE((data->>'item_level')::int, 0) DESC, entry_id DESC
+                 LIMIT 250",
+                &[],
+            )
+            .await
+        {
+            for r in rows {
+                let fl: String = r.get(0);
+                let id: i64 = r.get(1);
+                if id > 0 {
+                    urls.push((
+                        format!("{origin}/{}/codex/item/{id}", flavor_to_slug(&fl)),
+                        "weekly",
+                        "0.6",
+                    ));
                 }
             }
         }

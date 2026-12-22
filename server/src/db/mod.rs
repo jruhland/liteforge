@@ -1,13 +1,8 @@
-//! Centralized database layer for `liteforge-market-server`.
+//! Centralized database repository layer for LiteForge server.
 //!
-//! Architecture decision (lowest maintenance cost on single-machine SQLite):
-//! - Uses `rusqlite` (bundled) directly inside typed repository modules rather than
-//!   a heavy macro ORM (`diesel`) or async multi-DB ORM (`sea-orm`), preserving full
-//!   access to SQLite FTS5, WAL tuning, `ON CONFLICT`, and fast CI builds.
-//! - All schema evolution runs through `migrations::run_migrations` backed by
-//!   `schema_migrations` inside transactions (no more silent `let _ = ALTER TABLE`).
-//! - Handlers call repository functions (`groups_repo`, `loot_repo`, ...) instead of
-//!   embedding raw SQL.
+//! All data lives in a single Managed Postgres database accessed through
+//! `deadpool-postgres` (`crate::pg`) with versioned `refinery` migrations
+//! (`server/migrations/V*.sql`).
 
 pub mod addon_mirror_repo;
 pub mod armory_repo;
@@ -23,7 +18,6 @@ pub mod guild_raids_repo;
 pub mod logs_repo;
 pub mod loot_repo;
 pub mod market_repo;
-pub mod migrations;
 pub mod packs_repo;
 pub mod public_raids_repo;
 pub mod wtf_backups_repo;

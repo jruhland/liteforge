@@ -1,45 +1,57 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use tokio_postgres::Client;
 
-pub fn is_guild_member(conn: &Connection, guild_id: i64, user_id: i64) -> bool {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM guild_members WHERE guild_id = ?1 AND user_id = ?2)",
-        params![guild_id, user_id],
-        |r| r.get::<_, i64>(0),
-    )
-    .unwrap_or(0)
-        != 0
+pub async fn is_guild_member(client: &Client, guild_id: i64, user_id: i64) -> bool {
+    client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM guild_members WHERE guild_id = $1 AND user_id = $2)",
+            &[&guild_id, &user_id],
+        )
+        .await
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
 }
 
-pub fn get_guild_name(conn: &Connection, guild_id: i64) -> Option<String> {
-    conn.query_row(
-        "SELECT name FROM guilds WHERE id = ?1",
-        params![guild_id],
-        |r| r.get(0),
-    )
-    .optional()
-    .unwrap_or(None)
+pub async fn get_guild_name(client: &Client, guild_id: i64) -> Option<String> {
+    client
+        .query_opt("SELECT name FROM guilds WHERE id = $1", &[&guild_id])
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get(0))
 }
 
-pub fn delete_session_by_hash(conn: &Connection, token_hash: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM sessions WHERE token_hash = ?1",
-        params![token_hash],
-    )?;
+pub async fn delete_session_by_hash(
+    client: &Client,
+    token_hash: &str,
+) -> Result<(), tokio_postgres::Error> {
+    client
+        .execute(
+            "DELETE FROM sessions WHERE token_hash = $1",
+            &[&token_hash],
+        )
+        .await?;
     Ok(())
 }
 
-pub fn delete_expired_oauth_pending(conn: &Connection, now: i64) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM oauth_pending WHERE expires_at < ?1", params![now])?;
+pub async fn delete_expired_oauth_pending(
+    client: &Client,
+    now: i64,
+) -> Result<(), tokio_postgres::Error> {
+    client
+        .execute("DELETE FROM oauth_pending WHERE expires_at < $1", &[&now])
+        .await?;
     Ok(())
 }
 
-pub fn delete_oauth_pending_by_poll_hash(
-    conn: &Connection,
+pub async fn delete_oauth_pending_by_poll_hash(
+    client: &Client,
     poll_hash: &str,
-) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM oauth_pending WHERE poll_hash = ?1",
-        params![poll_hash],
-    )?;
+) -> Result<(), tokio_postgres::Error> {
+    client
+        .execute(
+            "DELETE FROM oauth_pending WHERE poll_hash = $1",
+            &[&poll_hash],
+        )
+        .await?;
     Ok(())
 }

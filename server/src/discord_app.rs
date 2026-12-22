@@ -150,7 +150,8 @@ pub fn parse_signup_custom_id(custom_id: &str) -> Option<(i64, &'static str)> {
     Some((event_id, status))
 }
 
-fn upsert_discord_signup(
+#[allow(clippy::too_many_arguments)]
+async fn upsert_discord_signup(
     state: &Arc<AppState>,
     discord_user_id: &str,
     discord_username: &str,
@@ -160,8 +161,11 @@ fn upsert_discord_signup(
     status: &str,
     sr_item: Option<&str>,
 ) -> Result<String, String> {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let linked = discord_repo::find_linked_user(&db, discord_user_id)
+    let Some(client) = crate::pg::get_client().await else {
+        return Err("Database temporarily unavailable. Please try again in a moment.".to_string());
+    };
+    let linked = discord_repo::find_linked_user(&client, discord_user_id)
+        .await
         .ok()
         .flatten();
 
@@ -175,39 +179,50 @@ fn upsert_discord_signup(
     let user_id = linked_user.user_id;
     let display_name = linked_user.display_name;
 
-    let Some(ev) = discord_repo::find_raid_event(&db, event_id).ok().flatten() else {
+    let Some(ev) = discord_repo::find_raid_event(&client, event_id)
+        .await
+        .ok()
+        .flatten()
+    else {
         return Err(format!("Raid event #{event_id} was not found."));
     };
     let guild_id = ev.guild_id;
     let title = ev.title;
 
-    let is_pug = !discord_repo::is_guild_member(&db, guild_id, user_id);
+    let is_pug = !discord_repo::is_guild_member(&client, guild_id, user_id).await;
     let now = now_secs() as i64;
 
-    let existing = discord_repo::find_user_signup(&db, event_id, user_id)
+    let existing = discord_repo::find_user_signup(&client, event_id, user_id)
+        .await
         .ok()
         .flatten();
 
     // Resolve character name and spec-inferred role from the user's Armory-linked characters.
     let armory_match: Option<(String, String)> = {
         if let Some(req_char) = character_name.map(str::trim).filter(|s| !s.is_empty()) {
-            db.query_row(
-                "SELECT name, spec_name FROM armory_characters
-                 WHERE user_id = ?1 AND LOWER(name) = LOWER(?2)
-                 ORDER BY avg_item_level DESC, synced_at DESC LIMIT 1",
-                rusqlite::params![user_id, req_char],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .ok()
+            client
+                .query_opt(
+                    "SELECT name, spec_name FROM armory_characters
+                     WHERE owner_user_id = $1 AND LOWER(name) = LOWER($2)
+                     ORDER BY avg_item_level DESC, synced_at DESC LIMIT 1",
+                    &[&user_id, &req_char],
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
         } else {
-            db.query_row(
-                "SELECT name, spec_name FROM armory_characters
-                 WHERE user_id = ?1
-                 ORDER BY avg_item_level DESC, level DESC, synced_at DESC LIMIT 1",
-                rusqlite::params![user_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .ok()
+            client
+                .query_opt(
+                    "SELECT name, spec_name FROM armory_characters
+                     WHERE owner_user_id = $1
+                     ORDER BY avg_item_level DESC, level DESC, synced_at DESC LIMIT 1",
+                    &[&user_id],
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
         }
     };
 
@@ -268,17 +283,18 @@ fn upsert_discord_signup(
 
     if let Some(ex) = existing {
         let _ = discord_repo::update_discord_signup(
-            &db,
+            &client,
             ex.id,
             &final_char,
             final_role,
             clean_status,
             &final_sr,
             now,
-        );
+        )
+        .await;
     } else {
         let _ = discord_repo::insert_discord_signup(
-            &db,
+            &client,
             &discord_repo::NewDiscordSignup {
                 event_id,
                 user_id,
@@ -290,9 +306,10 @@ fn upsert_discord_signup(
                 sr_item: &final_sr,
                 now,
             },
-        );
+        )
+        .await;
     }
-    drop(db);
+    drop(client);
 
     guild_raids::spawn_discord_event_sync(state.clone(), event_id);
     let sr_suffix = if final_sr.is_empty() {
@@ -415,34 +432,38 @@ pub async fn handle_discord_interaction(
 
             match effective_cmd {
                 "raid-list" => {
-                    let st = Arc::clone(&state);
-                    let duid = discord_uid.clone();
-                    let list_res = tokio::task::spawn_blocking(move || {
-                        st.db_readers.with_conn_blocking(&st.db, |db| {
-                            let uid = discord_repo::find_linked_user_id(db, &duid).ok().flatten()?;
-                            let now = now_secs() as i64;
-                            let lines: Vec<String> =
-                                discord_repo::list_upcoming_raids_for_user(db, uid, now - 3600, 8)
-                                    .into_iter()
-                                    .map(|row| {
-                                        format!(
-                                            "• **`#{}`** **{}** ({}) — <t:{}:F> · `{}`",
-                                            row.event_id, row.title, row.guild_name, row.starts_at, row.loot_rule
-                                        )
-                                    })
-                                    .collect();
-                            Some(lines)
-                        })
-                    })
-                    .await
-                    .unwrap_or(None);
-                    let Some(lines) = list_res else {
+                    let Some(client) = crate::pg::get_client().await else {
+                        return ephemeral_msg(
+                            "Database temporarily unavailable. Please try again in a moment.",
+                        );
+                    };
+                    let uid_opt = discord_repo::find_linked_user_id(&client, &discord_uid)
+                        .await
+                        .ok()
+                        .flatten();
+                    let Some(uid) = uid_opt else {
                         let base = std::env::var("LITEFORGE_PUBLIC_URL")
                             .unwrap_or_else(|_| "https://liteforge-market.fly.dev".to_string());
                         return ephemeral_msg(format!(
                             "Link your Discord account at **{base}/forever/guilds** to view your guild's raids."
                         ));
                     };
+                    let now = now_secs() as i64;
+                    let lines: Vec<String> =
+                        discord_repo::list_upcoming_raids_for_user(&client, uid, now - 3600, 8)
+                            .await
+                            .into_iter()
+                            .map(|row| {
+                                format!(
+                                    "• **`#{}`** **{}** ({}) — <t:{}:F> · `{}`",
+                                    row.event_id,
+                                    row.title,
+                                    row.guild_name,
+                                    row.starts_at,
+                                    row.loot_rule
+                                )
+                            })
+                            .collect();
                     if lines.is_empty() {
                         ephemeral_msg("No upcoming raid events found for your guilds.")
                     } else {
@@ -458,7 +479,8 @@ pub async fn handle_discord_interaction(
                     };
                     let role = extract_option_str(effective_opts, "role");
                     let character = extract_option_str(effective_opts, "character");
-                    let status = extract_option_str(effective_opts, "status").unwrap_or_else(|| "confirmed".into());
+                    let status = extract_option_str(effective_opts, "status")
+                        .unwrap_or_else(|| "confirmed".into());
                     let sr = extract_option_str(effective_opts, "sr");
                     match upsert_discord_signup(
                         &state,
@@ -469,7 +491,9 @@ pub async fn handle_discord_interaction(
                         role.as_deref(),
                         &status,
                         sr.as_deref(),
-                    ) {
+                    )
+                    .await
+                    {
                         Ok(msg) => ephemeral_msg(msg),
                         Err(msg) => ephemeral_msg(msg),
                     }
@@ -496,7 +520,9 @@ pub async fn handle_discord_interaction(
                 None,
                 status,
                 None,
-            ) {
+            )
+            .await
+            {
                 Ok(msg) => ephemeral_msg(msg),
                 Err(msg) => ephemeral_msg(msg),
             }
@@ -524,36 +550,33 @@ pub async fn handle_discord_interaction(
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
-            let st = Arc::clone(&state);
-            let choices: Vec<Value> = tokio::task::spawn_blocking(move || {
-                st.db_readers.with_conn_blocking(&st.db, |db| {
-                    let Some(uid) = discord_repo::find_linked_user_id(db, &discord_uid)
-                        .ok()
-                        .flatten()
-                    else {
-                        return Vec::new();
-                    };
-                    db.prepare_cached(
-                        "SELECT name, class_name, spec_name, avg_item_level, realm
-                         FROM armory_characters
-                         WHERE user_id = ?1
-                         ORDER BY avg_item_level DESC, level DESC, synced_at DESC
-                         LIMIT 25",
-                    )
+            let choices: Vec<Value> = if let Some(client) = crate::pg::get_client().await {
+                if let Some(uid) = discord_repo::find_linked_user_id(&client, &discord_uid)
+                    .await
                     .ok()
-                    .and_then(|mut stmt| {
-                        stmt.query_map(rusqlite::params![uid], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, i64>(3)?,
-                                r.get::<_, String>(4)?,
-                            ))
-                        })
-                        .ok()
+                    .flatten()
+                {
+                    client
+                        .query(
+                            "SELECT name, class_name, spec_name, avg_item_level::BIGINT, realm
+                             FROM armory_characters
+                             WHERE owner_user_id = $1
+                             ORDER BY avg_item_level DESC, level DESC, synced_at DESC
+                             LIMIT 25",
+                            &[&uid],
+                        )
+                        .await
                         .map(|rows| {
-                            rows.flatten()
+                            rows.into_iter()
+                                .map(|r| {
+                                    (
+                                        r.get::<_, String>(0),
+                                        r.get::<_, String>(1),
+                                        r.get::<_, String>(2),
+                                        r.get::<_, i64>(3),
+                                        r.get::<_, String>(4),
+                                    )
+                                })
                                 .filter(|(name, _, _, _, _)| {
                                     focused_val.is_empty()
                                         || name.to_ascii_lowercase().contains(&focused_val)
@@ -569,12 +592,13 @@ pub async fn handle_discord_interaction(
                                 })
                                 .collect()
                         })
-                    })
-                    .unwrap_or_default()
-                })
-            })
-            .await
-            .unwrap_or_default();
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
             (
                 StatusCode::OK,
                 Json(json!({

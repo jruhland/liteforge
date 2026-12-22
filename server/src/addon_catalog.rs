@@ -478,20 +478,16 @@ pub async fn search_addon_catalog(
         }
     }
 
-    // 2. Merge self-hosted Hybrid FTS5 + 128-dim Vector Search hits from `addon_index`
+    // 2. Merge self-hosted Hybrid Postgres TSVECTOR + 128-dim Vector Search hits from `addon_index`
     if !query_trim.is_empty() {
-        let mirror_hits = {
-            let db = state.db.lock().unwrap();
-            crate::addon_mirror::hybrid_search_addons(
-                &db,
-                &intent.expanded_query,
-                &effective_cat,
-                &flavor,
-                0,
-                24,
-            )
-            .0
-        };
+        let (mirror_hits, _) = crate::addon_mirror::hybrid_search_addons(
+            &intent.expanded_query,
+            &effective_cat,
+            &flavor,
+            0,
+            24,
+        )
+        .await;
         for m in mirror_hits {
             let dkey = norm_dedupe_name(&m.name);
             if seen_names.contains(&dkey) {

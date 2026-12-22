@@ -7,10 +7,10 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use tokio_postgres::Client;
 
-use crate::{now_secs, packs_auth, sanitize_part, AppState};
+use crate::{now_secs, packs_auth, pg, pg_auth, sanitize_part, AppState};
 
 fn strip_battletag_discriminator(raw: &str) -> String {
     crate::util::strip_battletag(raw)
@@ -99,60 +99,18 @@ pub fn extract_codex_backlinks(text: &str) -> Vec<(String, i64)> {
     out
 }
 
-pub fn init_guide_tables(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS community_guides (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            slug            TEXT NOT NULL UNIQUE,
-            flavor          TEXT NOT NULL DEFAULT 'forever',
-            author_user_id  INTEGER NOT NULL,
-            author_name     TEXT NOT NULL,
-            title           TEXT NOT NULL,
-            category        TEXT NOT NULL DEFAULT 'general',
-            class_tag       TEXT NOT NULL DEFAULT '',
-            summary         TEXT NOT NULL DEFAULT '',
-            body_md         TEXT NOT NULL,
-            visibility      TEXT NOT NULL DEFAULT 'private',
-            guild_id        INTEGER,
-            review_status   TEXT NOT NULL DEFAULT 'not_required',
-            review_note     TEXT NOT NULL DEFAULT '',
-            created_at      INTEGER NOT NULL,
-            updated_at      INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_community_guides_list
-            ON community_guides (flavor, visibility, review_status, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_community_guides_author
-            ON community_guides (author_user_id, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_community_guides_guild
-            ON community_guides (guild_id, updated_at DESC);
-
-        CREATE TABLE IF NOT EXISTS community_guide_backlinks (
-            guide_id   INTEGER NOT NULL,
-            kind       TEXT NOT NULL,
-            entity_id  INTEGER NOT NULL,
-            PRIMARY KEY (guide_id, kind, entity_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_guide_backlinks_entity
-            ON community_guide_backlinks (kind, entity_id);
-        ",
-    )?;
-    Ok(())
-}
-
-fn replace_guide_backlinks(conn: &Connection, guide_id: i64, summary: &str, body_md: &str) {
+async fn replace_guide_backlinks(client: &Client, guide_id: i64, summary: &str, body_md: &str) {
     let combined = format!("{summary}\n{body_md}");
     let links = extract_codex_backlinks(&combined);
-    crate::db::guides_repo::replace_backlinks(conn, guide_id, &links);
+    crate::db::guides_repo::replace_backlinks(client, guide_id, &links).await;
 }
 
-fn can_view_guide(
-    conn: &Connection,
+fn can_view_guide_pure(
     viewer: Option<&packs_auth::AuthUser>,
     author_user_id: i64,
     visibility: &str,
-    guild_id: Option<i64>,
     review_status: &str,
+    is_guild_member: bool,
 ) -> bool {
     if visibility == "public" && review_status == "approved" {
         return true;
@@ -164,8 +122,25 @@ fn can_view_guide(
         return true;
     }
     if visibility == "guild" {
-        if let Some(gid) = guild_id {
-            return packs_auth::is_guild_member(conn, gid, u.id);
+        return is_guild_member;
+    }
+    false
+}
+
+async fn can_view_guide(
+    client: &Client,
+    viewer: Option<&packs_auth::AuthUser>,
+    author_user_id: i64,
+    visibility: &str,
+    guild_id: Option<i64>,
+    review_status: &str,
+) -> bool {
+    if can_view_guide_pure(viewer, author_user_id, visibility, review_status, false) {
+        return true;
+    }
+    if visibility == "guild" {
+        if let (Some(u), Some(gid)) = (viewer, guild_id) {
+            return crate::db::guides_repo::is_guild_member(client, gid, u.id).await;
         }
     }
     false
@@ -247,7 +222,7 @@ pub struct GuidesForEntityQuery {
 }
 
 pub async fn list_guides(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ListGuidesQuery>,
 ) -> impl IntoResponse {
@@ -260,114 +235,105 @@ pub async fn list_guides(
     let search = q.q.trim().to_lowercase();
     let scope = q.scope.trim().to_lowercase();
 
-    let (viewer_is_reviewer, guides): (bool, Vec<CommunityGuideSummary>) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let viewer = packs_auth::authenticate_headers(&db, &headers);
-        let viewer_id = viewer.as_ref().map(|u| u.id);
-        let is_rev = viewer.as_ref().map(is_guide_reviewer).unwrap_or(false);
-        let my_guilds: HashSet<i64> = viewer_id
-            .map(|uid| packs_auth::user_guild_ids(&db, uid).into_iter().collect())
-            .unwrap_or_default();
+    let viewer = pg_auth::authenticate_headers_pg(&headers).await;
+    let viewer_id = viewer.as_ref().map(|u| u.id);
+    let viewer_is_reviewer = viewer.as_ref().map(is_guide_reviewer).unwrap_or(false);
 
-        let mut stmt = match db.prepare(
-            "SELECT slug, flavor, author_user_id, author_name, title, category, class_tag,
-                    summary, visibility, guild_id, review_status, review_note,
-                    created_at, updated_at
-             FROM community_guides
-             WHERE flavor = ?1
-             ORDER BY updated_at DESC
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
+    let my_guilds: HashSet<i64> = match viewer_id {
+        Some(uid) => crate::db::guides_repo::user_guild_ids(&client, uid).await,
+        None => HashSet::new(),
+    };
+
+    let rows = match client
+        .query(
+            "SELECT g.slug, g.flavor, g.author_user_id, g.author_name, g.title, g.category,
+                    g.class_tag, g.summary, g.visibility, g.guild_id, gu.name,
+                    g.review_status, g.review_note, g.created_at, g.updated_at
+             FROM community_guides g
+             LEFT JOIN guilds gu ON gu.id = g.guild_id
+             WHERE g.flavor = $1
+             ORDER BY g.updated_at DESC
              LIMIT 200",
-        ) {
-            Ok(s) => s,
-            Err(_) => return (StatusCode::OK, Json(serde_json::json!({ "guides": [] }))).into_response(),
-        };
+            &[&flavor],
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => {
+            return (StatusCode::OK, Json(serde_json::json!({ "guides": [] }))).into_response();
+        }
+    };
 
-        let mut out = Vec::new();
-        if let Ok(iter) = stmt.query_map(params![flavor], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, String>(8)?,
-                r.get::<_, Option<i64>>(9)?,
-                r.get::<_, String>(10)?,
-                r.get::<_, String>(11)?,
-                r.get::<_, i64>(12)?,
-                r.get::<_, i64>(13)?,
-            ))
-        }) {
-            for row in iter.filter_map(Result::ok) {
-                let (
-                    slug,
-                    fl,
-                    author_uid,
-                    author_name,
-                    title,
-                    cat,
-                    class_tag,
-                    summary,
-                    vis,
-                    gid,
-                    rev_status,
-                    rev_note,
-                    created_at,
-                    updated_at,
-                ) = row;
-                let is_author = viewer_id == Some(author_uid);
-                let visible = if vis == "public" && rev_status == "approved" {
-                    true
-                } else if is_author || is_rev {
-                    true
-                } else if vis == "guild" {
-                    gid.map(|id| my_guilds.contains(&id)).unwrap_or(false)
-                } else {
-                    false
-                };
-                if !visible {
-                    continue;
-                }
-                if scope == "mine" && !is_author {
-                    continue;
-                }
-                if scope == "guild" && vis != "guild" {
-                    continue;
-                }
-                if !category.is_empty() && category != "all" && cat != category {
-                    continue;
-                }
-                if !search.is_empty() {
-                    let hay = format!("{title} {summary} {author_name} {class_tag}").to_lowercase();
-                    if !hay.contains(&search) {
-                        continue;
-                    }
-                }
-                let guild_name = gid.and_then(|id| packs_auth::guild_name_by_id(&db, id));
-                out.push(CommunityGuideSummary {
-                    slug,
-                    flavor: fl,
-                    author_name,
-                    title,
-                    category: cat,
-                    class_tag,
-                    summary,
-                    visibility: vis,
-                    guild_id: gid,
-                    guild_name,
-                    review_status: rev_status,
-                    review_note: rev_note,
-                    is_author,
-                    created_at,
-                    updated_at,
-                });
+    let mut guides = Vec::new();
+    for r in rows {
+        let slug: String = r.get(0);
+        let fl: String = r.get(1);
+        let author_uid: i64 = r.get(2);
+        let author_name: String = r.get(3);
+        let title: String = r.get(4);
+        let cat: String = r.get(5);
+        let class_tag: String = r.get(6);
+        let summary: String = r.get(7);
+        let vis: String = r.get(8);
+        let gid: Option<i64> = r.get(9);
+        let guild_name: Option<String> = r.get(10);
+        let rev_status: String = r.get(11);
+        let rev_note: String = r.get(12);
+        let created_at: i64 = r.get(13);
+        let updated_at: i64 = r.get(14);
+
+        let is_author = viewer_id == Some(author_uid);
+        let visible = if vis == "public" && rev_status == "approved" {
+            true
+        } else if is_author || viewer_is_reviewer {
+            true
+        } else if vis == "guild" {
+            gid.map(|id| my_guilds.contains(&id)).unwrap_or(false)
+        } else {
+            false
+        };
+        if !visible {
+            continue;
+        }
+        if scope == "mine" && !is_author {
+            continue;
+        }
+        if scope == "guild" && vis != "guild" {
+            continue;
+        }
+        if !category.is_empty() && category != "all" && cat != category {
+            continue;
+        }
+        if !search.is_empty() {
+            let hay = format!("{title} {summary} {author_name} {class_tag}").to_lowercase();
+            if !hay.contains(&search) {
+                continue;
             }
         }
-        (is_rev, out)
-    };
+
+        guides.push(CommunityGuideSummary {
+            slug,
+            flavor: fl,
+            author_name,
+            title,
+            category: cat,
+            class_tag,
+            summary,
+            visibility: vis,
+            guild_id: gid,
+            guild_name,
+            review_status: rev_status,
+            review_note: rev_note,
+            is_author,
+            created_at,
+            updated_at,
+        });
+    }
 
     (
         StatusCode::OK,
@@ -381,62 +347,32 @@ pub async fn list_guides(
 }
 
 pub async fn get_guide(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let viewer = packs_auth::authenticate_headers(&db, &headers);
+    let viewer = pg_auth::authenticate_headers_pg(&headers).await;
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
 
-    let row = db
-        .query_row(
-            "SELECT slug, flavor, author_user_id, author_name, title, category, class_tag,
-                    summary, body_md, visibility, guild_id, review_status, review_note,
-                    created_at, updated_at
-             FROM community_guides
-             WHERE slug = ?1",
-            params![slug.trim()],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, Option<i64>>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, String>(12)?,
-                    r.get::<_, i64>(13)?,
-                    r.get::<_, i64>(14)?,
-                ))
-            },
+    let clean_slug = slug.trim();
+    let row = client
+        .query_opt(
+            "SELECT g.slug, g.flavor, g.author_user_id, g.author_name, g.title, g.category,
+                    g.class_tag, g.summary, g.body_md, g.visibility, g.guild_id, gu.name,
+                    g.review_status, g.review_note, g.created_at, g.updated_at
+             FROM community_guides g
+             LEFT JOIN guilds gu ON gu.id = g.guild_id
+             WHERE g.slug = $1",
+            &[&clean_slug],
         )
-        .optional()
-        .unwrap_or(None);
+        .await
+        .ok()
+        .flatten();
 
-    let Some((
-        slug,
-        flavor,
-        author_uid,
-        author_name,
-        title,
-        category,
-        class_tag,
-        summary,
-        body_md,
-        visibility,
-        guild_id,
-        review_status,
-        review_note,
-        created_at,
-        updated_at,
-    )) = row
-    else {
+    let Some(r) = row else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Guide not found." })),
@@ -444,14 +380,33 @@ pub async fn get_guide(
             .into_response();
     };
 
+    let slug: String = r.get(0);
+    let flavor: String = r.get(1);
+    let author_uid: i64 = r.get(2);
+    let author_name: String = r.get(3);
+    let title: String = r.get(4);
+    let category: String = r.get(5);
+    let class_tag: String = r.get(6);
+    let summary: String = r.get(7);
+    let body_md: String = r.get(8);
+    let visibility: String = r.get(9);
+    let guild_id: Option<i64> = r.get(10);
+    let guild_name: Option<String> = r.get(11);
+    let review_status: String = r.get(12);
+    let review_note: String = r.get(13);
+    let created_at: i64 = r.get(14);
+    let updated_at: i64 = r.get(15);
+
     if !can_view_guide(
-        &db,
+        &client,
         viewer.as_ref(),
         author_uid,
         &visibility,
         guild_id,
         &review_status,
-    ) {
+    )
+    .await
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "You do not have access to this guide." })),
@@ -459,7 +414,6 @@ pub async fn get_guide(
             .into_response();
     }
 
-    let guild_name = guild_id.and_then(|id| packs_auth::guild_name_by_id(&db, id));
     let detail = CommunityGuideDetail {
         summary_info: CommunityGuideSummary {
             slug,
@@ -485,7 +439,7 @@ pub async fn get_guide(
 }
 
 pub async fn create_guide(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<UpsertGuideRequest>,
 ) -> impl IntoResponse {
@@ -506,13 +460,17 @@ pub async fn create_guide(
             .into_response();
     }
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to create a guide." })),
         )
             .into_response();
+    };
+
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
     };
 
     let flavor = if req.flavor.trim().is_empty() {
@@ -529,7 +487,7 @@ pub async fn create_guide(
             )
                 .into_response();
         };
-        if !packs_auth::is_guild_member(&db, gid, user.id) {
+        if !crate::db::guides_repo::is_guild_member(&client, gid, user.id).await {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({ "error": "You are not a member of that guild." })),
@@ -559,37 +517,43 @@ pub async fn create_guide(
     let class_tag = req.class_tag.trim().chars().take(32).collect::<String>();
     let summary = req.summary.trim().chars().take(280).collect::<String>();
 
-    let res = db.execute(
-        "INSERT INTO community_guides (
-            slug, flavor, author_user_id, author_name, title, category, class_tag,
-            summary, body_md, visibility, guild_id, review_status, review_note,
-            created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?13)",
-        params![
-            slug,
-            flavor,
-            user.id,
-            author_name,
-            title,
-            category,
-            class_tag,
-            summary,
-            body,
-            visibility,
-            guild_id,
-            review_status,
-            now
-        ],
-    );
-    if let Err(e) = res {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
+    let row = match client
+        .query_one(
+            "INSERT INTO community_guides (
+                slug, flavor, author_user_id, author_name, title, category, class_tag,
+                summary, body_md, visibility, guild_id, review_status, review_note,
+                created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '', $13, $13)
+             RETURNING id",
+            &[
+                &slug,
+                &flavor,
+                &user.id,
+                &author_name,
+                &title,
+                &category,
+                &class_tag,
+                &summary,
+                &body,
+                &visibility,
+                &guild_id,
+                &review_status,
+                &now,
+            ],
         )
-            .into_response();
-    }
-    let guide_id = db.last_insert_rowid();
-    replace_guide_backlinks(&db, guide_id, &summary, body);
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": pg::fmt_pg_err(&e) })),
+            )
+                .into_response();
+        }
+    };
+    let guide_id: i64 = row.get(0);
+    replace_guide_backlinks(&client, guide_id, &summary, body).await;
 
     (
         StatusCode::CREATED,
@@ -604,7 +568,7 @@ pub async fn create_guide(
 }
 
 pub async fn update_guide(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(slug): Path<String>,
     Json(req): Json<UpsertGuideRequest>,
@@ -619,8 +583,7 @@ pub async fn update_guide(
             .into_response();
     }
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net required." })),
@@ -628,7 +591,13 @@ pub async fn update_guide(
             .into_response();
     };
 
-    let existing = crate::db::guides_repo::find_id_and_author_by_slug(&db, slug.trim())
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
+    let existing = crate::db::guides_repo::find_id_and_author_by_slug(&client, slug.trim())
+        .await
         .ok()
         .flatten();
 
@@ -657,7 +626,7 @@ pub async fn update_guide(
             )
                 .into_response();
         };
-        if !packs_auth::is_guild_member(&db, gid, user.id) {
+        if !crate::db::guides_repo::is_guild_member(&client, gid, user.id).await {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({ "error": "You are not a member of that guild." })),
@@ -685,7 +654,7 @@ pub async fn update_guide(
     let summary = req.summary.trim().chars().take(280).collect::<String>();
 
     let _ = crate::db::guides_repo::update_guide(
-        &db,
+        &client,
         &crate::db::guides_repo::UpdateGuideFields {
             guide_id,
             title,
@@ -698,8 +667,9 @@ pub async fn update_guide(
             review_status,
             now,
         },
-    );
-    replace_guide_backlinks(&db, guide_id, &summary, body);
+    )
+    .await;
+    replace_guide_backlinks(&client, guide_id, &summary, body).await;
 
     (
         StatusCode::OK,
@@ -714,19 +684,24 @@ pub async fn update_guide(
 }
 
 pub async fn delete_guide(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    let existing = crate::db::guides_repo::find_id_and_author_by_slug(&db, slug.trim())
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
+    let existing = crate::db::guides_repo::find_id_and_author_by_slug(&client, slug.trim())
+        .await
         .ok()
         .flatten();
     let Some((guide_id, author_uid)) = existing else {
@@ -743,16 +718,15 @@ pub async fn delete_guide(
         )
             .into_response();
     }
-    let _ = crate::db::guides_repo::delete_guide_and_backlinks(&db, guide_id);
+    let _ = crate::db::guides_repo::delete_guide_and_backlinks(&client, guide_id).await;
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
 pub async fn list_pending_guides(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
@@ -767,8 +741,13 @@ pub async fn list_pending_guides(
             .into_response();
     }
 
-    let guides: Vec<CommunityGuideSummary> = db
-        .prepare(
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
+    let guides: Vec<CommunityGuideSummary> = client
+        .query(
             "SELECT slug, flavor, author_name, title, category, class_tag,
                     summary, visibility, guild_id, review_status, review_note,
                     created_at, updated_at
@@ -776,28 +755,29 @@ pub async fn list_pending_guides(
              WHERE visibility = 'public' AND review_status = 'pending'
              ORDER BY updated_at ASC
              LIMIT 100",
+            &[],
         )
-        .and_then(|mut stmt| {
-            let it = stmt.query_map([], |r| {
-                Ok(CommunityGuideSummary {
-                    slug: r.get(0)?,
-                    flavor: r.get(1)?,
-                    author_name: r.get(2)?,
-                    title: r.get(3)?,
-                    category: r.get(4)?,
-                    class_tag: r.get(5)?,
-                    summary: r.get(6)?,
-                    visibility: r.get(7)?,
-                    guild_id: r.get(8)?,
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| CommunityGuideSummary {
+                    slug: r.get(0),
+                    flavor: r.get(1),
+                    author_name: r.get(2),
+                    title: r.get(3),
+                    category: r.get(4),
+                    class_tag: r.get(5),
+                    summary: r.get(6),
+                    visibility: r.get(7),
+                    guild_id: r.get(8),
                     guild_name: None,
-                    review_status: r.get(9)?,
-                    review_note: r.get(10)?,
+                    review_status: r.get(9),
+                    review_note: r.get(10),
                     is_author: false,
-                    created_at: r.get(11)?,
-                    updated_at: r.get(12)?,
+                    created_at: r.get(11),
+                    updated_at: r.get(12),
                 })
-            })?;
-            Ok(it.filter_map(Result::ok).collect())
+                .collect()
         })
         .unwrap_or_default();
 
@@ -805,13 +785,12 @@ pub async fn list_pending_guides(
 }
 
 pub async fn review_guide(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(slug): Path<String>,
     Json(req): Json<ReviewGuideRequest>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
@@ -837,14 +816,23 @@ pub async fn review_guide(
                 .into_response();
         }
     };
+
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
     let note = req.note.trim().chars().take(400).collect::<String>();
-    let changed = db
+    let now = now_secs() as i64;
+    let clean_slug = slug.trim();
+    let changed = client
         .execute(
             "UPDATE community_guides
-             SET review_status = ?1, review_note = ?2, updated_at = ?3
-             WHERE slug = ?4",
-            params![next_status, note, now_secs() as i64, slug.trim()],
+             SET review_status = $1, review_note = $2, updated_at = $3
+             WHERE slug = $4",
+            &[&next_status, &note, &now, &clean_slug],
         )
+        .await
         .unwrap_or(0);
     if changed == 0 {
         return (
@@ -862,7 +850,7 @@ pub async fn review_guide(
 }
 
 pub async fn guides_for_entity(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<GuidesForEntityQuery>,
 ) -> impl IntoResponse {
@@ -876,81 +864,79 @@ pub async fn guides_for_entity(
         sanitize_part(&q.flavor, 24)
     };
 
-    let guides: Vec<CommunityGuideSummary> = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let viewer = packs_auth::authenticate_headers(&db, &headers);
-        let viewer_id = viewer.as_ref().map(|u| u.id);
-        let is_rev = viewer.as_ref().map(is_guide_reviewer).unwrap_or(false);
-        let my_guilds: HashSet<i64> = viewer_id
-            .map(|uid| packs_auth::user_guild_ids(&db, uid).into_iter().collect())
-            .unwrap_or_default();
+    let viewer = pg_auth::authenticate_headers_pg(&headers).await;
+    let viewer_id = viewer.as_ref().map(|u| u.id);
+    let is_rev = viewer.as_ref().map(is_guide_reviewer).unwrap_or(false);
 
-        db.prepare(
+    let Some(client) = pg::get_client().await else {
+        return (StatusCode::OK, Json(serde_json::json!({ "guides": [] }))).into_response();
+    };
+
+    let my_guilds: HashSet<i64> = match viewer_id {
+        Some(uid) => crate::db::guides_repo::user_guild_ids(&client, uid).await,
+        None => HashSet::new(),
+    };
+
+    let rows = client
+        .query(
             "SELECT g.slug, g.flavor, g.author_user_id, g.author_name, g.title,
                     g.category, g.class_tag, g.summary, g.visibility, g.guild_id,
-                    g.review_status, g.review_note, g.created_at, g.updated_at
+                    gu.name, g.review_status, g.review_note, g.created_at, g.updated_at
              FROM community_guide_backlinks b
              JOIN community_guides g ON g.id = b.guide_id
-             WHERE g.flavor = ?1 AND b.kind = ?2 AND b.entity_id = ?3
+             LEFT JOIN guilds gu ON gu.id = g.guild_id
+             WHERE g.flavor = $1 AND b.kind = $2 AND b.entity_id = $3
              ORDER BY g.updated_at DESC
              LIMIT 20",
+            &[&flavor, &kind, &q.id],
         )
-        .and_then(|mut stmt| {
-            let it = stmt.query_map(params![flavor, kind, q.id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, Option<i64>>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, i64>(12)?,
-                    r.get::<_, i64>(13)?,
-                ))
-            })?;
-            let mut out = Vec::new();
-            for row in it.filter_map(Result::ok) {
-                let (
-                    slug, fl, author_uid, author_name, title, cat, class_tag,
-                    summary, vis, gid, rev_status, rev_note, created_at, updated_at,
-                ) = row;
-                let is_author = viewer_id == Some(author_uid);
-                let visible = (vis == "public" && rev_status == "approved")
-                    || is_author
-                    || is_rev
-                    || (vis == "guild" && gid.map(|id| my_guilds.contains(&id)).unwrap_or(false));
-                if !visible {
-                    continue;
-                }
-                let guild_name = gid.and_then(|id| packs_auth::guild_name_by_id(&db, id));
-                out.push(CommunityGuideSummary {
-                    slug,
-                    flavor: fl,
-                    author_name,
-                    title,
-                    category: cat,
-                    class_tag,
-                    summary,
-                    visibility: vis,
-                    guild_id: gid,
-                    guild_name,
-                    review_status: rev_status,
-                    review_note: rev_note,
-                    is_author,
-                    created_at,
-                    updated_at,
-                });
-            }
-            Ok(out)
-        })
-        .unwrap_or_default()
-    };
+        .await
+        .unwrap_or_default();
+
+    let mut guides = Vec::new();
+    for r in rows {
+        let slug: String = r.get(0);
+        let fl: String = r.get(1);
+        let author_uid: i64 = r.get(2);
+        let author_name: String = r.get(3);
+        let title: String = r.get(4);
+        let cat: String = r.get(5);
+        let class_tag: String = r.get(6);
+        let summary: String = r.get(7);
+        let vis: String = r.get(8);
+        let gid: Option<i64> = r.get(9);
+        let guild_name: Option<String> = r.get(10);
+        let rev_status: String = r.get(11);
+        let rev_note: String = r.get(12);
+        let created_at: i64 = r.get(13);
+        let updated_at: i64 = r.get(14);
+
+        let is_author = viewer_id == Some(author_uid);
+        let visible = (vis == "public" && rev_status == "approved")
+            || is_author
+            || is_rev
+            || (vis == "guild" && gid.map(|id| my_guilds.contains(&id)).unwrap_or(false));
+        if !visible {
+            continue;
+        }
+        guides.push(CommunityGuideSummary {
+            slug,
+            flavor: fl,
+            author_name,
+            title,
+            category: cat,
+            class_tag,
+            summary,
+            visibility: vis,
+            guild_id: gid,
+            guild_name,
+            review_status: rev_status,
+            review_note: rev_note,
+            is_author,
+            created_at,
+            updated_at,
+        });
+    }
 
     (StatusCode::OK, Json(serde_json::json!({ "guides": guides }))).into_response()
 }
@@ -971,10 +957,6 @@ mod tests {
 
     #[test]
     fn enforces_review_and_guild_visibility_rules() {
-        let conn = Connection::open_in_memory().unwrap();
-        packs_auth::init_auth_and_packs_tables(&conn).unwrap();
-        init_guide_tables(&conn).unwrap();
-
         let author = packs_auth::AuthUser {
             id: 10,
             bnet_sub: "10".into(),
@@ -991,16 +973,20 @@ mod tests {
         };
 
         // Pending public guide is invisible to strangers, visible to author
-        assert!(!can_view_guide(&conn, Some(&stranger), 10, "public", None, "pending"));
-        assert!(!can_view_guide(&conn, None, 10, "public", None, "pending"));
-        assert!(can_view_guide(&conn, Some(&author), 10, "public", None, "pending"));
+        assert!(!can_view_guide_pure(Some(&stranger), 10, "public", "pending", false));
+        assert!(!can_view_guide_pure(None, 10, "public", "pending", false));
+        assert!(can_view_guide_pure(Some(&author), 10, "public", "pending", false));
 
         // Approved public guide is visible to everyone
-        assert!(can_view_guide(&conn, None, 10, "public", None, "approved"));
-        assert!(can_view_guide(&conn, Some(&stranger), 10, "public", None, "approved"));
+        assert!(can_view_guide_pure(None, 10, "public", "approved", false));
+        assert!(can_view_guide_pure(Some(&stranger), 10, "public", "approved", false));
 
         // Private guide is author-only
-        assert!(!can_view_guide(&conn, Some(&stranger), 10, "private", None, "not_required"));
-        assert!(can_view_guide(&conn, Some(&author), 10, "private", None, "not_required"));
+        assert!(!can_view_guide_pure(Some(&stranger), 10, "private", "not_required", false));
+        assert!(can_view_guide_pure(Some(&author), 10, "private", "not_required", false));
+
+        // Guild guide requires membership
+        assert!(!can_view_guide_pure(Some(&stranger), 10, "guild", "not_required", false));
+        assert!(can_view_guide_pure(Some(&stranger), 10, "guild", "not_required", true));
     }
 }

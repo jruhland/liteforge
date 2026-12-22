@@ -4,7 +4,6 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::Arc,
@@ -85,42 +84,6 @@ pub struct ListNewsQuery {
     pub q: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
-}
-
-pub fn init_news_tables(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS news_posts (
-            post_id        INTEGER PRIMARY KEY,
-            slug           TEXT NOT NULL,
-            flavor         TEXT NOT NULL,
-            category_id    INTEGER NOT NULL,
-            category_label TEXT NOT NULL,
-            badge          TEXT NOT NULL,
-            topic_id       INTEGER NOT NULL,
-            post_number    INTEGER NOT NULL DEFAULT 1,
-            title          TEXT NOT NULL,
-            excerpt        TEXT NOT NULL,
-            body_html      TEXT NOT NULL DEFAULT '',
-            author_name    TEXT NOT NULL,
-            author_role    TEXT NOT NULL,
-            author_avatar  TEXT NOT NULL,
-            source_url     TEXT NOT NULL,
-            reply_count    INTEGER NOT NULL DEFAULT 0,
-            is_pinned      INTEGER NOT NULL DEFAULT 0,
-            published_at   INTEGER NOT NULL,
-            fetched_at     INTEGER NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_news_flavor_pub
-            ON news_posts (flavor, is_pinned DESC, published_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_news_pub
-            ON news_posts (published_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_news_slug
-            ON news_posts (slug);
-        ",
-    )?;
-    Ok(())
 }
 
 /// Maps Blizzard Discourse category IDs + topic title keywords to LiteForge's 5 game releases.
@@ -511,77 +474,6 @@ struct DiscourseTopicStreamPost {
     avatar_template: String,
 }
 
-#[allow(dead_code)]
-fn upsert_news_post(
-    conn: &Connection,
-    post_id: i64,
-    flavor: &str,
-    category_id: i64,
-    category_label: &str,
-    badge: &str,
-    topic_id: i64,
-    post_number: i64,
-    title: &str,
-    excerpt: &str,
-    body_html: Option<&str>,
-    author_name: &str,
-    author_role: &str,
-    author_avatar: &str,
-    source_url: &str,
-    reply_count: i64,
-    is_pinned: bool,
-    published_at: i64,
-) {
-    let slug = slugify_news(title, post_id);
-    let now = now_secs();
-    let clean_body = body_html.map(sanitize_blue_post_html).unwrap_or_default();
-
-    let _ = conn.execute(
-        "INSERT INTO news_posts (
-            post_id, slug, flavor, category_id, category_label, badge,
-            topic_id, post_number, title, excerpt, body_html,
-            author_name, author_role, author_avatar, source_url,
-            reply_count, is_pinned, published_at, fetched_at
-         ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6,
-            ?7, ?8, ?9, ?10, ?11,
-            ?12, ?13, ?14, ?15,
-            ?16, ?17, ?18, ?19
-         )
-         ON CONFLICT(post_id) DO UPDATE SET
-            flavor = excluded.flavor,
-            category_label = excluded.category_label,
-            badge = excluded.badge,
-            title = excluded.title,
-            excerpt = CASE WHEN excluded.excerpt != '' THEN excluded.excerpt ELSE news_posts.excerpt END,
-            body_html = CASE WHEN excluded.body_html != '' THEN excluded.body_html ELSE news_posts.body_html END,
-            reply_count = excluded.reply_count,
-            is_pinned = MAX(news_posts.is_pinned, excluded.is_pinned),
-            fetched_at = excluded.fetched_at",
-        params![
-            post_id,
-            slug,
-            flavor,
-            category_id,
-            category_label,
-            badge,
-            topic_id,
-            post_number.max(1),
-            title.trim(),
-            excerpt.trim(),
-            clean_body,
-            if author_name.trim().is_empty() { "Blizzard" } else { author_name.trim() },
-            if author_role.trim().is_empty() { "Blizzard Entertainment" } else { author_role.trim() },
-            author_avatar,
-            source_url,
-            reply_count.max(0),
-            if is_pinned { 1 } else { 0 },
-            published_at,
-            now,
-        ],
-    );
-}
-
 async fn fetch_single_post_cooked(http: &reqwest::Client, post_id: i64) -> Option<String> {
     let url = format!("{}/posts/{}.json", BLIZZARD_FORUM_BASE, post_id);
     let resp = http
@@ -828,30 +720,6 @@ pub fn spawn_background_news_poller(state: Arc<AppState>) {
     });
 }
 
-#[allow(dead_code)]
-pub(crate) fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<NewsPostSummary> {
-    Ok(NewsPostSummary {
-        post_id: r.get(0)?,
-        slug: r.get(1)?,
-        flavor: r.get(2)?,
-        category_id: r.get(3)?,
-        category_label: r.get(4)?,
-        badge: r.get(5)?,
-        topic_id: r.get(6)?,
-        post_number: r.get(7)?,
-        title: r.get(8)?,
-        excerpt: r.get(9)?,
-        has_full_body: r.get::<_, i64>(10).unwrap_or(0) > 0,
-        author_name: r.get(11)?,
-        author_role: r.get(12)?,
-        author_avatar: r.get(13)?,
-        source_url: r.get(14)?,
-        reply_count: r.get(15)?,
-        is_pinned: r.get::<_, i64>(16).unwrap_or(0) > 0,
-        published_at: r.get(17)?,
-    })
-}
-
 pub async fn list_news_posts(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListNewsQuery>,
@@ -1025,33 +893,17 @@ mod tests {
         let ts = parse_iso8601_to_unix("2026-12-19T01:26:25.028Z").unwrap();
         assert!(ts > 1_790_000_000);
 
-        let conn = Connection::open_in_memory().unwrap();
-        init_news_tables(&conn).unwrap();
-        upsert_news_post(
-            &conn,
-            31387426,
-            "forever",
-            347,
-            "WoW Forever",
-            "Developer Update",
-            2455660,
-            1,
-            "A Letter From the WoW Forever Team",
-            "Greetings adventurers!",
-            Some("<p>Greetings adventurers!</p>"),
-            "Kaivax",
-            "Community Manager",
-            "https://us.forums.blizzard.com/avatar.png",
-            "https://us.forums.blizzard.com/en/wow/t/2455660/1",
-            429,
-            true,
-            ts,
+        assert_eq!(
+            slugify_news("A Letter From the WoW Forever Team", 31387426),
+            "a-letter-from-the-wow-forever-team-31387426"
         );
-        let cnt: i64 = conn
-            .query_row("SELECT COUNT(*) FROM news_posts WHERE flavor = 'forever'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(cnt, 1);
+        assert_eq!(
+            clean_excerpt_text("<p>Greetings&nbsp; &amp; welcome&hellip;</p>"),
+            "Greetings&nbsp; & welcome…"
+        );
+        assert_eq!(
+            normalize_avatar_url("/en/wow/user_avatar/kaivax/{size}/1.png"),
+            "https://us.forums.blizzard.com/en/wow/user_avatar/kaivax/96/1.png"
+        );
     }
 }

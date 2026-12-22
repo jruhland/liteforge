@@ -5,21 +5,21 @@ use axum::{
     Json,
 };
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio_postgres::Client;
 
-use crate::{sanitize_part, AppState};
+use crate::{pg, sanitize_part, AppState};
 
 // ============================================================================
 // LiteForge Self-Hosted Addon Mirror, Blob Storage & Hybrid Search Index
-// - SQLite FTS5 (BM25 + prefix matching)
+// - Postgres TSVECTOR GIN full-text search (`addon_index.search_tsv`)
 // - 128-dim L2-normalized char-trigram + token-hash vector similarity
 // - SHA-256 deduplicated gzip blob storage (`{data_dir}/addon_blobs/xx/sha.bin.gz`)
 // - Read-through server-side proxy from trusted upstream (CurseForge API)
@@ -86,14 +86,12 @@ async fn cf_proxy_post_json(
         .map_err(|e| format!("cf upstream JSON parse failed: {}", e))
 }
 
-fn upsert_cf_mod_list(state: &AppState, items: &[serde_json::Value]) -> usize {
+async fn upsert_cf_mod_list(client: &Client, items: &[serde_json::Value]) -> usize {
     let now = now_unix_secs();
-    let db = state.db.lock().expect("db mutex poisoned");
-    let _ = init_addon_mirror_tables(&db);
     let mut updated = 0usize;
     for item in items {
         if let Some(input) = parse_cf_mod_to_mirror_input(item) {
-            if matches!(upsert_mirrored_addon(&db, &input, now), Ok(true)) {
+            if matches!(upsert_mirrored_addon(client, &input, now).await, Ok(true)) {
                 updated += 1;
             }
         }
@@ -101,107 +99,34 @@ fn upsert_cf_mod_list(state: &AppState, items: &[serde_json::Value]) -> usize {
     updated
 }
 
-fn query_local_cf_mod(conn: &Connection, mod_id: i64) -> Option<CfCompatMod> {
-    conn.query_row(
-        "SELECT mod_id, provider, slug, name, author, summary, categories_json,
-                download_count, thumbnail_url, website_url, latest_version,
-                latest_file_id, last_updated
-         FROM addon_index WHERE mod_id = ?1",
-        params![mod_id],
-        |r| {
-            Ok(to_cf_compat_mod(
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-                r.get(10)?,
-                r.get(11)?,
-                r.get(12)?,
-                1.0,
-            ))
-        },
-    )
-    .optional()
-    .ok()
-    .flatten()
-}
-
-pub fn init_addon_mirror_tables(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS addon_index (
-            mod_id           INTEGER PRIMARY KEY,
-            provider         TEXT NOT NULL DEFAULT 'curseforge',
-            external_id      TEXT NOT NULL DEFAULT '',
-            slug             TEXT NOT NULL DEFAULT '',
-            name             TEXT NOT NULL,
-            author           TEXT NOT NULL DEFAULT '',
-            summary          TEXT NOT NULL DEFAULT '',
-            categories_json  TEXT NOT NULL DEFAULT '[]',
-            flavors_json     TEXT NOT NULL DEFAULT '[]',
-            download_count   INTEGER NOT NULL DEFAULT 0,
-            thumbnail_url    TEXT,
-            website_url      TEXT,
-            latest_version   TEXT,
-            latest_file_id   INTEGER,
-            last_updated     TEXT,
-            embedding_json   TEXT NOT NULL DEFAULT '[]',
-            content_hash     TEXT NOT NULL DEFAULT '',
-            mirrored_at      INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS idx_addon_index_downloads
-            ON addon_index (download_count DESC);
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS addon_index_fts USING fts5(
-            name,
-            author,
-            summary,
-            categories,
-            slug,
-            content='addon_index',
-            content_rowid='mod_id',
-            tokenize='porter unicode61'
-        );
-
-        CREATE TABLE IF NOT EXISTS addon_files (
-            file_id            INTEGER PRIMARY KEY,
-            mod_id             INTEGER NOT NULL,
-            display_name       TEXT NOT NULL,
-            file_name          TEXT NOT NULL,
-            game_versions_json TEXT NOT NULL DEFAULT '[]',
-            release_type       INTEGER NOT NULL DEFAULT 1,
-            file_date          TEXT NOT NULL DEFAULT '',
-            sha256             TEXT NOT NULL,
-            byte_size          INTEGER NOT NULL DEFAULT 0,
-            raw_size           INTEGER NOT NULL DEFAULT 0,
-            blob_rel_path      TEXT NOT NULL DEFAULT '',
-            fingerprints_json  TEXT NOT NULL DEFAULT '[]',
-            mirrored_at        INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS idx_addon_files_mod
-            ON addon_files (mod_id, file_id DESC);
-        CREATE INDEX IF NOT EXISTS idx_addon_files_sha
-            ON addon_files (sha256);",
-    )?;
-    // Safe migrations for existing DBs
-    let _ = conn.execute(
-        "ALTER TABLE addon_index ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE addon_index ADD COLUMN description_html TEXT NOT NULL DEFAULT ''",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE addon_index ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'",
-        [],
-    );
-    Ok(())
+async fn query_local_cf_mod(client: &Client, mod_id: i64) -> Option<CfCompatMod> {
+    let row = client
+        .query_opt(
+            "SELECT mod_id, provider, slug, name, author, summary, categories::TEXT,
+                    download_count, thumbnail_url, website_url, latest_version,
+                    latest_file_id, last_updated
+             FROM addon_index WHERE mod_id = $1",
+            &[&mod_id],
+        )
+        .await
+        .ok()
+        .flatten()?;
+    Some(to_cf_compat_mod(
+        row.get(0),
+        row.get(1),
+        row.get(2),
+        row.get(3),
+        row.get(4),
+        row.get(5),
+        row.get(6),
+        row.get(7),
+        row.get(8),
+        row.get(9),
+        row.get(10),
+        row.get(11),
+        row.get(12),
+        1.0,
+    ))
 }
 
 /// Strip dangerous tags, inline event handlers, and javascript: URIs from upstream HTML descriptions.
@@ -285,7 +210,7 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
 pub struct AddonSearchIntent {
     /// Short core keyword suitable for upstream keyword APIs (e.g. "bags").
     pub upstream_keyword: String,
-    /// Expanded query string combining core tokens + domain synonyms for FTS5/vector scoring.
+    /// Expanded query string combining core tokens + domain synonyms for FTS/vector scoring.
     pub expanded_query: String,
     /// Inferred category slug when a user asks in plain English (e.g. "bags", "bars", "boss").
     pub inferred_category: Option<&'static str>,
@@ -410,9 +335,13 @@ pub fn read_compacted_addon_blob(data_dir: &Path, rel_path: &str) -> Result<Vec<
     Ok(raw)
 }
 
-/// Upsert mirrored addon metadata ONLY when its deterministic content_hash changed.
-/// Returns `Ok(true)` if written/updated, or `Ok(false)` if unchanged (no embedding recompute, no FTS5 churn).
-pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i64) -> rusqlite::Result<bool> {
+/// Upsert mirrored addon metadata ONLY when its deterministic `content_hash` changed.
+/// Returns `Ok(true)` if written/updated, or `Ok(false)` if unchanged (no embedding recompute).
+pub async fn upsert_mirrored_addon(
+    client: &Client,
+    input: &MirrorAddonInput,
+    now: i64,
+) -> Result<bool, String> {
     let cats_json = serde_json::to_string(&input.categories).unwrap_or_else(|_| "[]".into());
     let cats_text = input.categories.join(" ");
     let flavors_json = serde_json::to_string(&input.flavors).unwrap_or_else(|_| "[]".into());
@@ -431,7 +360,7 @@ pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i
     );
     let content_hash = sha256_hex(hash_input.as_bytes());
 
-    let existing_hash = crate::db::addon_mirror_repo::get_content_hash(conn, input.mod_id);
+    let existing_hash = crate::db::addon_mirror_repo::get_content_hash(client, input.mod_id).await;
     if existing_hash.as_deref() == Some(content_hash.as_str()) {
         return Ok(false);
     }
@@ -442,64 +371,63 @@ pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i
     );
     let embedding = compute_text_embedding(&embed_text);
     let embedding_json = serde_json::to_string(&embedding).unwrap_or_else(|_| "[]".into());
+    let dl_count = input.download_count.max(0);
 
-    conn.execute(
-        "INSERT INTO addon_index (
-            mod_id, provider, external_id, slug, name, author, summary,
-            categories_json, flavors_json, download_count, thumbnail_url,
-            website_url, latest_version, latest_file_id, last_updated,
-            embedding_json, content_hash, mirrored_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-         ON CONFLICT(mod_id) DO UPDATE SET
-            provider = excluded.provider,
-            external_id = CASE WHEN excluded.external_id != '' THEN excluded.external_id ELSE addon_index.external_id END,
-            slug = CASE WHEN excluded.slug != '' THEN excluded.slug ELSE addon_index.slug END,
-            name = excluded.name,
-            author = CASE WHEN excluded.author != '' THEN excluded.author ELSE addon_index.author END,
-            summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE addon_index.summary END,
-            categories_json = excluded.categories_json,
-            flavors_json = excluded.flavors_json,
-            download_count = MAX(addon_index.download_count, excluded.download_count),
-            thumbnail_url = COALESCE(excluded.thumbnail_url, addon_index.thumbnail_url),
-            website_url = COALESCE(excluded.website_url, addon_index.website_url),
-            latest_version = COALESCE(excluded.latest_version, addon_index.latest_version),
-            latest_file_id = COALESCE(excluded.latest_file_id, addon_index.latest_file_id),
-            last_updated = COALESCE(excluded.last_updated, addon_index.last_updated),
-            embedding_json = excluded.embedding_json,
-            content_hash = excluded.content_hash,
-            mirrored_at = excluded.mirrored_at",
-        params![
-            input.mod_id,
-            input.provider,
-            input.external_id,
-            input.slug,
-            input.name,
-            input.author,
-            input.summary,
-            cats_json,
-            flavors_json,
-            input.download_count.max(0),
-            input.thumbnail_url,
-            input.website_url,
-            input.latest_version,
-            input.latest_file_id,
-            input.last_updated,
-            embedding_json,
-            content_hash,
-            now,
-        ],
-    )?;
+    client
+        .execute(
+            "INSERT INTO addon_index (
+                mod_id, provider, external_id, slug, name, author, summary,
+                categories, flavors, download_count, thumbnail_url,
+                website_url, latest_version, latest_file_id, last_updated,
+                embedding, content_hash, mirrored_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8::text::jsonb, $9::text::jsonb, $10, $11,
+                $12, $13, $14, $15,
+                $16::text::jsonb, $17, $18
+             )
+             ON CONFLICT (mod_id) DO UPDATE SET
+                provider = EXCLUDED.provider,
+                external_id = CASE WHEN EXCLUDED.external_id <> '' THEN EXCLUDED.external_id ELSE addon_index.external_id END,
+                slug = CASE WHEN EXCLUDED.slug <> '' THEN EXCLUDED.slug ELSE addon_index.slug END,
+                name = EXCLUDED.name,
+                author = CASE WHEN EXCLUDED.author <> '' THEN EXCLUDED.author ELSE addon_index.author END,
+                summary = CASE WHEN EXCLUDED.summary <> '' THEN EXCLUDED.summary ELSE addon_index.summary END,
+                categories = EXCLUDED.categories,
+                flavors = EXCLUDED.flavors,
+                download_count = GREATEST(addon_index.download_count, EXCLUDED.download_count),
+                thumbnail_url = COALESCE(EXCLUDED.thumbnail_url, addon_index.thumbnail_url),
+                website_url = COALESCE(EXCLUDED.website_url, addon_index.website_url),
+                latest_version = COALESCE(EXCLUDED.latest_version, addon_index.latest_version),
+                latest_file_id = COALESCE(EXCLUDED.latest_file_id, addon_index.latest_file_id),
+                last_updated = COALESCE(EXCLUDED.last_updated, addon_index.last_updated),
+                embedding = EXCLUDED.embedding,
+                content_hash = EXCLUDED.content_hash,
+                mirrored_at = EXCLUDED.mirrored_at",
+            &[
+                &input.mod_id,
+                &input.provider,
+                &input.external_id,
+                &input.slug,
+                &input.name,
+                &input.author,
+                &input.summary,
+                &cats_json,
+                &flavors_json,
+                &dl_count,
+                &input.thumbnail_url,
+                &input.website_url,
+                &input.latest_version,
+                &input.latest_file_id,
+                &input.last_updated,
+                &embedding_json,
+                &content_hash,
+                &now,
+            ],
+        )
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
 
-    // Keep FTS5 content index synchronized
-    crate::db::addon_mirror_repo::replace_fts_entry(
-        conn,
-        input.mod_id,
-        &input.name,
-        &input.author,
-        &input.summary,
-        &cats_text,
-        &input.slug,
-    )?;
     Ok(true)
 }
 
@@ -507,6 +435,7 @@ pub fn upsert_mirrored_addon(conn: &Connection, input: &MirrorAddonInput, now: i
 // CurseForge-Compatible Response Types (re-exported from `liteforge-addon-client`)
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
 fn to_cf_compat_mod(
     mod_id: i64,
     provider: String,
@@ -564,9 +493,22 @@ fn to_cf_compat_mod(
     }
 }
 
-/// Hybrid FTS5 + Vector Cosine + Metadata search over `addon_index`.
-pub fn hybrid_search_addons(
-    conn: &Connection,
+/// Hybrid Postgres TSVECTOR GIN + Vector Cosine + Metadata search over `addon_index`.
+pub async fn hybrid_search_addons(
+    query: &str,
+    category: &str,
+    flavor: &str,
+    index: usize,
+    page_size: usize,
+) -> (Vec<CfCompatMod>, usize) {
+    let Some(client) = pg::get_client().await else {
+        return (vec![], 0);
+    };
+    hybrid_search_addons_with_client(&client, query, category, flavor, index, page_size).await
+}
+
+async fn hybrid_search_addons_with_client(
+    client: &Client,
     query: &str,
     category: &str,
     flavor: &str,
@@ -577,27 +519,32 @@ pub fn hybrid_search_addons(
     let cat_lower = category.trim().to_ascii_lowercase();
     let fl_lower = flavor.trim().to_ascii_lowercase();
 
-    // 1. Collect FTS5 BM25 matches if a search query is present
-    let mut fts_scores: std::collections::HashMap<i64, f32> = std::collections::HashMap::new();
+    // 1. Collect Postgres TSVECTOR GIN FTS matches if a search query is present
+    let mut fts_scores: HashMap<i64, f32> = HashMap::new();
     if !q_trim.is_empty() {
-        let fts_query = q_trim
+        let ts_query = q_trim
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|t| !t.is_empty())
-            .map(|t| format!("{}*", t))
+            .map(|t| format!("{}:*", t))
             .collect::<Vec<_>>()
-            .join(" OR ");
-        if !fts_query.is_empty() {
-            if let Ok(mut st) = conn.prepare(
-                "SELECT rowid, bm25(addon_index_fts) FROM addon_index_fts WHERE addon_index_fts MATCH ?1 LIMIT 200",
-            ) {
-                if let Ok(rows) = st.query_map(params![fts_query], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?))
-                }) {
-                    for (mid, bm25) in rows.flatten() {
-                        // SQLite bm25() returns negative scores where lower is better
-                        let norm = 1.0 / (1.0 + (-bm25).max(0.0) as f32);
-                        fts_scores.insert(mid, (1.0 - norm).max(0.15));
-                    }
+            .join(" | ");
+        if !ts_query.is_empty() {
+            if let Ok(rows) = client
+                .query(
+                    "SELECT mod_id, ts_rank(search_tsv, to_tsquery('english', $1))::DOUBLE PRECISION AS rnk
+                     FROM addon_index
+                     WHERE search_tsv @@ to_tsquery('english', $1)
+                     ORDER BY rnk DESC
+                     LIMIT 200",
+                    &[&ts_query],
+                )
+                .await
+            {
+                for r in rows {
+                    let mid: i64 = r.get(0);
+                    let rnk: f64 = r.get(1);
+                    let norm = (rnk.max(0.0) as f32 / (0.25 + rnk.max(0.0) as f32)).clamp(0.15, 1.0);
+                    fts_scores.insert(mid, norm);
                 }
             }
         }
@@ -609,96 +556,99 @@ pub fn hybrid_search_addons(
         None
     };
 
-    // 2. Pull candidate metadata rows and score with FTS5 + Vector Cosine + Popularity
-    let mut scored: Vec<(f32, CfCompatMod)> = Vec::new();
-    let mut stmt = match conn.prepare(
-        "SELECT mod_id, provider, slug, name, author, summary, categories_json,
-                flavors_json, download_count, thumbnail_url, website_url,
-                latest_version, latest_file_id, last_updated, embedding_json
-         FROM addon_index
-         ORDER BY download_count DESC
-         LIMIT 500",
-    ) {
-        Ok(s) => s,
+    // 2. Pull candidate metadata rows and score with TSVECTOR + Vector Cosine + Popularity
+    let mut candidate_rows = match client
+        .query(
+            "SELECT mod_id, provider, slug, name, author, summary, categories::TEXT,
+                    flavors::TEXT, download_count, thumbnail_url, website_url,
+                    latest_version, latest_file_id, last_updated, embedding::TEXT
+             FROM addon_index
+             ORDER BY download_count DESC
+             LIMIT 500",
+            &[],
+        )
+        .await
+    {
+        Ok(r) => r,
         Err(_) => return (vec![], 0),
     };
 
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, i64>(8)?,
-                r.get::<_, Option<String>>(9)?,
-                r.get::<_, Option<String>>(10)?,
-                r.get::<_, Option<String>>(11)?,
-                r.get::<_, Option<i64>>(12)?,
-                r.get::<_, Option<String>>(13)?,
-                r.get::<_, String>(14)?,
-            ))
-        })
-        .ok();
-
-    if let Some(iter) = rows {
-        for row in iter.flatten() {
-            let (
-                mod_id,
-                provider,
-                slug,
-                name,
-                author,
-                summary,
-                cats_json,
-                flavors_json,
-                dl,
-                thumb,
-                web,
-                latest_ver,
-                latest_fid,
-                last_upd,
-                embed_json,
-            ) = row;
-
-            // Pure metadata filters
-            if !cat_lower.is_empty() && !cats_json.to_ascii_lowercase().contains(&cat_lower) {
-                continue;
-            }
-            if !fl_lower.is_empty()
-                && fl_lower != "all"
-                && !flavors_json.trim().is_empty()
-                && flavors_json != "[]"
-                && !flavors_json.to_ascii_lowercase().contains(&fl_lower)
+    // Include any FTS-matched rows not already in the top 500 by downloads
+    if !fts_scores.is_empty() {
+        let seen_ids: HashSet<i64> = candidate_rows.iter().map(|r| r.get::<_, i64>(0)).collect();
+        let missing_fts: Vec<i64> = fts_scores
+            .keys()
+            .copied()
+            .filter(|id| !seen_ids.contains(id))
+            .collect();
+        if !missing_fts.is_empty() {
+            if let Ok(extra) = client
+                .query(
+                    "SELECT mod_id, provider, slug, name, author, summary, categories::TEXT,
+                            flavors::TEXT, download_count, thumbnail_url, website_url,
+                            latest_version, latest_file_id, last_updated, embedding::TEXT
+                     FROM addon_index
+                     WHERE mod_id = ANY($1)",
+                    &[&missing_fts],
+                )
+                .await
             {
+                candidate_rows.extend(extra);
+            }
+        }
+    }
+
+    let mut scored: Vec<(f32, CfCompatMod)> = Vec::new();
+    for r in candidate_rows {
+        let mod_id: i64 = r.get(0);
+        let provider: String = r.get(1);
+        let slug: String = r.get(2);
+        let name: String = r.get(3);
+        let author: String = r.get(4);
+        let summary: String = r.get(5);
+        let cats_json: String = r.get(6);
+        let flavors_json: String = r.get(7);
+        let dl: i64 = r.get(8);
+        let thumb: Option<String> = r.get(9);
+        let web: Option<String> = r.get(10);
+        let latest_ver: Option<String> = r.get(11);
+        let latest_fid: Option<i64> = r.get(12);
+        let last_upd: Option<String> = r.get(13);
+        let embed_json: String = r.get(14);
+
+        // Pure metadata filters
+        if !cat_lower.is_empty() && !cats_json.to_ascii_lowercase().contains(&cat_lower) {
+            continue;
+        }
+        if !fl_lower.is_empty()
+            && fl_lower != "all"
+            && !flavors_json.trim().is_empty()
+            && flavors_json != "[]"
+            && !flavors_json.to_ascii_lowercase().contains(&fl_lower)
+        {
+            continue;
+        }
+
+        let pop_boost = ((1.0 + dl.max(0) as f32).log10()) * 0.08;
+        let score = if let Some(ref qv) = q_vec {
+            let fts = fts_scores.get(&mod_id).copied().unwrap_or(0.0);
+            let doc_vec: Vec<f32> = serde_json::from_str(&embed_json).unwrap_or_default();
+            let vec_sim = cosine_similarity(qv, &doc_vec).max(0.0);
+            if fts == 0.0 && vec_sim < 0.08 {
                 continue;
             }
+            0.55 * fts + 0.45 * vec_sim + pop_boost
+        } else {
+            pop_boost
+        };
 
-            let pop_boost = ((1.0 + dl.max(0) as f32).log10()) * 0.08;
-            let score = if let Some(ref qv) = q_vec {
-                let fts = fts_scores.get(&mod_id).copied().unwrap_or(0.0);
-                let doc_vec: Vec<f32> = serde_json::from_str(&embed_json).unwrap_or_default();
-                let vec_sim = cosine_similarity(qv, &doc_vec).max(0.0);
-                if fts == 0.0 && vec_sim < 0.08 {
-                    continue;
-                }
-                0.55 * fts + 0.45 * vec_sim + pop_boost
-            } else {
-                pop_boost
-            };
-
-            scored.push((
-                score,
-                to_cf_compat_mod(
-                    mod_id, provider, slug, name, author, summary, cats_json, dl, thumb, web,
-                    latest_ver, latest_fid, last_upd, score,
-                ),
-            ));
-        }
+        scored.push((
+            score,
+            to_cf_compat_mod(
+                mod_id, provider, slug, name, author, summary, cats_json, dl, thumb, web,
+                latest_ver, latest_fid, last_upd, score,
+            ),
+        ));
     }
 
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -733,11 +683,8 @@ pub async fn cf_compat_search(
 ) -> impl IntoResponse {
     let idx = q.index.unwrap_or(0);
     let ps = q.page_size.unwrap_or(20).clamp(1, 50);
-    let (mut data, mut total) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = init_addon_mirror_tables(&db);
-        hybrid_search_addons(&db, &q.search_filter, &q.category, &q.flavor, idx, ps)
-    };
+    let (mut data, mut total) =
+        hybrid_search_addons(&q.search_filter, &q.category, &q.flavor, idx, ps).await;
 
     // Read-through proxy: if local index is sparse and upstream CF key is configured,
     // fetch from CurseForge server-side, index (with content_hash dedup), and re-rank.
@@ -757,13 +704,20 @@ pub async fn cf_compat_search(
             }
             if let Ok(json) = cf_proxy_fetch_json(&state.http, &api_key, &url).await {
                 if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
-                    let _ = upsert_cf_mod_list(&state, arr);
-                    let db = state.db.lock().expect("db mutex poisoned");
-                    let _ = init_addon_mirror_tables(&db);
-                    let refreshed =
-                        hybrid_search_addons(&db, &q.search_filter, &q.category, &q.flavor, idx, ps);
-                    data = refreshed.0;
-                    total = refreshed.1;
+                    if let Some(client) = pg::get_client().await {
+                        let _ = upsert_cf_mod_list(&client, arr).await;
+                        let refreshed = hybrid_search_addons_with_client(
+                            &client,
+                            &q.search_filter,
+                            &q.category,
+                            &q.flavor,
+                            idx,
+                            ps,
+                        )
+                        .await;
+                        data = refreshed.0;
+                        total = refreshed.1;
+                    }
                 }
             }
         }
@@ -784,28 +738,29 @@ pub async fn cf_compat_search(
     )
 }
 
-/// GET `/api/v1/cf/mods/{mod_id}/project` — Serves the mirrored addon project page from SQLite.
+/// GET `/api/v1/cf/mods/{mod_id}/project` — Serves the mirrored addon project page from Postgres.
 /// On cache miss (mod missing or description empty), pulls full metadata, HTML description & screenshots
 /// from CurseForge via server-side read-through proxy, sanitizes HTML, persists in `addon_index`, and returns it.
 pub async fn cf_compat_get_project_page(
     State(state): State<Arc<AppState>>,
     AxumPath(mod_id): AxumPath<i64>,
 ) -> Response {
-    let (mut local_mod, mut desc_html, mut shots_json) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = init_addon_mirror_tables(&db);
-        let m = query_local_cf_mod(&db, mod_id);
-        let extra: (String, String) = db
-            .query_row(
-                "SELECT description_html, screenshots_json FROM addon_index WHERE mod_id = ?1",
-                params![mod_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+    let (mut local_mod, mut desc_html, mut shots_json) = if let Some(client) = pg::get_client().await
+    {
+        let m = query_local_cf_mod(&client, mod_id).await;
+        let extra: (String, String) = client
+            .query_opt(
+                "SELECT description_html, screenshots::TEXT FROM addon_index WHERE mod_id = $1",
+                &[&mod_id],
             )
-            .optional()
+            .await
             .ok()
             .flatten()
+            .map(|r| (r.get(0), r.get(1)))
             .unwrap_or_else(|| (String::new(), "[]".to_string()));
         (m, extra.0, extra.1)
+    } else {
+        (None, String::new(), "[]".to_string())
     };
 
     // Read-through proxy whenever mod metadata OR description HTML hasn't been mirrored yet
@@ -835,14 +790,16 @@ pub async fn cf_compat_get_project_page(
                             .unwrap_or_default();
                         shots_json = serde_json::to_string(&shots).unwrap_or_else(|_| "[]".into());
                         let now = now_unix_secs();
-                        let db = state.db.lock().expect("db mutex poisoned");
-                        let _ = init_addon_mirror_tables(&db);
-                        let _ = upsert_mirrored_addon(&db, &input, now);
-                        let _ = db.execute(
-                            "UPDATE addon_index SET screenshots_json = ?2 WHERE mod_id = ?1",
-                            params![mod_id, shots_json],
-                        );
-                        local_mod = query_local_cf_mod(&db, mod_id);
+                        if let Some(client) = pg::get_client().await {
+                            let _ = upsert_mirrored_addon(&client, &input, now).await;
+                            let _ = client
+                                .execute(
+                                    "UPDATE addon_index SET screenshots = $2::text::jsonb WHERE mod_id = $1",
+                                    &[&mod_id, &shots_json],
+                                )
+                                .await;
+                            local_mod = query_local_cf_mod(&client, mod_id).await;
+                        }
                     }
                 }
             }
@@ -853,12 +810,14 @@ pub async fn cf_compat_get_project_page(
                 if let Some(raw_html) = desc_json.get("data").and_then(|v| v.as_str()) {
                     let clean_html = sanitize_project_html(raw_html);
                     desc_html = clean_html;
-                    let db = state.db.lock().expect("db mutex poisoned");
-                    let _ = init_addon_mirror_tables(&db);
-                    let _ = db.execute(
-                        "UPDATE addon_index SET description_html = ?2 WHERE mod_id = ?1",
-                        params![mod_id, desc_html],
-                    );
+                    if let Some(client) = pg::get_client().await {
+                        let _ = client
+                            .execute(
+                                "UPDATE addon_index SET description_html = $2 WHERE mod_id = $1",
+                                &[&mod_id, &desc_html],
+                            )
+                            .await;
+                    }
                 }
             }
         }
@@ -872,31 +831,34 @@ pub async fn cf_compat_get_project_page(
             .into_response();
     };
 
-    let files: Vec<serde_json::Value> = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        db.prepare(
-            "SELECT file_id, display_name, file_name, file_date, blob_rel_path
-             FROM addon_files
-             WHERE mod_id = ?1
-             ORDER BY file_id DESC
-             LIMIT 10",
-        )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![mod_id], |r| {
-                let rel: String = r.get(4)?;
-                Ok(serde_json::json!({
-                    "fileId": r.get::<_, i64>(0)?,
-                    "displayName": r.get::<_, String>(1)?,
-                    "fileName": r.get::<_, String>(2)?,
-                    "fileDate": r.get::<_, String>(3)?,
-                    "mirrored": !rel.is_empty(),
-                }))
+    let files: Vec<serde_json::Value> = if let Some(client) = pg::get_client().await {
+        client
+            .query(
+                "SELECT file_id, display_name, file_name, file_date, blob_rel_path
+                 FROM addon_files
+                 WHERE mod_id = $1
+                 ORDER BY file_id DESC
+                 LIMIT 10",
+                &[&mod_id],
+            )
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|r| {
+                        let rel: String = r.get(4);
+                        serde_json::json!({
+                            "fileId": r.get::<_, i64>(0),
+                            "displayName": r.get::<_, String>(1),
+                            "fileName": r.get::<_, String>(2),
+                            "fileDate": r.get::<_, String>(3),
+                            "mirrored": !rel.is_empty(),
+                        })
+                    })
+                    .collect()
             })
-            .ok()
-            .map(|rows| rows.flatten().collect())
-        })
-        .unwrap_or_default()
+            .unwrap_or_default()
+    } else {
+        Vec::new()
     };
 
     let screenshots: serde_json::Value =
@@ -918,10 +880,10 @@ pub async fn cf_compat_get_mod(
     State(state): State<Arc<AppState>>,
     AxumPath(mod_id): AxumPath<i64>,
 ) -> Response {
-    let row = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = init_addon_mirror_tables(&db);
-        query_local_cf_mod(&db, mod_id)
+    let row = if let Some(client) = pg::get_client().await {
+        query_local_cf_mod(&client, mod_id).await
+    } else {
+        None
     };
     if let Some(m) = row {
         return (StatusCode::OK, Json(serde_json::json!({ "data": m }))).into_response();
@@ -934,12 +896,12 @@ pub async fn cf_compat_get_mod(
             if let Some(data_val) = json.get("data") {
                 if let Some(input) = parse_cf_mod_to_mirror_input(data_val) {
                     let now = now_unix_secs();
-                    let db = state.db.lock().expect("db mutex poisoned");
-                    let _ = init_addon_mirror_tables(&db);
-                    let _ = upsert_mirrored_addon(&db, &input, now);
-                    if let Some(m) = query_local_cf_mod(&db, mod_id) {
-                        return (StatusCode::OK, Json(serde_json::json!({ "data": m })))
-                            .into_response();
+                    if let Some(client) = pg::get_client().await {
+                        let _ = upsert_mirrored_addon(&client, &input, now).await;
+                        if let Some(m) = query_local_cf_mod(&client, mod_id).await {
+                            return (StatusCode::OK, Json(serde_json::json!({ "data": m })))
+                                .into_response();
+                        }
                     }
                 }
             }
@@ -965,18 +927,18 @@ pub async fn cf_compat_get_mods_batch(
     Json(req): Json<CfBatchModsRequest>,
 ) -> impl IntoResponse {
     let requested: Vec<i64> = req.mod_ids.into_iter().take(100).collect();
-    let (mut out, missing) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = init_addon_mirror_tables(&db);
+    let (mut out, missing) = if let Some(client) = pg::get_client().await {
         let mut found = Vec::new();
         let mut miss = Vec::new();
         for mid in &requested {
-            match query_local_cf_mod(&db, *mid) {
+            match query_local_cf_mod(&client, *mid).await {
                 Some(m) => found.push(m),
                 None => miss.push(*mid),
             }
         }
         (found, miss)
+    } else {
+        (Vec::new(), requested)
     };
 
     if !missing.is_empty() {
@@ -985,12 +947,12 @@ pub async fn cf_compat_get_mods_batch(
             let body = serde_json::json!({ "modIds": missing });
             if let Ok(json) = cf_proxy_post_json(&state.http, &api_key, &url, &body).await {
                 if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
-                    let _ = upsert_cf_mod_list(&state, arr);
-                    let db = state.db.lock().expect("db mutex poisoned");
-                    let _ = init_addon_mirror_tables(&db);
-                    for mid in missing {
-                        if let Some(m) = query_local_cf_mod(&db, mid) {
-                            out.push(m);
+                    if let Some(client) = pg::get_client().await {
+                        let _ = upsert_cf_mod_list(&client, arr).await;
+                        for mid in missing {
+                            if let Some(m) = query_local_cf_mod(&client, mid).await {
+                                out.push(m);
+                            }
                         }
                     }
                 }
@@ -1019,51 +981,50 @@ pub async fn cf_compat_match_fingerprints(
             Json(serde_json::json!({ "data": { "exactMatches": [] } })),
         );
     }
-    let (mut exact, matched_fps) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = init_addon_mirror_tables(&db);
+    let (mut exact, matched_fps) = if let Some(client) = pg::get_client().await {
         let mut exact = Vec::new();
         let mut matched_fps = HashSet::new();
-        if let Ok(mut st) = db.prepare(
-            "SELECT file_id, mod_id, display_name, file_name, fingerprints_json
-             FROM addon_files
-             ORDER BY file_id DESC
-             LIMIT 2000",
-        ) {
-            if let Ok(rows) = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            }) {
-                for (fid, mid, dname, fname, fp_json) in rows.flatten() {
-                    let fps: Vec<u32> = serde_json::from_str(&fp_json).unwrap_or_default();
-                    let matched: Vec<_> = fps
-                        .into_iter()
-                        .filter(|fp| target.contains(fp))
-                        .map(|fp| {
-                            matched_fps.insert(fp);
-                            serde_json::json!({ "fingerprint": fp })
-                        })
-                        .collect();
-                    if !matched.is_empty() {
-                        exact.push(serde_json::json!({
-                            "id": mid,
-                            "file": {
-                                "id": fid,
-                                "displayName": dname,
-                                "fileName": fname,
-                                "modules": matched,
-                            }
-                        }));
-                    }
+        if let Ok(rows) = client
+            .query(
+                "SELECT file_id, mod_id, display_name, file_name, fingerprints::TEXT
+                 FROM addon_files
+                 ORDER BY file_id DESC
+                 LIMIT 2000",
+                &[],
+            )
+            .await
+        {
+            for r in rows {
+                let fid: i64 = r.get(0);
+                let mid: i64 = r.get(1);
+                let dname: String = r.get(2);
+                let fname: String = r.get(3);
+                let fp_json: String = r.get(4);
+                let fps: Vec<u32> = serde_json::from_str(&fp_json).unwrap_or_default();
+                let matched: Vec<_> = fps
+                    .into_iter()
+                    .filter(|fp| target.contains(fp))
+                    .map(|fp| {
+                        matched_fps.insert(fp);
+                        serde_json::json!({ "fingerprint": fp })
+                    })
+                    .collect();
+                if !matched.is_empty() {
+                    exact.push(serde_json::json!({
+                        "id": mid,
+                        "file": {
+                            "id": fid,
+                            "displayName": dname,
+                            "fileName": fname,
+                            "modules": matched,
+                        }
+                    }));
                 }
             }
         }
         (exact, matched_fps)
+    } else {
+        (Vec::new(), HashSet::new())
     };
 
     // Read-through proxy for unmatched fingerprints
@@ -1083,44 +1044,51 @@ pub async fn cf_compat_match_fingerprints(
                     .and_then(|v| v.as_array())
                 {
                     let now = now_unix_secs();
-                    let db = state.db.lock().expect("db mutex poisoned");
-                    let _ = init_addon_mirror_tables(&db);
+                    let client_opt = pg::get_client().await;
                     for m in matches {
-                        if let (Some(mid), Some(file)) =
-                            (m.get("id").and_then(|v| v.as_i64()), m.get("file"))
-                        {
-                            if let Some(fid) = file.get("id").and_then(|v| v.as_i64()) {
-                                let dname = file
-                                    .get("displayName")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let fname = file
-                                    .get("fileName")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let fdate = file
-                                    .get("fileDate")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let fps: Vec<u32> = file
-                                    .get("modules")
-                                    .and_then(|v| v.as_array())
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(|modu| {
-                                                modu.get("fingerprint").and_then(|v| v.as_u64()).map(|x| x as u32)
-                                            })
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                let fp_json = serde_json::to_string(&fps).unwrap_or_else(|_| "[]".into());
-                                let _ = db.execute(
-                                    "INSERT OR IGNORE INTO addon_files (
-                                        file_id, mod_id, display_name, file_name,
-                                        file_date, sha256, fingerprints_json, mirrored_at
-                                     ) VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, ?7)",
-                                    params![fid, mid, dname, fname, fdate, fp_json, now],
-                                );
+                        if let Some(ref client) = client_opt {
+                            if let (Some(mid), Some(file)) =
+                                (m.get("id").and_then(|v| v.as_i64()), m.get("file"))
+                            {
+                                if let Some(fid) = file.get("id").and_then(|v| v.as_i64()) {
+                                    let dname = file
+                                        .get("displayName")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let fname = file
+                                        .get("fileName")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let fdate = file
+                                        .get("fileDate")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let fps: Vec<u32> = file
+                                        .get("modules")
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|modu| {
+                                                    modu.get("fingerprint")
+                                                        .and_then(|v| v.as_u64())
+                                                        .map(|x| x as u32)
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let fp_json =
+                                        serde_json::to_string(&fps).unwrap_or_else(|_| "[]".into());
+                                    let _ = client
+                                        .execute(
+                                            "INSERT INTO addon_files (
+                                                file_id, mod_id, display_name, file_name,
+                                                file_date, sha256, fingerprints, mirrored_at
+                                             ) VALUES ($1, $2, $3, $4, $5, '', $6::text::jsonb, $7)
+                                             ON CONFLICT (file_id) DO NOTHING",
+                                            &[&fid, &mid, &dname, &fname, &fdate, &fp_json, &now],
+                                        )
+                                        .await;
+                                }
                             }
                         }
                         exact.push(m.clone());
@@ -1140,10 +1108,10 @@ pub async fn cf_compat_download_blob(
     State(state): State<Arc<AppState>>,
     AxumPath((mod_id, file_id)): AxumPath<(i64, i64)>,
 ) -> Response {
-    let row = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = init_addon_mirror_tables(&db);
-        crate::db::addon_mirror_repo::find_file_blob(&db, mod_id, file_id)
+    let row = if let Some(client) = pg::get_client().await {
+        crate::db::addon_mirror_repo::find_file_blob(&client, mod_id, file_id).await
+    } else {
+        None
     };
     let data_dir = state
         .backups_dir
@@ -1153,7 +1121,29 @@ pub async fn cf_compat_download_blob(
 
     if let Some((sha, fname, rel)) = row {
         if !rel.is_empty() {
-            if let Ok(raw) = read_compacted_addon_blob(&data_dir, &rel) {
+            let cached_raw = match read_compacted_addon_blob(&data_dir, &rel) {
+                Ok(raw) => Some(raw),
+                Err(_) => {
+                    if let Some(gz_bytes) = crate::object_store::get_object(&state.http, &rel).await
+                    {
+                        let full = data_dir.join(&rel);
+                        if let Some(parent) = full.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(&full, &gz_bytes);
+                        let mut dec = GzDecoder::new(&gz_bytes[..]);
+                        let mut raw = Vec::new();
+                        if dec.read_to_end(&mut raw).is_ok() {
+                            Some(raw)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(raw) = cached_raw {
                 return (
                     StatusCode::OK,
                     [
@@ -1177,15 +1167,30 @@ pub async fn cf_compat_download_blob(
         return (StatusCode::NOT_FOUND, "Mirrored addon blob not found.").into_response();
     };
     let api_base = cf_api_base();
-    let dl_meta_url = format!("{}/v1/mods/{}/files/{}/download-url", api_base, mod_id, file_id);
+    let dl_meta_url = format!(
+        "{}/v1/mods/{}/files/{}/download-url",
+        api_base, mod_id, file_id
+    );
     let Ok(dl_json) = cf_proxy_fetch_json(&state.http, &api_key, &dl_meta_url).await else {
-        return (StatusCode::BAD_GATEWAY, "Failed resolving upstream download URL.").into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Failed resolving upstream download URL.",
+        )
+            .into_response();
     };
     let Some(dl_url) = dl_json.get("data").and_then(|v| v.as_str()) else {
-        return (StatusCode::NOT_FOUND, "Upstream did not return a download URL.").into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            "Upstream did not return a download URL.",
+        )
+            .into_response();
     };
     if !is_allowed_upstream_url(dl_url, &api_base) {
-        return (StatusCode::BAD_GATEWAY, "Upstream download URL rejected (HTTPS required).").into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Upstream download URL rejected (HTTPS required).",
+        )
+            .into_response();
     }
 
     let Ok(resp) = state
@@ -1195,21 +1200,41 @@ pub async fn cf_compat_download_blob(
         .send()
         .await
     else {
-        return (StatusCode::BAD_GATEWAY, "Failed fetching upstream addon archive.").into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Failed fetching upstream addon archive.",
+        )
+            .into_response();
     };
     if !resp.status().is_success() {
-        return (StatusCode::BAD_GATEWAY, "Upstream returned non-success status.").into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Upstream returned non-success status.",
+        )
+            .into_response();
     }
     if let Some(cl) = resp.content_length() {
         if cl as usize > MAX_MIRRORED_BLOB_BYTES {
-            return (StatusCode::PAYLOAD_TOO_LARGE, "Upstream addon archive exceeds size limit.").into_response();
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Upstream addon archive exceeds size limit.",
+            )
+                .into_response();
         }
     }
     let Ok(bytes) = resp.bytes().await else {
-        return (StatusCode::BAD_GATEWAY, "Failed reading upstream addon bytes.").into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Failed reading upstream addon bytes.",
+        )
+            .into_response();
     };
     if bytes.len() > MAX_MIRRORED_BLOB_BYTES {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "Upstream addon archive exceeds size limit.").into_response();
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Upstream addon archive exceeds size limit.",
+        )
+            .into_response();
     }
 
     let fname = dl_url
@@ -1221,36 +1246,50 @@ pub async fn cf_compat_download_blob(
         .to_string();
 
     let Ok((sha, rel, comp_len, raw_len)) = store_compacted_addon_blob(&data_dir, &bytes) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Failed storing mirrored blob.").into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed storing mirrored blob.",
+        )
+            .into_response();
     };
+    if let Ok(gz_bytes) = std::fs::read(data_dir.join(&rel)) {
+        crate::object_store::spawn_put_object(
+            state.http.clone(),
+            rel.clone(),
+            "application/gzip",
+            gz_bytes,
+        );
+    }
 
     let now = now_unix_secs();
-    {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = init_addon_mirror_tables(&db);
-        let _ = db.execute(
-            "INSERT INTO addon_files (
-                file_id, mod_id, display_name, file_name, sha256,
-                byte_size, raw_size, blob_rel_path, mirrored_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(file_id) DO UPDATE SET
-                sha256 = excluded.sha256,
-                byte_size = excluded.byte_size,
-                raw_size = excluded.raw_size,
-                blob_rel_path = excluded.blob_rel_path,
-                mirrored_at = excluded.mirrored_at",
-            params![
-                file_id,
-                mod_id,
-                fname,
-                fname,
-                sha,
-                comp_len as i64,
-                raw_len as i64,
-                rel,
-                now
-            ],
-        );
+    let comp_i64 = comp_len as i64;
+    let raw_i64 = raw_len as i64;
+    if let Some(client) = pg::get_client().await {
+        let _ = client
+            .execute(
+                "INSERT INTO addon_files (
+                    file_id, mod_id, display_name, file_name, sha256,
+                    byte_size, raw_size, blob_rel_path, mirrored_at
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 ON CONFLICT (file_id) DO UPDATE SET
+                    sha256 = EXCLUDED.sha256,
+                    byte_size = EXCLUDED.byte_size,
+                    raw_size = EXCLUDED.raw_size,
+                    blob_rel_path = EXCLUDED.blob_rel_path,
+                    mirrored_at = EXCLUDED.mirrored_at",
+                &[
+                    &file_id,
+                    &mod_id,
+                    &fname,
+                    &fname,
+                    &sha,
+                    &comp_i64,
+                    &raw_i64,
+                    &rel,
+                    &now,
+                ],
+            )
+            .await;
     }
 
     (
@@ -1274,100 +1313,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hybrid_fts5_and_vector_search_with_category_and_flavor_filters() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_addon_mirror_tables(&conn).unwrap();
-
-        let first = upsert_mirrored_addon(
-            &conn,
-            &MirrorAddonInput {
-                mod_id: 1001,
-                provider: "curseforge".into(),
-                external_id: "1001".into(),
-                slug: "auctionator".into(),
-                name: "Auctionator".into(),
-                author: "Plusmouse".into(),
-                summary: "Lightweight auction house scanner, price history, and shopping lists.".into(),
-                categories: vec!["Auction & Economy".into()],
-                flavors: vec!["forever".into(), "classic_era".into()],
-                download_count: 500_000,
-                thumbnail_url: None,
-                website_url: None,
-                latest_version: Some("10.2.4".into()),
-                latest_file_id: Some(77001),
-                last_updated: Some("2026-12-01".into()),
-            },
-            1000,
-        )
-        .unwrap();
-        assert!(first);
-
-        // Identical metadata MUST short-circuit (zero embedding recompute / FTS5 churn)
-        let dup = upsert_mirrored_addon(
-            &conn,
-            &MirrorAddonInput {
-                mod_id: 1001,
-                provider: "curseforge".into(),
-                external_id: "1001".into(),
-                slug: "auctionator".into(),
-                name: "Auctionator".into(),
-                author: "Plusmouse".into(),
-                summary: "Lightweight auction house scanner, price history, and shopping lists.".into(),
-                categories: vec!["Auction & Economy".into()],
-                flavors: vec!["forever".into(), "classic_era".into()],
-                download_count: 500_000,
-                thumbnail_url: None,
-                website_url: None,
-                latest_version: Some("10.2.4".into()),
-                latest_file_id: Some(77001),
-                last_updated: Some("2026-12-01".into()),
-            },
-            2000,
-        )
-        .unwrap();
-        assert!(!dup);
-
-        upsert_mirrored_addon(
-            &conn,
-            &MirrorAddonInput {
-                mod_id: 1002,
-                provider: "curseforge".into(),
-                external_id: "1002".into(),
-                slug: "details".into(),
-                name: "Details! Damage Meter".into(),
-                author: "Tercioo".into(),
-                summary: "Real-time raid damage and healing combat meter.".into(),
-                categories: vec!["Combat".into()],
-                flavors: vec!["retail".into()],
-                download_count: 900_000,
-                thumbnail_url: None,
-                website_url: None,
-                latest_version: Some("11.1.0".into()),
-                latest_file_id: Some(77002),
-                last_updated: Some("2026-12-01".into()),
-            },
-            1000,
-        )
-        .unwrap();
-
-        // Exact + prefix FTS5 match
-        let (hits, total) = hybrid_search_addons(&conn, "auct", "", "forever", 0, 10);
-        assert_eq!(total, 1);
-        assert_eq!(hits[0].id, 1001);
-
-        // Typo tolerance via vector char-trigram cosine similarity ("auctin")
-        let (typo_hits, _) = hybrid_search_addons(&conn, "auctin", "", "", 0, 10);
-        assert!(!typo_hits.is_empty());
-        assert_eq!(typo_hits[0].id, 1001);
-
-        // Pure metadata category + flavor filtering
-        let (cat_hits, _) = hybrid_search_addons(&conn, "", "Combat", "retail", 0, 10);
-        assert_eq!(cat_hits.len(), 1);
-        assert_eq!(cat_hits[0].id, 1002);
-    }
-
-    #[test]
-    fn parses_curseforge_mod_json_and_deduplicates_on_reupsert() {
+    fn parses_curseforge_mod_json() {
         let raw = serde_json::json!({
             "id": 9942,
             "name": "Questie",
@@ -1389,11 +1335,18 @@ mod tests {
         assert_eq!(parsed.author, "AeroScripts");
         assert_eq!(parsed.latest_file_id, Some(88101));
         assert_eq!(parsed.flavors, vec!["classic_era", "tbc_classic"]);
+    }
 
-        let conn = Connection::open_in_memory().unwrap();
-        init_addon_mirror_tables(&conn).unwrap();
-        assert!(upsert_mirrored_addon(&conn, &parsed, 100).unwrap());
-        assert!(!upsert_mirrored_addon(&conn, &parsed, 200).unwrap());
+    #[test]
+    fn embeddings_and_intent_extraction_work_purely() {
+        let v_auct = compute_text_embedding("Auctionator auction house scanner");
+        let v_typo = compute_text_embedding("auctin");
+        let v_dps = compute_text_embedding("Details damage meter combat");
+        assert!(cosine_similarity(&v_auct, &v_typo) > cosine_similarity(&v_dps, &v_typo));
+
+        let intent = extract_addon_intent("improve my bags");
+        assert_eq!(intent.inferred_category, Some("bags"));
+        assert!(intent.expanded_query.contains("inventory"));
     }
 
     #[test]
@@ -1416,7 +1369,8 @@ mod tests {
     fn compacted_blob_storage_deduplicates_by_sha256_and_roundtrips() {
         let dir = std::env::temp_dir().join(format!("lf_blob_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let payload = b"PK\x03\x04fake-addon-zip-content-repeated-repeated-repeated-repeated".repeat(20);
+        let payload =
+            b"PK\x03\x04fake-addon-zip-content-repeated-repeated-repeated-repeated".repeat(20);
 
         let (sha1, rel1, comp1, raw1) = store_compacted_addon_blob(&dir, &payload).unwrap();
         let (sha2, rel2, _, _) = store_compacted_addon_blob(&dir, &payload).unwrap();

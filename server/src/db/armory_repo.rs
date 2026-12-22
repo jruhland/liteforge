@@ -1,37 +1,42 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use tokio_postgres::Client;
 
-pub fn build_code_exists(conn: &Connection, code: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM armory_builds WHERE code = ?1",
-        params![code],
-        |_| Ok(true),
-    )
-    .optional()
-    .unwrap_or(None)
-    .unwrap_or(false)
+pub async fn build_code_exists(client: &Client, code: &str) -> bool {
+    client
+        .query_opt(
+            "SELECT 1 FROM armory_builds WHERE code = $1",
+            &[&code],
+        )
+        .await
+        .ok()
+        .flatten()
+        .is_some()
 }
 
-pub fn delete_build_for_author(
-    conn: &Connection,
+pub async fn delete_build_for_author(
+    client: &Client,
     code: &str,
     author_user_id: i64,
-) -> rusqlite::Result<usize> {
-    conn.execute(
-        "DELETE FROM armory_builds WHERE code = ?1 AND author_user_id = ?2",
-        params![code, author_user_id],
-    )
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            "DELETE FROM armory_builds WHERE code = $1 AND author_user_id = $2",
+            &[&code, &author_user_id],
+        )
+        .await
 }
 
-pub fn delete_crafter_recipes_for_char(
-    conn: &Connection,
+pub async fn delete_crafter_recipes_for_char(
+    client: &Client,
     flavor: &str,
     realm_slug: &str,
     char_lower: &str,
     profession: &str,
-) -> rusqlite::Result<usize> {
-    conn.execute(
-        "DELETE FROM crafter_recipes
-         WHERE flavor = ?1 AND realm_slug = ?2 AND char_name_lower = ?3 AND profession = ?4",
-        params![flavor, realm_slug, char_lower, profession],
-    )
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            "DELETE FROM crafter_recipes
+             WHERE flavor = $1 AND realm_slug = $2 AND char_name_lower = $3 AND profession = $4",
+            &[&flavor, &realm_slug, &char_lower, &profession],
+        )
+        .await
 }

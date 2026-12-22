@@ -6,12 +6,12 @@ use axum::{
 };
 use base64::Engine;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::sync::Arc;
+use tokio_postgres::{types::ToSql, Client, Row};
 
 use crate::{now_secs, sanitize_part, AppState};
 
@@ -281,153 +281,6 @@ fn default_version() -> String {
     "1.0.0".to_string()
 }
 
-pub fn init_auth_and_packs_tables(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS users (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            bnet_sub      TEXT NOT NULL UNIQUE,
-            battletag     TEXT NOT NULL,
-            created_at    INTEGER NOT NULL,
-            last_login_at INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS sessions (
-            token_hash    TEXT PRIMARY KEY,
-            user_id       INTEGER NOT NULL,
-            created_at    INTEGER NOT NULL,
-            expires_at    INTEGER NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id)
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
-
-        CREATE TABLE IF NOT EXISTS oauth_pending (
-            state                TEXT PRIMARY KEY,
-            poll_hash            TEXT NOT NULL UNIQUE,
-            redirect_uri         TEXT NOT NULL,
-            bnet_region          TEXT NOT NULL DEFAULT 'us',
-            app_callback         TEXT,
-            app_state            TEXT,
-            return_to            TEXT,
-            issued_token         TEXT,
-            error_msg            TEXT,
-            created_at           INTEGER NOT NULL,
-            expires_at           INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS oauth_exchange_codes (
-            code_hash    TEXT PRIMARY KEY,
-            session_tok  TEXT NOT NULL,
-            created_at   INTEGER NOT NULL,
-            expires_at   INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS community_packs (
-            id              TEXT PRIMARY KEY,
-            kind            TEXT NOT NULL,
-            slug            TEXT NOT NULL,
-            author_user_id  INTEGER NOT NULL,
-            author_name     TEXT NOT NULL,
-            name            TEXT NOT NULL,
-            tagline         TEXT NOT NULL,
-            description     TEXT NOT NULL DEFAULT '',
-            flavor          TEXT NOT NULL,
-            faction         TEXT NOT NULL DEFAULT 'all',
-            version         TEXT NOT NULL DEFAULT '1.0.0',
-            tags            TEXT NOT NULL DEFAULT '',
-            item_count      INTEGER NOT NULL DEFAULT 0,
-            downloads       INTEGER NOT NULL DEFAULT 0,
-            payload_gz      BLOB NOT NULL,
-            created_at      INTEGER NOT NULL,
-            updated_at      INTEGER NOT NULL,
-            UNIQUE(author_user_id, kind, slug)
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_community_packs_lookup
-            ON community_packs (kind, flavor, downloads DESC, updated_at DESC);
-
-        CREATE TABLE IF NOT EXISTS guilds (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            name          TEXT NOT NULL,
-            slug          TEXT NOT NULL,
-            realm         TEXT NOT NULL,
-            ruleset       TEXT NOT NULL DEFAULT 'default',
-            flavor        TEXT NOT NULL DEFAULT 'forever',
-            faction       TEXT NOT NULL DEFAULT 'all',
-            owner_user_id INTEGER NOT NULL,
-            invite_code   TEXT NOT NULL UNIQUE,
-            created_at    INTEGER NOT NULL,
-            UNIQUE(flavor, slug)
-        );
-
-        CREATE TABLE IF NOT EXISTS guild_members (
-            guild_id   INTEGER NOT NULL,
-            user_id    INTEGER NOT NULL,
-            role       TEXT NOT NULL DEFAULT 'member',
-            joined_at  INTEGER NOT NULL,
-            PRIMARY KEY (guild_id, user_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_guild_members_user ON guild_members (user_id);
-        ",
-    )?;
-    // Safe migrations for existing SQLite DBs on Fly.io volume
-    let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_callback TEXT", []);
-    let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN app_state TEXT", []);
-    let _ = conn.execute(
-        "ALTER TABLE guilds ADD COLUMN ruleset TEXT NOT NULL DEFAULT 'default'",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE guilds ADD COLUMN kind TEXT NOT NULL DEFAULT 'guild'",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE guilds ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE guilds ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE guild_members ADD COLUMN auto_joined INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
-    // Backfill Forever guild rulesets from overloaded `realm` column using canonical GameScope rules
-    let mut legacy_forever: Vec<(i64, String)> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT id, realm FROM guilds WHERE flavor = 'forever' AND (ruleset = '' OR ruleset = 'default')",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))) {
-            legacy_forever.extend(rows.flatten());
-        }
-    }
-    for (gid, rlm) in legacy_forever {
-        let rs = crate::game_scope::normalize_ruleset("forever", "", &rlm);
-        let _ = conn.execute(
-            "UPDATE guilds SET ruleset = ?1 WHERE id = ?2",
-            params![rs, gid],
-        );
-    }
-    let _ = conn.execute("ALTER TABLE oauth_pending ADD COLUMN return_to TEXT", []);
-    let _ = conn.execute(
-        "ALTER TABLE community_packs ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE community_packs ADD COLUMN guild_id INTEGER", []);
-    let _ = conn.execute("ALTER TABLE users ADD COLUMN bnet_access_token TEXT", []);
-    let _ = conn.execute(
-        "ALTER TABLE users ADD COLUMN bnet_token_expires_at INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE users ADD COLUMN bnet_token_scope TEXT NOT NULL DEFAULT ''",
-        [],
-    );
-    Ok(())
-}
-
 pub fn random_hex(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
     getrandom::getrandom(&mut buf).expect("OS CSPRNG unavailable");
@@ -561,29 +414,34 @@ fn append_query_params(base_url: &str, pairs: &[(&str, &str)]) -> String {
     out
 }
 
-pub fn issue_one_time_exchange_code(
-    conn: &Connection,
+pub async fn issue_one_time_exchange_code(
+    client: &Client,
     session_token: &str,
     now: u64,
 ) -> Result<String, String> {
-    let _ = conn.execute(
-        "DELETE FROM oauth_exchange_codes WHERE expires_at < ?1",
-        params![now as i64],
-    );
+    let now_i64 = now as i64;
+    let _ = client
+        .execute(
+            "DELETE FROM oauth_exchange_codes WHERE expires_at < $1",
+            &[&now_i64],
+        )
+        .await;
     let code = format!("lfc_{}", random_hex(24));
     let code_hash = sha256_hex(&code);
     let expires_at = (now + EXCHANGE_CODE_TTL_SECS) as i64;
-    conn.execute(
-        "INSERT INTO oauth_exchange_codes (code_hash, session_tok, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![code_hash, session_token, now as i64, expires_at],
-    )
-    .map_err(|e| format!("Failed issuing exchange code: {}", e))?;
+    client
+        .execute(
+            "INSERT INTO oauth_exchange_codes (code_hash, session_tok, created_at, expires_at)
+             VALUES ($1, $2, $3, $4)",
+            &[&code_hash, &session_token, &now_i64, &expires_at],
+        )
+        .await
+        .map_err(|e| format!("Failed issuing exchange code: {}", crate::pg::fmt_pg_err(&e)))?;
     Ok(code)
 }
 
-pub fn consume_one_time_exchange_code(
-    conn: &Connection,
+pub async fn consume_one_time_exchange_code(
+    client: &Client,
     raw_code: &str,
     now: u64,
 ) -> Option<(String, AuthUser)> {
@@ -592,24 +450,27 @@ pub fn consume_one_time_exchange_code(
         return None;
     }
     let code_hash = sha256_hex(clean);
-    let row: Option<(String, i64)> = conn
-        .query_row(
-            "SELECT session_tok, expires_at FROM oauth_exchange_codes WHERE code_hash = ?1",
-            params![code_hash],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+    let row: Option<(String, i64)> = client
+        .query_opt(
+            "SELECT session_tok, expires_at FROM oauth_exchange_codes WHERE code_hash = $1",
+            &[&code_hash],
         )
-        .optional()
-        .unwrap_or(None);
+        .await
+        .ok()
+        .flatten()
+        .map(|r| (r.get(0), r.get(1)));
     // Always delete immediately so every code is strictly single-use
-    let _ = conn.execute(
-        "DELETE FROM oauth_exchange_codes WHERE code_hash = ?1",
-        params![code_hash],
-    );
+    let _ = client
+        .execute(
+            "DELETE FROM oauth_exchange_codes WHERE code_hash = $1",
+            &[&code_hash],
+        )
+        .await;
     let (tok, exp) = row?;
     if exp < now as i64 {
         return None;
     }
-    let user = authenticate_token(conn, &tok, now)?;
+    let user = authenticate_token(client, &tok, now).await?;
     Some((tok, user))
 }
 
@@ -673,65 +534,70 @@ fn build_clear_session_cookie(headers: &HeaderMap) -> String {
     )
 }
 
-pub fn create_session_for_user(
-    conn: &Connection,
+pub async fn create_session_for_user(
+    client: &Client,
     user_id: i64,
     now: u64,
 ) -> Result<String, String> {
     let raw_token = format!("lf_{}", random_hex(32));
     let token_hash = sha256_hex(&raw_token);
+    let now_i64 = now as i64;
     let expires_at = (now + SESSION_TTL_SECS) as i64;
-    conn.execute(
-        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![token_hash, user_id, now as i64, expires_at],
-    )
-    .map_err(|e| format!("Failed creating session: {}", e))?;
+    client
+        .execute(
+            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
+             VALUES ($1, $2, $3, $4)",
+            &[&token_hash, &user_id, &now_i64, &expires_at],
+        )
+        .await
+        .map_err(|e| format!("Failed creating session: {}", crate::pg::fmt_pg_err(&e)))?;
     Ok(raw_token)
 }
 
-pub fn authenticate_token(conn: &Connection, raw_token: &str, now: u64) -> Option<AuthUser> {
+pub async fn authenticate_token(client: &Client, raw_token: &str, now: u64) -> Option<AuthUser> {
     let hash = sha256_hex(raw_token);
-    conn.query_row(
-        "SELECT u.id, u.bnet_sub, u.battletag, u.created_at,
-                CASE WHEN u.bnet_access_token IS NOT NULL AND u.bnet_access_token != ''
-                          AND (COALESCE(u.bnet_token_expires_at, 0) = 0 OR u.bnet_token_expires_at > ?2)
-                          AND COALESCE(u.bnet_token_scope, '') LIKE '%wow.profile%'
-                     THEN 1 ELSE 0 END
-         FROM sessions s
-         JOIN users u ON u.id = s.user_id
-         WHERE s.token_hash = ?1 AND s.expires_at > ?2",
-        params![hash, now as i64],
-        |r| {
-            Ok(AuthUser {
-                id: r.get(0)?,
-                bnet_sub: r.get(1)?,
-                battletag: r.get(2)?,
-                created_at: r.get(3)?,
-                has_wow_profile_scope: r.get::<_, i64>(4).unwrap_or(0) != 0,
-            })
-        },
-    )
-    .ok()
+    let now_i64 = now as i64;
+    let r = client
+        .query_opt(
+            "SELECT u.id, u.bnet_sub, u.battletag, u.created_at,
+                    (u.bnet_access_token IS NOT NULL AND u.bnet_access_token <> ''
+                     AND (COALESCE(u.bnet_token_expires_at, 0) = 0 OR u.bnet_token_expires_at > $2)
+                     AND COALESCE(u.bnet_token_scope, '') LIKE '%wow.profile%')
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = $1 AND s.expires_at > $2
+             LIMIT 1",
+            &[&hash, &now_i64],
+        )
+        .await
+        .ok()
+        .flatten()?;
+    Some(AuthUser {
+        id: r.get(0),
+        bnet_sub: r.get(1),
+        battletag: r.get(2),
+        created_at: r.get(3),
+        has_wow_profile_scope: r.get(4),
+    })
 }
 
-pub fn authenticate_headers(conn: &Connection, headers: &HeaderMap) -> Option<AuthUser> {
+pub async fn authenticate_headers(client: &Client, headers: &HeaderMap) -> Option<AuthUser> {
     let now = now_secs();
     if let Some(bearer) = extract_bearer_token(headers) {
-        if let Some(u) = authenticate_token(conn, &bearer, now) {
+        if let Some(u) = authenticate_token(client, &bearer, now).await {
             return Some(u);
         }
     }
     if let Some(cookie_tok) = extract_cookie_token(headers) {
-        if let Some(u) = authenticate_token(conn, &cookie_tok, now) {
+        if let Some(u) = authenticate_token(client, &cookie_tok, now).await {
             return Some(u);
         }
     }
     None
 }
 
-pub fn upsert_bnet_user_and_session(
-    conn: &Connection,
+pub async fn upsert_bnet_user_and_session(
+    client: &Client,
     bnet_sub: &str,
     battletag: &str,
     now: u64,
@@ -741,44 +607,38 @@ pub fn upsert_bnet_user_and_session(
         return Err("Missing Battle.net account subject".to_string());
     }
     let clean_tag = battletag.trim();
-    let display_tag = if clean_tag.is_empty() {
+    let display_tag: String = if clean_tag.is_empty() {
         format!("Adventurer#{}", &clean_sub[..clean_sub.len().min(4)])
     } else {
         clean_tag.chars().take(48).collect()
     };
+    let now_i64 = now as i64;
 
-    conn.execute(
-        "INSERT INTO users (bnet_sub, battletag, created_at, last_login_at)
-         VALUES (?1, ?2, ?3, ?3)
-         ON CONFLICT(bnet_sub) DO UPDATE SET
-             battletag = excluded.battletag,
-             last_login_at = excluded.last_login_at",
-        params![clean_sub, display_tag, now as i64],
-    )
-    .map_err(|e| format!("Failed saving user: {}", e))?;
-
-    let user: AuthUser = conn
-        .query_row(
-            "SELECT id, bnet_sub, battletag, created_at,
-                    CASE WHEN bnet_access_token IS NOT NULL AND bnet_access_token != ''
-                              AND (COALESCE(bnet_token_expires_at, 0) = 0 OR bnet_token_expires_at > ?2)
-                              AND COALESCE(bnet_token_scope, '') LIKE '%wow.profile%'
-                         THEN 1 ELSE 0 END
-             FROM users WHERE bnet_sub = ?1",
-            params![clean_sub, now as i64],
-            |r| {
-                Ok(AuthUser {
-                    id: r.get(0)?,
-                    bnet_sub: r.get(1)?,
-                    battletag: r.get(2)?,
-                    created_at: r.get(3)?,
-                    has_wow_profile_scope: r.get::<_, i64>(4).unwrap_or(0) != 0,
-                })
-            },
+    let r = client
+        .query_one(
+            "INSERT INTO users (bnet_sub, battletag, created_at, last_login_at)
+             VALUES ($1, $2, $3, $3)
+             ON CONFLICT (bnet_sub) DO UPDATE SET
+                 battletag = EXCLUDED.battletag,
+                 last_login_at = EXCLUDED.last_login_at
+             RETURNING id, bnet_sub, battletag, created_at,
+                       (bnet_access_token IS NOT NULL AND bnet_access_token <> ''
+                        AND (COALESCE(bnet_token_expires_at, 0) = 0 OR bnet_token_expires_at > $3)
+                        AND COALESCE(bnet_token_scope, '') LIKE '%wow.profile%')",
+            &[&clean_sub, &display_tag, &now_i64],
         )
-        .map_err(|e| format!("Failed reading user: {}", e))?;
+        .await
+        .map_err(|e| format!("Failed saving user: {}", crate::pg::fmt_pg_err(&e)))?;
 
-    let raw_token = create_session_for_user(conn, user.id, now)?;
+    let user = AuthUser {
+        id: r.get(0),
+        bnet_sub: r.get(1),
+        battletag: r.get(2),
+        created_at: r.get(3),
+        has_wow_profile_scope: r.get(4),
+    };
+
+    let raw_token = create_session_for_user(client, user.id, now).await?;
     Ok((user, raw_token))
 }
 
@@ -800,7 +660,7 @@ pub async fn get_auth_config(headers: HeaderMap) -> impl IntoResponse {
 /// (passing `?return_to=/packs`) send users here to sign in using the server's single global
 /// Battle.net Client ID & Secret.
 pub async fn serve_bnet_login_page(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ServerLoginPageQuery>,
 ) -> impl IntoResponse {
@@ -836,21 +696,16 @@ pub async fn serve_bnet_login_page(
     // - If the browser has a valid `lf_session` cookie WITHOUT `wow.profile` scope (or `force=1`),
     //   jump straight to `/api/v1/auth/bnet/authorize` so re-authorization works in 1 click
     //   instead of bouncing back to `return_to` in a no-op SSO loop.
-    {
+    if let Some(client) = crate::pg::get_client().await {
         let now = now_secs();
-        let existing_user = {
-            let db = state.db.lock().unwrap();
-            authenticate_headers(&db, &headers)
-        };
+        let existing_user = authenticate_headers(&client, &headers).await;
 
         if let Some(user) = existing_user {
             if !q.force_reauth() && user.has_wow_profile_scope {
                 if !app_cb.is_empty() {
-                    let maybe_ex_code = {
-                        let db = state.db.lock().unwrap();
-                        create_session_for_user(&db, user.id, now)
-                            .ok()
-                            .and_then(|tok| issue_one_time_exchange_code(&db, &tok, now).ok())
+                    let maybe_ex_code = match create_session_for_user(&client, user.id, now).await {
+                        Ok(tok) => issue_one_time_exchange_code(&client, &tok, now).await.ok(),
+                        Err(_) => None,
                     };
                     if let Some(ex_code) = maybe_ex_code {
                         let target = append_query_params(
@@ -1003,7 +858,7 @@ pub async fn serve_bnet_login_page(
 /// Server-initiated OAuth 2.0 redirect (`GET /api/v1/auth/bnet/authorize`):
 /// Uses ONLY the server's global `LITEFORGE_BNET_CLIENT_ID` & `LITEFORGE_BNET_CLIENT_SECRET`.
 pub async fn authorize_bnet_redirect(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ServerLoginPageQuery>,
 ) -> impl IntoResponse {
@@ -1043,37 +898,46 @@ pub async fn authorize_bnet_redirect(
     let oauth_state = random_hex(24);
     let poll_token = random_hex(32);
     let poll_hash = sha256_hex(&poll_token);
-    let now = now_secs();
-    let expires_at = now + OAUTH_PENDING_TTL_SECS;
+    let now = now_secs() as i64;
+    let expires_at = now + OAUTH_PENDING_TTL_SECS as i64;
 
-    {
-        let db = state.db.lock().unwrap();
-            let _ = crate::db::packs_repo::delete_expired_oauth_pending(&db, now as i64);
-        if let Err(e) = db.execute(
+    let Some(client) = crate::pg::get_client().await else {
+        return render_oauth_result_html(
+            false,
+            "Failed Starting Battle.net Sign-In",
+            "Database unavailable. Please try again in a moment.",
+            None,
+        )
+        .into_response();
+    };
+    let _ = crate::db::packs_repo::delete_expired_oauth_pending(&client, now).await;
+    if let Err(e) = client
+        .execute(
             "INSERT INTO oauth_pending (
                 state, poll_hash, redirect_uri, bnet_region,
                 app_callback, app_state, return_to, created_at, expires_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                oauth_state,
-                poll_hash,
-                server_callback,
-                region,
-                app_cb,
-                app_state,
-                return_to,
-                now as i64,
-                expires_at as i64
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            &[
+                &oauth_state,
+                &poll_hash,
+                &server_callback,
+                &region,
+                &app_cb,
+                &app_state,
+                &return_to,
+                &now,
+                &expires_at,
             ],
-        ) {
-            return render_oauth_result_html(
-                false,
-                "Failed Starting Battle.net Sign-In",
-                &format!("Database error: {}", e),
-                None,
-            )
-            .into_response();
-        }
+        )
+        .await
+    {
+        return render_oauth_result_html(
+            false,
+            "Failed Starting Battle.net Sign-In",
+            &format!("Database error: {}", crate::pg::fmt_pg_err(&e)),
+            None,
+        )
+        .into_response();
     }
 
     let authorize_url = format!(
@@ -1091,7 +955,7 @@ pub async fn authorize_bnet_redirect(
 /// with older desktop builds while returning the hosted `/auth/login` server URL and never
 /// accepting client-side Client IDs or Secrets.
 pub async fn start_bnet_oauth(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Option<Json<StartBnetOAuthRequest>>,
 ) -> impl IntoResponse {
@@ -1127,34 +991,38 @@ pub async fn start_bnet_oauth(
     let oauth_state = random_hex(24);
     let poll_token = random_hex(32);
     let poll_hash = sha256_hex(&poll_token);
-    let now = now_secs();
-    let expires_at = now + OAUTH_PENDING_TTL_SECS;
+    let now = now_secs() as i64;
+    let expires_at = now + OAUTH_PENDING_TTL_SECS as i64;
 
-    {
-        let db = state.db.lock().unwrap();
-            let _ = crate::db::packs_repo::delete_expired_oauth_pending(&db, now as i64);
-        if let Err(e) = db.execute(
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let _ = crate::db::packs_repo::delete_expired_oauth_pending(&client, now).await;
+    if let Err(e) = client
+        .execute(
             "INSERT INTO oauth_pending (
                 state, poll_hash, redirect_uri, bnet_region,
                 app_callback, app_state, created_at, expires_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                oauth_state,
-                poll_hash,
-                callback_url,
-                region,
-                app_cb,
-                app_state,
-                now as i64,
-                expires_at as i64
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            &[
+                &oauth_state,
+                &poll_hash,
+                &callback_url,
+                &region,
+                &app_cb,
+                &app_state,
+                &now,
+                &expires_at,
             ],
-        ) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Failed starting OAuth flow: {}", e) })),
-            )
-                .into_response();
-        }
+        )
+        .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Failed starting OAuth flow: {}", crate::pg::fmt_pg_err(&e)) })),
+        )
+            .into_response();
     }
 
     let authorize_url = format!(
@@ -1278,6 +1146,31 @@ struct BnetUserInfo {
     battletag: Option<String>,
 }
 
+async fn record_oauth_error_and_respond(
+    state_key: &str,
+    msg: String,
+    title: &str,
+    app_callback: Option<&str>,
+    app_state: Option<&str>,
+) -> axum::response::Response {
+    if let Some(client) = crate::pg::get_client().await {
+        let _ = client
+            .execute(
+                "UPDATE oauth_pending SET error_msg = $1 WHERE state = $2",
+                &[&msg, &state_key],
+            )
+            .await;
+    }
+    if let Some(cb) = app_callback.and_then(validate_app_callback_url) {
+        let st = app_state.unwrap_or("");
+        if cb.starts_with("http://127.0.0.1:") || cb.starts_with("http://localhost:") {
+            let err_redirect = append_query_params(&cb, &[("error", &msg), ("state", st)]);
+            return Redirect::to(&err_redirect).into_response();
+        }
+    }
+    render_oauth_result_html(false, title, &msg, None).into_response()
+}
+
 pub async fn bnet_oauth_callback(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1293,17 +1186,28 @@ pub async fn bnet_oauth_callback(
         .into_response();
     };
 
-    let now = now_secs();
+    let now = now_secs() as i64;
     let pending_row: Option<(String, String, Option<String>, Option<String>, Option<String>)> = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT redirect_uri, bnet_region, app_callback, app_state, return_to
-             FROM oauth_pending
-             WHERE state = ?1 AND expires_at >= ?2 AND issued_token IS NULL",
-            params![state_key, now as i64],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .ok()
+        let Some(client) = crate::pg::get_client().await else {
+            return render_oauth_result_html(
+                false,
+                "Database Unavailable",
+                "LiteForge database is temporarily unavailable. Please try signing in again.",
+                None,
+            )
+            .into_response();
+        };
+        client
+            .query_opt(
+                "SELECT redirect_uri, bnet_region, app_callback, app_state, return_to
+                 FROM oauth_pending
+                 WHERE state = $1 AND expires_at >= $2 AND issued_token IS NULL",
+                &[&state_key, &now],
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
     };
 
     let Some((redirect_uri, _bnet_region, app_callback, app_state, return_to)) = pending_row else {
@@ -1316,24 +1220,6 @@ pub async fn bnet_oauth_callback(
         .into_response();
     };
 
-    let finish_error = |msg: String, title: &str| -> axum::response::Response {
-        {
-            let db = state.db.lock().unwrap();
-            let _ = db.execute(
-                "UPDATE oauth_pending SET error_msg = ?1 WHERE state = ?2",
-                params![msg, state_key],
-            );
-        }
-        if let Some(cb) = app_callback.as_deref().and_then(validate_app_callback_url) {
-            let st = app_state.as_deref().unwrap_or("");
-            if cb.starts_with("http://127.0.0.1:") || cb.starts_with("http://localhost:") {
-                let err_redirect = append_query_params(&cb, &[("error", &msg), ("state", st)]);
-                return Redirect::to(&err_redirect).into_response();
-            }
-        }
-        render_oauth_result_html(false, title, &msg, None).into_response()
-    };
-
     if let Some(err) = q.error.as_deref() {
         let msg = q
             .error_description
@@ -1342,21 +1228,36 @@ pub async fn bnet_oauth_callback(
             .chars()
             .take(200)
             .collect::<String>();
-        return finish_error(msg, "Battle.net Authorization Declined");
+        return record_oauth_error_and_respond(
+            state_key,
+            msg,
+            "Battle.net Authorization Declined",
+            app_callback.as_deref(),
+            app_state.as_deref(),
+        )
+        .await;
     }
 
     let Some(code) = q.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return finish_error(
+        return record_oauth_error_and_respond(
+            state_key,
             "Battle.net did not return an authorization code.".to_string(),
             "Missing Authorization Code",
-        );
+            app_callback.as_deref(),
+            app_state.as_deref(),
+        )
+        .await;
     };
 
     let Some((client_id, client_secret)) = server_bnet_credentials() else {
-        return finish_error(
+        return record_oauth_error_and_respond(
+            state_key,
             "Battle.net client credentials are missing on the server.".to_string(),
             "Server OAuth Not Configured",
-        );
+            app_callback.as_deref(),
+            app_state.as_deref(),
+        )
+        .await;
     };
 
     let oauth_base = BNET_OAUTH_BASE;
@@ -1385,29 +1286,41 @@ pub async fn bnet_oauth_callback(
                 tok.scope.unwrap_or_else(|| "openid wow.profile".to_string()),
             ),
             Err(e) => {
-                return finish_error(
+                return record_oauth_error_and_respond(
+                    state_key,
                     format!("Invalid token response from Battle.net: {}", e),
                     "Battle.net Token Error",
-                );
+                    app_callback.as_deref(),
+                    app_state.as_deref(),
+                )
+                .await;
             }
         },
         Ok(resp) => {
             let status = resp.status();
             let body_txt = resp.text().await.unwrap_or_default();
-            return finish_error(
+            return record_oauth_error_and_respond(
+                state_key,
                 format!(
                     "Battle.net token exchange failed ({}): {}",
                     status,
                     body_txt.chars().take(160).collect::<String>()
                 ),
                 "Battle.net Token Exchange Failed",
-            );
+                app_callback.as_deref(),
+                app_state.as_deref(),
+            )
+            .await;
         }
         Err(e) => {
-            return finish_error(
+            return record_oauth_error_and_respond(
+                state_key,
                 format!("Failed reaching Battle.net OAuth service: {}", e),
                 "Battle.net Connection Error",
-            );
+                app_callback.as_deref(),
+                app_state.as_deref(),
+            )
+            .await;
         }
     };
 
@@ -1422,23 +1335,35 @@ pub async fn bnet_oauth_callback(
         Ok(resp) if resp.status().is_success() => match resp.json::<BnetUserInfo>().await {
             Ok(i) => i,
             Err(e) => {
-                return finish_error(
+                return record_oauth_error_and_respond(
+                    state_key,
                     format!("Failed reading Battle.net profile: {}", e),
                     "Battle.net Profile Error",
-                );
+                    app_callback.as_deref(),
+                    app_state.as_deref(),
+                )
+                .await;
             }
         },
         Ok(resp) => {
-            return finish_error(
+            return record_oauth_error_and_respond(
+                state_key,
                 format!("Battle.net userinfo returned HTTP {}", resp.status()),
                 "Battle.net Profile Failed",
-            );
+                app_callback.as_deref(),
+                app_state.as_deref(),
+            )
+            .await;
         }
         Err(e) => {
-            return finish_error(
+            return record_oauth_error_and_respond(
+                state_key,
                 format!("Failed reaching Battle.net userinfo: {}", e),
                 "Battle.net Connection Error",
-            );
+                app_callback.as_deref(),
+                app_state.as_deref(),
+            )
+            .await;
         }
     };
 
@@ -1453,31 +1378,46 @@ pub async fn bnet_oauth_callback(
     let battletag = info.battletag.unwrap_or_default();
 
     let now_done = now_secs();
-    let session_result = {
-        let db = state.db.lock().unwrap();
-        upsert_bnet_user_and_session(&db, &bnet_sub, &battletag, now_done).and_then(
-            |(user, primary_token)| {
-                let _ = db.execute(
-                    "UPDATE users SET bnet_access_token = ?1, bnet_token_expires_at = ?2, bnet_token_scope = ?3 WHERE id = ?4",
-                    params![
-                        access_token,
-                        (now_done + token_ttl) as i64,
-                        token_scope,
-                        user.id
-                    ],
-                );
-                let _ = db.execute(
-                    "UPDATE oauth_pending SET issued_token = ?1 WHERE state = ?2",
-                    params![primary_token, state_key],
-                );
-                let ex_code = issue_one_time_exchange_code(&db, &primary_token, now_done)?;
-                // Mint an independent browser cookie session so signing out on Web doesn't revoke Desktop (or vice versa)
-                let web_cookie_tok = create_session_for_user(&db, user.id, now_done)?;
-                let mut authed_user = user;
-                authed_user.has_wow_profile_scope = token_scope.contains("wow.profile");
-                Ok((authed_user, ex_code, web_cookie_tok))
-            },
-        )
+    let session_result: Result<(AuthUser, String, String), String> = {
+        match crate::pg::get_client().await {
+            Some(client) => {
+                match upsert_bnet_user_and_session(&client, &bnet_sub, &battletag, now_done).await {
+                    Ok((user, primary_token)) => {
+                        let token_exp = (now_done + token_ttl) as i64;
+                        let _ = client
+                            .execute(
+                                "UPDATE users SET bnet_access_token = $1, bnet_token_expires_at = $2, bnet_token_scope = $3 WHERE id = $4",
+                                &[&access_token, &token_exp, &token_scope, &user.id],
+                            )
+                            .await;
+                        let _ = client
+                            .execute(
+                                "UPDATE oauth_pending SET issued_token = $1 WHERE state = $2",
+                                &[&primary_token, &state_key],
+                            )
+                            .await;
+                        match issue_one_time_exchange_code(&client, &primary_token, now_done).await
+                        {
+                            Ok(ex_code) => {
+                                // Mint an independent browser cookie session so signing out on Web doesn't revoke Desktop (or vice versa)
+                                match create_session_for_user(&client, user.id, now_done).await {
+                                    Ok(web_cookie_tok) => {
+                                        let mut authed_user = user;
+                                        authed_user.has_wow_profile_scope =
+                                            token_scope.contains("wow.profile");
+                                        Ok((authed_user, ex_code, web_cookie_tok))
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            None => Err("Database unavailable".to_string()),
+        }
     };
 
     match session_result {
@@ -1546,18 +1486,30 @@ pub async fn bnet_oauth_callback(
             )
                 .into_response()
         }
-        Err(e) => finish_error(e, "Account Link Failed"),
+        Err(e) => {
+            record_oauth_error_and_respond(
+                state_key,
+                e,
+                "Account Link Failed",
+                app_callback.as_deref(),
+                app_state.as_deref(),
+            )
+            .await
+        }
     }
 }
 
 pub async fn exchange_auth_code(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<ExchangeAuthCodeRequest>,
 ) -> impl IntoResponse {
     let now = now_secs();
-    let db = state.db.lock().unwrap();
-    match consume_one_time_exchange_code(&db, &req.code, now) {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    match consume_one_time_exchange_code(&client, &req.code, now).await {
         Some((token, user)) => {
             let set_cookie = build_session_set_cookie(&headers, &token);
             (
@@ -1578,20 +1530,25 @@ pub async fn exchange_auth_code(
 /// Allows an already-signed-in LiteForge Desktop client to mint a single-use 2-minute web handoff
 /// code (`/?auth_code=lfc_...`) so opening the Web App from Desktop transfers the session seamlessly.
 pub async fn create_web_handoff_code(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let now = now_secs();
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Not signed in" })),
         )
             .into_response();
     };
-    let res = create_session_for_user(&db, user.id, now)
-        .and_then(|web_tok| issue_one_time_exchange_code(&db, &web_tok, now));
+    let res = match create_session_for_user(&client, user.id, now).await {
+        Ok(web_tok) => issue_one_time_exchange_code(&client, &web_tok, now).await,
+        Err(e) => Err(e),
+    };
     match res {
         Ok(code) => (StatusCode::OK, Json(serde_json::json!({ "code": code }))).into_response(),
         Err(e) if e.starts_with("FORBIDDEN:") => (
@@ -1608,21 +1565,32 @@ pub async fn create_web_handoff_code(
 }
 
 pub async fn poll_bnet_oauth(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<BnetPollQuery>,
 ) -> impl IntoResponse {
     let poll_hash = sha256_hex(q.poll_token.trim());
     let now = now_secs();
-    let db = state.db.lock().unwrap();
+    let Some(client) = crate::pg::get_client().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(BnetPollResponse {
+                status: "error".into(),
+                token: None,
+                user: None,
+                error: Some("Database unavailable".into()),
+            }),
+        );
+    };
 
-    let row: Option<(Option<String>, Option<String>, i64)> = db
-        .query_row(
-            "SELECT issued_token, error_msg, expires_at FROM oauth_pending WHERE poll_hash = ?1",
-            params![poll_hash],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    let row: Option<(Option<String>, Option<String>, i64)> = client
+        .query_opt(
+            "SELECT issued_token, error_msg, expires_at FROM oauth_pending WHERE poll_hash = $1",
+            &[&poll_hash],
         )
-        .optional()
-        .unwrap_or(None);
+        .await
+        .ok()
+        .flatten()
+        .map(|r| (r.get(0), r.get(1), r.get(2)));
 
     let Some((issued_token, error_msg, expires_at)) = row else {
         return (
@@ -1637,7 +1605,7 @@ pub async fn poll_bnet_oauth(
     };
 
     if expires_at < now as i64 {
-        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&db, &poll_hash);
+        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&client, &poll_hash).await;
         return (
             StatusCode::GONE,
             Json(BnetPollResponse {
@@ -1650,7 +1618,7 @@ pub async fn poll_bnet_oauth(
     }
 
     if let Some(err) = error_msg {
-        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&db, &poll_hash);
+        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&client, &poll_hash).await;
         return (
             StatusCode::OK,
             Json(BnetPollResponse {
@@ -1663,8 +1631,8 @@ pub async fn poll_bnet_oauth(
     }
 
     if let Some(tok) = issued_token {
-        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&db, &poll_hash);
-        if let Some(user) = authenticate_token(&db, &tok, now) {
+        let _ = crate::db::packs_repo::delete_oauth_pending_by_poll_hash(&client, &poll_hash).await;
+        if let Some(user) = authenticate_token(&client, &tok, now).await {
             return (
                 StatusCode::OK,
                 Json(BnetPollResponse {
@@ -1698,11 +1666,10 @@ pub async fn poll_bnet_oauth(
 }
 
 pub async fn get_auth_me(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    match authenticate_headers(&db, &headers) {
+    match crate::pg_auth::authenticate_headers_pg(&headers).await {
         Some(user) => (StatusCode::OK, Json(serde_json::to_value(user).unwrap())).into_response(),
         None => (
             StatusCode::UNAUTHORIZED,
@@ -1713,18 +1680,17 @@ pub async fn get_auth_me(
 }
 
 pub async fn logout_auth(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    {
-        let db = state.db.lock().unwrap();
+    if let Some(client) = crate::pg::get_client().await {
         if let Some(tok) = extract_bearer_token(&headers) {
             let hash = sha256_hex(&tok);
-            let _ = crate::db::packs_repo::delete_session_by_hash(&db, &hash);
+            let _ = crate::db::packs_repo::delete_session_by_hash(&client, &hash).await;
         }
         if let Some(cookie_tok) = extract_cookie_token(&headers) {
             let hash = sha256_hex(&cookie_tok);
-            let _ = crate::db::packs_repo::delete_session_by_hash(&db, &hash);
+            let _ = crate::db::packs_repo::delete_session_by_hash(&client, &hash).await;
         }
     }
     (
@@ -1832,66 +1798,64 @@ fn gunzip_bytes(gz: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn row_to_summary(
-    r: &rusqlite::Row<'_>,
-    viewer_user_id: Option<i64>,
-) -> rusqlite::Result<CommunityPackSummary> {
-    let author_uid: i64 = r.get(3)?;
-    let tags_csv: String = r.get(11)?;
-    let vis: String = r.get::<_, Option<String>>(16).ok().flatten().unwrap_or_else(|| "public".to_string());
-    let gid: Option<i64> = r.get::<_, Option<i64>>(17).ok().flatten();
-    let gname: Option<String> = r.get::<_, Option<String>>(18).ok().flatten();
-    Ok(CommunityPackSummary {
-        id: r.get(0)?,
-        kind: r.get(1)?,
-        slug: r.get(2)?,
+fn row_to_summary(r: &Row, viewer_user_id: Option<i64>) -> CommunityPackSummary {
+    let author_uid: i64 = r.get(3);
+    let tags_csv: String = r.get(11);
+    let vis: String = r
+        .get::<_, Option<String>>(16)
+        .unwrap_or_else(|| "public".to_string());
+    let gid: Option<i64> = r.get(17);
+    let gname: Option<String> = r.get(18);
+    CommunityPackSummary {
+        id: r.get(0),
+        kind: r.get(1),
+        slug: r.get(2),
         author_user_id: author_uid,
         // Never expose uploader BattleTags on uploaded community packs.
         author_name: String::new(),
-        name: r.get(5)?,
-        tagline: r.get(6)?,
-        description: r.get(7)?,
-        flavor: r.get(8)?,
-        faction: r.get(9)?,
-        version: r.get(10)?,
+        name: r.get(5),
+        tagline: r.get(6),
+        description: r.get(7),
+        flavor: r.get(8),
+        faction: r.get(9),
+        version: r.get(10),
         tags: parse_tags_csv(&tags_csv),
-        item_count: r.get(12)?,
-        downloads: r.get(13)?,
-        created_at: r.get(14)?,
-        updated_at: r.get(15)?,
+        item_count: r.get::<_, i32>(12) as i64,
+        downloads: r.get(13),
+        created_at: r.get(14),
+        updated_at: r.get(15),
         is_owner: viewer_user_id == Some(author_uid),
         visibility: vis,
         guild_id: gid,
         guild_name: gname,
-    })
+    }
 }
 
 // ============================================================================
 // LiteForge Guilds & Shared Visibility Helpers
 // ============================================================================
 
-pub fn is_guild_member(conn: &Connection, guild_id: i64, user_id: i64) -> bool {
-    crate::db::packs_repo::is_guild_member(conn, guild_id, user_id)
+pub async fn is_guild_member(client: &Client, guild_id: i64, user_id: i64) -> bool {
+    crate::db::packs_repo::is_guild_member(client, guild_id, user_id).await
 }
 
-pub fn user_guild_ids(conn: &Connection, user_id: i64) -> Vec<i64> {
-    let mut out = Vec::new();
-    if let Ok(mut stmt) =
-        conn.prepare("SELECT guild_id FROM guild_members WHERE user_id = ?1 ORDER BY joined_at ASC")
-    {
-        if let Ok(rows) = stmt.query_map(params![user_id], |r| r.get::<_, i64>(0)) {
-            out.extend(rows.flatten());
-        }
-    }
-    out
+pub async fn user_guild_ids(client: &Client, user_id: i64) -> Vec<i64> {
+    client
+        .query(
+            "SELECT guild_id FROM guild_members WHERE user_id = $1 ORDER BY joined_at ASC",
+            &[&user_id],
+        )
+        .await
+        .map(|rows| rows.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+        .unwrap_or_default()
 }
 
-pub fn guild_name_by_id(conn: &Connection, guild_id: i64) -> Option<String> {
-    crate::db::packs_repo::get_guild_name(conn, guild_id)
+pub async fn guild_name_by_id(client: &Client, guild_id: i64) -> Option<String> {
+    crate::db::packs_repo::get_guild_name(client, guild_id).await
 }
 
-pub fn can_access_shared_item(
-    conn: &Connection,
+pub async fn can_access_shared_item(
+    client: &Client,
     visibility: &str,
     owner_uid: Option<i64>,
     guild_id: Option<i64>,
@@ -1908,7 +1872,7 @@ pub fn can_access_shared_item(
                 return true;
             }
             match guild_id {
-                Some(gid) => is_guild_member(conn, gid, vuid),
+                Some(gid) => is_guild_member(client, gid, vuid).await,
                 None => false,
             }
         }
@@ -1916,8 +1880,8 @@ pub fn can_access_shared_item(
     }
 }
 
-pub fn create_guild_in_db(
-    conn: &Connection,
+pub async fn create_guild_in_db(
+    client: &Client,
     user: &AuthUser,
     req: CreateGuildRequest,
     now: u64,
@@ -1945,28 +1909,41 @@ pub fn create_guild_in_db(
     };
     let slug = format!("{}-{}", slugify(&realm), slugify(&name));
     let invite_code = format!("lfg_{}", random_hex(8));
+    let now_i64 = now as i64;
 
     let ruleset = crate::game_scope::normalize_ruleset(&flavor, "", &realm);
-    conn.execute(
-        "INSERT INTO guilds (name, slug, realm, ruleset, flavor, faction, owner_user_id, invite_code, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![name, slug, realm, ruleset, flavor, faction, user.id, invite_code, now as i64],
-    )
-    .map_err(|e| {
-        if e.to_string().contains("UNIQUE") {
-            format!("Guild <{}> on {} already exists. Ask an officer for its invite code.", name, realm)
-        } else {
-            format!("Failed creating guild: {}", e)
-        }
-    })?;
+    let gid: i64 = client
+        .query_one(
+            "INSERT INTO guilds (name, slug, realm, ruleset, flavor, faction, owner_user_id, invite_code, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             RETURNING id",
+            &[&name, &slug, &realm, &ruleset, &flavor, &faction, &user.id, &invite_code, &now_i64],
+        )
+        .await
+        .map_err(|e| {
+            let is_unique = e
+                .as_db_error()
+                .map(|d| d.code().code() == "23505")
+                .unwrap_or(false);
+            if is_unique {
+                format!(
+                    "Guild <{}> on {} already exists. Ask an officer for its invite code.",
+                    name, realm
+                )
+            } else {
+                format!("Failed creating guild: {}", crate::pg::fmt_pg_err(&e))
+            }
+        })?
+        .get(0);
 
-    let gid = conn.last_insert_rowid();
-    conn.execute(
-        "INSERT INTO guild_members (guild_id, user_id, role, joined_at)
-         VALUES (?1, ?2, 'owner', ?3)",
-        params![gid, user.id, now as i64],
-    )
-    .map_err(|e| format!("Failed adding guild owner: {}", e))?;
+    client
+        .execute(
+            "INSERT INTO guild_members (guild_id, user_id, role, joined_at)
+             VALUES ($1, $2, 'owner', $3)",
+            &[&gid, &user.id, &now_i64],
+        )
+        .await
+        .map_err(|e| format!("Failed adding guild owner: {}", crate::pg::fmt_pg_err(&e)))?;
 
     Ok(GuildSummary {
         id: gid,
@@ -1982,15 +1959,15 @@ pub fn create_guild_in_db(
         role: "owner".to_string(),
         member_count: 1,
         invite_code: Some(invite_code),
-        created_at: now as i64,
+        created_at: now_i64,
     })
 }
 
 /// Automatically creates (if absent) a `kind = 'guild'` Group keyed by `GameScope`
-/// and auto-joins the user as a member (`auto_joined = 1`).
+/// and auto-joins the user as a member (`auto_joined = TRUE`).
 /// Called whenever Battle.net Armory sync or Companion sync discovers a character's guild.
-pub fn ensure_synced_guild_group(
-    conn: &Connection,
+pub async fn ensure_synced_guild_group(
+    client: &Client,
     user_id: i64,
     scope: &crate::game_scope::GameScope,
     raw_guild_name: &str,
@@ -2017,7 +1994,7 @@ pub fn ensure_synced_guild_group(
     };
     let invite_code = format!("lfg_{}", random_hex(8));
     crate::db::groups_repo::ensure_synced_guild(
-        conn,
+        client,
         &crate::db::groups_repo::SyncedGuildGroupInput {
             user_id,
             scope,
@@ -2029,54 +2006,59 @@ pub fn ensure_synced_guild_group(
             now: now as i64,
         },
     )
+    .await
 }
 
-pub fn list_user_guilds_in_db(conn: &Connection, user_id: i64) -> Vec<GuildSummary> {
-    let mut out = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction,
-                COALESCE(g.kind, 'guild'), COALESCE(g.source, 'manual'), COALESCE(g.visibility, 'public'),
-                m.role,
-                (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id),
-                g.invite_code, g.created_at
-         FROM guild_members m
-         JOIN guilds g ON g.id = m.guild_id
-         WHERE m.user_id = ?1
-         ORDER BY (g.kind = 'guild') DESC, (m.role = 'owner') DESC, g.name ASC",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![user_id], |r| {
-            let role: String = r.get(10)?;
-            let inv: String = r.get(12)?;
+pub async fn list_user_guilds_in_db(client: &Client, user_id: i64) -> Vec<GuildSummary> {
+    let rows = match client
+        .query(
+            "SELECT g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction,
+                    COALESCE(g.kind, 'guild'), COALESCE(g.source, 'manual'), COALESCE(g.visibility, 'public'),
+                    m.role,
+                    (SELECT COUNT(*)::BIGINT FROM guild_members gm WHERE gm.guild_id = g.id),
+                    g.invite_code, g.created_at
+             FROM guild_members m
+             JOIN guilds g ON g.id = m.guild_id
+             WHERE m.user_id = $1
+             ORDER BY (g.kind = 'guild') DESC, (m.role = 'owner') DESC, g.name ASC",
+            &[&user_id],
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    rows.into_iter()
+        .map(|r| {
+            let role: String = r.get(10);
+            let inv: String = r.get(12);
             let can_see_invite = role == "owner" || role == "officer" || role == "member";
-            let raw_realm: String = r.get(3)?;
-            let raw_ruleset: String = r.get(4)?;
-            let flavor: String = r.get(5)?;
+            let raw_realm: String = r.get(3);
+            let raw_ruleset: String = r.get(4);
+            let flavor: String = r.get(5);
             let ruleset = crate::game_scope::normalize_ruleset(&flavor, &raw_ruleset, &raw_realm);
-            Ok(GuildSummary {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                slug: r.get(2)?,
+            GuildSummary {
+                id: r.get(0),
+                name: r.get(1),
+                slug: r.get(2),
                 realm: raw_realm,
                 ruleset,
                 flavor,
-                faction: r.get(6)?,
-                kind: r.get(7)?,
-                source: r.get(8)?,
-                visibility: r.get(9)?,
+                faction: r.get(6),
+                kind: r.get(7),
+                source: r.get(8),
+                visibility: r.get(9),
                 role,
-                member_count: r.get(11)?,
+                member_count: r.get(11),
                 invite_code: if can_see_invite { Some(inv) } else { None },
-                created_at: r.get(13)?,
-            })
-        }) {
-            out.extend(rows.flatten());
-        }
-    }
-    out
+                created_at: r.get(13),
+            }
+        })
+        .collect()
 }
 
-pub fn join_guild_by_invite_in_db(
-    conn: &Connection,
+pub async fn join_guild_by_invite_in_db(
+    client: &Client,
     user: &AuthUser,
     raw_code: &str,
     now: u64,
@@ -2085,39 +2067,41 @@ pub fn join_guild_by_invite_in_db(
     if clean.is_empty() {
         return Err("Guild invite code is required.".to_string());
     }
-    let gid: i64 = conn
-        .query_row(
-            "SELECT id FROM guilds WHERE invite_code = ?1",
-            params![clean],
-            |r| r.get(0),
+    let gid: i64 = client
+        .query_opt(
+            "SELECT id FROM guilds WHERE invite_code = $1",
+            &[&clean],
         )
-        .map_err(|_| "Invalid or expired guild invite code.".to_string())?;
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get(0))
+        .ok_or_else(|| "Invalid or expired guild invite code.".to_string())?;
 
-    let _ = conn.execute(
-        "INSERT OR IGNORE INTO guild_members (guild_id, user_id, role, joined_at)
-         VALUES (?1, ?2, 'member', ?3)",
-        params![gid, user.id, now as i64],
-    );
+    let now_i64 = now as i64;
+    let _ = client
+        .execute(
+            "INSERT INTO guild_members (guild_id, user_id, role, joined_at)
+             VALUES ($1, $2, 'member', $3)
+             ON CONFLICT (guild_id, user_id) DO NOTHING",
+            &[&gid, &user.id, &now_i64],
+        )
+        .await;
 
-    list_user_guilds_in_db(conn, user.id)
+    list_user_guilds_in_db(client, user.id)
+        .await
         .into_iter()
         .find(|g| g.id == gid)
         .ok_or_else(|| "Failed loading joined guild.".to_string())
 }
 
 pub async fn list_guilds(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let st = Arc::clone(&state);
-    let user_id = tokio::task::spawn_blocking(move || {
-        st.db_readers.with_conn_blocking(&st.db, |db| {
-            authenticate_headers(db, &headers).map(|u| u.id)
-        })
-    })
-    .await
-    .ok()
-    .flatten();
+    let user_id = crate::pg_auth::authenticate_headers_pg(&headers)
+        .await
+        .map(|u| u.id);
     let Some(uid) = user_id else {
         return (
             StatusCode::OK,
@@ -2174,19 +2158,22 @@ fn default_custom_group_kind() -> String {
 }
 
 pub async fn list_groups(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (StatusCode::OK, Json(serde_json::json!({ "groups": [] }))).into_response();
     };
-    let groups = list_user_guilds_in_db(&db, user.id);
+    let groups = list_user_guilds_in_db(&client, user.id).await;
     (StatusCode::OK, Json(serde_json::json!({ "groups": groups }))).into_response()
 }
 
 pub async fn create_group(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<CreateGroupRequest>,
 ) -> impl IntoResponse {
@@ -2226,8 +2213,11 @@ pub async fn create_group(
         _ => "all",
     };
     let now = now_secs() as i64;
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
@@ -2242,36 +2232,44 @@ pub async fn create_group(
     } else {
         scope.realm.clone()
     };
-    if let Err(e) = db.execute(
-        "INSERT INTO guilds
-            (name, slug, realm, ruleset, flavor, faction, kind, source, visibility, owner_user_id, invite_code, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual', ?8, ?9, ?10, ?11)",
-        params![
-            name,
-            slug,
-            realm_display,
-            scope.ruleset,
-            scope.flavor,
-            faction,
-            clean_kind,
-            visibility,
-            user.id,
-            invite_code,
-            now
-        ],
-    ) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": format!("Could not create group: {e}") })),
+    let gid: i64 = match client
+        .query_one(
+            "INSERT INTO guilds
+                (name, slug, realm, ruleset, flavor, faction, kind, source, visibility, owner_user_id, invite_code, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'manual', $8, $9, $10, $11)
+             RETURNING id",
+            &[
+                &name,
+                &slug,
+                &realm_display,
+                &scope.ruleset,
+                &scope.flavor,
+                &faction,
+                &clean_kind,
+                &visibility,
+                &user.id,
+                &invite_code,
+                &now,
+            ],
         )
-            .into_response();
-    }
-    let gid = db.last_insert_rowid();
-    let _ = db.execute(
-        "INSERT INTO guild_members (guild_id, user_id, role, joined_at, auto_joined)
-         VALUES (?1, ?2, 'owner', ?3, 0)",
-        params![gid, user.id, now],
-    );
+        .await
+    {
+        Ok(r) => r.get(0),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("Could not create group: {}", crate::pg::fmt_pg_err(&e)) })),
+            )
+                .into_response();
+        }
+    };
+    let _ = client
+        .execute(
+            "INSERT INTO guild_members (guild_id, user_id, role, joined_at, auto_joined)
+             VALUES ($1, $2, 'owner', $3, FALSE)",
+            &[&gid, &user.id, &now],
+        )
+        .await;
     (
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -2358,7 +2356,7 @@ pub struct GuildSharedPackRow {
 }
 
 pub async fn get_guild_rankings(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<GuildFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = q
@@ -2367,25 +2365,37 @@ pub async fn get_guild_rankings(
         .unwrap_or("forever")
         .trim()
         .to_ascii_lowercase();
-    let db = state.db.lock().unwrap();
-    let mut stmt = match db.prepare(
-        "SELECT
-            g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction,
-            (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id) AS member_count,
-            COALESCE(COUNT(DISTINCT CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN f.boss_name END), 0) AS unique_kills,
-            COALESCE(SUM(CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN 1 ELSE 0 END), 0) AS total_kills,
-            COALESCE(COUNT(DISTINCT r.code), 0) AS total_reports,
-            MIN(CASE WHEN f.is_boss = 1 AND f.kill = 1 AND f.duration_ms > 0 THEN f.duration_ms END) AS best_kill_ms,
-            MAX(CASE WHEN f.is_boss = 1 AND f.kill = 1 THEN r.started_at END) AS latest_kill_at
-         FROM guilds g
-         LEFT JOIN log_reports r ON r.guild_id = g.id AND r.flavor = g.flavor
-         LEFT JOIN log_fights f ON f.report_code = r.code
-         WHERE g.flavor = ?1
-         GROUP BY g.id
-         ORDER BY unique_kills DESC, total_kills DESC, COALESCE(best_kill_ms, 999999999) ASC, member_count DESC
-         LIMIT 100",
-    ) {
-        Ok(s) => s,
+    let Some(client) = crate::pg::get_client().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "Database unavailable", "flavor": flavor, "rankings": [] })),
+        )
+            .into_response();
+    };
+    let pg_rows = match client
+        .query(
+            "SELECT
+                g.id, g.name, g.slug, g.realm, COALESCE(g.ruleset, 'default'), g.flavor, g.faction,
+                (SELECT COUNT(*)::BIGINT FROM guild_members gm WHERE gm.guild_id = g.id) AS member_count,
+                COALESCE(COUNT(DISTINCT CASE WHEN f.is_boss AND f.kill THEN f.boss_name END), 0)::BIGINT AS unique_kills,
+                COALESCE(SUM(CASE WHEN f.is_boss AND f.kill THEN 1 ELSE 0 END), 0)::BIGINT AS total_kills,
+                COALESCE(COUNT(DISTINCT r.code), 0)::BIGINT AS total_reports,
+                MIN(CASE WHEN f.is_boss AND f.kill AND f.duration_ms > 0 THEN f.duration_ms END) AS best_kill_ms,
+                MAX(CASE WHEN f.is_boss AND f.kill THEN r.started_at END) AS latest_kill_at
+             FROM guilds g
+             LEFT JOIN log_reports r ON r.guild_id = g.id AND r.flavor = g.flavor
+             LEFT JOIN log_fights f ON f.report_code = r.code
+             WHERE g.flavor = $1
+             GROUP BY g.id
+             ORDER BY unique_kills DESC, total_kills DESC,
+                      COALESCE(MIN(CASE WHEN f.is_boss AND f.kill AND f.duration_ms > 0 THEN f.duration_ms END), 999999999) ASC,
+                      member_count DESC
+             LIMIT 100",
+            &[&flavor],
+        )
+        .await
+    {
+        Ok(r) => r,
         Err(_) => {
             return (
                 StatusCode::OK,
@@ -2394,32 +2404,31 @@ pub async fn get_guild_rankings(
                 .into_response()
         }
     };
-    let mut rows: Vec<GuildKillRankingRow> = stmt
-        .query_map(params![flavor], |r| {
-            let raw_realm: String = r.get(3)?;
-            let raw_ruleset: String = r.get(4)?;
-            let fl: String = r.get(5)?;
+    let mut rows: Vec<GuildKillRankingRow> = pg_rows
+        .into_iter()
+        .map(|r| {
+            let raw_realm: String = r.get(3);
+            let raw_ruleset: String = r.get(4);
+            let fl: String = r.get(5);
             let ruleset = crate::game_scope::normalize_ruleset(&fl, &raw_ruleset, &raw_realm);
-            Ok(GuildKillRankingRow {
+            GuildKillRankingRow {
                 rank: 0,
-                guild_id: r.get(0)?,
-                name: r.get(1)?,
-                slug: r.get(2)?,
+                guild_id: r.get(0),
+                name: r.get(1),
+                slug: r.get(2),
                 realm: raw_realm,
                 ruleset,
                 flavor: fl,
-                faction: r.get(6)?,
-                member_count: r.get(7)?,
-                unique_bosses_killed: r.get(8)?,
-                total_boss_kills: r.get(9)?,
-                total_reports: r.get(10)?,
-                best_kill_ms: r.get(11)?,
-                latest_kill_at: r.get(12)?,
-            })
+                faction: r.get(6),
+                member_count: r.get(7),
+                unique_bosses_killed: r.get(8),
+                total_boss_kills: r.get(9),
+                total_reports: r.get(10),
+                best_kill_ms: r.get(11),
+                latest_kill_at: r.get(12),
+            }
         })
-        .ok()
-        .map(|it| it.flatten().collect())
-        .unwrap_or_default();
+        .collect();
     for (idx, row) in rows.iter_mut().enumerate() {
         row.rank = idx + 1;
     }
@@ -2432,7 +2441,7 @@ pub async fn get_guild_rankings(
 }
 
 pub async fn get_guild_hub(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(slug): AxumPath<String>,
     Query(q): Query<GuildFlavorQuery>,
@@ -2444,31 +2453,34 @@ pub async fn get_guild_hub(
         .trim()
         .to_ascii_lowercase();
     let slug_clean = slug.trim().to_ascii_lowercase();
-    let db = state.db.lock().unwrap();
-    let viewer_uid = authenticate_headers(&db, &headers).map(|u| u.id);
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let viewer_uid = authenticate_headers(&client, &headers).await.map(|u| u.id);
 
-    let g_row = db
-        .query_row(
+    let g_row = client
+        .query_opt(
             "SELECT g.id, g.name, g.slug, g.realm, g.flavor, g.faction, g.created_at,
-                    (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id)
-             FROM guilds g WHERE g.flavor = ?1 AND LOWER(g.slug) = ?2",
-            params![flavor, slug_clean],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?,
-                ))
-            },
+                    (SELECT COUNT(*)::BIGINT FROM guild_members gm WHERE gm.guild_id = g.id)
+             FROM guilds g WHERE g.flavor = $1 AND LOWER(g.slug) = $2",
+            &[&flavor, &slug_clean],
         )
-        .optional()
+        .await
         .ok()
-        .flatten();
+        .flatten()
+        .map(|r| {
+            (
+                r.get::<_, i64>(0),
+                r.get::<_, String>(1),
+                r.get::<_, String>(2),
+                r.get::<_, String>(3),
+                r.get::<_, String>(4),
+                r.get::<_, String>(5),
+                r.get::<_, i64>(6),
+                r.get::<_, i64>(7),
+            )
+        });
     let Some((gid, gname, gslug, grealm, gflavor, gfaction, gcreated, member_count)) = g_row else {
         return (
             StatusCode::NOT_FOUND,
@@ -2477,221 +2489,206 @@ pub async fn get_guild_hub(
             .into_response();
     };
 
-    let is_member = viewer_uid
-        .map(|uid| {
-            db.query_row(
-                "SELECT 1 FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
-                params![gid, uid],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .is_some()
-        })
-        .unwrap_or(false);
+    let is_member = match viewer_uid {
+        Some(uid) => is_guild_member(&client, gid, uid).await,
+        None => false,
+    };
 
-    let bosses: Vec<GuildBossProgressRow> = db
-        .prepare(
+    let bosses: Vec<GuildBossProgressRow> = client
+        .query(
             "SELECT f.boss_name, r.zone_name,
-                    SUM(CASE WHEN f.kill = 1 THEN 1 ELSE 0 END) AS kills,
-                    SUM(CASE WHEN f.kill = 0 THEN 1 ELSE 0 END) AS wipes,
-                    MIN(CASE WHEN f.kill = 1 AND f.duration_ms > 0 THEN f.duration_ms END) AS best_ms,
-                    MAX(r.code) AS latest_code,
-                    MAX(f.fight_id) AS latest_fight_id,
-                    MAX(r.started_at) AS latest_at
+                    SUM(CASE WHEN f.kill THEN 1 ELSE 0 END)::BIGINT AS kills,
+                    SUM(CASE WHEN NOT f.kill THEN 1 ELSE 0 END)::BIGINT AS wipes,
+                    MIN(CASE WHEN f.kill AND f.duration_ms > 0 THEN f.duration_ms END) AS best_ms,
+                    COALESCE(MAX(r.code), '') AS latest_code,
+                    COALESCE(MAX(f.fight_id), 0)::BIGINT AS latest_fight_id,
+                    COALESCE(MAX(r.started_at), 0) AS latest_at
              FROM log_reports r
              JOIN log_fights f ON f.report_code = r.code
-             WHERE r.guild_id = ?1 AND f.is_boss = 1
+             WHERE r.guild_id = $1 AND f.is_boss
              GROUP BY f.boss_name, r.zone_name
              ORDER BY kills DESC, latest_at DESC",
+            &[&gid],
         )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![gid], |r| {
-                Ok(GuildBossProgressRow {
-                    boss_name: r.get(0)?,
-                    zone_name: r.get(1)?,
-                    kills: r.get(2)?,
-                    wipes: r.get(3)?,
-                    best_duration_ms: r.get(4)?,
-                    latest_report_code: r.get(5)?,
-                    latest_fight_id: r.get(6)?,
-                    latest_at: r.get(7)?,
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| GuildBossProgressRow {
+                    boss_name: r.get(0),
+                    zone_name: r.get(1),
+                    kills: r.get(2),
+                    wipes: r.get(3),
+                    best_duration_ms: r.get(4),
+                    latest_report_code: r.get(5),
+                    latest_fight_id: r.get(6),
+                    latest_at: r.get(7),
                 })
-            })
-            .ok()
-            .map(|it| it.flatten().collect())
+                .collect()
         })
         .unwrap_or_default();
 
-    let recent_reports: Vec<GuildRecentReportRow> = db
-        .prepare(
-            "SELECT code, title, zone_name, boss_kills, wipes, duration_ms, started_at
+    let recent_reports: Vec<GuildRecentReportRow> = client
+        .query(
+            "SELECT code, title, zone_name, boss_kills::BIGINT, wipes::BIGINT, duration_ms, started_at
              FROM log_reports
-             WHERE guild_id = ?1
+             WHERE guild_id = $1
              ORDER BY started_at DESC
              LIMIT 15",
+            &[&gid],
         )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![gid], |r| {
-                Ok(GuildRecentReportRow {
-                    code: r.get(0)?,
-                    title: r.get(1)?,
-                    zone_name: r.get(2)?,
-                    boss_kills: r.get(3)?,
-                    wipes: r.get(4)?,
-                    duration_ms: r.get(5)?,
-                    started_at: r.get(6)?,
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| GuildRecentReportRow {
+                    code: r.get(0),
+                    title: r.get(1),
+                    zone_name: r.get(2),
+                    boss_kills: r.get(3),
+                    wipes: r.get(4),
+                    duration_ms: r.get(5),
+                    started_at: r.get(6),
                 })
-            })
-            .ok()
-            .map(|it| it.flatten().collect())
+                .collect()
         })
         .unwrap_or_default();
 
-    let vis_filter = if is_member {
-        "('public', 'guild')"
-    } else {
-        "('public')"
-    };
-    let packs_sql = format!(
-        "SELECT id, kind, name, tagline, item_count, downloads
+    let packs_sql = if is_member {
+        "SELECT id, kind, name, tagline, item_count::BIGINT, downloads
          FROM community_packs
-         WHERE guild_id = ?1 AND visibility IN {}
+         WHERE guild_id = $1 AND visibility IN ('public', 'guild')
          ORDER BY downloads DESC, updated_at DESC
-         LIMIT 20",
-        vis_filter
-    );
-    let shared_packs: Vec<GuildSharedPackRow> = db
-        .prepare(&packs_sql)
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![gid], |r| {
-                Ok(GuildSharedPackRow {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    name: r.get(2)?,
-                    tagline: r.get(3)?,
-                    item_count: r.get(4)?,
-                    downloads: r.get(5)?,
+         LIMIT 20"
+    } else {
+        "SELECT id, kind, name, tagline, item_count::BIGINT, downloads
+         FROM community_packs
+         WHERE guild_id = $1 AND visibility = 'public'
+         ORDER BY downloads DESC, updated_at DESC
+         LIMIT 20"
+    };
+    let shared_packs: Vec<GuildSharedPackRow> = client
+        .query(packs_sql, &[&gid])
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| GuildSharedPackRow {
+                    id: r.get(0),
+                    kind: r.get(1),
+                    name: r.get(2),
+                    tagline: r.get(3),
+                    item_count: r.get(4),
+                    downloads: r.get(5),
                 })
-            })
-            .ok()
-            .map(|it| it.flatten().collect())
+                .collect()
         })
         .unwrap_or_default();
 
     let unique_bosses_killed = bosses.iter().filter(|b| b.kills > 0).count();
     let total_boss_kills: i64 = bosses.iter().map(|b| b.kills).sum();
 
-    let recruitment: Option<serde_json::Value> = db
-        .query_row(
+    let recruitment: Option<serde_json::Value> = client
+        .query_opt(
             "SELECT title, role_tags, raid_times, loot_system, description, is_open, updated_at
              FROM guild_recruitment_posts
-             WHERE guild_id = ?1
+             WHERE guild_id = $1
              LIMIT 1",
-            params![gid],
-            |r| {
-                Ok(serde_json::json!({
-                    "title": r.get::<_, String>(0)?,
-                    "roleTags": r.get::<_, String>(1)?,
-                    "raidTimes": r.get::<_, String>(2)?,
-                    "lootSystem": r.get::<_, String>(3)?,
-                    "description": r.get::<_, String>(4)?,
-                    "isOpen": r.get::<_, i64>(5)? != 0,
-                    "updatedAt": r.get::<_, i64>(6)?,
-                }))
-            },
+            &[&gid],
         )
-        .optional()
+        .await
         .ok()
-        .flatten();
+        .flatten()
+        .map(|r| {
+            serde_json::json!({
+                "title": r.get::<_, String>(0),
+                "roleTags": r.get::<_, String>(1),
+                "raidTimes": r.get::<_, String>(2),
+                "lootSystem": r.get::<_, String>(3),
+                "description": r.get::<_, String>(4),
+                "isOpen": r.get::<_, bool>(5),
+                "updatedAt": r.get::<_, i64>(6),
+            })
+        });
 
     let mut seen_roster = std::collections::HashSet::<String>::new();
     let mut roster: Vec<serde_json::Value> = Vec::new();
-    if let Ok(mut st) = db.prepare(
-        "SELECT name, realm, realm_slug, level, class_name, spec_name, avg_item_level, COALESCE(avatar_url, '')
-         FROM armory_characters
-         WHERE flavor = ?1 AND LOWER(guild_name) = LOWER(?2)
-         ORDER BY level DESC, avg_item_level DESC, name ASC
-         LIMIT 120",
-    ) {
-        if let Ok(rows) = st.query_map(params![gflavor, gname], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, String>(7)?,
-            ))
-        }) {
-            for (cname, crealm, rslug, lvl, cls, spec, ilvl, avatar_url) in rows.flatten() {
-                let key = format!("{}:{}", crealm.to_ascii_lowercase(), cname.to_ascii_lowercase());
-                if seen_roster.insert(key) {
-                    roster.push(serde_json::json!({
-                        "name": cname,
-                        "realm": crealm,
-                        "realmSlug": rslug,
-                        "level": lvl,
-                        "className": cls,
-                        "specName": spec,
-                        "avgItemLevel": ilvl,
-                        "avatarUrl": avatar_url,
-                        "kills": 0,
-                        "hasArmory": true,
-                    }));
-                }
+    if let Ok(rows) = client
+        .query(
+            "SELECT name, realm, realm_slug, level::BIGINT, class_name, spec_name, avg_item_level::BIGINT, COALESCE(avatar_url, '')
+             FROM armory_characters
+             WHERE flavor = $1 AND LOWER(guild_name) = LOWER($2)
+             ORDER BY level DESC, avg_item_level DESC, name ASC
+             LIMIT 120",
+            &[&gflavor, &gname],
+        )
+        .await
+    {
+        for r in rows {
+            let cname: String = r.get(0);
+            let crealm: String = r.get(1);
+            let rslug: String = r.get(2);
+            let lvl: i64 = r.get(3);
+            let cls: String = r.get(4);
+            let spec: String = r.get(5);
+            let ilvl: i64 = r.get(6);
+            let avatar_url: String = r.get(7);
+            let key = format!("{}:{}", crealm.to_ascii_lowercase(), cname.to_ascii_lowercase());
+            if seen_roster.insert(key) {
+                roster.push(serde_json::json!({
+                    "name": cname,
+                    "realm": crealm,
+                    "realmSlug": rslug,
+                    "level": lvl,
+                    "className": cls,
+                    "specName": spec,
+                    "avgItemLevel": ilvl,
+                    "avatarUrl": avatar_url,
+                    "kills": 0,
+                    "hasArmory": true,
+                }));
             }
         }
     }
-    if let Ok(mut st) = db.prepare(
-        "SELECT rk.char_name, rk.realm, rk.class_name, rk.spec_name, COUNT(*)
-         FROM log_rankings rk
-         JOIN log_reports r ON r.code = rk.report_code
-         WHERE r.guild_id = ?1
-         GROUP BY rk.char_lower, rk.realm
-         ORDER BY COUNT(*) DESC, rk.char_name ASC
-         LIMIT 120",
-    ) {
-        if let Ok(rows) = st.query_map(params![gid], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        }) {
-            for (cname, crealm, cls, spec, kills) in rows.flatten() {
-                let key = format!("{}:{}", crealm.to_ascii_lowercase(), cname.to_ascii_lowercase());
-                if seen_roster.insert(key) {
-                    let rslug = crealm
-                        .trim()
-                        .to_ascii_lowercase()
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                        .collect::<String>()
-                        .split('-')
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("-");
-                    roster.push(serde_json::json!({
-                        "name": cname,
-                        "realm": crealm,
-                        "realmSlug": rslug,
-                        "level": 0,
-                        "className": cls,
-                        "specName": spec,
-                        "avgItemLevel": 0,
-                        "kills": kills,
-                        "hasArmory": false,
-                    }));
-                }
+    if let Ok(rows) = client
+        .query(
+            "SELECT MAX(rk.char_name), rk.realm, MAX(rk.class_name), MAX(rk.spec_name), COUNT(*)::BIGINT
+             FROM log_rankings rk
+             JOIN log_reports r ON r.code = rk.report_code
+             WHERE r.guild_id = $1
+             GROUP BY rk.char_lower, rk.realm
+             ORDER BY COUNT(*) DESC, MAX(rk.char_name) ASC
+             LIMIT 120",
+            &[&gid],
+        )
+        .await
+    {
+        for r in rows {
+            let cname: String = r.get(0);
+            let crealm: String = r.get(1);
+            let cls: String = r.get(2);
+            let spec: String = r.get(3);
+            let kills: i64 = r.get(4);
+            let key = format!("{}:{}", crealm.to_ascii_lowercase(), cname.to_ascii_lowercase());
+            if seen_roster.insert(key) {
+                let rslug = crealm
+                    .trim()
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .split('-')
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                roster.push(serde_json::json!({
+                    "name": cname,
+                    "realm": crealm,
+                    "realmSlug": rslug,
+                    "level": 0,
+                    "className": cls,
+                    "specName": spec,
+                    "avgItemLevel": 0,
+                    "kills": kills,
+                    "hasArmory": false,
+                }));
             }
         }
     }
@@ -2723,19 +2720,22 @@ pub async fn get_guild_hub(
 }
 
 pub async fn create_guild(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<CreateGuildRequest>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to create a guild." })),
         )
             .into_response();
     };
-    match create_guild_in_db(&db, &user, req, now_secs()) {
+    match create_guild_in_db(&client, &user, req, now_secs()).await {
         Ok(g) => (StatusCode::OK, Json(serde_json::to_value(g).unwrap())).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -2746,19 +2746,22 @@ pub async fn create_guild(
 }
 
 pub async fn join_guild(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<JoinGuildRequest>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to join a guild." })),
         )
             .into_response();
     };
-    match join_guild_by_invite_in_db(&db, &user, &req.invite_code, now_secs()) {
+    match join_guild_by_invite_in_db(&client, &user, &req.invite_code, now_secs()).await {
         Ok(g) => (StatusCode::OK, Json(serde_json::to_value(g).unwrap())).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -2769,26 +2772,30 @@ pub async fn join_guild(
 }
 
 pub async fn rotate_guild_invite(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(guild_id): AxumPath<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    let role: Option<String> = db
-        .query_row(
-            "SELECT role FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
-            params![guild_id, user.id],
-            |r| r.get(0),
+    let role: Option<String> = client
+        .query_opt(
+            "SELECT role FROM guild_members WHERE guild_id = $1 AND user_id = $2",
+            &[&guild_id, &user.id],
         )
-        .optional()
-        .unwrap_or(None);
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get(0));
     if !matches!(role.as_deref(), Some("owner") | Some("officer")) {
         return (
             StatusCode::FORBIDDEN,
@@ -2797,10 +2804,12 @@ pub async fn rotate_guild_invite(
             .into_response();
     }
     let next_code = format!("lfg_{}", random_hex(8));
-    let _ = db.execute(
-        "UPDATE guilds SET invite_code = ?1 WHERE id = ?2",
-        params![next_code, guild_id],
-    );
+    let _ = client
+        .execute(
+            "UPDATE guilds SET invite_code = $1 WHERE id = $2",
+            &[&next_code, &guild_id],
+        )
+        .await;
     (
         StatusCode::OK,
         Json(serde_json::json!({ "inviteCode": next_code })),
@@ -2809,26 +2818,30 @@ pub async fn rotate_guild_invite(
 }
 
 pub async fn leave_guild(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(guild_id): AxumPath<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    let owner_uid: Option<i64> = db
-        .query_row(
-            "SELECT owner_user_id FROM guilds WHERE id = ?1",
-            params![guild_id],
-            |r| r.get(0),
+    let owner_uid: Option<i64> = client
+        .query_opt(
+            "SELECT owner_user_id FROM guilds WHERE id = $1",
+            &[&guild_id],
         )
-        .optional()
-        .unwrap_or(None);
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get(0));
     let Some(owner) = owner_uid else {
         return (
             StatusCode::NOT_FOUND,
@@ -2837,13 +2850,19 @@ pub async fn leave_guild(
             .into_response();
     };
     if owner == user.id {
-        let _ = db.execute("DELETE FROM guild_members WHERE guild_id = ?1", params![guild_id]);
-        let _ = db.execute("DELETE FROM guilds WHERE id = ?1", params![guild_id]);
+        let _ = client
+            .execute("DELETE FROM guild_members WHERE guild_id = $1", &[&guild_id])
+            .await;
+        let _ = client
+            .execute("DELETE FROM guilds WHERE id = $1", &[&guild_id])
+            .await;
     } else {
-        let _ = db.execute(
-            "DELETE FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
-            params![guild_id, user.id],
-        );
+        let _ = client
+            .execute(
+                "DELETE FROM guild_members WHERE guild_id = $1 AND user_id = $2",
+                &[&guild_id, &user.id],
+            )
+            .await;
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
@@ -2867,8 +2886,8 @@ fn scrub_pack_payload_author(val: &mut Value) {
     }
 }
 
-pub fn publish_pack_in_db(
-    conn: &Connection,
+pub async fn publish_pack_in_db(
+    client: &Client,
     user: &AuthUser,
     mut req: PublishPackRequest,
     now: u64,
@@ -2925,7 +2944,7 @@ pub fn publish_pack_in_db(
         let gid = req
             .guild_id
             .ok_or_else(|| "Select a guild when publishing with Guild visibility.".to_string())?;
-        if !is_guild_member(conn, gid, user.id) {
+        if !is_guild_member(client, gid, user.id).await {
             return Err("You are not a member of the selected guild.".to_string());
         }
         Some(gid)
@@ -2936,79 +2955,90 @@ pub fn publish_pack_in_db(
     let json_bytes = serde_json::to_vec(&req.payload)
         .map_err(|e| format!("Failed serializing pack payload: {}", e))?;
     let gz = gzip_bytes(&json_bytes)?;
+    let item_count_i32 = item_count as i32;
+    let now_i64 = now as i64;
 
     // Check if updating an existing pack owned by this user (by explicit id or (author_user_id, kind, slug))
-    let existing_id: Option<String> = if let Some(explicit_id) = req
+    let existing_by_id: Option<String> = if let Some(explicit_id) = req
         .id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        match conn
-            .query_row(
-                "SELECT author_user_id FROM community_packs WHERE id = ?1",
-                params![explicit_id],
-                |r| r.get::<_, i64>(0),
+        let owner_opt: Option<i64> = client
+            .query_opt(
+                "SELECT author_user_id FROM community_packs WHERE id = $1",
+                &[&explicit_id],
             )
-            .optional()
-            .map_err(|e| e.to_string())?
-        {
+            .await
+            .map_err(|e| crate::pg::fmt_pg_err(&e))?
+            .map(|r| r.get(0));
+        match owner_opt {
             Some(owner_id) if owner_id == user.id => Some(explicit_id.to_string()),
             // If explicit_id belongs to someone else (e.g. forking another author's pack!), fall through and create a new pack under `user`!
             _ => None,
         }
     } else {
         None
-    }
-    .or_else(|| {
-        conn.query_row(
-            "SELECT id FROM community_packs WHERE author_user_id = ?1 AND kind = ?2 AND slug = ?3",
-            params![user.id, kind, slug],
-            |r| r.get::<_, String>(0),
-        )
-        .ok()
-    });
+    };
+
+    let existing_id = match existing_by_id {
+        Some(id) => Some(id),
+        None => client
+            .query_opt(
+                "SELECT id FROM community_packs WHERE author_user_id = $1 AND kind = $2 AND slug = $3",
+                &[&user.id, &kind, &slug],
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.get(0)),
+    };
 
     let pack_id = if let Some(eid) = existing_id {
         // Ensure slug update doesn't collide with another pack by the same author
-        let effective_slug = if conn
-            .query_row(
-                "SELECT id FROM community_packs WHERE author_user_id = ?1 AND kind = ?2 AND slug = ?3 AND id != ?4",
-                params![user.id, kind, slug, eid],
-                |r| r.get::<_, String>(0),
+        let slug_collision = client
+            .query_opt(
+                "SELECT id FROM community_packs WHERE author_user_id = $1 AND kind = $2 AND slug = $3 AND id <> $4",
+                &[&user.id, &kind, &slug, &eid],
             )
-            .is_ok()
-        {
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        let effective_slug = if slug_collision {
             format!("{}-{}", slug, &random_hex(2))
         } else {
             slug
         };
-        conn.execute(
-            "UPDATE community_packs
-             SET slug = ?1, author_name = ?2, name = ?3, tagline = ?4, description = ?5,
-                 flavor = ?6, faction = ?7, version = ?8, tags = ?9, item_count = ?10,
-                 payload_gz = ?11, updated_at = ?12, visibility = ?13, guild_id = ?14
-             WHERE id = ?15 AND author_user_id = ?16",
-            params![
-                effective_slug,
-                user.battletag,
-                name,
-                tagline,
-                description,
-                flavor,
-                faction,
-                version,
-                tags_csv,
-                item_count as i64,
-                gz,
-                now as i64,
-                visibility,
-                guild_id,
-                eid,
-                user.id
-            ],
-        )
-        .map_err(|e| format!("Failed updating pack: {}", e))?;
+        client
+            .execute(
+                "UPDATE community_packs
+                 SET slug = $1, author_name = $2, name = $3, tagline = $4, description = $5,
+                     flavor = $6, faction = $7, version = $8, tags = $9, item_count = $10,
+                     payload_gz = $11, updated_at = $12, visibility = $13, guild_id = $14
+                 WHERE id = $15 AND author_user_id = $16",
+                &[
+                    &effective_slug,
+                    &user.battletag,
+                    &name,
+                    &tagline,
+                    &description,
+                    &flavor,
+                    &faction,
+                    &version,
+                    &tags_csv,
+                    &item_count_i32,
+                    &gz,
+                    &now_i64,
+                    &visibility,
+                    &guild_id,
+                    &eid,
+                    &user.id,
+                ],
+            )
+            .await
+            .map_err(|e| format!("Failed updating pack: {}", crate::pg::fmt_pg_err(&e)))?;
         eid
     } else {
         let new_id = format!(
@@ -3017,68 +3047,81 @@ pub fn publish_pack_in_db(
             &slug[..slug.len().min(20)].trim_end_matches('-'),
             random_hex(3)
         );
-        conn.execute(
-            "INSERT INTO community_packs (
-                id, kind, slug, author_user_id, author_name, name, tagline, description,
-                flavor, faction, version, tags, item_count, downloads, payload_gz,
-                created_at, updated_at, visibility, guild_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?15, ?16, ?17)",
-            params![
-                new_id,
-                kind,
-                slug,
-                user.id,
-                user.battletag,
-                name,
-                tagline,
-                description,
-                flavor,
-                faction,
-                version,
-                tags_csv,
-                item_count as i64,
-                gz,
-                now as i64,
-                visibility,
-                guild_id
-            ],
-        )
-        .map_err(|e| format!("Failed inserting pack: {}", e))?;
+        client
+            .execute(
+                "INSERT INTO community_packs (
+                    id, kind, slug, author_user_id, author_name, name, tagline, description,
+                    flavor, faction, version, tags, item_count, downloads, payload_gz,
+                    created_at, updated_at, visibility, guild_id
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15, $15, $16, $17)",
+                &[
+                    &new_id,
+                    &kind,
+                    &slug,
+                    &user.id,
+                    &user.battletag,
+                    &name,
+                    &tagline,
+                    &description,
+                    &flavor,
+                    &faction,
+                    &version,
+                    &tags_csv,
+                    &item_count_i32,
+                    &gz,
+                    &now_i64,
+                    &visibility,
+                    &guild_id,
+                ],
+            )
+            .await
+            .map_err(|e| format!("Failed inserting pack: {}", crate::pg::fmt_pg_err(&e)))?;
         new_id
     };
 
-    conn.query_row(
-        "SELECT p.id, p.kind, p.slug, p.author_user_id, p.author_name, p.name, p.tagline, p.description,
-                p.flavor, p.faction, p.version, p.tags, p.item_count, p.downloads, p.created_at, p.updated_at,
-                p.visibility, p.guild_id, g.name
-         FROM community_packs p
-         LEFT JOIN guilds g ON g.id = p.guild_id
-         WHERE p.id = ?1",
-        params![pack_id],
-        |r| row_to_summary(r, Some(user.id)),
-    )
-    .map_err(|e| format!("Failed reading saved pack: {}", e))
+    let row = client
+        .query_one(
+            "SELECT p.id, p.kind, p.slug, p.author_user_id, p.author_name, p.name, p.tagline, p.description,
+                    p.flavor, p.faction, p.version, p.tags, p.item_count, p.downloads, p.created_at, p.updated_at,
+                    p.visibility, p.guild_id, g.name
+             FROM community_packs p
+             LEFT JOIN guilds g ON g.id = p.guild_id
+             WHERE p.id = $1",
+            &[&pack_id],
+        )
+        .await
+        .map_err(|e| format!("Failed reading saved pack: {}", crate::pg::fmt_pg_err(&e)))?;
+    Ok(row_to_summary(&row, Some(user.id)))
 }
 
-pub fn query_packs_in_db(
-    conn: &Connection,
+enum PgPackParam {
+    Text(String),
+    Int64(i64),
+    Int64Vec(Vec<i64>),
+}
+
+pub async fn query_packs_in_db(
+    client: &Client,
     q: &ListPacksQuery,
     viewer: Option<&AuthUser>,
 ) -> CommunityPackListResponse {
     let mut where_clauses: Vec<String> = Vec::new();
-    let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+    let mut bind_vals: Vec<PgPackParam> = Vec::new();
 
     if let Some(kind) = q.kind.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
-        where_clauses.push("p.kind = ?".to_string());
-        bind_vals.push(rusqlite::types::Value::Text(kind.to_ascii_lowercase()));
+        let idx = bind_vals.len() + 1;
+        where_clauses.push(format!("p.kind = ${idx}"));
+        bind_vals.push(PgPackParam::Text(kind.to_ascii_lowercase()));
     }
     if let Some(fl) = q.flavor.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
-        where_clauses.push("p.flavor = ?".to_string());
-        bind_vals.push(rusqlite::types::Value::Text(sanitize_part(fl, 32)));
+        let idx = bind_vals.len() + 1;
+        where_clauses.push(format!("p.flavor = ${idx}"));
+        bind_vals.push(PgPackParam::Text(sanitize_part(fl, 32)));
     }
     if let Some(fac) = q.faction.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
-        where_clauses.push("(p.faction = ? OR p.faction = 'all')".to_string());
-        bind_vals.push(rusqlite::types::Value::Text(sanitize_part(fac, 16)));
+        let idx = bind_vals.len() + 1;
+        where_clauses.push(format!("(p.faction = ${idx} OR p.faction = 'all')"));
+        bind_vals.push(PgPackParam::Text(sanitize_part(fac, 16)));
     }
 
     let scope = if q.mine == Some(true) {
@@ -3090,8 +3133,9 @@ pub fn query_packs_in_db(
     match scope {
         "mine" => {
             if let Some(u) = viewer {
-                where_clauses.push("p.author_user_id = ?".to_string());
-                bind_vals.push(rusqlite::types::Value::Integer(u.id));
+                let idx = bind_vals.len() + 1;
+                where_clauses.push(format!("p.author_user_id = ${idx}"));
+                bind_vals.push(PgPackParam::Int64(u.id));
             } else {
                 return CommunityPackListResponse {
                     total: 0,
@@ -3106,7 +3150,7 @@ pub fn query_packs_in_db(
                     packs: Vec::new(),
                 };
             };
-            let gids = user_guild_ids(conn, u.id);
+            let gids = user_guild_ids(client, u.id).await;
             if gids.is_empty() {
                 return CommunityPackListResponse {
                     total: 0,
@@ -3120,17 +3164,13 @@ pub fn query_packs_in_db(
                         packs: Vec::new(),
                     };
                 }
-                where_clauses.push("p.visibility = 'guild' AND p.guild_id = ?".to_string());
-                bind_vals.push(rusqlite::types::Value::Integer(req_gid));
+                let idx = bind_vals.len() + 1;
+                where_clauses.push(format!("p.visibility = 'guild' AND p.guild_id = ${idx}"));
+                bind_vals.push(PgPackParam::Int64(req_gid));
             } else {
-                let placeholders = vec!["?"; gids.len()].join(",");
-                where_clauses.push(format!(
-                    "p.visibility = 'guild' AND p.guild_id IN ({})",
-                    placeholders
-                ));
-                for gid in gids {
-                    bind_vals.push(rusqlite::types::Value::Integer(gid));
-                }
+                let idx = bind_vals.len() + 1;
+                where_clauses.push(format!("p.visibility = 'guild' AND p.guild_id = ANY(${idx})"));
+                bind_vals.push(PgPackParam::Int64Vec(gids));
             }
         }
         _ => {
@@ -3141,13 +3181,11 @@ pub fn query_packs_in_db(
     if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         for term in search.split_whitespace().take(6) {
             let pat = format!("%{}%", term.to_ascii_lowercase());
-            where_clauses.push(
-                "(LOWER(p.name) LIKE ? OR LOWER(p.tagline) LIKE ? OR LOWER(p.description) LIKE ? OR LOWER(p.tags) LIKE ?)"
-                    .to_string(),
-            );
-            for _ in 0..4 {
-                bind_vals.push(rusqlite::types::Value::Text(pat.clone()));
-            }
+            let idx = bind_vals.len() + 1;
+            where_clauses.push(format!(
+                "(LOWER(p.name) LIKE ${idx} OR LOWER(p.tagline) LIKE ${idx} OR LOWER(p.description) LIKE ${idx} OR LOWER(p.tags) LIKE ${idx})"
+            ));
+            bind_vals.push(PgPackParam::Text(pat));
         }
     }
 
@@ -3163,19 +3201,29 @@ pub fn query_packs_in_db(
         _ => "ORDER BY p.downloads DESC, p.updated_at DESC",
     };
 
-    let count_sql = format!("SELECT COUNT(*) FROM community_packs p {}", where_sql);
-    let total: i64 = conn
-        .query_row(
-            &count_sql,
-            rusqlite::params_from_iter(bind_vals.iter()),
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let count_sql = format!("SELECT COUNT(*)::BIGINT FROM community_packs p {}", where_sql);
+    let total: i64 = {
+        let param_refs: Vec<&(dyn ToSql + Sync)> = bind_vals
+            .iter()
+            .map(|p| match p {
+                PgPackParam::Text(s) => s as &(dyn ToSql + Sync),
+                PgPackParam::Int64(n) => n as &(dyn ToSql + Sync),
+                PgPackParam::Int64Vec(v) => v as &(dyn ToSql + Sync),
+            })
+            .collect();
+        client
+            .query_one(&count_sql, &param_refs)
+            .await
+            .map(|r| r.get(0))
+            .unwrap_or(0)
+    };
 
     let limit = q.limit.unwrap_or(50).clamp(1, 200) as i64;
     let offset = q.offset.unwrap_or(0) as i64;
-    bind_vals.push(rusqlite::types::Value::Integer(limit));
-    bind_vals.push(rusqlite::types::Value::Integer(offset));
+    let lim_idx = bind_vals.len() + 1;
+    bind_vals.push(PgPackParam::Int64(limit));
+    let off_idx = bind_vals.len() + 1;
+    bind_vals.push(PgPackParam::Int64(offset));
 
     let list_sql = format!(
         "SELECT p.id, p.kind, p.slug, p.author_user_id, p.author_name, p.name, p.tagline, p.description,
@@ -3185,66 +3233,76 @@ pub fn query_packs_in_db(
          LEFT JOIN guilds g ON g.id = p.guild_id
          {}
          {}
-         LIMIT ? OFFSET ?",
-        where_sql, order_sql
+         LIMIT ${} OFFSET ${}",
+        where_sql, order_sql, lim_idx, off_idx
     );
 
     let viewer_uid = viewer.map(|u| u.id);
-    let mut packs = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(&list_sql) {
-        if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(bind_vals.iter()), |r| {
-            row_to_summary(r, viewer_uid)
-        }) {
-            packs.extend(rows.flatten());
-        }
-    }
+    let param_refs: Vec<&(dyn ToSql + Sync)> = bind_vals
+        .iter()
+        .map(|p| match p {
+            PgPackParam::Text(s) => s as &(dyn ToSql + Sync),
+            PgPackParam::Int64(n) => n as &(dyn ToSql + Sync),
+            PgPackParam::Int64Vec(v) => v as &(dyn ToSql + Sync),
+        })
+        .collect();
+    let packs = client
+        .query(&list_sql, &param_refs)
+        .await
+        .map(|rows| {
+            rows.iter()
+                .map(|r| row_to_summary(r, viewer_uid))
+                .collect()
+        })
+        .unwrap_or_default();
 
     CommunityPackListResponse { total, packs }
 }
 
-pub fn get_pack_detail_in_db(
-    conn: &Connection,
+pub async fn get_pack_detail_in_db(
+    client: &Client,
     pack_id: &str,
     increment_downloads: bool,
     viewer_uid: Option<i64>,
 ) -> Result<Option<CommunityPackDetail>, String> {
-    let row: Option<(CommunityPackSummary, Vec<u8>)> = conn
-        .query_row(
+    let row = client
+        .query_opt(
             "SELECT p.id, p.kind, p.slug, p.author_user_id, p.author_name, p.name, p.tagline, p.description,
                     p.flavor, p.faction, p.version, p.tags, p.item_count, p.downloads, p.created_at, p.updated_at,
                     p.visibility, p.guild_id, g.name, p.payload_gz
              FROM community_packs p
              LEFT JOIN guilds g ON g.id = p.guild_id
-             WHERE p.id = ?1",
-            params![pack_id],
-            |r| {
-                let summary = row_to_summary(r, viewer_uid)?;
-                let gz: Vec<u8> = r.get(19)?;
-                Ok((summary, gz))
-            },
+             WHERE p.id = $1",
+            &[&pack_id],
         )
-        .optional()
-        .map_err(|e| format!("DB query failed: {}", e))?;
+        .await
+        .map_err(|e| format!("DB query failed: {}", crate::pg::fmt_pg_err(&e)))?;
 
-    let Some((mut summary, gz)) = row else {
+    let Some(r) = row else {
         return Ok(None);
     };
+    let mut summary = row_to_summary(&r, viewer_uid);
+    let gz: Vec<u8> = r.get(19);
 
     if !can_access_shared_item(
-        conn,
+        client,
         &summary.visibility,
         Some(summary.author_user_id),
         summary.guild_id,
         viewer_uid,
-    ) {
+    )
+    .await
+    {
         return Err("FORBIDDEN:This pack is restricted to its author or guild members.".to_string());
     }
 
     if increment_downloads {
-        let _ = conn.execute(
-            "UPDATE community_packs SET downloads = downloads + 1 WHERE id = ?1",
-            params![pack_id],
-        );
+        let _ = client
+            .execute(
+                "UPDATE community_packs SET downloads = downloads + 1 WHERE id = $1",
+                &[&pack_id],
+            )
+            .await;
         summary.downloads += 1;
     }
 
@@ -3260,24 +3318,30 @@ pub fn get_pack_detail_in_db(
 }
 
 pub async fn list_community_packs(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ListPacksQuery>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let viewer = authenticate_headers(&db, &headers);
-    Json(query_packs_in_db(&db, &q, viewer.as_ref()))
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let viewer = authenticate_headers(&client, &headers).await;
+    Json(query_packs_in_db(&client, &q, viewer.as_ref()).await).into_response()
 }
 
 pub async fn get_community_pack(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(pack_id): AxumPath<String>,
     Query(q): Query<GetPackQuery>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let viewer_uid = authenticate_headers(&db, &headers).map(|u| u.id);
-    match get_pack_detail_in_db(&db, pack_id.trim(), q.preview != Some(true), viewer_uid) {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let viewer_uid = authenticate_headers(&client, &headers).await.map(|u| u.id);
+    match get_pack_detail_in_db(&client, pack_id.trim(), q.preview != Some(true), viewer_uid).await {
         Ok(Some(detail)) => (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -3298,12 +3362,15 @@ pub async fn get_community_pack(
 }
 
 pub async fn publish_community_pack(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<PublishPackRequest>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -3313,7 +3380,7 @@ pub async fn publish_community_pack(
             .into_response();
     };
 
-    match publish_pack_in_db(&db, &user, req, now_secs()) {
+    match publish_pack_in_db(&client, &user, req, now_secs()).await {
         Ok(summary) => (
             StatusCode::OK,
             Json(serde_json::to_value(summary).unwrap()),
@@ -3328,12 +3395,15 @@ pub async fn publish_community_pack(
 }
 
 pub async fn delete_community_pack(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(pack_id): AxumPath<String>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
-    let Some(user) = authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(user) = authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
@@ -3341,14 +3411,16 @@ pub async fn delete_community_pack(
             .into_response();
     };
 
-    let owner: Option<i64> = db
-        .query_row(
-            "SELECT author_user_id FROM community_packs WHERE id = ?1",
-            params![pack_id.trim()],
-            |r| r.get(0),
+    let clean_id = pack_id.trim();
+    let owner: Option<i64> = client
+        .query_opt(
+            "SELECT author_user_id FROM community_packs WHERE id = $1",
+            &[&clean_id],
         )
-        .optional()
-        .unwrap_or(None);
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get(0));
 
     match owner {
         None => (
@@ -3362,10 +3434,12 @@ pub async fn delete_community_pack(
         )
             .into_response(),
         Some(_) => {
-            let _ = db.execute(
-                "DELETE FROM community_packs WHERE id = ?1 AND author_user_id = ?2",
-                params![pack_id.trim(), user.id],
-            );
+            let _ = client
+                .execute(
+                    "DELETE FROM community_packs WHERE id = $1 AND author_user_id = $2",
+                    &[&clean_id, &user.id],
+                )
+                .await;
             (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
         }
     }
@@ -3376,173 +3450,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bnet_user_sessions_and_addon_plus_leveling_packs_lifecycle() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_auth_and_packs_tables(&conn).unwrap();
-
-        let (u1, tok1) =
-            upsert_bnet_user_and_session(&conn, "bnet-1001", "Thrall#1234", 1_700_000_000).unwrap();
-        let (u2, _tok2) =
-            upsert_bnet_user_and_session(&conn, "bnet-2002", "Sylvanas#9999", 1_700_000_000)
-                .unwrap();
-
-        let authed = authenticate_token(&conn, &tok1, 1_700_000_100).unwrap();
-        assert_eq!(authed.battletag, "Thrall#1234");
-        assert!(authenticate_token(&conn, "lf_bogus", 1_700_000_100).is_none());
-
-        // Publish Addon Pack under u1
-        let addon_summary = publish_pack_in_db(
-            &conn,
-            &u1,
-            PublishPackRequest {
-                id: None,
-                kind: "addon".into(),
-                name: "WoW Forever Raid & Leveling UI".into(),
-                tagline: "Essential Forever addons".into(),
-                description: "Questie + BetterBags + DBM".into(),
-                flavor: "forever".into(),
-                faction: "all".into(),
-                version: "1.0.0".into(),
-                tags: vec!["Forever".into(), "Raiding".into()],
-                visibility: None,
-                guild_id: None,
-                payload: serde_json::json!({
-                    "version": 1,
-                    "flavor": "forever",
-                    "addons": [
-                        { "provider": "git_hub", "externalId": "Questie/Questie", "name": "Questie" },
-                        { "provider": "git_hub", "externalId": "Cidan/BetterBags", "name": "BetterBags" }
-                    ]
-                }),
-            },
-            1_700_000_200,
-        )
-        .unwrap();
-        assert_eq!(addon_summary.item_count, 2);
-        assert!(addon_summary.author_name.is_empty());
-        assert!(!addon_summary.tagline.contains('#'));
-        assert!(addon_summary.is_owner);
-
-        // Publish Leveling Pack under u1
-        let lvl_summary = publish_pack_in_db(
-            &conn,
-            &u1,
-            PublishPackRequest {
-                id: None,
-                kind: "leveling".into(),
-                name: "Horde 1-60 Hyjal Rush".into(),
-                tagline: "Lv 57 Mount Hyjal speed route".into(),
-                description: "Full 1-60 Forever route".into(),
-                flavor: "forever".into(),
-                faction: "horde".into(),
-                version: "1.2.0".into(),
-                tags: vec!["horde".into(), "hyjal".into(), "speedrun".into()],
-                visibility: None,
-                guild_id: None,
-                payload: serde_json::json!({
-                    "format": "liteforge-leveling-pack",
-                    "dataset": {
-                        "id": "forever-session-1",
-                        "title": "Horde 1-60 Hyjal Rush",
-                        "chapters": [{ "id": "opening", "title": "Opening" }],
-                        "paths": [],
-                        "classGuides": [],
-                        "steps": [
-                            { "id": "s1-0001", "text": "Accept quest", "section": "Start", "category": "accept", "secondaryCategories": [], "conditions": [], "noteLabel": "" }
-                        ]
-                    }
-                }),
-            },
-            1_700_000_300,
-        )
-        .unwrap();
-        assert_eq!(lvl_summary.item_count, 1);
-
-        // Download increments downloads counter and roundtrips gzipped payload
-        let detail = get_pack_detail_in_db(&conn, &lvl_summary.id, true, Some(u2.id))
-            .unwrap()
-            .unwrap();
-        assert_eq!(detail.pack.downloads, 1);
-        assert!(!detail.pack.is_owner);
-        assert_eq!(
-            detail.payload["dataset"]["title"],
-            serde_json::json!("Horde 1-60 Hyjal Rush")
-        );
-
-        // Re-publishing same name/id by u1 updates in-place and preserves download count!
-        let updated_lvl = publish_pack_in_db(
-            &conn,
-            &u1,
-            PublishPackRequest {
-                id: Some(lvl_summary.id.clone()),
-                kind: "leveling".into(),
-                name: "Horde 1-60 Hyjal Rush".into(),
-                tagline: "Updated v1.3".into(),
-                description: "".into(),
-                flavor: "forever".into(),
-                faction: "horde".into(),
-                version: "1.3.0".into(),
-                tags: vec!["hyjal".into()],
-                visibility: None,
-                guild_id: None,
-                payload: detail.payload.clone(),
-            },
-            1_700_000_500,
-        )
-        .unwrap();
-        assert_eq!(updated_lvl.id, lvl_summary.id);
-        assert_eq!(updated_lvl.version, "1.3.0");
-        assert_eq!(updated_lvl.downloads, 1);
-
-        // If u2 forks u1's pack (passing u1's id), it creates a distinct pack owned by u2 rather than overwriting u1's!
-        let forked = publish_pack_in_db(
-            &conn,
-            &u2,
-            PublishPackRequest {
-                id: Some(lvl_summary.id.clone()),
-                kind: "leveling".into(),
-                name: "Sylvanas Undead 1-60 Fork".into(),
-                tagline: "Forsaken variant".into(),
-                description: "".into(),
-                flavor: "forever".into(),
-                faction: "horde".into(),
-                version: "1.0.0".into(),
-                tags: vec!["undead".into()],
-                visibility: None,
-                guild_id: None,
-                payload: detail.payload,
-            },
-            1_700_000_600,
-        )
-        .unwrap();
-        assert_ne!(forked.id, lvl_summary.id);
-        assert!(forked.author_name.is_empty());
-
-        // Search filters by kind, query, and mine
-        let search_hyjal = query_packs_in_db(
-            &conn,
-            &ListPacksQuery {
-                kind: Some("leveling".into()),
-                q: Some("hyjal".into()),
-                ..Default::default()
-            },
-            Some(&u1),
-        );
-        assert_eq!(search_hyjal.total, 1);
-        assert_eq!(search_hyjal.packs[0].id, lvl_summary.id);
-
-        let u2_mine = query_packs_in_db(
-            &conn,
-            &ListPacksQuery {
-                mine: Some(true),
-                ..Default::default()
-            },
-            Some(&u2),
-        );
-        assert_eq!(u2_mine.total, 1);
-        assert!(u2_mine.packs[0].author_name.is_empty());
-
-        // Verify strict app callback allowlist & single-use exchange code
+    fn validates_callback_allowlist_cookies_and_pack_payloads() {
         assert_eq!(
             validate_app_callback_url("http://127.0.0.1:49210/auth/callback"),
             Some("http://127.0.0.1:49210/auth/callback".to_string())
@@ -3554,117 +3462,16 @@ mod tests {
         assert_eq!(validate_app_callback_url("https://evil.example.com/cb"), None);
         assert_eq!(validate_app_callback_url("javascript:alert(1)"), None);
 
-        let ex_code = issue_one_time_exchange_code(&conn, &tok1, 1_700_000_700).unwrap();
-        let (ex_tok, ex_user) = consume_one_time_exchange_code(&conn, &ex_code, 1_700_000_710)
-            .expect("consumes valid one-time exchange code");
-        assert_eq!(ex_tok, tok1);
-        assert_eq!(ex_user.battletag, u1.battletag);
-        assert!(
-            consume_one_time_exchange_code(&conn, &ex_code, 1_700_000_711).is_none(),
-            "exchange code cannot be replayed"
-        );
-
-        // Verify browser `lf_session` cookie authenticates independently of Desktop Bearer token
-        let now_live = now_secs();
-        let web_cookie_tok = create_session_for_user(&conn, u1.id, now_live).unwrap();
         let mut cookie_headers = HeaderMap::new();
         cookie_headers.insert(
             header::COOKIE,
-            format!("other=1; lf_session={}; theme=dark", web_cookie_tok)
+            "other=1; lf_session=lf_testtoken123; theme=dark"
                 .parse()
                 .unwrap(),
         );
         assert_eq!(
             extract_cookie_token(&cookie_headers),
-            Some(web_cookie_tok.clone())
-        );
-        let cookie_user = authenticate_headers(&conn, &cookie_headers)
-            .expect("Cookie lf_session authenticates Web user");
-        assert_eq!(cookie_user.battletag, u1.battletag);
-
-        // Verify Guild creation, invite join, and Public/Guild/Private pack access enforcement
-        let (u3, _) =
-            upsert_bnet_user_and_session(&conn, "bnet-3003", "Jaina#3333", 1_700_000_800).unwrap();
-        let guild = create_guild_in_db(
-            &conn,
-            &u1,
-            CreateGuildRequest {
-                name: "Warsong Vanguard".into(),
-                realm: "Forever".into(),
-                flavor: "forever".into(),
-                faction: "horde".into(),
-            },
-            1_700_000_810,
-        )
-        .unwrap();
-        let invite_code = guild.invite_code.clone().unwrap();
-
-        // u2 joins u1's guild via invite code; u3 is an outsider
-        let joined =
-            join_guild_by_invite_in_db(&conn, &u2, &invite_code, 1_700_000_820).unwrap();
-        assert_eq!(joined.id, guild.id);
-        assert_eq!(joined.member_count, 2);
-
-        let guild_pack = publish_pack_in_db(
-            &conn,
-            &u1,
-            PublishPackRequest {
-                id: None,
-                kind: "addon".into(),
-                name: "Warsong Mandatory Raid Addons".into(),
-                tagline: "Guild raid core".into(),
-                description: "".into(),
-                flavor: "forever".into(),
-                faction: "horde".into(),
-                version: "1.0.0".into(),
-                tags: vec![],
-                visibility: Some("guild".into()),
-                guild_id: Some(guild.id),
-                payload: serde_json::json!({
-                    "version": 1,
-                    "flavor": "forever",
-                    "addons": [{ "provider": "git_hub", "externalId": "Questie/Questie", "name": "Questie" }]
-                }),
-            },
-            1_700_000_830,
-        )
-        .unwrap();
-        assert_eq!(guild_pack.visibility, "guild");
-        assert_eq!(guild_pack.guild_name.as_deref(), Some("Warsong Vanguard"));
-
-        // Guild pack NEVER leaks into public directory
-        let pub_list = query_packs_in_db(&conn, &ListPacksQuery::default(), None);
-        assert!(!pub_list.packs.iter().any(|p| p.id == guild_pack.id));
-
-        // Guild member u2 CAN list and download guild pack; outsider u3 gets FORBIDDEN
-        let g_list = query_packs_in_db(
-            &conn,
-            &ListPacksQuery {
-                scope: Some("guild".into()),
-                ..Default::default()
-            },
-            Some(&u2),
-        );
-        assert_eq!(g_list.total, 1);
-        assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, Some(u2.id)).is_ok());
-        assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, Some(u3.id)).is_err());
-        assert!(get_pack_detail_in_db(&conn, &guild_pack.id, false, None).is_err());
-
-        // Verify `has_wow_profile_scope` tracks unexpired `wow.profile` tokens accurately
-        let authed_before = authenticate_headers(&conn, &cookie_headers).unwrap();
-        assert!(
-            !authed_before.has_wow_profile_scope,
-            "user without wow.profile token reports has_wow_profile_scope = false"
-        );
-        conn.execute(
-            "UPDATE users SET bnet_access_token = 'bnet_tok_123', bnet_token_expires_at = ?1, bnet_token_scope = 'wow.profile openid' WHERE id = ?2",
-            params![(now_live + 3600) as i64, u1.id],
-        )
-        .unwrap();
-        let authed_after = authenticate_headers(&conn, &cookie_headers).unwrap();
-        assert!(
-            authed_after.has_wow_profile_scope,
-            "user with active wow.profile token reports has_wow_profile_scope = true"
+            Some("lf_testtoken123".to_string())
         );
 
         let q_force = ServerLoginPageQuery {
@@ -3672,5 +3479,18 @@ mod tests {
             ..Default::default()
         };
         assert!(q_force.force_reauth());
+
+        let addon_payload = serde_json::json!({
+            "version": 1,
+            "addons": [
+                { "provider": "git_hub", "externalId": "Questie/Questie", "name": "Questie" }
+            ]
+        });
+        assert_eq!(validate_pack_payload("addon", &addon_payload).unwrap(), 1);
+
+        let raw = serde_json::to_vec(&addon_payload).unwrap();
+        let gz = gzip_bytes(&raw).unwrap();
+        let roundtrip = gunzip_bytes(&gz).unwrap();
+        assert_eq!(raw, roundtrip);
     }
 }

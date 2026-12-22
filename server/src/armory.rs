@@ -4,13 +4,13 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use tokio_postgres::{Client, Row};
 
-use crate::{codex_db, now_secs, packs_auth, sanitize_part, AppState};
+use crate::{now_secs, packs_auth, sanitize_part, AppState};
 
 // ============================================================================
 // Public & Shared Armory Data Models
@@ -370,108 +370,30 @@ pub struct ArmoryBuildDetail {
 }
 
 // ============================================================================
-// SQLite Schema Initialization
-// ============================================================================
-
-pub fn init_armory_tables(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS armory_characters (
-            id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_user_id    INTEGER NOT NULL,
-            owner_battletag  TEXT NOT NULL DEFAULT '',
-            flavor           TEXT NOT NULL,
-            region           TEXT NOT NULL DEFAULT 'us',
-            realm            TEXT NOT NULL,
-            realm_slug       TEXT NOT NULL,
-            name             TEXT NOT NULL,
-            name_lower       TEXT NOT NULL,
-            level            INTEGER NOT NULL DEFAULT 60,
-            race             TEXT NOT NULL DEFAULT '',
-            class_name       TEXT NOT NULL DEFAULT '',
-            faction          TEXT NOT NULL DEFAULT '',
-            guild_name       TEXT NOT NULL DEFAULT '',
-            title            TEXT NOT NULL DEFAULT '',
-            spec_name        TEXT NOT NULL DEFAULT '',
-            talent_summary   TEXT NOT NULL DEFAULT '',
-            avg_item_level   INTEGER NOT NULL DEFAULT 0,
-            avatar_url       TEXT NOT NULL DEFAULT '',
-            render_url       TEXT NOT NULL DEFAULT '',
-            equipment_json   TEXT NOT NULL DEFAULT '[]',
-            talents_json     TEXT NOT NULL DEFAULT '{}',
-            stats_json       TEXT NOT NULL DEFAULT '{}',
-            professions_json TEXT NOT NULL DEFAULT '[]',
-            source           TEXT NOT NULL DEFAULT 'companion',
-            synced_at        INTEGER NOT NULL,
-            UNIQUE(flavor, realm_slug, name_lower)
-        );
-        CREATE INDEX IF NOT EXISTS idx_armory_chars_owner
-            ON armory_characters (owner_user_id, level DESC, avg_item_level DESC, synced_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_armory_chars_flavor
-            ON armory_characters (flavor, level DESC, avg_item_level DESC, synced_at DESC);
-
-        CREATE TABLE IF NOT EXISTS armory_builds (
-            code             TEXT PRIMARY KEY,
-            author_user_id   INTEGER,
-            author_name      TEXT NOT NULL DEFAULT 'Adventurer',
-            flavor           TEXT NOT NULL,
-            title            TEXT NOT NULL,
-            notes            TEXT NOT NULL DEFAULT '',
-            class_name       TEXT NOT NULL,
-            race             TEXT NOT NULL DEFAULT '',
-            faction          TEXT NOT NULL DEFAULT '',
-            level            INTEGER NOT NULL DEFAULT 60,
-            spec_name        TEXT NOT NULL DEFAULT '',
-            talent_summary   TEXT NOT NULL DEFAULT '',
-            avg_item_level   INTEGER NOT NULL DEFAULT 0,
-            equipment_json   TEXT NOT NULL DEFAULT '[]',
-            talents_json     TEXT NOT NULL DEFAULT '{}',
-            stats_json       TEXT NOT NULL DEFAULT '{}',
-            views            INTEGER NOT NULL DEFAULT 0,
-            created_at       INTEGER NOT NULL,
-            updated_at       INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_armory_builds_flavor
-            ON armory_builds (flavor, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_armory_builds_author
-            ON armory_builds (author_user_id, updated_at DESC);
-
-        CREATE TABLE IF NOT EXISTS crafter_recipes (
-            flavor            TEXT NOT NULL,
-            realm_slug        TEXT NOT NULL,
-            realm             TEXT NOT NULL DEFAULT '',
-            char_name         TEXT NOT NULL,
-            char_name_lower   TEXT NOT NULL,
-            faction           TEXT NOT NULL DEFAULT '',
-            profession        TEXT NOT NULL,
-            recipe_name       TEXT NOT NULL,
-            recipe_name_lower TEXT NOT NULL,
-            item_id           INTEGER NOT NULL DEFAULT 0,
-            skill_level       INTEGER NOT NULL DEFAULT 0,
-            updated_at        INTEGER NOT NULL,
-            PRIMARY KEY (flavor, realm_slug, char_name_lower, profession, recipe_name_lower)
-        );
-        CREATE INDEX IF NOT EXISTS idx_crafter_recipes_name
-            ON crafter_recipes (flavor, recipe_name_lower);
-        CREATE INDEX IF NOT EXISTS idx_crafter_recipes_item
-            ON crafter_recipes (flavor, item_id);
-        ",
-    )?;
-    // Safe idempotent column migrations for Reputations & PvP
-    let _ = conn.execute(
-        "ALTER TABLE armory_characters ADD COLUMN reputations_json TEXT NOT NULL DEFAULT '[]'",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE armory_characters ADD COLUMN pvp_json TEXT NOT NULL DEFAULT '{}'",
-        [],
-    );
-    Ok(())
-}
-
-// ============================================================================
 // Equipment Hydration & Average Item Level Helpers
 // ============================================================================
+
+fn normalize_wow_icon_slug(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    if s.is_empty() {
+        return String::new();
+    }
+    if let Some(idx) = s.rfind('/') {
+        s = s[idx + 1..].to_string();
+    }
+    for ext in [".blp", ".BLP", ".tga", ".TGA", ".jpg", ".JPG", ".png", ".PNG"] {
+        if let Some(stripped) = s.strip_suffix(ext) {
+            s = stripped.to_string();
+            break;
+        }
+    }
+    s.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect()
+}
 
 pub fn compute_average_ilvl(equipment: &[ArmoryEquippedItem]) -> i64 {
     // Exclude Shirt (4) and Tabard (19) from average item level calculations
@@ -491,111 +413,193 @@ pub fn compute_average_ilvl(equipment: &[ArmoryEquippedItem]) -> i64 {
     }
 }
 
-fn ingest_armory_equipment_to_codex(
-    codex: &mut Connection,
+async fn ingest_armory_equipment_to_codex(
+    client: &Client,
     flavor: &str,
     equipment_lists: &[&[ArmoryEquippedItem]],
-    contributor: &str,
     now: i64,
 ) {
-    let mut codex_items = Vec::new();
+    let mut seen_ids = std::collections::HashSet::<i64>::new();
     for list in equipment_lists {
         for eq in *list {
-            if eq.item_id > 0 && !eq.name.trim().is_empty() {
-                codex_items.push(codex_db::CodexIngestItem {
-                    id: eq.item_id,
-                    name: eq.name.clone(),
-                    quality: Some(eq.quality),
-                    ilvl: (eq.item_level > 0).then_some(eq.item_level),
-                    rlvl: (eq.req_level > 0).then_some(eq.req_level),
-                    equip_loc: (!eq.equip_loc.is_empty()).then(|| eq.equip_loc.clone()),
-                    type_label: (!eq.type_label.is_empty()).then(|| eq.type_label.clone()),
-                    subtype_label: (!eq.subtype_label.is_empty())
-                        .then(|| eq.subtype_label.clone()),
-                    icon: (!eq.icon.is_empty()).then(|| eq.icon.clone()),
-                    tooltip_lines: eq.tooltip_lines.clone(),
-                    ..Default::default()
-                });
+            let clean_name = eq.name.trim();
+            if eq.item_id <= 0 || clean_name.is_empty() || !seen_ids.insert(eq.item_id) {
+                continue;
             }
+            let name_lower = clean_name.to_ascii_lowercase();
+            let icon = normalize_wow_icon_slug(&eq.icon);
+            let mut data_map = serde_json::Map::new();
+            if eq.quality > 0 {
+                data_map.insert("quality".into(), Value::from(eq.quality));
+            }
+            if eq.item_level > 0 {
+                data_map.insert("item_level".into(), Value::from(eq.item_level));
+            }
+            if eq.req_level > 0 {
+                data_map.insert("req_level".into(), Value::from(eq.req_level));
+            }
+            if !eq.equip_loc.is_empty() {
+                data_map.insert("equip_loc".into(), Value::from(eq.equip_loc.clone()));
+            }
+            if !eq.type_label.is_empty() {
+                data_map.insert("type_label".into(), Value::from(eq.type_label.clone()));
+            }
+            if !eq.subtype_label.is_empty() {
+                data_map.insert("subtype_label".into(), Value::from(eq.subtype_label.clone()));
+            }
+            if !eq.tooltip_lines.is_empty() {
+                data_map.insert(
+                    "tooltip_lines".into(),
+                    serde_json::to_value(&eq.tooltip_lines).unwrap_or(Value::Array(Vec::new())),
+                );
+            }
+            let data_json = Value::Object(data_map).to_string();
+            let _ = client
+                .execute(
+                    "INSERT INTO codex_entries (
+                        flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+                     ) VALUES ($1, 'item', $2, $3, $4, $5, '', $6::text::jsonb, $7)
+                     ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                        name       = EXCLUDED.name,
+                        name_lower = EXCLUDED.name_lower,
+                        icon       = CASE WHEN EXCLUDED.icon <> '' THEN EXCLUDED.icon ELSE codex_entries.icon END,
+                        data       = codex_entries.data || EXCLUDED.data,
+                        updated_at = EXCLUDED.updated_at",
+                    &[&flavor, &eq.item_id, &clean_name, &name_lower, &icon, &data_json, &now],
+                )
+                .await;
         }
-    }
-    if !codex_items.is_empty() {
-        let batch = codex_db::CodexIngestPayload {
-            flavor: flavor.to_string(),
-            items: codex_items,
-            ..Default::default()
-        };
-        let _ = codex_db::ingest_codex_payload(codex, &batch, contributor, "", now);
     }
 }
 
-pub fn hydrate_equipment_from_codex(
-    codex_conn: &Connection,
+async fn ingest_factions_to_codex(client: &Client, flavor: &str, names: &[String], now: i64) {
+    let mut seen = std::collections::HashSet::<String>::new();
+    for raw in names {
+        let name = raw.trim();
+        if name.is_empty() || name.len() > 80 {
+            continue;
+        }
+        let slug = slugify_realm(name);
+        if slug.is_empty() || !seen.insert(slug.clone()) {
+            continue;
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in slug.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let entry_id = (h & 0x7fff_ffff_ffff_ffff) as i64;
+        let name_lower = name.to_ascii_lowercase();
+        let data_json = serde_json::json!({ "faction_slug": slug }).to_string();
+        let _ = client
+            .execute(
+                "INSERT INTO codex_entries (
+                    flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+                 ) VALUES ($1, 'faction', $2, $3, $4, '', '', $5::text::jsonb, $6)
+                 ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                    name       = EXCLUDED.name,
+                    name_lower = EXCLUDED.name_lower,
+                    data       = codex_entries.data || EXCLUDED.data,
+                    updated_at = EXCLUDED.updated_at",
+                &[&flavor, &entry_id, &name, &name_lower, &data_json, &now],
+            )
+            .await;
+    }
+}
+
+pub async fn hydrate_equipment_from_codex(
+    client: &Client,
     flavor: &str,
     equipment: &mut [ArmoryEquippedItem],
 ) {
-    let Ok(mut stmt) = codex_conn.prepare(
-        "SELECT name, quality, item_level, req_level, icon, equip_loc, type_label, subtype_label, tooltip_json
-         FROM codex_items
-         WHERE flavor = ?1 AND item_id = ?2",
-    ) else {
-        return;
-    };
+    let mut item_ids: Vec<i64> = equipment
+        .iter()
+        .filter(|e| e.item_id > 0)
+        .map(|e| e.item_id)
+        .collect();
+    item_ids.sort_unstable();
+    item_ids.dedup();
+
+    let mut codex_map: HashMap<i64, (String, i64, i64, i64, String, String, String, String, String)> =
+        HashMap::new();
+    if !item_ids.is_empty() {
+        if let Ok(rows) = client
+            .query(
+                "SELECT entry_id, name, icon,
+                        COALESCE(NULLIF(data->>'quality', '')::bigint, 0),
+                        COALESCE(NULLIF(data->>'item_level', '')::bigint, 0),
+                        COALESCE(NULLIF(data->>'req_level', '')::bigint, 0),
+                        COALESCE(data->>'equip_loc', ''),
+                        COALESCE(data->>'type_label', ''),
+                        COALESCE(data->>'subtype_label', ''),
+                        COALESCE(data->>'tooltip_lines', data->>'tooltip_json', '[]')
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'item' AND entry_id = ANY($2)",
+                &[&flavor, &item_ids],
+            )
+            .await
+        {
+            for r in rows {
+                let entry_id: i64 = r.get(0);
+                codex_map.insert(
+                    entry_id,
+                    (
+                        r.get(1),
+                        r.get(3),
+                        r.get(4),
+                        r.get(5),
+                        r.get(2),
+                        r.get(6),
+                        r.get(7),
+                        r.get(8),
+                        r.get(9),
+                    ),
+                );
+            }
+        }
+    }
 
     for slot_item in equipment.iter_mut() {
         if slot_item.item_id <= 0 {
             continue;
         }
-        if let Ok(Some((name, qual, ilvl, rlvl, icon, equip_loc, t_lbl, st_lbl, tt_json))) = stmt
-            .query_row(params![flavor, slot_item.item_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                ))
-            })
-            .optional()
+        if let Some((name, qual, ilvl, rlvl, icon, equip_loc, t_lbl, st_lbl, tt_json)) =
+            codex_map.get(&slot_item.item_id)
         {
             if slot_item.name.is_empty() && !name.is_empty() {
-                slot_item.name = name;
+                slot_item.name = name.clone();
             }
-            if slot_item.quality <= 1 && qual > 0 {
-                slot_item.quality = qual;
+            if slot_item.quality <= 1 && *qual > 0 {
+                slot_item.quality = *qual;
             }
-            if slot_item.item_level <= 0 && ilvl > 0 {
-                slot_item.item_level = ilvl;
+            if slot_item.item_level <= 0 && *ilvl > 0 {
+                slot_item.item_level = *ilvl;
             }
-            if slot_item.req_level <= 0 && rlvl > 0 {
-                slot_item.req_level = rlvl;
+            if slot_item.req_level <= 0 && *rlvl > 0 {
+                slot_item.req_level = *rlvl;
             }
-            let norm_icon = codex_db::normalize_wow_icon_slug(&icon);
+            let norm_icon = normalize_wow_icon_slug(icon);
             if slot_item.icon.is_empty() && !norm_icon.is_empty() {
                 slot_item.icon = norm_icon;
             } else if !slot_item.icon.is_empty() {
-                slot_item.icon = codex_db::normalize_wow_icon_slug(&slot_item.icon);
+                slot_item.icon = normalize_wow_icon_slug(&slot_item.icon);
             }
             if slot_item.equip_loc.is_empty() && !equip_loc.is_empty() {
-                slot_item.equip_loc = equip_loc;
+                slot_item.equip_loc = equip_loc.clone();
             }
             if slot_item.type_label.is_empty() && !t_lbl.is_empty() {
-                slot_item.type_label = t_lbl;
+                slot_item.type_label = t_lbl.clone();
             }
             if slot_item.subtype_label.is_empty() && !st_lbl.is_empty() {
-                slot_item.subtype_label = st_lbl;
+                slot_item.subtype_label = st_lbl.clone();
             }
             if slot_item.tooltip_lines.is_empty() {
-                if let Ok(lines) = serde_json::from_str::<Vec<String>>(&tt_json) {
+                if let Ok(lines) = serde_json::from_str::<Vec<String>>(tt_json) {
                     slot_item.tooltip_lines = lines;
                 }
             }
         } else if !slot_item.icon.is_empty() {
-            slot_item.icon = codex_db::normalize_wow_icon_slug(&slot_item.icon);
+            slot_item.icon = normalize_wow_icon_slug(&slot_item.icon);
         }
     }
 }
@@ -734,16 +738,16 @@ fn default_forever() -> String {
     "forever".to_string()
 }
 
-pub fn upsert_armory_character(
-    db: &Connection,
-    codex_conn: Option<&Connection>,
+pub async fn upsert_armory_character(
+    client: &Client,
+    hydrate_codex: bool,
     owner_user_id: i64,
     owner_battletag: &str,
     flavor: &str,
     source: &str,
     ch: &IncomingSyncCharacter,
     now: i64,
-) -> rusqlite::Result<bool> {
+) -> Result<bool, tokio_postgres::Error> {
     let clean_name = ch.name.trim();
     let clean_realm = ch.realm.trim();
     if clean_name.is_empty() || clean_name == "Unknown" || clean_realm.is_empty() {
@@ -757,7 +761,7 @@ pub fn upsert_armory_character(
         .map(|s| sanitize_part(s, 8))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "us".to_string());
-    let level = ch.level.unwrap_or(1).clamp(1, 100);
+    let level = ch.level.unwrap_or(1).clamp(1, 100) as i32;
     let race = ch.race.as_deref().unwrap_or("").trim();
     let class_name = ch.class_name.as_deref().unwrap_or("").trim();
     let faction = ch.faction.as_deref().unwrap_or("").trim();
@@ -775,16 +779,16 @@ pub fn upsert_armory_character(
     clean_eq.sort_by_key(|e| e.slot);
     clean_eq.dedup_by_key(|e| e.slot);
 
-    if let Some(cx) = codex_conn {
-        hydrate_equipment_from_codex(cx, flavor, &mut clean_eq);
+    if hydrate_codex {
+        hydrate_equipment_from_codex(client, flavor, &mut clean_eq).await;
     }
 
     let computed_ilvl = compute_average_ilvl(&clean_eq);
-    let avg_ilvl = if computed_ilvl > 0 {
+    let avg_ilvl = (if computed_ilvl > 0 {
         computed_ilvl
     } else {
         ch.fallback_avg_ilvl.unwrap_or(0).max(0)
-    };
+    }) as i32;
     let (spec_name, talent_summary) = summarize_talents(&ch.talents);
 
     let eq_json = serde_json::to_string(&clean_eq).unwrap_or_else(|_| "[]".into());
@@ -800,93 +804,96 @@ pub fn upsert_armory_character(
     let has_reps = !ch.reputations.is_empty();
     let has_pvp = ch.pvp.rank > 0 || ch.pvp.lifetime_kills > 0 || ch.pvp.lifetime_highest_rank > 0;
 
-    db.execute(
-        "INSERT INTO armory_characters (
-            owner_user_id, owner_battletag, flavor, region, realm, realm_slug,
-            name, name_lower, level, race, class_name, faction, guild_name, title,
-            spec_name, talent_summary, avg_item_level, avatar_url, render_url,
-            equipment_json, talents_json, stats_json, professions_json,
-            reputations_json, pvp_json, source, synced_at
-         ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6,
-            ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-            ?15, ?16, ?17, ?18, ?19,
-            ?20, ?21, ?22, ?23,
-            ?30, ?31, ?24, ?25
-         )
-         ON CONFLICT(flavor, realm_slug, name_lower) DO UPDATE SET
-            owner_user_id = excluded.owner_user_id,
-            owner_battletag = excluded.owner_battletag,
-            realm = excluded.realm,
-            level = CASE WHEN excluded.level >= armory_characters.level THEN excluded.level ELSE armory_characters.level END,
-            race = CASE WHEN excluded.race != '' THEN excluded.race ELSE armory_characters.race END,
-            class_name = CASE WHEN excluded.class_name != '' THEN excluded.class_name ELSE armory_characters.class_name END,
-            faction = CASE WHEN excluded.faction != '' THEN excluded.faction ELSE armory_characters.faction END,
-            guild_name = CASE WHEN excluded.guild_name != '' THEN excluded.guild_name ELSE armory_characters.guild_name END,
-            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE armory_characters.title END,
-            spec_name = CASE WHEN excluded.spec_name != '' THEN excluded.spec_name ELSE armory_characters.spec_name END,
-            talent_summary = CASE WHEN excluded.talent_summary != '' THEN excluded.talent_summary ELSE armory_characters.talent_summary END,
-            avg_item_level = CASE WHEN excluded.avg_item_level > 0 THEN excluded.avg_item_level ELSE armory_characters.avg_item_level END,
-            avatar_url = CASE WHEN excluded.avatar_url != '' THEN excluded.avatar_url ELSE armory_characters.avatar_url END,
-            render_url = CASE WHEN excluded.render_url != '' THEN excluded.render_url ELSE armory_characters.render_url END,
-            equipment_json = CASE WHEN ?26 THEN excluded.equipment_json ELSE armory_characters.equipment_json END,
-            talents_json = CASE WHEN ?27 THEN excluded.talents_json ELSE armory_characters.talents_json END,
-            stats_json = CASE WHEN ?28 THEN excluded.stats_json ELSE armory_characters.stats_json END,
-            professions_json = CASE WHEN ?29 THEN excluded.professions_json ELSE armory_characters.professions_json END,
-            reputations_json = CASE WHEN ?32 THEN excluded.reputations_json ELSE armory_characters.reputations_json END,
-            pvp_json = CASE WHEN ?33 THEN excluded.pvp_json ELSE armory_characters.pvp_json END,
-            source = excluded.source,
-            synced_at = excluded.synced_at",
-        params![
-            owner_user_id,
-            owner_battletag,
-            flavor,
-            region,
-            clean_realm,
-            realm_slug,
-            clean_name,
-            name_lower,
-            level,
-            race,
-            class_name,
-            faction,
-            guild_name,
-            title,
-            spec_name,
-            talent_summary,
-            avg_ilvl,
-            avatar_url,
-            render_url,
-            eq_json,
-            tal_json,
-            st_json,
-            prof_json,
-            source,
-            now,
-            has_eq,
-            has_tal,
-            has_stats,
-            has_profs,
-            rep_json,
-            pvp_json,
-            has_reps,
-            has_pvp,
-        ],
-    )?;
+    client
+        .execute(
+            "INSERT INTO armory_characters (
+                owner_user_id, owner_battletag, flavor, region, realm, realm_slug,
+                name, name_lower, level, race, class_name, faction, guild_name, title,
+                spec_name, talent_summary, avg_item_level, avatar_url, render_url,
+                equipment, talents, stats, professions,
+                reputations, pvp, source, synced_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6,
+                $7, $8, $9, $10, $11, $12, $13, $14,
+                $15, $16, $17, $18, $19,
+                $20::text::jsonb, $21::text::jsonb, $22::text::jsonb, $23::text::jsonb,
+                $30::text::jsonb, $31::text::jsonb, $24, $25
+             )
+             ON CONFLICT (flavor, realm_slug, name_lower) DO UPDATE SET
+                owner_user_id = EXCLUDED.owner_user_id,
+                owner_battletag = EXCLUDED.owner_battletag,
+                realm = EXCLUDED.realm,
+                level = CASE WHEN EXCLUDED.level >= armory_characters.level THEN EXCLUDED.level ELSE armory_characters.level END,
+                race = CASE WHEN EXCLUDED.race <> '' THEN EXCLUDED.race ELSE armory_characters.race END,
+                class_name = CASE WHEN EXCLUDED.class_name <> '' THEN EXCLUDED.class_name ELSE armory_characters.class_name END,
+                faction = CASE WHEN EXCLUDED.faction <> '' THEN EXCLUDED.faction ELSE armory_characters.faction END,
+                guild_name = CASE WHEN EXCLUDED.guild_name <> '' THEN EXCLUDED.guild_name ELSE armory_characters.guild_name END,
+                title = CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE armory_characters.title END,
+                spec_name = CASE WHEN EXCLUDED.spec_name <> '' THEN EXCLUDED.spec_name ELSE armory_characters.spec_name END,
+                talent_summary = CASE WHEN EXCLUDED.talent_summary <> '' THEN EXCLUDED.talent_summary ELSE armory_characters.talent_summary END,
+                avg_item_level = CASE WHEN EXCLUDED.avg_item_level > 0 THEN EXCLUDED.avg_item_level ELSE armory_characters.avg_item_level END,
+                avatar_url = CASE WHEN EXCLUDED.avatar_url <> '' THEN EXCLUDED.avatar_url ELSE armory_characters.avatar_url END,
+                render_url = CASE WHEN EXCLUDED.render_url <> '' THEN EXCLUDED.render_url ELSE armory_characters.render_url END,
+                equipment = CASE WHEN $26 THEN EXCLUDED.equipment ELSE armory_characters.equipment END,
+                talents = CASE WHEN $27 THEN EXCLUDED.talents ELSE armory_characters.talents END,
+                stats = CASE WHEN $28 THEN EXCLUDED.stats ELSE armory_characters.stats END,
+                professions = CASE WHEN $29 THEN EXCLUDED.professions ELSE armory_characters.professions END,
+                reputations = CASE WHEN $32 THEN EXCLUDED.reputations ELSE armory_characters.reputations END,
+                pvp = CASE WHEN $33 THEN EXCLUDED.pvp ELSE armory_characters.pvp END,
+                source = EXCLUDED.source,
+                synced_at = EXCLUDED.synced_at",
+            &[
+                &owner_user_id,
+                &owner_battletag,
+                &flavor,
+                &region,
+                &clean_realm,
+                &realm_slug,
+                &clean_name,
+                &name_lower,
+                &level,
+                &race,
+                &class_name,
+                &faction,
+                &guild_name,
+                &title,
+                &spec_name,
+                &talent_summary,
+                &avg_ilvl,
+                &avatar_url,
+                &render_url,
+                &eq_json,
+                &tal_json,
+                &st_json,
+                &prof_json,
+                &source,
+                &now,
+                &has_eq,
+                &has_tal,
+                &has_stats,
+                &has_profs,
+                &rep_json,
+                &pvp_json,
+                &has_reps,
+                &has_pvp,
+            ],
+        )
+        .await?;
 
     // Automatically create (if absent) and join the user's in-game guild as a Group
     // keyed by canonical GameScope (ruleset on Forever, realm elsewhere).
     if !guild_name.is_empty() && owner_user_id > 0 {
-        let scope = crate::game_scope::GameScope::from_parts(flavor, &region, "", &clean_realm);
+        let scope = crate::game_scope::GameScope::from_parts(flavor, &region, "", clean_realm);
         let _ = crate::packs_auth::ensure_synced_guild_group(
-            db,
+            client,
             owner_user_id,
             &scope,
             guild_name,
             faction,
             source,
             now as u64,
-        );
+        )
+        .await;
     }
 
     // Upsert known profession recipes into the public Crafter Directory index
@@ -897,37 +904,56 @@ pub fn upsert_armory_character(
                 continue;
             }
             let _ = crate::db::armory_repo::delete_crafter_recipes_for_char(
-                db,
+                client,
                 flavor,
                 &realm_slug,
                 &name_lower,
                 clean_prof,
-            );
+            )
+            .await;
+            let skill_i32 = book.skill.max(0) as i32;
+            let updated = if book.updated_at > 0 {
+                book.updated_at
+            } else {
+                now
+            };
             for item in book.items.iter().take(600) {
                 let rname = item.name.trim();
                 if rname.is_empty() {
                     continue;
                 }
-                let _ = db.execute(
-                    "INSERT OR REPLACE INTO crafter_recipes (
-                        flavor, realm_slug, realm, char_name, char_name_lower, faction,
-                        profession, recipe_name, recipe_name_lower, item_id, skill_level, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    params![
-                        flavor,
-                        realm_slug,
-                        clean_realm,
-                        clean_name,
-                        name_lower,
-                        faction,
-                        clean_prof,
-                        rname,
-                        rname.to_lowercase(),
-                        item.item_id.max(0),
-                        book.skill.max(0),
-                        if book.updated_at > 0 { book.updated_at } else { now },
-                    ],
-                );
+                let rname_lower = rname.to_lowercase();
+                let item_id = item.item_id.max(0);
+                let _ = client
+                    .execute(
+                        "INSERT INTO crafter_recipes (
+                            flavor, realm_slug, realm, char_name, char_name_lower, faction,
+                            profession, recipe_name, recipe_name_lower, item_id, skill_level, updated_at
+                         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                         ON CONFLICT (flavor, realm_slug, char_name_lower, profession, recipe_name_lower) DO UPDATE SET
+                            realm = EXCLUDED.realm,
+                            char_name = EXCLUDED.char_name,
+                            faction = EXCLUDED.faction,
+                            recipe_name = EXCLUDED.recipe_name,
+                            item_id = EXCLUDED.item_id,
+                            skill_level = EXCLUDED.skill_level,
+                            updated_at = EXCLUDED.updated_at",
+                        &[
+                            &flavor,
+                            &realm_slug,
+                            &clean_realm,
+                            &clean_name,
+                            &name_lower,
+                            &faction,
+                            &clean_prof,
+                            &rname,
+                            &rname_lower,
+                            &item_id,
+                            &skill_i32,
+                            &updated,
+                        ],
+                    )
+                    .await;
             }
         }
     }
@@ -1389,27 +1415,27 @@ pub fn spawn_bnet_forever_backfill(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let user_ids: Vec<i64> = {
-            let db = state.db.lock().expect("db mutex poisoned");
+            let Some(client) = crate::pg::get_client().await else {
+                return;
+            };
             let now = now_secs() as i64;
-            db.prepare(
-                "SELECT u.id
-                 FROM users u
-                 WHERE u.bnet_access_token IS NOT NULL AND u.bnet_access_token != ''
-                   AND (COALESCE(u.bnet_token_expires_at, 0) = 0 OR u.bnet_token_expires_at > ?1)
-                   AND COALESCE(u.bnet_token_scope, '') LIKE '%wow.profile%'
-                   AND NOT EXISTS (
-                       SELECT 1 FROM armory_characters ac
-                       WHERE ac.owner_user_id = u.id AND ac.flavor = 'forever'
-                   )
-                 LIMIT 50",
-            )
-            .ok()
-            .and_then(|mut st| {
-                st.query_map(params![now], |r| r.get::<_, i64>(0))
-                    .ok()
-                    .map(|rows| rows.flatten().collect())
-            })
-            .unwrap_or_default()
+            client
+                .query(
+                    "SELECT u.id
+                     FROM users u
+                     WHERE u.bnet_access_token IS NOT NULL AND u.bnet_access_token <> ''
+                       AND (COALESCE(u.bnet_token_expires_at, 0) = 0 OR u.bnet_token_expires_at > $1)
+                       AND COALESCE(u.bnet_token_scope, '') LIKE '%wow.profile%'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM armory_characters ac
+                           WHERE ac.owner_user_id = u.id AND ac.flavor = 'forever'
+                       )
+                     LIMIT 50",
+                    &[&now],
+                )
+                .await
+                .map(|rows| rows.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+                .unwrap_or_default()
         };
         for uid in user_ids {
             let _ = sync_user_characters_from_bnet(&state, uid).await;
@@ -1422,16 +1448,19 @@ pub async fn sync_user_characters_from_bnet(
     user_id: i64,
 ) -> Result<usize, String> {
     let (battletag, bnet_token, token_exp, token_scope) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let row: Option<(String, Option<String>, i64, String)> = db
-            .query_row(
+        let client = crate::pg::get_client()
+            .await
+            .ok_or_else(|| "Database unavailable".to_string())?;
+        let row: Option<(String, Option<String>, i64, String)> = client
+            .query_opt(
                 "SELECT battletag, bnet_access_token, COALESCE(bnet_token_expires_at, 0), COALESCE(bnet_token_scope, '')
-                 FROM users WHERE id = ?1",
-                params![user_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                 FROM users WHERE id = $1",
+                &[&user_id],
             )
-            .optional()
-            .unwrap_or(None);
+            .await
+            .ok()
+            .flatten()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)));
         let Some((bt, tok, exp, scope)) = row else {
             return Err("User account not found.".to_string());
         };
@@ -1510,11 +1539,14 @@ pub async fn sync_user_characters_from_bnet(
     }
 
     if !succeeded_any_profile_call && saw_auth_rejection {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = db.execute(
-            "UPDATE users SET bnet_access_token = NULL, bnet_token_scope = '' WHERE id = ?1",
-            params![user_id],
-        );
+        if let Some(client) = crate::pg::get_client().await {
+            let _ = client
+                .execute(
+                    "UPDATE users SET bnet_access_token = NULL, bnet_token_scope = '' WHERE id = $1",
+                    &[&user_id],
+                )
+                .await;
+        }
         return Err("REAUTH_REQUIRED".to_string());
     }
 
@@ -1964,22 +1996,12 @@ pub async fn sync_user_characters_from_bnet(
 
         // Ingest Battle.net-equipped items into Codex and hydrate missing icons/metadata safely
         let now = now_secs() as i64;
-        {
-            let mut codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-            ingest_armory_equipment_to_codex(
-                &mut codex,
-                dc.flavor,
-                &[&incoming.equipment],
-                &battletag,
-                now,
-            );
-            hydrate_equipment_from_codex(&codex, dc.flavor, &mut incoming.equipment);
-        }
-        {
-            let db = state.db.lock().expect("db mutex poisoned");
+        if let Some(client) = crate::pg::get_client().await {
+            ingest_armory_equipment_to_codex(&client, dc.flavor, &[&incoming.equipment], now).await;
+            hydrate_equipment_from_codex(&client, dc.flavor, &mut incoming.equipment).await;
             if upsert_armory_character(
-                &db,
-                None,
+                &client,
+                false,
                 user_id,
                 &battletag,
                 dc.flavor,
@@ -1987,12 +2009,12 @@ pub async fn sync_user_characters_from_bnet(
                 &incoming,
                 now_secs() as i64,
             )
+            .await
             .unwrap_or(false)
             {
                 synced_count += 1;
             }
         }
-        codex_db::notify_market_codex_bridge();
     }
 
     Ok(synced_count)
@@ -2002,37 +2024,40 @@ pub async fn sync_user_characters_from_bnet(
 // HTTP Handlers: Characters & Sync
 // ============================================================================
 
-fn row_to_char_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArmoryCharacterSummary> {
-    let raw_bt: String = r.get(15)?;
-    Ok(ArmoryCharacterSummary {
-        id: r.get(0)?,
-        flavor: r.get(1)?,
-        region: r.get(2)?,
-        realm: r.get(3)?,
-        realm_slug: r.get(4)?,
-        name: r.get(5)?,
-        level: r.get(6)?,
-        race: r.get(7)?,
-        class_name: r.get(8)?,
-        faction: r.get(9)?,
-        guild_name: r.get(10)?,
-        title: r.get(11)?,
-        spec_name: r.get(12)?,
-        talent_summary: r.get(13)?,
-        avg_item_level: r.get(14)?,
+fn row_to_char_summary(r: &Row) -> ArmoryCharacterSummary {
+    let raw_bt: String = r.get(15);
+    ArmoryCharacterSummary {
+        id: r.get(0),
+        flavor: r.get(1),
+        region: r.get(2),
+        realm: r.get(3),
+        realm_slug: r.get(4),
+        name: r.get(5),
+        level: r.get::<_, i32>(6) as i64,
+        race: r.get(7),
+        class_name: r.get(8),
+        faction: r.get(9),
+        guild_name: r.get(10),
+        title: r.get(11),
+        spec_name: r.get(12),
+        talent_summary: r.get(13),
+        avg_item_level: r.get::<_, i32>(14) as i64,
         owner_name: strip_battletag_discriminator(&raw_bt),
-        avatar_url: r.get(16)?,
-        source: r.get(17)?,
-        synced_at: r.get(18)?,
-    })
+        avatar_url: r.get(16),
+        source: r.get(17),
+        synced_at: r.get(18),
+    }
 }
 
 pub async fn get_my_armory_characters(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(authed) = packs_auth::authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(authed) = packs_auth::authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to view your synced characters." })),
@@ -2040,25 +2065,15 @@ pub async fn get_my_armory_characters(
             .into_response();
     };
 
-    let has_bnet_profile_token: bool = db
-        .query_row(
-            "SELECT CASE WHEN bnet_access_token IS NOT NULL AND bnet_access_token != ''
-                              AND (bnet_token_expires_at = 0 OR bnet_token_expires_at > ?2)
-                              AND bnet_token_scope LIKE '%wow.profile%'
-                         THEN 1 ELSE 0 END
-             FROM users WHERE id = ?1",
-            params![authed.id, now_secs() as i64],
-            |r| r.get::<_, i64>(0).map(|v| v != 0),
-        )
-        .unwrap_or(false);
+    let has_bnet_profile_token = authed.has_wow_profile_scope;
 
-    let characters: Vec<ArmoryCharacterSummary> = db
-        .prepare(
+    let characters: Vec<ArmoryCharacterSummary> = client
+        .query(
             "SELECT id, flavor, region, realm, realm_slug, name, level, race, class_name,
                     faction, guild_name, title, spec_name, talent_summary, avg_item_level,
                     owner_battletag, avatar_url, source, synced_at
              FROM armory_characters
-             WHERE owner_user_id = ?1
+             WHERE owner_user_id = $1
              ORDER BY CASE flavor
                           WHEN 'forever' THEN 0
                           WHEN 'classic_era' THEN 1
@@ -2068,13 +2083,10 @@ pub async fn get_my_armory_characters(
                       END ASC,
                       level DESC, avg_item_level DESC, synced_at DESC
              LIMIT 60",
+            &[&authed.id],
         )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![authed.id], row_to_char_summary)
-                .ok()
-                .map(|rows| rows.flatten().collect())
-        })
+        .await
+        .map(|rows| rows.iter().map(row_to_char_summary).collect())
         .unwrap_or_default();
 
     (
@@ -2091,11 +2103,7 @@ pub async fn trigger_bnet_character_sync(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let authed = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        packs_auth::authenticate_headers(&db, &headers)
-    };
-    let Some(authed) = authed else {
+    let Some(authed) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
@@ -2105,31 +2113,29 @@ pub async fn trigger_bnet_character_sync(
 
     match sync_user_characters_from_bnet(&state, authed.id).await {
         Ok(synced) => {
-            let characters: Vec<ArmoryCharacterSummary> = {
-                let db = state.db.lock().expect("db mutex poisoned");
-                db.prepare(
-                    "SELECT id, flavor, region, realm, realm_slug, name, level, race, class_name,
-                            faction, guild_name, title, spec_name, talent_summary, avg_item_level,
-                            owner_battletag, avatar_url, source, synced_at
-                     FROM armory_characters
-                     WHERE owner_user_id = ?1
-                     ORDER BY CASE flavor
-                                  WHEN 'forever' THEN 0
-                                  WHEN 'classic_era' THEN 1
-                                  WHEN 'classic_anniversary' THEN 2
-                                  WHEN 'classic' THEN 3
-                                  ELSE 4
-                              END ASC,
-                              level DESC, avg_item_level DESC, synced_at DESC
-                     LIMIT 60",
-                )
-                .ok()
-                .and_then(|mut st| {
-                    st.query_map(params![authed.id], row_to_char_summary)
-                        .ok()
-                        .map(|rows| rows.flatten().collect())
-                })
-                .unwrap_or_default()
+            let characters: Vec<ArmoryCharacterSummary> = match crate::pg::get_client().await {
+                Some(client) => client
+                    .query(
+                        "SELECT id, flavor, region, realm, realm_slug, name, level, race, class_name,
+                                faction, guild_name, title, spec_name, talent_summary, avg_item_level,
+                                owner_battletag, avatar_url, source, synced_at
+                         FROM armory_characters
+                         WHERE owner_user_id = $1
+                         ORDER BY CASE flavor
+                                      WHEN 'forever' THEN 0
+                                      WHEN 'classic_era' THEN 1
+                                      WHEN 'classic_anniversary' THEN 2
+                                      WHEN 'classic' THEN 3
+                                      ELSE 4
+                                  END ASC,
+                                  level DESC, avg_item_level DESC, synced_at DESC
+                         LIMIT 60",
+                        &[&authed.id],
+                    )
+                    .await
+                    .map(|rows| rows.iter().map(row_to_char_summary).collect())
+                    .unwrap_or_default(),
+                None => Vec::new(),
             };
             (
                 StatusCode::OK,
@@ -2161,15 +2167,15 @@ pub async fn trigger_bnet_character_sync(
 }
 
 pub async fn sync_companion_characters(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(mut req): Json<CompanionArmorySyncRequest>,
 ) -> impl IntoResponse {
-    let authed = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        packs_auth::authenticate_headers(&db, &headers)
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
     };
-    let Some(authed) = authed else {
+    let Some(authed) = packs_auth::authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to sync Companion characters." })),
@@ -2181,51 +2187,45 @@ pub async fn sync_companion_characters(
     let now = now_secs() as i64;
 
     // 1. Hydrate against Codex & feed any newly equipped items into Codex so icons/tooltips exist everywhere
-    {
-        let mut codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-        let refs: Vec<&[ArmoryEquippedItem]> = req
-            .characters
-            .iter()
-            .take(40)
-            .map(|ch| ch.equipment.as_slice())
-            .collect();
-        ingest_armory_equipment_to_codex(&mut codex, &flavor, &refs, &authed.battletag, now);
-        let rep_names: Vec<String> = req
-            .characters
-            .iter()
-            .take(40)
-            .flat_map(|ch| ch.reputations.iter().map(|r| r.name.clone()))
-            .collect();
-        if !rep_names.is_empty() {
-            codex_db::ingest_factions(&mut codex, &flavor, &rep_names, now);
-        }
-        for ch in req.characters.iter_mut().take(40) {
-            hydrate_equipment_from_codex(&codex, &flavor, &mut ch.equipment);
-        }
+    let refs: Vec<&[ArmoryEquippedItem]> = req
+        .characters
+        .iter()
+        .take(40)
+        .map(|ch| ch.equipment.as_slice())
+        .collect();
+    ingest_armory_equipment_to_codex(&client, &flavor, &refs, now).await;
+    let rep_names: Vec<String> = req
+        .characters
+        .iter()
+        .take(40)
+        .flat_map(|ch| ch.reputations.iter().map(|r| r.name.clone()))
+        .collect();
+    if !rep_names.is_empty() {
+        ingest_factions_to_codex(&client, &flavor, &rep_names, now).await;
+    }
+    for ch in req.characters.iter_mut().take(40) {
+        hydrate_equipment_from_codex(&client, &flavor, &mut ch.equipment).await;
     }
 
     // 2. Upsert characters into `armory_characters`
     let mut upserted = 0usize;
-    {
-        let db = state.db.lock().expect("db mutex poisoned");
-        for ch in req.characters.iter().take(40) {
-            if upsert_armory_character(
-                &db,
-                None,
-                authed.id,
-                &authed.battletag,
-                &flavor,
-                "companion",
-                ch,
-                now,
-            )
-            .unwrap_or(false)
-            {
-                upserted += 1;
-            }
+    for ch in req.characters.iter().take(40) {
+        if upsert_armory_character(
+            &client,
+            false,
+            authed.id,
+            &authed.battletag,
+            &flavor,
+            "companion",
+            ch,
+            now,
+        )
+        .await
+        .unwrap_or(false)
+        {
+            upserted += 1;
         }
     }
-    codex_db::notify_market_codex_bridge();
 
     (
         StatusCode::OK,
@@ -2332,6 +2332,98 @@ fn should_attempt_passive_refresh(owner_user_id: i64, now: i64) -> bool {
     true
 }
 
+struct RawArmoryCharacterRow {
+    id: i64,
+    owner_user_id: i64,
+    owner_battletag: String,
+    flavor: String,
+    region: String,
+    realm: String,
+    realm_slug: String,
+    name: String,
+    level: i64,
+    race: String,
+    class_name: String,
+    faction: String,
+    guild_name: String,
+    title: String,
+    spec_name: String,
+    talent_summary: String,
+    avg_item_level: i64,
+    avatar_url: String,
+    render_url: String,
+    equipment_json: String,
+    talents_json: String,
+    stats_json: String,
+    professions_json: String,
+    source: String,
+    synced_at: i64,
+    reputations_json: String,
+    pvp_json: String,
+}
+
+async fn fetch_public_armory_character_row(
+    headers: &HeaderMap,
+    realm_slug: &str,
+    raw_realm_lower: &str,
+    name_lower: &str,
+    has_pref: bool,
+    pref_flavor: &str,
+) -> Result<(Option<i64>, Option<RawArmoryCharacterRow>), (StatusCode, Json<serde_json::Value>)> {
+    let client = crate::pg::require_client().await?;
+    let viewer = packs_auth::authenticate_headers(&client, headers)
+        .await
+        .map(|u| u.id);
+    let row = client
+        .query_opt(
+            "SELECT id, owner_user_id, owner_battletag, flavor, region, realm, realm_slug,
+                    name, level, race, class_name, faction, guild_name, title,
+                    spec_name, talent_summary, avg_item_level, avatar_url, render_url,
+                    equipment::TEXT, talents::TEXT, stats::TEXT, professions::TEXT,
+                    source, synced_at, reputations::TEXT, pvp::TEXT
+             FROM armory_characters
+             WHERE (realm_slug = $1 OR LOWER(realm) = $2 OR ($5 = 'forever' AND $1 = 'forever'))
+               AND (name_lower = $3 OR REPLACE(name_lower, ' ', '-') = $3 OR REPLACE(name_lower, '-', ' ') = $3)
+               AND (NOT $4 OR flavor = $5)
+             ORDER BY CASE WHEN flavor = $5 THEN 0 ELSE 1 END, synced_at DESC
+             LIMIT 1",
+            &[&realm_slug, &raw_realm_lower, &name_lower, &has_pref, &pref_flavor],
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|r| RawArmoryCharacterRow {
+            id: r.get(0),
+            owner_user_id: r.get(1),
+            owner_battletag: r.get(2),
+            flavor: r.get(3),
+            region: r.get(4),
+            realm: r.get(5),
+            realm_slug: r.get(6),
+            name: r.get(7),
+            level: r.get::<_, i32>(8) as i64,
+            race: r.get(9),
+            class_name: r.get(10),
+            faction: r.get(11),
+            guild_name: r.get(12),
+            title: r.get(13),
+            spec_name: r.get(14),
+            talent_summary: r.get(15),
+            avg_item_level: r.get::<_, i32>(16) as i64,
+            avatar_url: r.get(17),
+            render_url: r.get(18),
+            equipment_json: r.get(19),
+            talents_json: r.get(20),
+            stats_json: r.get(21),
+            professions_json: r.get(22),
+            source: r.get(23),
+            synced_at: r.get(24),
+            reputations_json: r.get(25),
+            pvp_json: r.get(26),
+        });
+    Ok((viewer, row))
+}
+
 pub async fn get_public_armory_character(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2339,81 +2431,34 @@ pub async fn get_public_armory_character(
     Query(q): Query<CharacterFlavorQuery>,
 ) -> impl IntoResponse {
     let realm_slug = slugify_realm(&raw_realm);
+    let raw_realm_lower = raw_realm.trim().to_lowercase();
     let name_lower = raw_name.trim().to_lowercase();
     let pref_flavor = sanitize_part(&q.flavor, 24);
     let has_pref = !pref_flavor.is_empty() && pref_flavor != "all";
 
-    let query_row = |st: &Arc<AppState>| {
-        let db = st.db.lock().expect("db mutex poisoned");
-        let viewer = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
-        let row = db
-            .query_row(
-                "SELECT id, owner_user_id, owner_battletag, flavor, region, realm, realm_slug,
-                        name, level, race, class_name, faction, guild_name, title,
-                        spec_name, talent_summary, avg_item_level, avatar_url, render_url,
-                        equipment_json, talents_json, stats_json, professions_json,
-                        source, synced_at, reputations_json, pvp_json
-                 FROM armory_characters
-                 WHERE (realm_slug = ?1 OR LOWER(realm) = ?2 OR (?5 = 'forever' AND ?1 = 'forever'))
-                   AND (name_lower = ?3 OR REPLACE(name_lower, ' ', '-') = ?3 OR REPLACE(name_lower, '-', ' ') = ?3)
-                   AND (?4 = 0 OR flavor = ?5)
-                 ORDER BY CASE WHEN flavor = ?5 THEN 0 ELSE 1 END, synced_at DESC
-                 LIMIT 1",
-                params![
-                    realm_slug,
-                    raw_realm.trim().to_lowercase(),
-                    name_lower,
-                    has_pref as i64,
-                    pref_flavor
-                ],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, String>(7)?,
-                        r.get::<_, i64>(8)?,
-                        r.get::<_, String>(9)?,
-                        r.get::<_, String>(10)?,
-                        r.get::<_, String>(11)?,
-                        r.get::<_, String>(12)?,
-                        r.get::<_, String>(13)?,
-                        r.get::<_, String>(14)?,
-                        r.get::<_, String>(15)?,
-                        r.get::<_, i64>(16)?,
-                        r.get::<_, String>(17)?,
-                        r.get::<_, String>(18)?,
-                        r.get::<_, String>(19)?,
-                        r.get::<_, String>(20)?,
-                        r.get::<_, String>(21)?,
-                        r.get::<_, String>(22)?,
-                        r.get::<_, String>(23)?,
-                        r.get::<_, i64>(24)?,
-                        r.get::<_, String>(25)?,
-                        r.get::<_, String>(26)?,
-                    ))
-                },
-            )
-            .optional()
-            .unwrap_or(None);
-        (viewer, row)
+    let (viewer_id, mut row_opt) = match fetch_public_armory_character_row(
+        &headers,
+        &realm_slug,
+        &raw_realm_lower,
+        &name_lower,
+        has_pref,
+        &pref_flavor,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => return err.into_response(),
     };
-
-    let (viewer_id, mut row_opt) = query_row(&state);
 
     // Passively refresh live character from Battle.net if stale (>30m) before rendering.
     // Saved builds/variants (`get_public_armory_build`) are never touched.
     if let Some(ref existing) = row_opt {
         let now = now_secs() as i64;
-        if existing.1 > 0
-            && is_live_armory_stale(existing.24, now)
-            && should_attempt_passive_refresh(existing.1, now)
+        if existing.owner_user_id > 0
+            && is_live_armory_stale(existing.synced_at, now)
+            && should_attempt_passive_refresh(existing.owner_user_id, now)
         {
-            let owner_uid = existing.1;
+            let owner_uid = existing.owner_user_id;
             if let Ok(Ok(synced)) = tokio::time::timeout(
                 std::time::Duration::from_secs(6),
                 sync_user_characters_from_bnet(&state, owner_uid),
@@ -2421,9 +2466,19 @@ pub async fn get_public_armory_character(
             .await
             {
                 if synced > 0 {
-                    let (_, refreshed) = query_row(&state);
-                    if refreshed.is_some() {
-                        row_opt = refreshed;
+                    if let Ok((_, refreshed)) = fetch_public_armory_character_row(
+                        &headers,
+                        &realm_slug,
+                        &raw_realm_lower,
+                        &name_lower,
+                        has_pref,
+                        &pref_flavor,
+                    )
+                    .await
+                    {
+                        if refreshed.is_some() {
+                            row_opt = refreshed;
+                        }
                     }
                 }
             }
@@ -2438,52 +2493,54 @@ pub async fn get_public_armory_character(
             .into_response();
     };
 
-    let char_flavor = row.3;
+    let char_flavor = row.flavor;
     let mut equipment: Vec<ArmoryEquippedItem> =
-        serde_json::from_str(&row.19).unwrap_or_default();
-    {
-        let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-        hydrate_equipment_from_codex(&codex, &char_flavor, &mut equipment);
+        serde_json::from_str(&row.equipment_json).unwrap_or_default();
+    if let Some(client) = crate::pg::get_client().await {
+        hydrate_equipment_from_codex(&client, &char_flavor, &mut equipment).await;
     }
-    let avg_ilvl = if row.16 > 0 {
-        row.16
+    let avg_ilvl = if row.avg_item_level > 0 {
+        row.avg_item_level
     } else {
         compute_average_ilvl(&equipment)
     };
-    let talents: ArmoryTalentsPayload = serde_json::from_str(&row.20).unwrap_or_default();
-    let stats: ArmoryStatsPayload = serde_json::from_str(&row.21).unwrap_or_default();
-    let professions: Vec<ArmoryProfession> = serde_json::from_str(&row.22).unwrap_or_default();
-    let reputations: Vec<ArmoryReputation> = serde_json::from_str(&row.25).unwrap_or_default();
-    let pvp: ArmoryPvpSummary = serde_json::from_str(&row.26).unwrap_or_default();
+    let talents: ArmoryTalentsPayload =
+        serde_json::from_str(&row.talents_json).unwrap_or_default();
+    let stats: ArmoryStatsPayload = serde_json::from_str(&row.stats_json).unwrap_or_default();
+    let professions: Vec<ArmoryProfession> =
+        serde_json::from_str(&row.professions_json).unwrap_or_default();
+    let reputations: Vec<ArmoryReputation> =
+        serde_json::from_str(&row.reputations_json).unwrap_or_default();
+    let pvp: ArmoryPvpSummary = serde_json::from_str(&row.pvp_json).unwrap_or_default();
 
     let detail = ArmoryCharacterDetail {
-        id: row.0,
-        is_owner: viewer_id == Some(row.1),
-        owner_name: strip_battletag_discriminator(&row.2),
+        id: row.id,
+        is_owner: viewer_id == Some(row.owner_user_id),
+        owner_name: strip_battletag_discriminator(&row.owner_battletag),
         flavor: char_flavor,
-        region: row.4,
-        realm: row.5,
-        realm_slug: row.6,
-        name: row.7,
-        level: row.8,
-        race: row.9,
-        class_name: row.10,
-        faction: row.11,
-        guild_name: row.12,
-        title: row.13,
-        spec_name: row.14,
-        talent_summary: row.15,
+        region: row.region,
+        realm: row.realm,
+        realm_slug: row.realm_slug,
+        name: row.name,
+        level: row.level,
+        race: row.race,
+        class_name: row.class_name,
+        faction: row.faction,
+        guild_name: row.guild_name,
+        title: row.title,
+        spec_name: row.spec_name,
+        talent_summary: row.talent_summary,
         avg_item_level: avg_ilvl,
-        avatar_url: row.17,
-        render_url: row.18,
+        avatar_url: row.avatar_url,
+        render_url: row.render_url,
         equipment,
         talents,
         stats,
         professions,
         reputations,
         pvp,
-        source: row.23,
-        synced_at: row.24,
+        source: row.source,
+        synced_at: row.synced_at,
     };
 
     (StatusCode::OK, Json(detail)).into_response()
@@ -2510,7 +2567,7 @@ fn default_crafters_limit() -> i64 {
 }
 
 pub async fn list_crafters(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CraftersQuery>,
 ) -> impl IntoResponse {
     let flavor = if q.flavor.trim().is_empty() || q.flavor == "all" {
@@ -2523,53 +2580,48 @@ pub async fn list_crafters(
     let realm = q.realm.trim().to_lowercase();
     let faction = q.faction.trim().to_lowercase();
     let limit = q.limit.clamp(1, 200);
-
     let pattern = format!("%{search}%");
-    let rows_res: Result<Vec<CrafterDirectoryEntry>, String> = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        db.prepare(
+
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
+    let rows: Vec<CrafterDirectoryEntry> = match client
+        .query(
             "SELECT char_name, realm, realm_slug, faction, profession, skill_level,
                     recipe_name, item_id, updated_at, flavor
              FROM crafter_recipes
-             WHERE flavor = ?1
-               AND (?2 = '' OR recipe_name_lower LIKE ?3 OR char_name_lower LIKE ?3)
-               AND (?4 = '' OR LOWER(profession) = ?4)
-               AND (?5 = '' OR LOWER(realm) = ?5 OR realm_slug = ?5)
-               AND (?6 = '' OR LOWER(faction) = ?6)
+             WHERE flavor = $1
+               AND ($2 = '' OR recipe_name_lower LIKE $3 OR char_name_lower LIKE $3)
+               AND ($4 = '' OR LOWER(profession) = $4)
+               AND ($5 = '' OR LOWER(realm) = $5 OR realm_slug = $5)
+               AND ($6 = '' OR LOWER(faction) = $6)
              ORDER BY skill_level DESC, updated_at DESC
-             LIMIT ?7",
+             LIMIT $7",
+            &[&flavor, &search, &pattern, &prof, &realm, &faction, &limit],
         )
-        .map_err(|e| e.to_string())
-        .and_then(|mut stmt| {
-            let iter = stmt
-                .query_map(
-                    params![flavor, search, pattern, prof, realm, faction, limit],
-                    |r| {
-                        Ok(CrafterDirectoryEntry {
-                            char_name: r.get(0)?,
-                            realm: r.get(1)?,
-                            realm_slug: r.get(2)?,
-                            faction: r.get(3)?,
-                            profession: r.get(4)?,
-                            skill_level: r.get(5)?,
-                            recipe_name: r.get(6)?,
-                            item_id: r.get(7)?,
-                            updated_at: r.get(8)?,
-                            flavor: r.get(9)?,
-                        })
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(iter.filter_map(Result::ok).collect())
-        })
-    };
-
-    let rows = match rows_res {
-        Ok(r) => r,
+        .await
+    {
+        Ok(pg_rows) => pg_rows
+            .into_iter()
+            .map(|r| CrafterDirectoryEntry {
+                char_name: r.get(0),
+                realm: r.get(1),
+                realm_slug: r.get(2),
+                faction: r.get(3),
+                profession: r.get(4),
+                skill_level: r.get::<_, i32>(5) as i64,
+                recipe_name: r.get(6),
+                item_id: r.get(7),
+                updated_at: r.get(8),
+                flavor: r.get(9),
+            })
+            .collect(),
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e })),
+                Json(serde_json::json!({ "error": crate::pg::fmt_pg_err(&e) })),
             )
                 .into_response();
         }
@@ -2620,7 +2672,7 @@ fn default_level_60() -> i64 {
 }
 
 pub async fn save_armory_build(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<SaveArmoryBuildRequest>,
 ) -> impl IntoResponse {
@@ -2638,6 +2690,7 @@ pub async fn save_armory_build(
     let race: String = req.race.trim().chars().take(32).collect();
     let faction: String = req.faction.trim().chars().take(24).collect();
     let level = req.level.clamp(1, 100);
+    let level_i32 = level as i32;
     let now = now_secs() as i64;
 
     let mut equipment: Vec<ArmoryEquippedItem> = req
@@ -2648,12 +2701,15 @@ pub async fn save_armory_build(
     equipment.sort_by_key(|e| e.slot);
     equipment.dedup_by_key(|e| e.slot);
 
-    {
-        let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-        hydrate_equipment_from_codex(&codex, &flavor, &mut equipment);
-    }
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+
+    hydrate_equipment_from_codex(&client, &flavor, &mut equipment).await;
 
     let avg_ilvl = compute_average_ilvl(&equipment);
+    let avg_ilvl_i32 = avg_ilvl as i32;
     let mut clean_talents = req.talents;
     if clean_talents.point_order.len() > 80 {
         clean_talents.point_order.truncate(80);
@@ -2697,8 +2753,7 @@ pub async fn save_armory_build(
     let tal_json = serde_json::to_string(&clean_talents).unwrap_or_else(|_| "{}".into());
     let st_json = serde_json::to_string(&req.stats).unwrap_or_else(|_| "{}".into());
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let authed = packs_auth::authenticate_headers(&db, &headers);
+    let authed = packs_auth::authenticate_headers(&client, &headers).await;
     let author_user_id = authed.as_ref().map(|u| u.id);
     let author_name = authed
         .as_ref()
@@ -2713,41 +2768,44 @@ pub async fn save_armory_build(
         .filter(|s| !s.is_empty() && s.len() <= 24)
     {
         if let Some(uid) = author_user_id {
-            let existing_owner: Option<(Option<i64>, i64, i64)> = db
-                .query_row(
-                    "SELECT author_user_id, views, created_at FROM armory_builds WHERE code = ?1",
-                    params![existing_code],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            let existing_owner: Option<(Option<i64>, i64, i64)> = client
+                .query_opt(
+                    "SELECT author_user_id, views, created_at FROM armory_builds WHERE code = $1",
+                    &[&existing_code],
                 )
-                .optional()
-                .unwrap_or(None);
+                .await
+                .ok()
+                .flatten()
+                .map(|r| (r.get(0), r.get(1), r.get(2)));
             if let Some((Some(owner_id), views, created_at)) = existing_owner {
                 if owner_id == uid {
-                    let _ = db.execute(
-                        "UPDATE armory_builds SET
-                            flavor = ?1, title = ?2, notes = ?3, class_name = ?4,
-                            race = ?5, faction = ?6, level = ?7, spec_name = ?8,
-                            talent_summary = ?9, avg_item_level = ?10, equipment_json = ?11,
-                            talents_json = ?12, stats_json = ?13, updated_at = ?14
-                         WHERE code = ?15",
-                        params![
-                            flavor,
-                            title,
-                            notes,
-                            class_name,
-                            race,
-                            faction,
-                            level,
-                            spec_name,
-                            talent_summary,
-                            avg_ilvl,
-                            eq_json,
-                            tal_json,
-                            st_json,
-                            now,
-                            existing_code
-                        ],
-                    );
+                    let _ = client
+                        .execute(
+                            "UPDATE armory_builds SET
+                                flavor = $1, title = $2, notes = $3, class_name = $4,
+                                race = $5, faction = $6, level = $7, spec_name = $8,
+                                talent_summary = $9, avg_item_level = $10, equipment = $11::text::jsonb,
+                                talents = $12::text::jsonb, stats = $13::text::jsonb, updated_at = $14
+                             WHERE code = $15",
+                            &[
+                                &flavor,
+                                &title,
+                                &notes,
+                                &class_name,
+                                &race,
+                                &faction,
+                                &level_i32,
+                                &spec_name,
+                                &talent_summary,
+                                &avg_ilvl_i32,
+                                &eq_json,
+                                &tal_json,
+                                &st_json,
+                                &now,
+                                &existing_code,
+                            ],
+                        )
+                        .await;
                     return (
                         StatusCode::OK,
                         Json(ArmoryBuildDetail {
@@ -2780,41 +2838,44 @@ pub async fn save_armory_build(
 
     let mut code = generate_share_code();
     for _ in 0..5 {
-        if !crate::db::armory_repo::build_code_exists(&db, &code) {
+        if !crate::db::armory_repo::build_code_exists(&client, &code).await {
             break;
         }
         code = generate_share_code();
     }
 
-    if let Err(e) = db.execute(
-        "INSERT INTO armory_builds (
-            code, author_user_id, author_name, flavor, title, notes, class_name,
-            race, faction, level, spec_name, talent_summary, avg_item_level,
-            equipment_json, talents_json, stats_json, views, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?17)",
-        params![
-            code,
-            author_user_id,
-            author_name,
-            flavor,
-            title,
-            notes,
-            class_name,
-            race,
-            faction,
-            level,
-            spec_name,
-            talent_summary,
-            avg_ilvl,
-            eq_json,
-            tal_json,
-            st_json,
-            now
-        ],
-    ) {
+    if let Err(e) = client
+        .execute(
+            "INSERT INTO armory_builds (
+                code, author_user_id, author_name, flavor, title, notes, class_name,
+                race, faction, level, spec_name, talent_summary, avg_item_level,
+                equipment, talents, stats, views, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::text::jsonb, $15::text::jsonb, $16::text::jsonb, 0, $17, $17)",
+            &[
+                &code,
+                &author_user_id,
+                &author_name,
+                &flavor,
+                &title,
+                &notes,
+                &class_name,
+                &race,
+                &faction,
+                &level_i32,
+                &spec_name,
+                &talent_summary,
+                &avg_ilvl_i32,
+                &eq_json,
+                &tal_json,
+                &st_json,
+                &now,
+            ],
+        )
+        .await
+    {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("Failed saving build: {}", e) })),
+            Json(serde_json::json!({ "error": format!("Failed saving build: {}", crate::pg::fmt_pg_err(&e)) })),
         )
             .into_response();
     }
@@ -2862,7 +2923,7 @@ pub struct ListArmoryBuildsQuery {
 }
 
 pub async fn list_armory_builds(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ListArmoryBuildsQuery>,
 ) -> impl IntoResponse {
@@ -2872,11 +2933,15 @@ pub async fn list_armory_builds(
     let q_like = format!("%{}%", query.q.trim().to_lowercase());
     let lim = query.limit.unwrap_or(24).clamp(1, 80) as i64;
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let viewer = packs_auth::authenticate_headers(&db, &headers);
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let viewer = packs_auth::authenticate_headers(&client, &headers).await;
     let only_mine = query.scope.eq_ignore_ascii_case("mine");
     if only_mine && viewer.is_none() {
-        return Json(serde_json::json!({ "builds": Vec::<ArmoryBuildSummary>::new() }));
+        return Json(serde_json::json!({ "builds": Vec::<ArmoryBuildSummary>::new() }))
+            .into_response();
     }
     let filter_uid = if only_mine {
         viewer.map(|u| u.id).unwrap_or(-1)
@@ -2884,58 +2949,57 @@ pub async fn list_armory_builds(
         -1
     };
 
-    let builds: Vec<ArmoryBuildSummary> = db
-        .prepare(
+    let builds: Vec<ArmoryBuildSummary> = client
+        .query(
             "SELECT code, flavor, title, notes, class_name, race, faction, level,
-                    spec_name, talent_summary, avg_item_level, equipment_json,
+                    spec_name, talent_summary, avg_item_level, equipment::TEXT,
                     author_name, views, created_at, updated_at
              FROM armory_builds
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?3 = '' OR LOWER(class_name) = ?3)
-               AND (?4 = '%%' OR LOWER(title) LIKE ?4 OR LOWER(spec_name) LIKE ?4 OR LOWER(author_name) LIKE ?4)
-               AND (?5 = -1 OR author_user_id = ?5)
+             WHERE ($1 OR flavor = $2)
+               AND ($3 = '' OR LOWER(class_name) = $3)
+               AND ($4 = '%%' OR LOWER(title) LIKE $4 OR LOWER(spec_name) LIKE $4 OR LOWER(author_name) LIKE $4)
+               AND ($5 = -1 OR author_user_id = $5)
              ORDER BY updated_at DESC, views DESC
-             LIMIT ?6",
+             LIMIT $6",
+            &[&all_flavors, &flavor, &cls_lower, &q_like, &filter_uid, &lim],
         )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(
-                params![all_flavors as i64, flavor, cls_lower, q_like, filter_uid, lim],
-                |r| {
-                    let eq_json: String = r.get(11)?;
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| {
+                    let eq_json: String = r.get(11);
                     let eq_cnt = serde_json::from_str::<Vec<Value>>(&eq_json)
                         .map(|v| v.len())
                         .unwrap_or(0);
-                    Ok(ArmoryBuildSummary {
-                        code: r.get(0)?,
-                        flavor: r.get(1)?,
-                        title: r.get(2)?,
-                        notes: r.get(3)?,
-                        class_name: r.get(4)?,
-                        race: r.get(5)?,
-                        faction: r.get(6)?,
-                        level: r.get(7)?,
-                        spec_name: r.get(8)?,
-                        talent_summary: r.get(9)?,
-                        avg_item_level: r.get(10)?,
+                    let raw_author: String = r.get(12);
+                    ArmoryBuildSummary {
+                        code: r.get(0),
+                        flavor: r.get(1),
+                        title: r.get(2),
+                        notes: r.get(3),
+                        class_name: r.get(4),
+                        race: r.get(5),
+                        faction: r.get(6),
+                        level: r.get::<_, i32>(7) as i64,
+                        spec_name: r.get(8),
+                        talent_summary: r.get(9),
+                        avg_item_level: r.get::<_, i32>(10) as i64,
                         equipped_count: eq_cnt,
-                        author_name: strip_battletag_discriminator(&r.get::<_, String>(12)?),
-                        views: r.get(13)?,
-                        created_at: r.get(14)?,
-                        updated_at: r.get(15)?,
-                    })
-                },
-            )
-            .ok()
-            .map(|rows| rows.flatten().collect())
+                        author_name: strip_battletag_discriminator(&raw_author),
+                        views: r.get(13),
+                        created_at: r.get(14),
+                        updated_at: r.get(15),
+                    }
+                })
+                .collect()
         })
         .unwrap_or_default();
 
-    Json(serde_json::json!({ "builds": builds }))
+    Json(serde_json::json!({ "builds": builds })).into_response()
 }
 
 pub async fn get_public_armory_build(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
@@ -2948,50 +3012,33 @@ pub async fn get_public_armory_build(
             .into_response();
     }
 
-    let (viewer_id, row_opt) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let viewer = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
-        let _ = db.execute(
-            "UPDATE armory_builds SET views = views + 1 WHERE code = ?1",
-            params![clean_code],
-        );
-        let row = db
-            .query_row(
-                "SELECT code, author_user_id, author_name, flavor, title, notes, class_name,
-                        race, faction, level, spec_name, talent_summary, avg_item_level,
-                        equipment_json, talents_json, stats_json, views, created_at, updated_at
-                 FROM armory_builds WHERE code = ?1",
-                params![clean_code],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<i64>>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, String>(7)?,
-                        r.get::<_, String>(8)?,
-                        r.get::<_, i64>(9)?,
-                        r.get::<_, String>(10)?,
-                        r.get::<_, String>(11)?,
-                        r.get::<_, i64>(12)?,
-                        r.get::<_, String>(13)?,
-                        r.get::<_, String>(14)?,
-                        r.get::<_, String>(15)?,
-                        r.get::<_, i64>(16)?,
-                        r.get::<_, i64>(17)?,
-                        r.get::<_, i64>(18)?,
-                    ))
-                },
-            )
-            .optional()
-            .unwrap_or(None);
-        (viewer, row)
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
     };
 
-    let Some(row) = row_opt else {
+    let viewer_id = packs_auth::authenticate_headers(&client, &headers)
+        .await
+        .map(|u| u.id);
+    let _ = client
+        .execute(
+            "UPDATE armory_builds SET views = views + 1 WHERE code = $1",
+            &[&clean_code],
+        )
+        .await;
+    let row_opt = client
+        .query_opt(
+            "SELECT code, author_user_id, author_name, flavor, title, notes, class_name,
+                    race, faction, level, spec_name, talent_summary, avg_item_level,
+                    equipment::TEXT, talents::TEXT, stats::TEXT, views, created_at, updated_at
+             FROM armory_builds WHERE code = $1",
+            &[&clean_code],
+        )
+        .await
+        .ok()
+        .flatten();
+
+    let Some(r) = row_opt else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Armory planner build not found." })),
@@ -2999,62 +3046,82 @@ pub async fn get_public_armory_build(
             .into_response();
     };
 
-    let flavor = row.3;
+    let code_str: String = r.get(0);
+    let author_uid: Option<i64> = r.get(1);
+    let raw_author: String = r.get(2);
+    let flavor: String = r.get(3);
+    let title: String = r.get(4);
+    let notes: String = r.get(5);
+    let class_name: String = r.get(6);
+    let race: String = r.get(7);
+    let faction: String = r.get(8);
+    let level: i64 = r.get::<_, i32>(9) as i64;
+    let spec_name: String = r.get(10);
+    let talent_summary: String = r.get(11);
+    let stored_ilvl: i64 = r.get::<_, i32>(12) as i64;
+    let eq_json: String = r.get(13);
+    let tal_json: String = r.get(14);
+    let st_json: String = r.get(15);
+    let views: i64 = r.get(16);
+    let created_at: i64 = r.get(17);
+    let updated_at: i64 = r.get(18);
+
     let mut equipment: Vec<ArmoryEquippedItem> =
-        serde_json::from_str(&row.13).unwrap_or_default();
-    {
-        let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-        hydrate_equipment_from_codex(&codex, &flavor, &mut equipment);
-    }
-    let avg_ilvl = if row.12 > 0 {
-        row.12
+        serde_json::from_str(&eq_json).unwrap_or_default();
+    hydrate_equipment_from_codex(&client, &flavor, &mut equipment).await;
+    let avg_ilvl = if stored_ilvl > 0 {
+        stored_ilvl
     } else {
         compute_average_ilvl(&equipment)
     };
-    let talents: ArmoryTalentsPayload = serde_json::from_str(&row.14).unwrap_or_default();
-    let stats: ArmoryStatsPayload = serde_json::from_str(&row.15).unwrap_or_default();
+    let talents: ArmoryTalentsPayload = serde_json::from_str(&tal_json).unwrap_or_default();
+    let stats: ArmoryStatsPayload = serde_json::from_str(&st_json).unwrap_or_default();
 
     (
         StatusCode::OK,
         Json(ArmoryBuildDetail {
-            code: row.0,
-            is_owner: viewer_id.is_some() && viewer_id == row.1,
-            author_name: strip_battletag_discriminator(&row.2),
+            code: code_str,
+            is_owner: viewer_id.is_some() && viewer_id == author_uid,
+            author_name: strip_battletag_discriminator(&raw_author),
             flavor,
-            title: row.4,
-            notes: row.5,
-            class_name: row.6,
-            race: row.7,
-            faction: row.8,
-            level: row.9,
-            spec_name: row.10,
-            talent_summary: row.11,
+            title,
+            notes,
+            class_name,
+            race,
+            faction,
+            level,
+            spec_name,
+            talent_summary,
             avg_item_level: avg_ilvl,
             equipment,
             talents,
             stats,
-            views: row.16,
-            created_at: row.17,
-            updated_at: row.18,
+            views,
+            created_at,
+            updated_at,
         }),
     )
         .into_response()
 }
 
 pub async fn delete_armory_build(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(code): AxumPath<String>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(authed) = packs_auth::authenticate_headers(&db, &headers) else {
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(authed) = packs_auth::authenticate_headers(&client, &headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
         )
             .into_response();
     };
-    let deleted = crate::db::armory_repo::delete_build_for_author(&db, code.trim(), authed.id)
+    let deleted = crate::db::armory_repo::delete_build_for_author(&client, code.trim(), authed.id)
+        .await
         .unwrap_or(0);
     if deleted == 0 {
         return (
@@ -3071,171 +3138,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn armory_character_sync_hydrates_codex_gear_strips_battletag_and_computes_ilvl() {
-        let db = Connection::open_in_memory().unwrap();
-        init_armory_tables(&db).unwrap();
+    fn computes_ilvl_strips_battletag_and_roundtrips_forever_talents() {
+        assert_eq!(slugify_realm("PvP-Horde"), "pvp-horde");
+        assert_eq!(strip_battletag_discriminator("Kaizoku#11304"), "Kaizoku");
+        assert_eq!(generate_share_code().len(), 8);
 
-        let mut codex = Connection::open_in_memory().unwrap();
-        codex_db::init_codex_tables(&mut codex).unwrap();
-        let batch = codex_db::CodexIngestPayload {
-            flavor: "forever".to_string(),
-            items: vec![codex_db::CodexIngestItem {
-                id: 19019,
-                name: "Thunderfury, Blessed Blade of the Windseeker".to_string(),
-                quality: Some(5),
-                ilvl: Some(80),
-                rlvl: Some(60),
-                equip_loc: Some("INVTYPE_WEAPON".to_string()),
-                icon: Some("inv_sword_39".to_string()),
-                tooltip_lines: vec!["+5 Agility".to_string(), "+8 Stamina".to_string()],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        codex_db::ingest_codex_payload(&mut codex, &batch, "Kaizoku#11304", "", 1000).unwrap();
-
-        let ch = IncomingSyncCharacter {
-            name: "Kaizoku".to_string(),
-            realm: "PvP-Horde".to_string(),
-            region: Some("us".to_string()),
-            level: Some(60),
-            race: Some("Orc".to_string()),
-            class_name: Some("Shaman".to_string()),
-            faction: Some("Horde".to_string()),
-            guild_name: Some("Warchiefs Vanguard".to_string()),
-            title: Some("High Warlord".to_string()),
-            avatar_url: None,
-            render_url: None,
-            fallback_avg_ilvl: None,
-            equipment: vec![ArmoryEquippedItem {
+        let eq = vec![
+            ArmoryEquippedItem {
                 slot: 16,
                 item_id: 19019,
-                enchant_text: "Crusader".to_string(),
-                ..Default::default()
-            }],
-            talents: ArmoryTalentsPayload {
-                spec_name: String::new(),
-                summary: String::new(),
-                trees: vec![
-                    ArmoryTalentTreeAllocation {
-                        name: "Elemental".to_string(),
-                        points: 31,
-                        icon: String::new(),
-                        ranks: HashMap::from([("0:1".to_string(), 5)]),
-                    },
-                    ArmoryTalentTreeAllocation {
-                        name: "Enhancement".to_string(),
-                        points: 0,
-                        icon: String::new(),
-                        ranks: HashMap::new(),
-                    },
-                    ArmoryTalentTreeAllocation {
-                        name: "Restoration".to_string(),
-                        points: 20,
-                        icon: String::new(),
-                        ranks: HashMap::new(),
-                    },
-                ],
+                item_level: 80,
                 ..Default::default()
             },
-            stats: ArmoryStatsPayload {
-                health: 4520,
-                power: 5180,
-                power_type: "Mana".to_string(),
-                intellect: 312,
-                stamina: 268,
+            ArmoryEquippedItem {
+                slot: 19, // Tabard excluded
+                item_id: 5976,
+                item_level: 1,
                 ..Default::default()
             },
-            professions: vec![ArmoryProfession {
-                name: "Engineering".to_string(),
-                rank: 300,
-                max_rank: 300,
-            }],
-            reputations: Vec::new(),
-            pvp: ArmoryPvpSummary::default(),
-            recipes: HashMap::new(),
-        };
-
-        assert!(upsert_armory_character(
-            &db,
-            Some(&codex),
-            42,
-            "Kaizoku#11304",
-            "forever",
-            "companion",
-            &ch,
-            2000
-        )
-        .unwrap());
-
-        let (slug, owner_bt, spec, summary, ilvl, eq_json): (
-            String,
-            String,
-            String,
-            String,
-            i64,
-            String,
-        ) = db
-            .query_row(
-                "SELECT realm_slug, owner_battletag, spec_name, talent_summary, avg_item_level, equipment_json
-                 FROM armory_characters WHERE owner_user_id = 42",
-                [],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(slug, "pvp-horde");
-        assert_eq!(strip_battletag_discriminator(&owner_bt), "Kaizoku");
-        assert_eq!(spec, "Elemental");
-        assert_eq!(summary, "31 / 0 / 20");
-        assert_eq!(ilvl, 80);
-        let eq: Vec<ArmoryEquippedItem> = serde_json::from_str(&eq_json).unwrap();
-        assert_eq!(eq[0].name, "Thunderfury, Blessed Blade of the Windseeker");
-        assert_eq!(eq[0].icon, "inv_sword_39");
-        assert_eq!(eq[0].enchant_text, "Crusader");
-
-        // Verify slot-filtered Codex item search returns slot 16 weapons with tooltipLines & equipLoc
-        let slot16 = codex_db::query_codex_search_with_slot(
-            &codex, "forever", "", "item", "", Some(16), 20,
-        );
-        assert_eq!(slot16.len(), 1);
-        assert_eq!(slot16[0].id, 19019);
-        assert_eq!(slot16[0].equip_loc, "INVTYPE_WEAPON");
-        assert!(!slot16[0].tooltip_lines.is_empty());
-
-        let slot1_head = codex_db::query_codex_search_with_slot(
-            &codex, "forever", "", "item", "", Some(1), 20,
-        );
-        assert!(slot1_head.is_empty(), "Weapon must not appear in Head slot picker");
-
-        // Verify standalone planner build persistence & share code generation
-        let code = generate_share_code();
-        assert_eq!(code.len(), 8);
-        db.execute(
-            "INSERT INTO armory_builds (
-                code, author_user_id, author_name, flavor, title, notes, class_name,
-                race, faction, level, spec_name, talent_summary, avg_item_level,
-                equipment_json, talents_json, stats_json, views, created_at, updated_at
-             ) VALUES (?1, NULL, 'Community Theorycrafter', 'forever', 'Phase 3 Fury BiS', 'Hit cap 6%', 'Warrior', 'Orc', 'Horde', 60, 'Fury', '17 / 34 / 0', 80, ?2, '{}', '{}', 0, 2000, 2000)",
-            params![code, eq_json],
-        )
-        .unwrap();
-        let stored_title: String = db
-            .query_row(
-                "SELECT title FROM armory_builds WHERE code = ?1",
-                params![code],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(stored_title, "Phase 3 Fury BiS");
+        ];
+        assert_eq!(compute_average_ilvl(&eq), 80);
 
         // Verify Forever 16-pt Legacy Trees & Leveling Click Order round-trip serialization
         let forever_talents = ArmoryTalentsPayload {

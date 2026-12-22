@@ -4,14 +4,14 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use tokio_postgres::Client;
 
-use crate::AppState;
+use crate::{pg, AppState};
 
 // ============================================================================
-// Persistent Backend-Driven Game Configuration (`game_config` SQLite table)
+// Persistent Backend-Driven Game Configuration (`game_config` Postgres table)
 // Keeps classes, specs, buffs/utilities, boss overlays & formulas server-side
 // so WoW patches and flavor overrides never require frontend hardcoding.
 // ============================================================================
@@ -67,19 +67,6 @@ pub struct RaidPlannerConfigPayload {
     pub core_coverage: Vec<String>,
     pub boss_overlays: Vec<BossOverlayConfig>,
     pub initial_roster: Vec<RaidRosterSlotConfig>,
-}
-
-pub fn init_game_config_table(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS game_config (
-            flavor       TEXT NOT NULL,
-            config_key   TEXT NOT NULL,
-            version      INTEGER NOT NULL DEFAULT 1,
-            payload_json TEXT NOT NULL,
-            updated_at   INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (flavor, config_key)
-        );",
-    )
 }
 
 fn default_raid_planner_config(flavor: &str) -> RaidPlannerConfigPayload {
@@ -205,7 +192,7 @@ fn default_raid_planner_config(flavor: &str) -> RaidPlannerConfigPayload {
     .collect();
 
     // Boss overlays are inferred strictly from indexed combat logs & Codex boss NPCs
-    // (or overridden via DB-stored `game_configs`). Zero hardcoded raid/boss arrays.
+    // (or overridden via DB-stored `game_config`). Zero hardcoded raid/boss arrays.
     let boss_overlays: Vec<BossOverlayConfig> = Vec::new();
 
     let initial_roster = vec![
@@ -230,10 +217,10 @@ fn default_raid_planner_config(flavor: &str) -> RaidPlannerConfigPayload {
     }
 }
 
-pub fn load_raid_planner_config(conn: &Connection, flavor: &str) -> RaidPlannerConfigPayload {
-    let _ = init_game_config_table(conn);
+pub async fn load_raid_planner_config(client: &Client, flavor: &str) -> RaidPlannerConfigPayload {
     let fl = flavor.trim().to_ascii_lowercase();
-    let stored = crate::db::game_config_repo::get_config_json(conn, &fl, "raid_planner")
+    let stored = crate::db::game_config_repo::get_config_json(client, &fl, "raid_planner")
+        .await
         .ok()
         .flatten();
     if let Some((ver, json)) = stored {
@@ -250,12 +237,13 @@ pub fn load_raid_planner_config(conn: &Connection, flavor: &str) -> RaidPlannerC
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let _ = crate::db::game_config_repo::seed_config_if_missing(
-            conn,
+            client,
             &fl,
             "raid_planner",
             &json,
             now,
-        );
+        )
+        .await;
     }
     def
 }
@@ -266,7 +254,7 @@ pub struct GameConfigQuery {
 }
 
 pub async fn get_raid_planner_config(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<GameConfigQuery>,
 ) -> Response {
     let flavor = q
@@ -275,48 +263,10 @@ pub async fn get_raid_planner_config(
         .unwrap_or("forever")
         .trim()
         .to_ascii_lowercase();
-    let mut cfg = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let mut c = load_raid_planner_config(&db, &flavor);
-        // Infer bosses directly from indexed combat logs when no explicit DB overrides exist
-        if c.boss_overlays.is_empty() {
-            let mut seen = std::collections::HashSet::<String>::new();
-            if let Ok(mut stmt) = db.prepare(
-                "SELECT r.zone_name, f.boss_name, COUNT(*) AS cnt
-                 FROM log_fights f
-                 JOIN log_reports r ON r.code = f.report_code
-                 WHERE r.flavor = ?1 AND f.is_boss = 1 AND f.boss_name != ''
-                 GROUP BY r.zone_name, f.boss_name
-                 ORDER BY cnt DESC, r.zone_name ASC, f.boss_name ASC
-                 LIMIT 60",
-            ) {
-                if let Ok(rows) = stmt.query_map(rusqlite::params![flavor], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                }) {
-                    for (inst, boss) in rows.flatten() {
-                        let key = format!("{}:{}", inst.to_ascii_lowercase(), boss.to_ascii_lowercase());
-                        if seen.insert(key) {
-                            c.boss_overlays.push(BossOverlayConfig {
-                                instance_name: inst,
-                                boss_name: boss,
-                                tank: String::new(),
-                                healer: String::new(),
-                                dps: String::new(),
-                                recommended_tanks: 2,
-                                recommended_healers: 4,
-                                swap_hint: String::new(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        c
-    };
-    // Also merge any boss NPCs discovered in Codex (inferred, zero hardcoding)
-    {
-        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        let mut seen: std::collections::HashSet<String> = cfg
+
+    let mut cfg = if let Some(client) = pg::get_client().await {
+        let mut c = load_raid_planner_config(&client, &flavor).await;
+        let mut seen: std::collections::HashSet<String> = c
             .boss_overlays
             .iter()
             .map(|b| {
@@ -327,21 +277,28 @@ pub async fn get_raid_planner_config(
                 )
             })
             .collect();
-        if let Ok(mut stmt) = codex_db.prepare(
-            "SELECT zone_name, name, MAX(sample_count) AS sc
-             FROM codex_npcs
-             WHERE flavor = ?1 AND is_boss = 1 AND zone_name != '' AND name != ''
-             GROUP BY zone_name, name
-             ORDER BY sc DESC, zone_name ASC, name ASC
-             LIMIT 60",
-        ) {
-            if let Ok(rows) = stmt.query_map(rusqlite::params![flavor], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            }) {
-                for (inst, boss) in rows.flatten() {
+
+        // Infer bosses directly from indexed combat logs when no explicit DB overrides exist
+        if c.boss_overlays.is_empty() {
+            if let Ok(rows) = client
+                .query(
+                    "SELECT r.zone_name, f.boss_name, COUNT(*)::BIGINT AS cnt
+                     FROM log_fights f
+                     JOIN log_reports r ON r.code = f.report_code
+                     WHERE r.flavor = $1 AND f.is_boss = TRUE AND f.boss_name <> ''
+                     GROUP BY r.zone_name, f.boss_name
+                     ORDER BY cnt DESC, r.zone_name ASC, f.boss_name ASC
+                     LIMIT 60",
+                    &[&flavor],
+                )
+                .await
+            {
+                for r in rows {
+                    let inst: String = r.get(0);
+                    let boss: String = r.get(1);
                     let key = format!("{}:{}", inst.to_ascii_lowercase(), boss.to_ascii_lowercase());
                     if seen.insert(key) {
-                        cfg.boss_overlays.push(BossOverlayConfig {
+                        c.boss_overlays.push(BossOverlayConfig {
                             instance_name: inst,
                             boss_name: boss,
                             tank: String::new(),
@@ -354,8 +311,60 @@ pub async fn get_raid_planner_config(
                     }
                 }
             }
-        };
-    }
+        }
+
+        // Also merge any boss NPCs discovered in Codex (`codex_entries` where `entry_type = 'npc'`)
+        if let Ok(rows) = client
+            .query(
+                "SELECT zone_name, name,
+                        MAX(
+                            CASE
+                                WHEN COALESCE(data->>'kill_samples', '') ~ '^[0-9]+$' THEN (data->>'kill_samples')::bigint
+                                WHEN COALESCE(data->>'sample_count', '') ~ '^[0-9]+$' THEN (data->>'sample_count')::bigint
+                                ELSE 0
+                            END
+                        ) AS sc
+                 FROM codex_entries
+                 WHERE flavor = $1
+                   AND entry_type = 'npc'
+                   AND zone_name <> ''
+                   AND name <> ''
+                   AND (
+                       LOWER(COALESCE(data->>'is_boss', '')) IN ('true', '1', 't')
+                       OR (CASE WHEN COALESCE(data->>'rank', '') ~ '^[0-9]+$' THEN (data->>'rank')::int ELSE 0 END) >= 3
+                       OR LOWER(COALESCE(data->>'classification', '')) IN ('worldboss', 'boss')
+                   )
+                 GROUP BY zone_name, name
+                 ORDER BY sc DESC, zone_name ASC, name ASC
+                 LIMIT 60",
+                &[&flavor],
+            )
+            .await
+        {
+            for r in rows {
+                let inst: String = r.get(0);
+                let boss: String = r.get(1);
+                let key = format!("{}:{}", inst.to_ascii_lowercase(), boss.to_ascii_lowercase());
+                if seen.insert(key) {
+                    c.boss_overlays.push(BossOverlayConfig {
+                        instance_name: inst,
+                        boss_name: boss,
+                        tank: String::new(),
+                        healer: String::new(),
+                        dps: String::new(),
+                        recommended_tanks: 2,
+                        recommended_healers: 4,
+                        swap_hint: String::new(),
+                    });
+                }
+            }
+        }
+        c
+    } else {
+        default_raid_planner_config(&flavor)
+    };
+
+    cfg.flavor = flavor;
     (
         StatusCode::OK,
         [(header::CACHE_CONTROL, "public, max-age=300")],
@@ -455,10 +464,11 @@ pub fn default_codex_config(flavor: &str) -> CodexUiConfig {
     }
 }
 
-pub fn load_codex_config(conn: &Connection, flavor: &str) -> CodexUiConfig {
+pub async fn load_codex_config(client: &Client, flavor: &str) -> CodexUiConfig {
     let fl = normalize_config_flavor(flavor);
-    let _ = init_game_config_table(conn);
-    if let Ok(Some((ver, raw))) = crate::db::game_config_repo::get_config_json(conn, &fl, "codex_ui") {
+    if let Ok(Some((ver, raw))) =
+        crate::db::game_config_repo::get_config_json(client, &fl, "codex_ui").await
+    {
         if let Ok(mut parsed) = serde_json::from_str::<CodexUiConfig>(&raw) {
             parsed.flavor = fl;
             parsed.version = ver;
@@ -467,19 +477,22 @@ pub fn load_codex_config(conn: &Connection, flavor: &str) -> CodexUiConfig {
     }
     let def = default_codex_config(&fl);
     if let Ok(payload) = serde_json::to_string(&def) {
-        let _ = crate::db::game_config_repo::seed_config_if_missing(conn, &fl, "codex_ui", &payload, 0);
+        let _ = crate::db::game_config_repo::seed_config_if_missing(
+            client, &fl, "codex_ui", &payload, 0,
+        )
+        .await;
     }
     def
 }
 
 pub async fn get_codex_config(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<GameConfigQuery>,
 ) -> Response {
     let flavor = q.flavor.as_deref().unwrap_or("forever");
-    let cfg = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        load_codex_config(&db, flavor)
+    let cfg = match pg::get_client().await {
+        Some(client) => load_codex_config(&client, flavor).await,
+        None => default_codex_config(flavor),
     };
     (
         StatusCode::OK,
@@ -565,10 +578,11 @@ pub fn default_guides_config(flavor: &str) -> GuidesConfig {
     }
 }
 
-pub fn load_guides_config(conn: &Connection, flavor: &str) -> GuidesConfig {
+pub async fn load_guides_config(client: &Client, flavor: &str) -> GuidesConfig {
     let fl = normalize_config_flavor(flavor);
-    let _ = init_game_config_table(conn);
-    if let Ok(Some((ver, raw))) = crate::db::game_config_repo::get_config_json(conn, &fl, "guides_ui") {
+    if let Ok(Some((ver, raw))) =
+        crate::db::game_config_repo::get_config_json(client, &fl, "guides_ui").await
+    {
         if let Ok(mut parsed) = serde_json::from_str::<GuidesConfig>(&raw) {
             parsed.flavor = fl;
             parsed.version = ver;
@@ -577,19 +591,22 @@ pub fn load_guides_config(conn: &Connection, flavor: &str) -> GuidesConfig {
     }
     let def = default_guides_config(&fl);
     if let Ok(payload) = serde_json::to_string(&def) {
-        let _ = crate::db::game_config_repo::seed_config_if_missing(conn, &fl, "guides_ui", &payload, 0);
+        let _ = crate::db::game_config_repo::seed_config_if_missing(
+            client, &fl, "guides_ui", &payload, 0,
+        )
+        .await;
     }
     def
 }
 
 pub async fn get_guides_config(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<GameConfigQuery>,
 ) -> Response {
     let flavor = q.flavor.as_deref().unwrap_or("forever");
-    let cfg = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        load_guides_config(&db, flavor)
+    let cfg = match pg::get_client().await {
+        Some(client) => load_guides_config(&client, flavor).await,
+        None => default_guides_config(flavor),
     };
     (
         StatusCode::OK,
@@ -646,10 +663,10 @@ fn default_talents_config(flavor: &str) -> TalentsConfigPayload {
     }
 }
 
-pub fn load_talents_config(conn: &Connection, flavor: &str) -> TalentsConfigPayload {
-    let _ = init_game_config_table(conn);
+pub async fn load_talents_config(client: &Client, flavor: &str) -> TalentsConfigPayload {
     let fl = crate::game_scope::normalize_flavor(flavor).to_string();
-    if let Ok(Some((ver, raw))) = crate::db::game_config_repo::get_config_json(conn, &fl, "talents")
+    if let Ok(Some((ver, raw))) =
+        crate::db::game_config_repo::get_config_json(client, &fl, "talents").await
     {
         if let Ok(mut parsed) = serde_json::from_str::<TalentsConfigPayload>(&raw) {
             parsed.flavor = fl;
@@ -659,23 +676,30 @@ pub fn load_talents_config(conn: &Connection, flavor: &str) -> TalentsConfigPayl
     }
     let def = default_talents_config(&fl);
     if let Ok(payload) = serde_json::to_string(&def) {
-        let _ = crate::db::game_config_repo::seed_config_if_missing(conn, &fl, "talents", &payload, 0);
+        let _ = crate::db::game_config_repo::seed_config_if_missing(
+            client, &fl, "talents", &payload, 0,
+        )
+        .await;
     }
     def
 }
 
 pub async fn get_talents_config(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<GameConfigQuery>,
 ) -> Response {
     let flavor = q.flavor.as_deref().unwrap_or("forever");
-    let cfg = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        load_talents_config(&db, flavor)
+    let fl = crate::game_scope::normalize_flavor(flavor).to_string();
+    let cfg = match pg::get_client().await {
+        Some(client) => load_talents_config(&client, flavor).await,
+        None => default_talents_config(&fl),
     };
     (
         StatusCode::OK,
-        [(header::CACHE_CONTROL, "public, max-age=300, stale-while-revalidate=600")],
+        [(
+            header::CACHE_CONTROL,
+            "public, max-age=300, stale-while-revalidate=600",
+        )],
         Json(serde_json::to_value(cfg).unwrap()),
     )
         .into_response()
@@ -684,56 +708,20 @@ pub async fn get_talents_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::params;
-
-    #[test]
-    fn loads_and_persists_flavor_scoped_game_config_with_db_override() {
-        let conn = Connection::open_in_memory().unwrap();
-        let initial = load_raid_planner_config(&conn, "forever");
-        assert_eq!(initial.flavor, "forever");
-        assert_eq!(initial.version, 1);
-        assert_eq!(initial.classes.len(), 9);
-        assert!(initial.boss_overlays.is_empty());
-
-        // Dynamic DB override takes effect immediately with zero code changes
-        let mut custom = initial.clone();
-        custom.boss_overlays.push(BossOverlayConfig {
-            instance_name: "Custom Test Raid".into(),
-            boss_name: "Test Boss".into(),
-            tank: String::new(),
-            healer: String::new(),
-            dps: String::new(),
-            recommended_tanks: 5,
-            recommended_healers: 4,
-            swap_hint: String::new(),
-        });
-        let json = serde_json::to_string(&custom).unwrap();
-        conn.execute(
-            "UPDATE game_config SET version = 2, payload_json = ?1 WHERE flavor = 'forever' AND config_key = 'raid_planner'",
-            params![json],
-        )
-        .unwrap();
-
-        let reloaded = load_raid_planner_config(&conn, "forever");
-        assert_eq!(reloaded.version, 2);
-        assert_eq!(reloaded.boss_overlays[0].recommended_tanks, 5);
-    }
 
     #[test]
     fn codex_and_guides_configs_are_strictly_flavor_scoped() {
-        let conn = Connection::open_in_memory().unwrap();
-
-        let fc = load_codex_config(&conn, "forever");
-        let cc = load_codex_config(&conn, "classic");
-        let rc = load_codex_config(&conn, "retail");
+        let fc = default_codex_config("forever");
+        let cc = default_codex_config("classic");
+        let rc = default_codex_config("retail");
         assert!(fc.quick_searches.iter().any(|s| s.label == "Riverglades"));
         assert!(!cc.quick_searches.iter().any(|s| s.label == "Riverglades"));
         assert!(!rc.quick_searches.iter().any(|s| s.label == "Riverglades"));
         assert!(rc.level_cap > cc.level_cap);
 
-        let fg = load_guides_config(&conn, "forever");
-        let cg = load_guides_config(&conn, "classic");
-        let rg = load_guides_config(&conn, "retail");
+        let fg = default_guides_config("forever");
+        let cg = default_guides_config("classic");
+        let rg = default_guides_config("retail");
         assert!(fg.route_milestones.iter().any(|m| m.zones.contains("Riverglades")));
         assert!(!cg.route_milestones.iter().any(|m| m.zones.contains("Riverglades")));
         assert!(!rg.route_milestones.iter().any(|m| m.zones.contains("Riverglades")));
@@ -741,6 +729,16 @@ mod tests {
         assert!(cg.route_milestones.iter().any(|m| m.note.contains("Molten Core")));
 
         let fr = default_raid_planner_config("forever");
-        assert!(fr.boss_overlays.is_empty(), "boss overlays must be inferred from indexed data, never hardcoded");
+        assert_eq!(fr.classes.len(), 9);
+        assert!(
+            fr.boss_overlays.is_empty(),
+            "boss overlays must be inferred from indexed data, never hardcoded"
+        );
+
+        let ft = default_talents_config("forever");
+        assert!(ft.has_legacy_trees);
+        assert_eq!(ft.max_legacy_points, 16);
+        let rt = default_talents_config("retail");
+        assert!(!rt.has_legacy_trees);
     }
 }

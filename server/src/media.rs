@@ -4,7 +4,6 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use flate2::{write::ZlibEncoder, Compression};
-use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -851,7 +850,7 @@ pub async fn get_codex_zone_map_floors(
 
 /// Backend-driven boss, rare, and elite pins for dungeon & zone maps from crowdsourced Codex data.
 pub async fn get_codex_zone_map_pins(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<ZoneMapQuery>,
 ) -> Response {
     let zone_trim = q.zone.trim();
@@ -864,18 +863,65 @@ pub async fn get_codex_zone_map_pins(
         q.flavor.trim()
     };
     let mut pins: Vec<serde_json::Value> = Vec::new();
-    if let Ok(db) = state.codex_db.lock() {
-        if let Ok(mut stmt) = db.prepare(
-            "SELECT npc_id, name, sub_name, rank, min_level, max_level, x, y, kill_samples
-             FROM codex_npcs
-             WHERE (flavor = ?1 OR flavor = 'forever')
-               AND LOWER(zone_name) = LOWER(?2)
-               AND x > 0 AND y > 0
-             ORDER BY rank DESC, kill_samples DESC
-             LIMIT 120",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![flavor, zone_trim], |r| {
-                let rank: i64 = r.get(3)?;
+    if let Some(client) = crate::pg::get_client().await {
+        if let Ok(rows) = client
+            .query(
+                "SELECT e.entry_id,
+                        e.name,
+                        COALESCE(e.data->>'sub_name', ''),
+                        CASE
+                            WHEN COALESCE(e.data->>'rank', '') ~ '^[0-9]+$' THEN (e.data->>'rank')::bigint
+                            WHEN LOWER(COALESCE(e.data->>'classification', '')) IN ('worldboss', 'boss') THEN 3
+                            WHEN LOWER(COALESCE(e.data->>'classification', '')) = 'rareelite' THEN 2
+                            WHEN LOWER(COALESCE(e.data->>'classification', '')) = 'rare' THEN 4
+                            WHEN LOWER(COALESCE(e.data->>'classification', '')) = 'elite' THEN 1
+                            ELSE 0
+                        END AS rank,
+                        CASE WHEN COALESCE(e.data->>'min_level', '') ~ '^[0-9]+$' THEN (e.data->>'min_level')::bigint ELSE 0 END AS min_level,
+                        CASE WHEN COALESCE(e.data->>'max_level', '') ~ '^[0-9]+$' THEN (e.data->>'max_level')::bigint ELSE 0 END AS max_level,
+                        COALESCE(
+                            NULLIF(CASE WHEN COALESCE(e.data->>'x', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.data->>'x')::double precision ELSE 0 END, 0),
+                            s.x_avg,
+                            0
+                        ) AS x,
+                        COALESCE(
+                            NULLIF(CASE WHEN COALESCE(e.data->>'y', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.data->>'y')::double precision ELSE 0 END, 0),
+                            s.y_avg,
+                            0
+                        ) AS y,
+                        CASE WHEN COALESCE(e.data->>'kill_samples', '') ~ '^[0-9]+$' THEN (e.data->>'kill_samples')::bigint ELSE COALESCE(s.samples, 0) END AS kill_samples
+                 FROM codex_entries e
+                 LEFT JOIN LATERAL (
+                     SELECT sp.x_avg, sp.y_avg, sp.samples
+                     FROM codex_spawns sp
+                     WHERE sp.flavor = e.flavor
+                       AND sp.entity_type = 'npc'
+                       AND sp.entity_id = e.entry_id
+                       AND LOWER(sp.zone_name) = LOWER($2)
+                     ORDER BY sp.samples DESC
+                     LIMIT 1
+                 ) s ON TRUE
+                 WHERE (e.flavor = $1 OR e.flavor = 'forever')
+                   AND e.entry_type = 'npc'
+                   AND LOWER(e.zone_name) = LOWER($2)
+                   AND COALESCE(
+                       NULLIF(CASE WHEN COALESCE(e.data->>'x', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.data->>'x')::double precision ELSE 0 END, 0),
+                       s.x_avg,
+                       0
+                   ) > 0
+                   AND COALESCE(
+                       NULLIF(CASE WHEN COALESCE(e.data->>'y', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (e.data->>'y')::double precision ELSE 0 END, 0),
+                       s.y_avg,
+                       0
+                   ) > 0
+                 ORDER BY rank DESC, kill_samples DESC
+                 LIMIT 120",
+                &[&flavor, &zone_trim],
+            )
+            .await
+        {
+            for r in rows {
+                let rank: i64 = r.get(3);
                 let kind = if rank >= 3 {
                     "boss"
                 } else if rank == 2 || rank == 4 {
@@ -885,22 +931,18 @@ pub async fn get_codex_zone_map_pins(
                 } else {
                     "npc"
                 };
-                Ok(serde_json::json!({
-                    "npcId": r.get::<_, i64>(0)?,
-                    "name": r.get::<_, String>(1)?,
-                    "subName": r.get::<_, String>(2)?,
+                pins.push(serde_json::json!({
+                    "npcId": r.get::<_, i64>(0),
+                    "name": r.get::<_, String>(1),
+                    "subName": r.get::<_, String>(2),
                     "rank": rank,
                     "kind": kind,
-                    "minLevel": r.get::<_, i64>(4)?,
-                    "maxLevel": r.get::<_, i64>(5)?,
-                    "x": r.get::<_, f64>(6)?,
-                    "y": r.get::<_, f64>(7)?,
-                    "killSamples": r.get::<_, i64>(8)?,
-                }))
-            }) {
-                for p in rows.flatten() {
-                    pins.push(p);
-                }
+                    "minLevel": r.get::<_, i64>(4),
+                    "maxLevel": r.get::<_, i64>(5),
+                    "x": r.get::<_, f64>(6),
+                    "y": r.get::<_, f64>(7),
+                    "killSamples": r.get::<_, i64>(8),
+                }));
             }
         }
     }
@@ -936,55 +978,55 @@ pub async fn get_codex_zone_map(
     let blp_dir = root.join("blp");
 
     // 1. First check if a crowdsourced zone map exists in `codex_zone_maps` (supports custom WoW Forever zones!)
-    let crowdsourced_spec: Option<ZoneMapSpec> = {
-        let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        db.query_row(
-            "SELECT ui_map_id, layer_width, layer_height, tile_width, tile_height, tiles_json
-             FROM codex_zone_maps
-             WHERE (flavor = ?1 OR flavor = 'forever') AND zone_key = ?2
-             ORDER BY CASE WHEN flavor = ?1 THEN 0 ELSE 1 END
-             LIMIT 1",
-            params![flavor, zone_key],
-            |r| {
-                let ui_map_id: i64 = r.get(0)?;
-                let lw: i64 = r.get(1)?;
-                let lh: i64 = r.get(2)?;
-                let tw: i64 = r.get(3)?;
-                let th: i64 = r.get(4)?;
-                let tjson: String = r.get(5)?;
-                Ok((ui_map_id, lw, lh, tw, th, tjson))
-            },
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .and_then(|(ui_map_id, lw, lh, tw, th, tjson)| {
-            let flat_ids: Vec<u32> = serde_json::from_str(&tjson).ok()?;
-            if flat_ids.is_empty() {
-                return None;
-            }
-            let tw_u = (tw.max(64) as u32).min(1024);
-            let lw_u = (lw.max(256) as u32).min(4096);
-            let lh_u = (lh.max(256) as u32).min(4096);
-            let th_u = (th.max(64) as u32).min(1024);
-            let cols = ((lw_u + tw_u - 1) / tw_u).max(1);
-            let tiles: Vec<(u32, u32, u32)> = flat_ids
-                .into_iter()
-                .enumerate()
-                .filter(|(_, fdid)| *fdid > 0)
-                .map(|(i, fdid)| ((i as u32) / cols, (i as u32) % cols, fdid))
-                .collect();
-            Some(ZoneMapSpec {
-                ui_map_id: ui_map_id.max(0) as u32,
-                floor_index: 0,
-                label: q.zone.clone(),
-                layer_width: lw_u,
-                layer_height: lh_u,
-                tile_width: tw_u,
-                tile_height: th_u,
-                tiles,
+    let crowdsourced_spec: Option<ZoneMapSpec> = if let Some(client) = crate::pg::get_client().await
+    {
+        client
+            .query_opt(
+                "SELECT ui_map_id, layer_width, layer_height, tile_width, tile_height, tiles::TEXT
+                 FROM codex_zone_maps
+                 WHERE (flavor = $1 OR flavor = 'forever') AND zone_key = $2
+                 ORDER BY CASE WHEN flavor = $1 THEN 0 ELSE 1 END
+                 LIMIT 1",
+                &[&flavor, &zone_key],
+            )
+            .await
+            .ok()
+            .flatten()
+            .and_then(|r| {
+                let ui_map_id: i32 = r.get(0);
+                let lw: i32 = r.get(1);
+                let lh: i32 = r.get(2);
+                let tw: i32 = r.get(3);
+                let th: i32 = r.get(4);
+                let tjson: String = r.get(5);
+                let flat_ids: Vec<u32> = serde_json::from_str(&tjson).ok()?;
+                if flat_ids.is_empty() {
+                    return None;
+                }
+                let tw_u = (tw.max(64) as u32).min(1024);
+                let lw_u = (lw.max(256) as u32).min(4096);
+                let lh_u = (lh.max(256) as u32).min(4096);
+                let th_u = (th.max(64) as u32).min(1024);
+                let cols = ((lw_u + tw_u - 1) / tw_u).max(1);
+                let tiles: Vec<(u32, u32, u32)> = flat_ids
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, fdid)| *fdid > 0)
+                    .map(|(i, fdid)| ((i as u32) / cols, (i as u32) % cols, fdid))
+                    .collect();
+                Some(ZoneMapSpec {
+                    ui_map_id: ui_map_id.max(0) as u32,
+                    floor_index: 0,
+                    label: q.zone.clone(),
+                    layer_width: lw_u,
+                    layer_height: lh_u,
+                    tile_width: tw_u,
+                    tile_height: th_u,
+                    tiles,
+                })
             })
-        })
+    } else {
+        None
     };
 
     let spec = if requested_floor == 0 && requested_mid == 0 && crowdsourced_spec.is_some() {

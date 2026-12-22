@@ -1,4 +1,4 @@
-//! Shared, canonical utility helpers for `liteforge-market-server`.
+//! Shared, canonical utility helpers for `liteforge-server`.
 //! Centralizes helpers previously duplicated across `armory`, `guides`,
 //! `guild_ops`, `guild_raids`, `news`, `packs_auth`, and `security`.
 

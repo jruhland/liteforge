@@ -1,67 +1,77 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use tokio_postgres::Client;
 
-pub fn find_report_owner(conn: &Connection, code: &str) -> Option<(String, Option<i64>)> {
-    conn.query_row(
-        "SELECT code, author_user_id FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-        params![code],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
-    .unwrap_or(None)
+pub async fn find_report_owner(client: &Client, code: &str) -> Option<(String, Option<i64>)> {
+    client
+        .query_opt(
+            "SELECT code, author_user_id FROM log_reports WHERE UPPER(code) = UPPER($1)",
+            &[&code],
+        )
+        .await
+        .ok()?
+        .map(|r| (r.get(0), r.get(1)))
 }
 
-pub fn get_report_overview_gz(conn: &Connection, code: &str) -> Option<Vec<u8>> {
-    conn.query_row(
-        "SELECT overview_gz FROM log_reports WHERE UPPER(code) = UPPER(?1)",
-        params![code],
-        |r| r.get(0),
-    )
-    .optional()
-    .unwrap_or(None)
+pub async fn get_report_overview_gz(client: &Client, code: &str) -> Option<Vec<u8>> {
+    client
+        .query_opt(
+            "SELECT overview_gz FROM log_reports WHERE UPPER(code) = UPPER($1)",
+            &[&code],
+        )
+        .await
+        .ok()?
+        .map(|r| r.get(0))
 }
 
-pub fn delete_report_cascade(conn: &Connection, real_code: &str) {
-    let _ = conn.execute(
-        "DELETE FROM log_rankings WHERE report_code = ?1",
-        params![real_code],
-    );
-    let _ = conn.execute(
-        "DELETE FROM log_fights WHERE report_code = ?1",
-        params![real_code],
-    );
-    let _ = conn.execute(
-        "DELETE FROM log_reports WHERE code = ?1",
-        params![real_code],
-    );
+pub async fn delete_report_cascade(client: &Client, real_code: &str) {
+    let _ = client
+        .execute(
+            "DELETE FROM log_rankings WHERE report_code = $1",
+            &[&real_code],
+        )
+        .await;
+    let _ = client
+        .execute(
+            "DELETE FROM log_fights WHERE report_code = $1",
+            &[&real_code],
+        )
+        .await;
+    let _ = client
+        .execute("DELETE FROM log_reports WHERE code = $1", &[&real_code])
+        .await;
 }
 
-pub fn ranking_percentile_counts(
-    conn: &Connection,
+pub async fn ranking_percentile_counts(
+    client: &Client,
     flavor: &str,
     encounter_id: i64,
     class_name: &str,
     use_hps: bool,
     val: f64,
 ) -> (i64, i64) {
-    let (total_sql, below_sql) = if use_hps {
-        (
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role = 'healer'",
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role = 'healer' AND hps < ?4",
-        )
+    let enc_id = encounter_id as i32;
+    let sql = if use_hps {
+        "SELECT COUNT(*)::BIGINT,
+                COUNT(*) FILTER (WHERE hps < $4)::BIGINT
+         FROM log_rankings
+         WHERE flavor = $1 AND encounter_id = $2 AND class_name = $3 AND role = 'healer'"
     } else {
-        (
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role != 'healer'",
-            "SELECT COUNT(*) FROM log_rankings WHERE flavor = ?1 AND encounter_id = ?2 AND class_name = ?3 AND role != 'healer' AND dps < ?4",
-        )
+        "SELECT COUNT(*)::BIGINT,
+                COUNT(*) FILTER (WHERE dps < $4)::BIGINT
+         FROM log_rankings
+         WHERE flavor = $1 AND encounter_id = $2 AND class_name = $3 AND role <> 'healer'"
     };
-    let total: i64 = conn
-        .query_row(total_sql, params![flavor, encounter_id, class_name], |r| r.get(0))
-        .unwrap_or(0);
-    if total <= 1 {
-        return (total, 0);
+    match client
+        .query_one(sql, &[&flavor, &enc_id, &class_name, &val])
+        .await
+    {
+        Ok(row) => {
+            let total: i64 = row.get(0);
+            if total <= 1 {
+                (total, 0)
+            } else {
+                (total, row.get(1))
+            }
+        }
+        Err(_) => (0, 0),
     }
-    let below: i64 = conn
-        .query_row(below_sql, params![flavor, encounter_id, class_name, val], |r| r.get(0))
-        .unwrap_or(0);
-    (total, below)
 }

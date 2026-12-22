@@ -1,29 +1,33 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use tokio_postgres::Client;
 
-pub fn get_config_json(
-    conn: &Connection,
+pub async fn get_config_json(
+    client: &Client,
     flavor: &str,
     config_key: &str,
-) -> rusqlite::Result<Option<(i64, String)>> {
-    conn.query_row(
-        "SELECT version, payload_json FROM game_config WHERE flavor = ?1 AND config_key = ?2",
-        params![flavor, config_key],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
+) -> Result<Option<(i64, String)>, tokio_postgres::Error> {
+    let row = client
+        .query_opt(
+            "SELECT version, payload::TEXT FROM game_config WHERE flavor = $1 AND config_key = $2",
+            &[&flavor, &config_key],
+        )
+        .await?;
+    Ok(row.map(|r| (r.get::<_, i32>(0) as i64, r.get(1))))
 }
 
-pub fn seed_config_if_missing(
-    conn: &Connection,
+pub async fn seed_config_if_missing(
+    client: &Client,
     flavor: &str,
     config_key: &str,
     payload_json: &str,
     now: i64,
-) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT OR IGNORE INTO game_config (flavor, config_key, version, payload_json, updated_at)
-         VALUES (?1, ?2, 1, ?3, ?4)",
-        params![flavor, config_key, payload_json, now],
-    )?;
+) -> Result<(), tokio_postgres::Error> {
+    client
+        .execute(
+            "INSERT INTO game_config (flavor, config_key, version, payload, updated_at)
+             VALUES ($1, $2, 1, $3::text::jsonb, $4)
+             ON CONFLICT (flavor, config_key) DO NOTHING",
+            &[&flavor, &config_key, &payload_json, &now],
+        )
+        .await?;
     Ok(())
 }

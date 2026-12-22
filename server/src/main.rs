@@ -8,7 +8,6 @@ use axum::{
     Json, Router,
 };
 use flate2::{write::GzEncoder, Compression};
-use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -26,7 +25,6 @@ mod character_hub;
 mod codex_areas;
 mod codex_db;
 mod db;
-mod db_pool;
 mod discord_app;
 mod etag;
 mod guides;
@@ -65,10 +63,6 @@ pub(crate) struct CachedWebAsset {
 }
 
 pub(crate) struct AppState {
-    pub(crate) db: Mutex<Connection>,
-    pub(crate) codex_db: Mutex<Connection>,
-    pub(crate) db_readers: db_pool::SqliteReadPool,
-    pub(crate) codex_readers: db_pool::SqliteReadPool,
     pub(crate) backups_dir: PathBuf,
     pub(crate) wtf_backups_dir: PathBuf,
     pub(crate) codex_batches_dir: PathBuf,
@@ -256,74 +250,6 @@ fn normalize_upload_ruleset(flavor: &str, raw_ruleset: &str, realm: &str) -> Str
     game_scope::normalize_ruleset(flavor, raw_ruleset, realm)
 }
 
-fn migrate_legacy_forever_rulesets(conn: &mut Connection) {
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT region, realm FROM candles WHERE flavor = 'forever' AND ruleset = 'default'",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            pairs.extend(rows.flatten());
-        }
-    }
-
-    if !pairs.is_empty() {
-        if let Ok(tx) = conn.transaction() {
-            for (region, realm) in &pairs {
-                let derived = normalize_upload_ruleset("forever", "default", realm);
-                if derived == "default" {
-                    continue;
-                }
-                let _ = tx.execute(
-                    "INSERT INTO candles (
-                        flavor, region, ruleset, realm, item_id, day,
-                        open_copper, high_copper, low_copper, close_copper,
-                        volume_qty, sample_count, first_seen_ts, last_seen_ts
-                     )
-                     SELECT
-                        flavor, region, ?1, realm, item_id, day,
-                        open_copper, high_copper, low_copper, close_copper,
-                        volume_qty, sample_count, first_seen_ts, last_seen_ts
-                     FROM candles
-                     WHERE flavor = 'forever' AND region = ?2 AND ruleset = 'default' AND realm = ?3
-                     ON CONFLICT(flavor, region, ruleset, realm, item_id, day) DO UPDATE SET
-                        open_copper   = CASE WHEN excluded.first_seen_ts < candles.first_seen_ts THEN excluded.open_copper ELSE candles.open_copper END,
-                        high_copper   = MAX(candles.high_copper, excluded.high_copper),
-                        low_copper    = MIN(candles.low_copper, excluded.low_copper),
-                        close_copper  = CASE WHEN excluded.last_seen_ts >= candles.last_seen_ts THEN excluded.close_copper ELSE candles.close_copper END,
-                        volume_qty    = COALESCE(candles.volume_qty, excluded.volume_qty),
-                        sample_count  = candles.sample_count + excluded.sample_count,
-                        first_seen_ts = MIN(candles.first_seen_ts, excluded.first_seen_ts),
-                        last_seen_ts  = MAX(candles.last_seen_ts, excluded.last_seen_ts)",
-                    params![derived, region, realm],
-                );
-                let _ = tx.execute(
-                    "DELETE FROM candles WHERE flavor = 'forever' AND region = ?1 AND ruleset = 'default' AND realm = ?2",
-                    params![region, realm],
-                );
-            }
-            let _ = tx.commit();
-        }
-    }
-
-    let mut log_realms: Vec<String> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT realm FROM uploads_log WHERE flavor = 'forever' AND ruleset = 'default'",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-            log_realms.extend(rows.flatten());
-        }
-    }
-    for realm in log_realms {
-        let derived = normalize_upload_ruleset("forever", "default", &realm);
-        if derived != "default" {
-            let _ = conn.execute(
-                "UPDATE uploads_log SET ruleset = ?1 WHERE flavor = 'forever' AND ruleset = 'default' AND realm = ?2",
-                params![derived, realm],
-            );
-        }
-    }
-}
-
 /// Convert Unix timestamp (seconds) to UTC "YYYY-MM-DD" without external chrono dependency.
 pub(crate) fn unix_secs_to_ymd(secs: i64) -> String {
     let z = secs.div_euclid(86_400) + 719_468;
@@ -348,74 +274,6 @@ fn auctionator_day_to_ymd(day: u32) -> String {
         AUCTIONATOR_EPOCH_SECS + (day as i64) * 86_400
     };
     unix_secs_to_ymd(secs)
-}
-
-fn init_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
-    if let Some(parent) = db_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut conn = Connection::open(db_path)?;
-    conn.execute_batch(
-        "
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
-        PRAGMA busy_timeout = 5000;
-        PRAGMA temp_store = MEMORY;
-        PRAGMA cache_size = -16000;
-        PRAGMA mmap_size = 268435456;
-
-        CREATE TABLE IF NOT EXISTS candles (
-            flavor        TEXT NOT NULL,
-            region        TEXT NOT NULL,
-            ruleset       TEXT NOT NULL,
-            realm         TEXT NOT NULL,
-            item_id       INTEGER NOT NULL,
-            day           TEXT NOT NULL,
-            open_copper   INTEGER NOT NULL,
-            high_copper   INTEGER NOT NULL,
-            low_copper    INTEGER NOT NULL,
-            close_copper  INTEGER NOT NULL,
-            volume_qty    INTEGER,
-            sample_count  INTEGER NOT NULL DEFAULT 1,
-            first_seen_ts INTEGER NOT NULL,
-            last_seen_ts  INTEGER NOT NULL,
-            PRIMARY KEY (flavor, region, ruleset, realm, item_id, day)
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_candles_lookup
-            ON candles (flavor, region, ruleset, realm, item_id, day);
-
-        CREATE TABLE IF NOT EXISTS uploads_log (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            flavor        TEXT NOT NULL,
-            region        TEXT NOT NULL,
-            ruleset       TEXT NOT NULL,
-            realm         TEXT NOT NULL,
-            uploader      TEXT NOT NULL DEFAULT 'anonymous',
-            item_count    INTEGER NOT NULL,
-            backup_file   TEXT NOT NULL,
-            uploaded_at   INTEGER NOT NULL
-        );
-        ",
-    )?;
-    // Safe migration for existing databases created before the uploader column existed
-    let _ = conn.execute(
-        "ALTER TABLE uploads_log ADD COLUMN uploader TEXT NOT NULL DEFAULT 'anonymous'",
-        [],
-    );
-    migrate_legacy_forever_rulesets(&mut conn);
-    packs_auth::init_auth_and_packs_tables(&conn)?;
-    armory::init_armory_tables(&conn)?;
-    logs_server::init_logs_tables(&conn)?;
-    news::init_news_tables(&conn)?;
-    wtf_backups::init_wtf_backups_tables(&conn)?;
-    guides::init_guide_tables(&conn)?;
-    guild_ops::init_guild_ops_tables(&conn)?;
-    guild_progress::init_guild_progress_tables(&conn)?;
-    guild_raids::init_guild_raid_tables(&conn)?;
-    addon_mirror::init_addon_mirror_tables(&conn)?;
-    db::migrations::run_migrations(&mut conn)?;
-    Ok(conn)
 }
 
 fn write_backup_gz(
@@ -449,8 +307,7 @@ fn write_backup_gz(
     Ok(format!("{}/{}", day, filename))
 }
 
-fn upsert_payload(
-    conn: &mut Connection,
+async fn upsert_payload(
     payload: &UploadPayload,
     backup_rel: &str,
     ts: u64,
@@ -466,92 +323,81 @@ fn upsert_payload(
     let scan_ts = payload.scanned_at.unwrap_or(ts) as i64;
     let today = unix_secs_to_ymd(scan_ts);
 
-    let tx = conn
+    let mut client = pg::get_client()
+        .await
+        .ok_or_else(|| "Database unavailable".to_string())?;
+    let tx = client
         .transaction()
-        .map_err(|e| format!("DB transaction error: {}", e))?;
+        .await
+        .map_err(|e| format!("DB transaction error: {}", pg::fmt_pg_err(&e)))?;
     let mut accepted = 0usize;
 
-    {
-        let mut stmt = tx
-            .prepare_cached(
-                "
-                INSERT INTO candles (
+    let sql = "INSERT INTO candles (
                     flavor, region, ruleset, realm, item_id, day,
                     open_copper, high_copper, low_copper, close_copper,
                     volume_qty, sample_count, first_seen_ts, last_seen_ts
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12)
-                ON CONFLICT(flavor, region, ruleset, realm, item_id, day) DO UPDATE SET
-                    open_copper   = CASE WHEN excluded.first_seen_ts < candles.first_seen_ts THEN excluded.open_copper ELSE candles.open_copper END,
-                    high_copper   = MAX(candles.high_copper, excluded.high_copper),
-                    low_copper    = MIN(candles.low_copper, excluded.low_copper),
-                    close_copper  = CASE WHEN excluded.last_seen_ts >= candles.last_seen_ts THEN excluded.close_copper ELSE candles.close_copper END,
-                    volume_qty    = COALESCE(excluded.volume_qty, candles.volume_qty),
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $12)
+                ON CONFLICT (flavor, region, ruleset, realm, item_id, day) DO UPDATE SET
+                    open_copper   = CASE WHEN EXCLUDED.first_seen_ts < candles.first_seen_ts THEN EXCLUDED.open_copper ELSE candles.open_copper END,
+                    high_copper   = GREATEST(candles.high_copper, EXCLUDED.high_copper),
+                    low_copper    = LEAST(candles.low_copper, EXCLUDED.low_copper),
+                    close_copper  = CASE WHEN EXCLUDED.last_seen_ts >= candles.last_seen_ts THEN EXCLUDED.close_copper ELSE candles.close_copper END,
+                    volume_qty    = COALESCE(EXCLUDED.volume_qty, candles.volume_qty),
                     sample_count  = candles.sample_count + 1,
-                    first_seen_ts = MIN(candles.first_seen_ts, excluded.first_seen_ts),
-                    last_seen_ts  = MAX(candles.last_seen_ts, excluded.last_seen_ts)
-                ",
-            )
-            .map_err(|e| format!("Prepare failed: {}", e))?;
+                    first_seen_ts = LEAST(candles.first_seen_ts, EXCLUDED.first_seen_ts),
+                    last_seen_ts  = GREATEST(candles.last_seen_ts, EXCLUDED.last_seen_ts)";
+    let stmt = tx
+        .prepare(sql)
+        .await
+        .map_err(|e| format!("Prepare failed: {}", pg::fmt_pg_err(&e)))?;
 
-        for item in &payload.items {
-            if item.item_id == 0 {
+    for item in &payload.items {
+        if item.item_id == 0 {
+            continue;
+        }
+        let item_id = item.item_id as i64;
+        if item.current_copper > 0 && item.current_copper <= MAX_REASONABLE_COPPER {
+            let p = item.current_copper as i64;
+            let qty = item.available_qty.map(|q| q as i64);
+            tx.execute(
+                &stmt,
+                &[
+                    &flavor, &region, &ruleset, &realm, &item_id, &today, &p, &p, &p, &p, &qty,
+                    &scan_ts,
+                ],
+            )
+            .await
+            .map_err(|e| format!("Insert live candle failed: {}", pg::fmt_pg_err(&e)))?;
+            accepted += 1;
+        }
+
+        for &(h_day, h_low, h_high) in &item.history {
+            if h_low == 0 && h_high == 0 {
                 continue;
             }
-            // Live current observation updates today's OHLC candle
-            if item.current_copper > 0 && item.current_copper <= MAX_REASONABLE_COPPER {
-                let p = item.current_copper as i64;
-                let qty = item.available_qty.map(|q| q as i64);
-                stmt.execute(params![
-                    flavor,
-                    region,
-                    ruleset,
-                    realm,
-                    item.item_id as i64,
-                    today,
-                    p,
-                    p,
-                    p,
-                    p,
-                    qty,
-                    scan_ts
-                ])
-                .map_err(|e| format!("Insert live candle failed: {}", e))?;
-                accepted += 1;
+            let low = if h_low > 0 { h_low } else { h_high };
+            let high = if h_high >= low { h_high } else { low };
+            if low > MAX_REASONABLE_COPPER || high > MAX_REASONABLE_COPPER {
+                continue;
             }
-
-            // Historical daily (day, low, high) tuples seed prior days' OHLC candles
-            for &(h_day, h_low, h_high) in &item.history {
-                if h_low == 0 && h_high == 0 {
-                    continue;
-                }
-                let low = if h_low > 0 { h_low } else { h_high };
-                let high = if h_high >= low { h_high } else { low };
-                if low > MAX_REASONABLE_COPPER || high > MAX_REASONABLE_COPPER {
-                    continue;
-                }
-                let day_str = auctionator_day_to_ymd(h_day);
-                // Anchor historical timestamp at noon UTC of that day
-                let day_ts = if h_day > 15_000 {
-                    (h_day as i64) * 86_400 + 43_200
-                } else {
-                    AUCTIONATOR_EPOCH_SECS + (h_day as i64) * 86_400 + 43_200
-                };
-                stmt.execute(params![
-                    flavor,
-                    region,
-                    ruleset,
-                    realm,
-                    item.item_id as i64,
-                    day_str,
-                    low as i64,
-                    high as i64,
-                    low as i64,
-                    high as i64,
-                    Option::<i64>::None,
-                    day_ts
-                ])
-                .map_err(|e| format!("Insert historical candle failed: {}", e))?;
-            }
+            let day_str = auctionator_day_to_ymd(h_day);
+            let day_ts = if h_day > 15_000 {
+                (h_day as i64) * 86_400 + 43_200
+            } else {
+                AUCTIONATOR_EPOCH_SECS + (h_day as i64) * 86_400 + 43_200
+            };
+            let low_i = low as i64;
+            let high_i = high as i64;
+            let none_qty: Option<i64> = None;
+            tx.execute(
+                &stmt,
+                &[
+                    &flavor, &region, &ruleset, &realm, &item_id, &day_str, &low_i, &high_i,
+                    &low_i, &high_i, &none_qty, &day_ts,
+                ],
+            )
+            .await
+            .map_err(|e| format!("Insert historical candle failed: {}", pg::fmt_pg_err(&e)))?;
         }
     }
 
@@ -564,19 +410,22 @@ fn upsert_payload(
         .unwrap_or_else(|| "anonymous".to_string());
 
     db::market_repo::insert_upload_log(
-        &tx,
+        &*tx,
         &flavor,
         &region,
         &ruleset,
         &realm,
         &uploader,
         accepted as i64,
-        &backup_rel,
+        backup_rel,
         ts as i64,
     )
-    .map_err(|e| format!("Insert uploads_log failed: {}", e))?;
+    .await
+    .map_err(|e| format!("Insert uploads_log failed: {}", pg::fmt_pg_err(&e)))?;
 
-    tx.commit().map_err(|e| format!("DB commit failed: {}", e))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("DB commit failed: {}", pg::fmt_pg_err(&e)))?;
     Ok((accepted, today))
 }
 
@@ -587,7 +436,7 @@ struct HealthQuery {
 }
 
 async fn health(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<HealthQuery>,
 ) -> impl IntoResponse {
     let want_stats = matches!(
@@ -595,34 +444,18 @@ async fn health(
         Some("1") | Some("true") | Some("full")
     );
     if !want_stats {
-        // Keep liveness probes strictly lock-free and O(1) so Fly.io never marks
-        // the machine unhealthy during write transactions or heavy queries.
         return Json(serde_json::json!({
             "ok": true,
             "status": "ok",
         }));
     }
-    if let Some((news_posts, users, _guilds, _armory, reports)) =
-        crate::pg_queries::load_pg_health_counts().await
-    {
-        return Json(serde_json::json!({
-            "ok": true,
-            "db": "postgres",
-            "newsPosts": news_posts,
-            "users": users,
-            "reports": reports,
-        }));
-    }
-    let counts = {
-        let db = state.db.lock().unwrap();
-        db::market_repo::load_health_counts(&db)
+    let Some(counts) = db::market_repo::load_health_counts_pg().await else {
+        return Json(serde_json::json!({ "ok": false, "error": "Database unavailable" }));
     };
-    let codex_counts = {
-        let codex_db = state.codex_db.lock().unwrap();
-        db::market_repo::load_codex_health_counts(&codex_db)
-    };
+    let codex_counts = db::market_repo::load_codex_health_counts_pg().await;
     Json(serde_json::json!({
         "ok": true,
+        "db": "postgres",
         "newsPosts": counts.news_posts,
         "candles": counts.candles,
         "realms": counts.realms,
@@ -630,12 +463,12 @@ async fn health(
         "users": counts.users,
         "reports": counts.reports,
         "bossKills": counts.boss_kills,
-        "codexItems": codex_counts.items,
-        "codexQuests": codex_counts.quests,
-        "codexNpcs": codex_counts.npcs,
-        "codexObjects": codex_counts.objects,
-        "codexSpells": codex_counts.spells,
-        "codexComments": codex_counts.comments,
+        "codexItems": codex_counts.as_ref().map(|c| c.items).unwrap_or(0),
+        "codexQuests": codex_counts.as_ref().map(|c| c.quests).unwrap_or(0),
+        "codexNpcs": codex_counts.as_ref().map(|c| c.npcs).unwrap_or(0),
+        "codexObjects": codex_counts.as_ref().map(|c| c.objects).unwrap_or(0),
+        "codexSpells": codex_counts.as_ref().map(|c| c.spells).unwrap_or(0),
+        "codexComments": codex_counts.as_ref().map(|c| c.comments).unwrap_or(0),
     }))
 }
 
@@ -644,11 +477,7 @@ async fn upload_scan(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let authed = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        packs_auth::authenticate_headers(&db, &headers)
-    };
-    let Some(authed) = authed else {
+    let Some(authed) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -711,9 +540,21 @@ async fn upload_scan(
         }
     };
 
+    // Async mirror raw gzipped scan backup to Tigris object storage when configured.
+    if object_store::ObjectStoreConfig::from_env().is_some() {
+        let http_c = state.http.clone();
+        let disk_path = state.backups_dir.join(&backup_rel);
+        let obj_key = format!("backups/{backup_rel}");
+        tokio::spawn(async move {
+            if let Ok(gz_bytes) = tokio::fs::read(&disk_path).await {
+                let _ = object_store::put_object(&http_c, &obj_key, "application/gzip", &gz_bytes)
+                    .await;
+            }
+        });
+    }
+
     payload.uploader = Some(authed.battletag);
-    let mut db = state.db.lock().expect("db mutex poisoned");
-    match upsert_payload(&mut db, &payload, &backup_rel, ts) {
+    match upsert_payload(&payload, &backup_rel, ts).await {
         Ok((accepted, day)) => {
             codex_db::notify_market_codex_bridge();
             (
@@ -734,57 +575,61 @@ async fn upload_scan(
     }
 }
 
-fn resolve_realm_coords(
-    conn: &Connection,
+async fn resolve_realm_coords(
+    client: &tokio_postgres::Client,
     flavor: &str,
     region: &str,
     ruleset: &str,
     realm: &str,
 ) -> Option<(String, String, String, i64)> {
-    // 1. Exact match (case-insensitive realm)
     if !realm.is_empty() {
-        if let Ok(found) = conn.query_row(
-            "SELECT region, ruleset, realm, MAX(last_seen_ts)
-             FROM candles
-             WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND LOWER(realm) = LOWER(?4)
-             GROUP BY region, ruleset, realm",
-            params![flavor, region, ruleset, realm],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        ) {
-            return Some(found);
+        if let Ok(Some(r)) = client
+            .query_opt(
+                "SELECT region, ruleset, realm, MAX(last_seen_ts)
+                 FROM candles
+                 WHERE flavor = $1 AND region = $2 AND ruleset = $3 AND LOWER(realm) = LOWER($4)
+                 GROUP BY region, ruleset, realm",
+                &[&flavor, &region, &ruleset, &realm],
+            )
+            .await
+        {
+            return Some((r.get(0), r.get(1), r.get(2), r.get(3)));
         }
 
-        // 2. Fallback across ruleset/region when only realm + flavor are known
-        if let Ok(found) = conn.query_row(
-            "SELECT region, ruleset, realm, MAX(last_seen_ts)
-             FROM candles
-             WHERE flavor = ?1 AND LOWER(realm) = LOWER(?2)
-             GROUP BY region, ruleset, realm
-             ORDER BY (region = ?3) DESC, MAX(last_seen_ts) DESC
-             LIMIT 1",
-            params![flavor, realm, region],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        ) {
-            return Some(found);
+        if let Ok(Some(r)) = client
+            .query_opt(
+                "SELECT region, ruleset, realm, MAX(last_seen_ts)
+                 FROM candles
+                 WHERE flavor = $1 AND LOWER(realm) = LOWER($2)
+                 GROUP BY region, ruleset, realm
+                 ORDER BY (region = $3) DESC, MAX(last_seen_ts) DESC
+                 LIMIT 1",
+                &[&flavor, &realm, &region],
+            )
+            .await
+        {
+            return Some((r.get(0), r.get(1), r.get(2), r.get(3)));
         }
     }
 
-    // 3. When no realm specified, pick most active/recent realm for this flavor
-    conn.query_row(
-        "SELECT region, ruleset, realm, MAX(last_seen_ts)
-         FROM candles
-         WHERE flavor = ?1
-         GROUP BY region, ruleset, realm
-         ORDER BY (region = ?2) DESC, COUNT(DISTINCT item_id) DESC, MAX(last_seen_ts) DESC
-         LIMIT 1",
-        params![flavor, region],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )
-    .ok()
+    client
+        .query_opt(
+            "SELECT region, ruleset, realm, MAX(last_seen_ts)
+             FROM candles
+             WHERE flavor = $1
+             GROUP BY region, ruleset, realm
+             ORDER BY (region = $2) DESC, COUNT(DISTINCT item_id) DESC, MAX(last_seen_ts) DESC
+             LIMIT 1",
+            &[&flavor, &region],
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
 }
 
-fn query_item_candles(
-    conn: &Connection,
+async fn query_item_candles(
+    client: &tokio_postgres::Client,
     flavor: &str,
     region: &str,
     ruleset: &str,
@@ -793,51 +638,43 @@ fn query_item_candles(
     days: u32,
 ) -> Vec<OhlcCandle> {
     let (res_region, res_ruleset, res_realm) =
-        match resolve_realm_coords(conn, flavor, region, ruleset, realm) {
+        match resolve_realm_coords(client, flavor, region, ruleset, realm).await {
             Some((rg, rs, rm, _)) => (rg, rs, rm),
             None => (region.to_string(), ruleset.to_string(), realm.to_string()),
         };
 
     let limit = days.clamp(1, 365) as i64;
-    let mut stmt = match conn.prepare_cached(
-        "
-        SELECT day, open_copper, high_copper, low_copper, close_copper, volume_qty, sample_count
-        FROM candles
-        WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND realm = ?4 AND item_id = ?5
-        ORDER BY day DESC
-        LIMIT ?6
-        ",
-    ) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-
-    let rows = stmt
-        .query_map(
-            params![flavor, res_region, res_ruleset, res_realm, item_id as i64, limit],
-            |r| {
-                Ok(OhlcCandle {
-                    day: r.get(0)?,
-                    open: r.get::<_, i64>(1)? as u64,
-                    high: r.get::<_, i64>(2)? as u64,
-                    low: r.get::<_, i64>(3)? as u64,
-                    close: r.get::<_, i64>(4)? as u64,
-                    qty: r.get::<_, Option<i64>>(5)?.map(|v| v as u32),
-                    samples: r.get::<_, i64>(6)? as u32,
-                })
-            },
+    let item_id_i64 = item_id as i64;
+    let rows = client
+        .query(
+            "SELECT day, open_copper, high_copper, low_copper, close_copper, volume_qty, sample_count
+             FROM candles
+             WHERE flavor = $1 AND region = $2 AND ruleset = $3 AND realm = $4 AND item_id = $5
+             ORDER BY day DESC
+             LIMIT $6",
+            &[&flavor, &res_region, &res_ruleset, &res_realm, &item_id_i64, &limit],
         )
-        .ok();
+        .await
+        .unwrap_or_default();
 
     let mut out: Vec<OhlcCandle> = rows
-        .map(|it| it.flatten().collect())
-        .unwrap_or_default();
-    out.reverse(); // chronological ascending
+        .into_iter()
+        .map(|r| OhlcCandle {
+            day: r.get(0),
+            open: r.get::<_, i64>(1) as u64,
+            high: r.get::<_, i64>(2) as u64,
+            low: r.get::<_, i64>(3) as u64,
+            close: r.get::<_, i64>(4) as u64,
+            qty: r.get::<_, Option<i64>>(5).map(|v| v as u32),
+            samples: r.get::<_, i64>(6) as u32,
+        })
+        .collect();
+    out.reverse();
     out
 }
 
-fn query_realm_market(
-    conn: &Connection,
+async fn query_realm_market(
+    client: &tokio_postgres::Client,
     flavor: &str,
     region: &str,
     ruleset: &str,
@@ -845,7 +682,7 @@ fn query_realm_market(
     days: u32,
 ) -> RealmMarketResponse {
     let Some((res_region, res_ruleset, res_realm, last_updated)) =
-        resolve_realm_coords(conn, flavor, region, ruleset, realm)
+        resolve_realm_coords(client, flavor, region, ruleset, realm).await
     else {
         return RealmMarketResponse {
             flavor: flavor.to_string(),
@@ -857,7 +694,6 @@ fn query_realm_market(
         };
     };
 
-    // Anchor cutoff relative to the realm's latest scan timestamp so historic data never ages out to empty
     let anchor_ts = if last_updated > 0 {
         last_updated
     } else {
@@ -865,55 +701,48 @@ fn query_realm_market(
     };
     let cutoff_ymd = unix_secs_to_ymd(anchor_ts - (days.clamp(7, 365) as i64) * 86_400);
 
+    let rows = client
+        .query(
+            "SELECT item_id, day, low_copper, high_copper, close_copper, volume_qty
+             FROM candles
+             WHERE flavor = $1 AND region = $2 AND ruleset = $3 AND realm = $4 AND day >= $5
+             ORDER BY item_id ASC, day ASC",
+            &[&flavor, &res_region, &res_ruleset, &res_realm, &cutoff_ymd],
+        )
+        .await
+        .unwrap_or_default();
+
     let mut items: Vec<ServerMarketItem> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare_cached(
-        "
-        SELECT item_id, day, low_copper, high_copper, close_copper, volume_qty
-        FROM candles
-        WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND realm = ?4 AND day >= ?5
-        ORDER BY item_id ASC, day ASC
-        ",
-    ) {
-        if let Ok(rows) = stmt.query_map(
-            params![flavor, res_region, res_ruleset, res_realm, cutoff_ymd],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)? as u32,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)? as u64,
-                    r.get::<_, i64>(3)? as u64,
-                    r.get::<_, i64>(4)? as u64,
-                    r.get::<_, Option<i64>>(5)?.map(|v| v as u32),
-                ))
-            },
-        ) {
-            for row in rows.flatten() {
-                let (item_id, day, low, high, close, qty) = row;
-                if let Some(last) = items.last_mut().filter(|it| it.id == item_id) {
-                    last.c = close;
-                    if qty.is_some() {
-                        last.q = qty;
-                    }
-                    last.candles.push((day, low, high, close));
-                } else {
-                    items.push(ServerMarketItem {
-                        id: item_id,
-                        c: close,
-                        q: qty,
-                        name: String::new(),
-                        quality: None,
-                        icon: String::new(),
-                        item_level: None,
-                        req_level: None,
-                        type_label: String::new(),
-                        subtype_label: String::new(),
-                        equip_loc: String::new(),
-                        sell_copper: None,
-                        in_codex: false,
-                        candles: vec![(day, low, high, close)],
-                    });
-                }
+    for r in rows {
+        let item_id = r.get::<_, i64>(0) as u32;
+        let day: String = r.get(1);
+        let low = r.get::<_, i64>(2) as u64;
+        let high = r.get::<_, i64>(3) as u64;
+        let close = r.get::<_, i64>(4) as u64;
+        let qty = r.get::<_, Option<i64>>(5).map(|v| v as u32);
+        if let Some(last) = items.last_mut().filter(|it| it.id == item_id) {
+            last.c = close;
+            if qty.is_some() {
+                last.q = qty;
             }
+            last.candles.push((day, low, high, close));
+        } else {
+            items.push(ServerMarketItem {
+                id: item_id,
+                c: close,
+                q: qty,
+                name: String::new(),
+                quality: None,
+                icon: String::new(),
+                item_level: None,
+                req_level: None,
+                type_label: String::new(),
+                subtype_label: String::new(),
+                equip_loc: String::new(),
+                sell_copper: None,
+                in_codex: false,
+                candles: vec![(day, low, high, close)],
+            });
         }
     }
 
@@ -928,7 +757,7 @@ fn query_realm_market(
 }
 
 async fn get_realm_market(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CandlesQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 32);
@@ -958,21 +787,10 @@ async fn get_realm_market(
     let full = match cached_full {
         Some(v) => v,
         None => {
-            let st = Arc::clone(&state);
-            let fl = flavor.clone();
-            let reg = region.clone();
-            let rs = ruleset.clone();
-            let rm = realm.clone();
-            let built = tokio::task::spawn_blocking(move || {
-                let mut resp = {
-                    let db = st.db.lock().unwrap();
-                    query_realm_market(&db, &fl, &reg, &rs, &rm, days)
-                };
+            let built = if let Some(client) = pg::get_client().await {
+                let mut resp = query_realm_market(&client, &flavor, &region, &ruleset, &realm, days).await;
                 if !resp.items.is_empty() {
-                    let codex_metas = {
-                        let codex_db = st.codex_db.lock().expect("codex_db mutex poisoned");
-                        codex_db::lookup_codex_market_metas(&codex_db, &fl)
-                    };
+                    let codex_metas = codex_db::lookup_codex_market_metas(&client, &flavor).await;
                     for it in resp.items.iter_mut() {
                         if let Some(m) = codex_metas.get(&it.id) {
                             it.name = m.name.clone();
@@ -987,7 +805,6 @@ async fn get_realm_market(
                             it.in_codex = true;
                         }
                     }
-                    // Sort named & highest-activity items first so `limit=` slices show real items immediately
                     resp.items.sort_by(|a, b| {
                         (!b.name.is_empty())
                             .cmp(&!a.name.is_empty())
@@ -996,16 +813,16 @@ async fn get_realm_market(
                     });
                 }
                 resp
-            })
-            .await
-            .unwrap_or_else(|_| RealmMarketResponse {
-                flavor: flavor.clone(),
-                region: region.clone(),
-                ruleset: ruleset.clone(),
-                realm: realm.clone(),
-                last_updated: 0,
-                items: Vec::new(),
-            });
+            } else {
+                RealmMarketResponse {
+                    flavor: flavor.clone(),
+                    region: region.clone(),
+                    ruleset: ruleset.clone(),
+                    realm: realm.clone(),
+                    last_updated: 0,
+                    items: Vec::new(),
+                }
+            };
             let arc = Arc::new(built);
             if let Ok(mut g) = cache.lock() {
                 if g.len() > 24 {
@@ -1017,10 +834,16 @@ async fn get_realm_market(
         }
     };
 
-    let cache_hdr = [(
-        axum::http::header::CACHE_CONTROL,
-        "public, max-age=60, stale-while-revalidate=180",
-    )];
+    let cache_hdr = [
+        (
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=60, stale-while-revalidate=180",
+        ),
+        (
+            axum::http::header::HeaderName::from_static("x-liteforge-db"),
+            "postgres",
+        ),
+    ];
 
     if limit.is_none() && search.is_none() {
         return (StatusCode::OK, cache_hdr, Json((*full).clone()));
@@ -1061,7 +884,7 @@ async fn get_realm_market(
 }
 
 async fn get_batch_candles(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CandlesQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 32);
@@ -1078,12 +901,14 @@ async fn get_batch_candles(
         .take(200)
         .collect();
 
-    let db = state.db.lock().unwrap();
     let mut items = Vec::with_capacity(ids.len());
-    for id in ids {
-        let candles = query_item_candles(&db, &flavor, &region, &ruleset, &realm, id, days);
-        if !candles.is_empty() {
-            items.push(ItemCandles { item_id: id, candles });
+    if let Some(client) = pg::get_client().await {
+        for id in ids {
+            let candles =
+                query_item_candles(&client, &flavor, &region, &ruleset, &realm, id, days).await;
+            if !candles.is_empty() {
+                items.push(ItemCandles { item_id: id, candles });
+            }
         }
     }
 
@@ -1097,7 +922,7 @@ async fn get_batch_candles(
 }
 
 async fn get_single_item_candles(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath(item_id): AxumPath<u32>,
     Query(q): Query<CandlesQuery>,
 ) -> impl IntoResponse {
@@ -1107,45 +932,51 @@ async fn get_single_item_candles(
     let realm = q.realm.trim().to_string();
     let days = q.days.unwrap_or(90).clamp(1, 365);
 
-    let db = state.db.lock().unwrap();
-    let candles = query_item_candles(&db, &flavor, &region, &ruleset, &realm, item_id, days);
+    let candles = if let Some(client) = pg::get_client().await {
+        query_item_candles(&client, &flavor, &region, &ruleset, &realm, item_id, days).await
+    } else {
+        Vec::new()
+    };
     Json(ItemCandles { item_id, candles })
 }
 
 async fn list_realms(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<RealmsQuery>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().unwrap();
     let mut out = Vec::new();
-    let sql = if q.flavor.is_some() {
-        "SELECT flavor, region, ruleset, realm, COUNT(DISTINCT item_id), MAX(last_seen_ts)
-         FROM candles WHERE flavor = ?1
-         GROUP BY flavor, region, ruleset, realm ORDER BY MAX(last_seen_ts) DESC"
-    } else {
-        "SELECT flavor, region, ruleset, realm, COUNT(DISTINCT item_id), MAX(last_seen_ts)
-         FROM candles
-         GROUP BY flavor, region, ruleset, realm ORDER BY MAX(last_seen_ts) DESC"
-    };
-
-    if let Ok(mut stmt) = db.prepare(sql) {
-        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<RealmSummary> {
-            Ok(RealmSummary {
-                flavor: r.get(0)?,
-                region: r.get(1)?,
-                ruleset: r.get(2)?,
-                realm: r.get(3)?,
-                item_count: r.get(4)?,
-                last_updated: r.get(5)?,
-            })
-        };
-        if let Some(fl) = q.flavor {
+    if let Some(client) = pg::get_client().await {
+        let rows = if let Some(fl) = q.flavor {
             let fl = sanitize_part(&fl, 32);
-            if let Ok(rows) = stmt.query_map(params![fl], mapper) {
-                out.extend(rows.flatten());
-            }
-        } else if let Ok(rows) = stmt.query_map([], mapper) {
-            out.extend(rows.flatten());
+            client
+                .query(
+                    "SELECT flavor, region, ruleset, realm, COUNT(DISTINCT item_id)::BIGINT, MAX(last_seen_ts)
+                     FROM candles WHERE flavor = $1
+                     GROUP BY flavor, region, ruleset, realm ORDER BY MAX(last_seen_ts) DESC",
+                    &[&fl],
+                )
+                .await
+                .unwrap_or_default()
+        } else {
+            client
+                .query(
+                    "SELECT flavor, region, ruleset, realm, COUNT(DISTINCT item_id)::BIGINT, MAX(last_seen_ts)
+                     FROM candles
+                     GROUP BY flavor, region, ruleset, realm ORDER BY MAX(last_seen_ts) DESC",
+                    &[],
+                )
+                .await
+                .unwrap_or_default()
+        };
+        for r in rows {
+            out.push(RealmSummary {
+                flavor: r.get(0),
+                region: r.get(1),
+                ruleset: r.get(2),
+                realm: r.get(3),
+                item_count: r.get(4),
+                last_updated: r.get(5),
+            });
         }
     }
     Json(out)
@@ -1532,10 +1363,8 @@ async fn main() {
     let bind_addr =
         std::env::var("LITEFORGE_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
     let data_dir = PathBuf::from(
-        std::env::var("LITEFORGE_DATA_DIR").unwrap_or_else(|_| "./data".to_string()),
+        std::env::var("LITEFORGE_DATA_DIR").unwrap_or_else(|_| "/tmp/liteforge-cache".to_string()),
     );
-    let db_path = data_dir.join("market.db");
-    let codex_db_path = data_dir.join("codex.db");
     let backups_dir = data_dir.join("backups");
     let wtf_backups_dir = data_dir.join("wtf_backups");
     let codex_batches_dir = data_dir.join("codex_batches");
@@ -1555,21 +1384,12 @@ async fn main() {
     let ssr_origin = std::env::var("LITEFORGE_SSR_ORIGIN")
         .unwrap_or_else(|_| format!("http://127.0.0.1:{}", ssr_port));
 
-    let mut conn = init_db(&db_path).expect("failed to initialize SQLite market cache");
-    let codex_conn = codex_db::init_codex_db(&codex_db_path, Some(&mut conn))
-        .expect("failed to initialize persistent SQLite Codex storage");
-    let db_readers = db_pool::SqliteReadPool::open(&db_path, 3, 4000);
-    let codex_readers = db_pool::SqliteReadPool::open(&codex_db_path, 4, 4000);
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("LiteForgeServer/0.37")
+        .user_agent("LiteForgeServer/0.98")
         .build()
         .expect("failed to build HTTP client");
     let state = Arc::new(AppState {
-        db: Mutex::new(conn),
-        codex_db: Mutex::new(codex_conn),
-        db_readers,
-        codex_readers,
         backups_dir,
         wtf_backups_dir,
         codex_batches_dir,
@@ -1580,12 +1400,11 @@ async fn main() {
         http,
     });
 
+    pg::spawn_pg_connector(state.clone());
     news::spawn_background_news_poller(state.clone());
     wago_sync::spawn_background_wago_poller(state.clone());
     codex_db::spawn_market_codex_bridge_worker(state.clone());
     armory::spawn_bnet_forever_backfill(state.clone());
-    pg::spawn_pg_connector(state.clone());
-    object_store::spawn_sync_data_dir_to_tigris(state.http.clone(), data_dir.clone());
 
     let cors = security::build_cors_layer();
     let security_state = security::SecurityState::default();
@@ -2045,7 +1864,7 @@ async fn main() {
 
     let addr: SocketAddr = bind_addr.parse().expect("invalid LITEFORGE_BIND address");
     println!(
-        "LiteForge Market Server listening on {} (data dir: {})",
+        "LiteForge Server listening on {} (cache dir: {})",
         addr,
         data_dir.display()
     );
@@ -2165,106 +1984,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aggregates_intraday_ohlc_candles_from_multiple_uploads() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE candles (
-                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
-                realm TEXT NOT NULL, item_id INTEGER NOT NULL, day TEXT NOT NULL,
-                open_copper INTEGER NOT NULL, high_copper INTEGER NOT NULL,
-                low_copper INTEGER NOT NULL, close_copper INTEGER NOT NULL,
-                volume_qty INTEGER, sample_count INTEGER NOT NULL DEFAULT 1,
-                first_seen_ts INTEGER NOT NULL, last_seen_ts INTEGER NOT NULL,
-                PRIMARY KEY (flavor, region, ruleset, realm, item_id, day)
-            );
-            CREATE TABLE uploads_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
-                realm TEXT NOT NULL, uploader TEXT NOT NULL DEFAULT 'anonymous',
-                item_count INTEGER NOT NULL,
-                backup_file TEXT NOT NULL, uploaded_at INTEGER NOT NULL
-            );
-            ",
-        )
-        .unwrap();
-
-        let p1 = UploadPayload {
-            flavor: "forever".into(),
-            region: "us".into(),
-            ruleset: "pvp".into(),
-            realm: "Whitemane".into(),
-            uploader: Some("jarrod".into()),
-            scanned_at: Some(1_733_550_000), // morning
-            items: vec![UploadItem {
-                item_id: 12360,
-                current_copper: 650_000,
-                available_qty: Some(20),
-                history: vec![(1800, 600_000, 700_000)],
-            }],
-        };
-        let p2 = UploadPayload {
-            flavor: "forever".into(),
-            region: "us".into(),
-            ruleset: "pvp".into(),
-            realm: "Whitemane".into(),
-            uploader: Some("jarrod".into()),
-            scanned_at: Some(1_733_560_000), // midday spike
-            items: vec![UploadItem {
-                item_id: 12360,
-                current_copper: 740_000,
-                available_qty: Some(14),
-                history: vec![],
-            }],
-        };
-        let p3 = UploadPayload {
-            flavor: "forever".into(),
-            region: "us".into(),
-            ruleset: "pvp".into(),
-            realm: "Whitemane".into(),
-            uploader: Some("jarrod".into()),
-            scanned_at: Some(1_733_570_000), // evening dip
-            items: vec![UploadItem {
-                item_id: 12360,
-                current_copper: 610_000,
-                available_qty: Some(31),
-                history: vec![],
-            }],
-        };
-
-        upsert_payload(&mut conn, &p1, "b1.json.gz", 1_733_550_000).unwrap();
-        upsert_payload(&mut conn, &p2, "b2.json.gz", 1_733_560_000).unwrap();
-        upsert_payload(&mut conn, &p3, "b3.json.gz", 1_733_570_000).unwrap();
-
-        let candles = query_item_candles(&conn, "forever", "us", "pvp", "Whitemane", 12360, 30);
-        assert_eq!(candles.len(), 2); // 1 historical day + 1 intraday aggregated day
-        let today = candles.last().unwrap();
-        assert_eq!(today.open, 650_000);
-        assert_eq!(today.high, 740_000);
-        assert_eq!(today.low, 610_000);
-        assert_eq!(today.close, 610_000);
-        assert_eq!(today.samples, 3);
-        assert_eq!(today.qty, Some(31));
-
-        // Full realm historic market snapshot works even with mismatched ruleset ("default" vs "pvp") or empty realm
-        let snap = query_realm_market(&conn, "forever", "us", "default", "", 30);
-        assert_eq!(snap.realm, "Whitemane");
-        assert_eq!(snap.ruleset, "pvp");
-        assert_eq!(snap.items.len(), 1);
-        assert_eq!(snap.items[0].id, 12360);
-        assert_eq!(snap.items[0].c, 610_000);
-        assert_eq!(snap.items[0].q, Some(31));
-        assert_eq!(snap.items[0].candles.len(), 2);
-    }
-
-    #[test]
     fn converts_unix_timestamps_to_ymd() {
         assert_eq!(unix_secs_to_ymd(1_577_836_800), "2020-01-01");
         assert_eq!(unix_secs_to_ymd(1_733_529_600), "2024-12-07");
     }
 
     #[test]
-    fn normalizes_and_migrates_forever_rulesets_vs_retail_servers() {
+    fn normalizes_forever_rulesets_vs_retail_servers() {
         assert_eq!(normalize_upload_ruleset("forever", "default", "PvP-Horde"), "pvp");
         assert_eq!(normalize_upload_ruleset("forever", "", "PvE"), "pve");
         assert_eq!(
@@ -2276,55 +2002,6 @@ mod tests {
             normalize_upload_ruleset("classic_anniversary", "pvp", "Nightslayer-Horde"),
             "default"
         );
-
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "
-            CREATE TABLE candles (
-                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
-                realm TEXT NOT NULL, item_id INTEGER NOT NULL, day TEXT NOT NULL,
-                open_copper INTEGER NOT NULL, high_copper INTEGER NOT NULL,
-                low_copper INTEGER NOT NULL, close_copper INTEGER NOT NULL,
-                volume_qty INTEGER, sample_count INTEGER NOT NULL DEFAULT 1,
-                first_seen_ts INTEGER NOT NULL, last_seen_ts INTEGER NOT NULL,
-                PRIMARY KEY (flavor, region, ruleset, realm, item_id, day)
-            );
-            CREATE TABLE uploads_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                flavor TEXT NOT NULL, region TEXT NOT NULL, ruleset TEXT NOT NULL,
-                realm TEXT NOT NULL, uploader TEXT NOT NULL DEFAULT 'anonymous',
-                item_count INTEGER NOT NULL,
-                backup_file TEXT NOT NULL, uploaded_at INTEGER NOT NULL
-            );
-            INSERT INTO candles VALUES ('forever','us','default','PvP-Horde',12360,'2026-12-18',600000,650000,590000,640000,15,2,1797600000,1797610000);
-            INSERT INTO uploads_log (flavor, region, ruleset, realm, uploader, item_count, backup_file, uploaded_at)
-                VALUES ('forever','us','default','PvP-Horde','Kaizoku#11304',7661,'b.json.gz',1797685485);
-            ",
-        )
-        .unwrap();
-
-        migrate_legacy_forever_rulesets(&mut conn);
-
-        let migrated_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM candles WHERE flavor='forever' AND ruleset='pvp' AND realm='PvP-Horde'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let legacy_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM candles WHERE flavor='forever' AND ruleset='default'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let log_ruleset: String = conn
-            .query_row("SELECT ruleset FROM uploads_log WHERE id = 1", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(migrated_count, 1);
-        assert_eq!(legacy_count, 0);
-        assert_eq!(log_ruleset, "pvp");
     }
 
     #[tokio::test]
@@ -2343,14 +2020,7 @@ mod tests {
         fs::create_dir_all(&codex_batches_dir).unwrap();
         fs::create_dir_all(&logs_dir).unwrap();
 
-        let db = init_db(&tmp_dir.join("market.db")).unwrap();
-        let cdb = codex_db::init_codex_db(&tmp_dir.join("codex.db"), None).unwrap();
-
         let state = Arc::new(AppState {
-            db: Mutex::new(db),
-            codex_db: Mutex::new(cdb),
-            db_readers: db_pool::SqliteReadPool::empty(),
-            codex_readers: db_pool::SqliteReadPool::empty(),
             backups_dir: backups_dir.clone(),
             wtf_backups_dir: wtf_backups_dir.clone(),
             codex_batches_dir: codex_batches_dir.clone(),

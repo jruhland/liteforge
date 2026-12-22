@@ -6,12 +6,8 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::codex_db::{
-    query_item_detail, query_npc_detail, query_object_detail, query_quest_detail,
-    query_spell_detail,
-};
 use crate::media::{encode_png_rgba, RgbaImage};
-use crate::AppState;
+use crate::{pg, AppState};
 
 // ============================================================================
 // Pure-Rust Generic OpenGraph WoW Tooltip PNG Card Renderer
@@ -413,9 +409,52 @@ pub async fn get_generic_og_card(Query(q): Query<GenericOgQuery>) -> Response {
     }
 }
 
-/// Dedicated Codex entity OpenGraph PNG endpoint (real in-game tooltip lines from `codex.db`).
+fn extract_tooltip_lines(data: &serde_json::Value) -> Vec<String> {
+    for key in ["tooltip_lines", "tooltip"] {
+        if let Some(arr) = data.get(key).and_then(|v| v.as_array()) {
+            let lines: Vec<String> = arr
+                .iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .or_else(|| v.get("text").and_then(|t| t.as_str()).map(String::from))
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            if !lines.is_empty() {
+                return lines;
+            }
+        }
+    }
+    if let Some(raw) = data.get("tooltip_json").and_then(|v| v.as_str()) {
+        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
+            return arr
+                .iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .or_else(|| v.get("text").and_then(|t| t.as_str()).map(String::from))
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn data_str<'a>(data: &'a serde_json::Value, key: &str) -> &'a str {
+    data.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn data_i64(data: &serde_json::Value, key: &str, default: i64) -> i64 {
+    data.get(key)
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(default)
+}
+
+/// Dedicated Codex entity OpenGraph PNG endpoint backed by Postgres `codex_entries`.
 pub async fn get_codex_og_card(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath((flavor, kind, id_png)): AxumPath<(String, String, String)>,
 ) -> Response {
     let id_str = id_png.trim_end_matches(".png");
@@ -430,193 +469,304 @@ pub async fn get_codex_og_card(
         return png_response(cached);
     }
 
-    let st = Arc::clone(&state);
-    let fl_c = fl.clone();
-    let k_c = k.clone();
-    let spec = tokio::task::spawn_blocking(move || {
-        st.codex_readers.with_conn_blocking(&st.codex_db, |codex_db| {
-            st.db_readers.with_conn_blocking(&st.db, |market_db| match k_c.as_str() {
-            "item" => query_item_detail(codex_db, Some(market_db), &fl_c, entity_id).map(|d| {
-                let mut lines: Vec<OgLine> = Vec::new();
-                for raw in d.tooltip_lines.iter().take(9) {
-                    for wrapped in wrap_text(raw, 56, 2) {
-                        let rgb = classify_tooltip_line_rgb(&wrapped);
-                        lines.push(OgLine { text: wrapped, rgb });
-                    }
-                }
-                if let Some(m) = d.market {
-                    let g = m.latest_copper / 10_000;
-                    let s = (m.latest_copper % 10_000) / 100;
-                    lines.push(OgLine {
-                        text: format!("AH Min: {}g {}s ({})", g, s, m.realm),
-                        rgb: [255, 209, 0],
-                    });
-                }
-                let subtitle = [
-                    if d.item_level > 0 {
-                        format!("Item Level {}", d.item_level)
-                    } else {
-                        String::new()
-                    },
-                    if !d.subtype_label.is_empty() {
-                        d.subtype_label.clone()
-                    } else {
-                        d.type_label.clone()
-                    },
-                ]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" - ");
-                OgCardSpec {
-                    title: d.name,
-                    subtitle,
-                    badge: format!("{} ITEM #{}", fl_c, entity_id),
-                    footer: "LITEFORGE.GG - CODEX TOOLTIP".to_string(),
-                    accent_rgb: quality_rgb(d.quality),
-                    lines,
-                }
-            }),
-            "spell" => query_spell_detail(codex_db, &fl_c, entity_id).map(|d| {
-                let mut lines: Vec<OgLine> = Vec::new();
-                let meta = [d.cost_text, d.range_text, d.cast_time_text, d.cooldown_text]
-                    .into_iter()
-                    .filter(|s| !s.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" - ");
-                if !meta.is_empty() {
-                    lines.push(OgLine {
-                        text: meta,
-                        rgb: [147, 197, 253],
-                    });
-                }
-                for raw in d.tooltip_lines.iter().take(8) {
-                    for wrapped in wrap_text(raw, 56, 2) {
-                        lines.push(OgLine {
-                            text: wrapped,
-                            rgb: [214, 220, 230],
-                        });
-                    }
-                }
-                OgCardSpec {
-                    title: d.name,
-                    subtitle: [d.class_name, d.rank_text]
+    let spec = if matches!(k.as_str(), "item" | "spell" | "quest" | "npc" | "object") {
+        if let Some(client) = pg::get_client().await {
+            let entry_row = client
+                .query_opt(
+                    "SELECT name, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE flavor = $1 AND entry_type = $2 AND entry_id = $3
+                     LIMIT 1",
+                    &[&fl, &k, &entity_id],
+                )
+                .await
+                .ok()
+                .flatten();
+
+            if let Some(row) = entry_row {
+                let name: String = row.get(0);
+                let zone_name: String = row.get(1);
+                let data_text: String = row.get(2);
+                let data: serde_json::Value =
+                    serde_json::from_str(&data_text).unwrap_or_else(|_| serde_json::json!({}));
+
+                match k.as_str() {
+                    "item" => {
+                        let quality = data_i64(&data, "quality", 1);
+                        let item_level = data_i64(&data, "item_level", 0);
+                        let subtype_label = data_str(&data, "subtype_label");
+                        let type_label = data_str(&data, "type_label");
+                        let tooltip_lines = extract_tooltip_lines(&data);
+                        let mut lines: Vec<OgLine> = Vec::new();
+                        for raw in tooltip_lines.iter().take(9) {
+                            for wrapped in wrap_text(raw, 56, 2) {
+                                let rgb = classify_tooltip_line_rgb(&wrapped);
+                                lines.push(OgLine { text: wrapped, rgb });
+                            }
+                        }
+                        if let Ok(Some(mrow)) = client
+                            .query_opt(
+                                "SELECT close_copper, realm
+                                 FROM candles
+                                 WHERE flavor = $1 AND item_id = $2
+                                 ORDER BY day DESC, last_seen_ts DESC
+                                 LIMIT 1",
+                                &[&fl, &entity_id],
+                            )
+                            .await
+                        {
+                            let latest_copper: i64 = mrow.get(0);
+                            let realm: String = mrow.get(1);
+                            if latest_copper > 0 {
+                                let g = latest_copper / 10_000;
+                                let s = (latest_copper % 10_000) / 100;
+                                lines.push(OgLine {
+                                    text: format!("AH Min: {}g {}s ({})", g, s, realm),
+                                    rgb: [255, 209, 0],
+                                });
+                            }
+                        }
+                        let subtitle = [
+                            if item_level > 0 {
+                                format!("Item Level {}", item_level)
+                            } else {
+                                String::new()
+                            },
+                            if !subtype_label.is_empty() {
+                                subtype_label.to_string()
+                            } else {
+                                type_label.to_string()
+                            },
+                        ]
                         .into_iter()
                         .filter(|s| !s.is_empty())
                         .collect::<Vec<_>>()
-                        .join(" - "),
-                    badge: format!("{} SPELL #{}", fl_c, entity_id),
-                    footer: "LITEFORGE.GG - CODEX SPELL".to_string(),
-                    accent_rgb: [56, 189, 248],
-                    lines,
-                }
-            }),
-            "quest" => query_quest_detail(codex_db, &fl_c, entity_id).map(|d| {
-                let mut lines: Vec<OgLine> = Vec::new();
-                if !d.objectives.is_empty() {
-                    for wrapped in wrap_text(&d.objectives, 56, 5) {
-                        lines.push(OgLine {
-                            text: wrapped,
-                            rgb: [226, 232, 240],
-                        });
+                        .join(" - ");
+                        Some(OgCardSpec {
+                            title: name,
+                            subtitle,
+                            badge: format!("{} ITEM #{}", fl, entity_id),
+                            footer: "LITEFORGE.GG - CODEX TOOLTIP".to_string(),
+                            accent_rgb: quality_rgb(quality),
+                            lines,
+                        })
                     }
-                }
-                if d.xp_reward > 0 || d.money_copper > 0 {
-                    let g = d.money_copper / 10_000;
-                    let s = (d.money_copper % 10_000) / 100;
-                    lines.push(OgLine {
-                        text: format!("Reward: {} XP - {}g {}s", d.xp_reward, g, s),
-                        rgb: [255, 209, 0],
-                    });
-                }
-                if d.chain.len() > 1 {
-                    lines.push(OgLine {
-                        text: format!("Quest Chain: {} steps", d.chain.len()),
-                        rgb: [197, 155, 69],
-                    });
-                }
-                OgCardSpec {
-                    title: d.name,
-                    subtitle: format!("Level {} Quest - {}", d.quest_level, d.zone_name),
-                    badge: format!("{} QUEST #{}", fl_c, entity_id),
-                    footer: "LITEFORGE.GG - CODEX QUEST".to_string(),
-                    accent_rgb: [245, 197, 66],
-                    lines,
-                }
-            }),
-            "npc" => query_npc_detail(codex_db, &fl_c, entity_id).map(|d| {
-                let mut lines: Vec<OgLine> = vec![OgLine {
-                    text: format!("Zone: {}", d.zone_name),
-                    rgb: [226, 232, 240],
-                }];
-                if d.kill_samples > 0 {
-                    lines.push(OgLine {
-                        text: format!("Observed Kills: {}", d.kill_samples),
-                        rgb: [147, 197, 253],
-                    });
-                }
-                for l in d.loot.iter().take(6) {
-                    let pct = l
-                        .drop_pct
-                        .map(|p| format!("{:.1}%", p))
-                        .unwrap_or_else(|| "?".into());
-                    lines.push(OgLine {
-                        text: format!("{} ({})", l.item_name, pct),
-                        rgb: quality_rgb(l.quality),
-                    });
-                }
-                OgCardSpec {
-                    title: d.name,
-                    subtitle: format!(
-                        "Level {} {}{}",
-                        if d.max_level > 0 { d.max_level } else { d.min_level },
-                        if !d.creature_type.is_empty() {
-                            d.creature_type
-                        } else {
-                            "NPC".to_string()
-                        },
-                        if !d.sub_name.is_empty() {
-                            format!(" - {}", d.sub_name)
-                        } else {
-                            String::new()
+                    "spell" => {
+                        let mut lines: Vec<OgLine> = Vec::new();
+                        let meta = [
+                            data_str(&data, "cost_text"),
+                            data_str(&data, "range_text"),
+                            data_str(&data, "cast_time_text"),
+                            data_str(&data, "cooldown_text"),
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" - ");
+                        if !meta.is_empty() {
+                            lines.push(OgLine {
+                                text: meta,
+                                rgb: [147, 197, 253],
+                            });
                         }
-                    ),
-                    badge: format!("{} NPC #{}", fl_c, entity_id),
-                    footer: "LITEFORGE.GG - CODEX NPC".to_string(),
-                    accent_rgb: [239, 68, 68],
-                    lines,
+                        let tooltip_lines = extract_tooltip_lines(&data);
+                        for raw in tooltip_lines.iter().take(8) {
+                            for wrapped in wrap_text(raw, 56, 2) {
+                                lines.push(OgLine {
+                                    text: wrapped,
+                                    rgb: [214, 220, 230],
+                                });
+                            }
+                        }
+                        Some(OgCardSpec {
+                            title: name,
+                            subtitle: [data_str(&data, "class_name"), data_str(&data, "rank_text")]
+                                .into_iter()
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" - "),
+                            badge: format!("{} SPELL #{}", fl, entity_id),
+                            footer: "LITEFORGE.GG - CODEX SPELL".to_string(),
+                            accent_rgb: [56, 189, 248],
+                            lines,
+                        })
+                    }
+                    "quest" => {
+                        let mut lines: Vec<OgLine> = Vec::new();
+                        let objectives = data_str(&data, "objectives");
+                        if !objectives.is_empty() {
+                            for wrapped in wrap_text(objectives, 56, 5) {
+                                lines.push(OgLine {
+                                    text: wrapped,
+                                    rgb: [226, 232, 240],
+                                });
+                            }
+                        }
+                        let xp_reward = data_i64(&data, "xp_reward", 0);
+                        let money_copper = data_i64(&data, "money_copper", 0);
+                        if xp_reward > 0 || money_copper > 0 {
+                            let g = money_copper / 10_000;
+                            let s = (money_copper % 10_000) / 100;
+                            lines.push(OgLine {
+                                text: format!("Reward: {} XP - {}g {}s", xp_reward, g, s),
+                                rgb: [255, 209, 0],
+                            });
+                        }
+                        let quest_level = data_i64(&data, "quest_level", 0);
+                        Some(OgCardSpec {
+                            title: name,
+                            subtitle: format!("Level {} Quest - {}", quest_level, zone_name),
+                            badge: format!("{} QUEST #{}", fl, entity_id),
+                            footer: "LITEFORGE.GG - CODEX QUEST".to_string(),
+                            accent_rgb: [245, 197, 66],
+                            lines,
+                        })
+                    }
+                    "npc" => {
+                        let kill_samples = data_i64(&data, "kill_samples", 0);
+                        let min_level = data_i64(&data, "min_level", 0);
+                        let max_level = data_i64(&data, "max_level", 0);
+                        let creature_type = data_str(&data, "creature_type");
+                        let sub_name = data_str(&data, "sub_name");
+                        let mut lines: Vec<OgLine> = vec![OgLine {
+                            text: format!("Zone: {}", zone_name),
+                            rgb: [226, 232, 240],
+                        }];
+                        if kill_samples > 0 {
+                            lines.push(OgLine {
+                                text: format!("Observed Kills: {}", kill_samples),
+                                rgb: [147, 197, 253],
+                            });
+                        }
+                        if let Ok(loot_rows) = client
+                            .query(
+                                "SELECT i.name,
+                                        CASE WHEN COALESCE(i.data->>'quality', '') ~ '^[0-9]+$'
+                                             THEN (i.data->>'quality')::bigint ELSE 1 END,
+                                        e.count,
+                                        e.samples
+                                 FROM codex_edges e
+                                 JOIN codex_entries i
+                                   ON i.flavor = e.flavor
+                                  AND i.entry_type = 'item'
+                                  AND i.entry_id = e.to_id
+                                 WHERE e.flavor = $1
+                                   AND e.from_type = 'npc'
+                                   AND e.from_id = $2
+                                   AND e.rel = 'drops'
+                                   AND e.to_type = 'item'
+                                 ORDER BY e.count DESC
+                                 LIMIT 6",
+                                &[&fl, &entity_id],
+                            )
+                            .await
+                        {
+                            for lr in loot_rows {
+                                let item_name: String = lr.get(0);
+                                let quality: i64 = lr.get(1);
+                                let count: i64 = lr.get(2);
+                                let samples: i64 = lr.get(3);
+                                let denom = if samples > 0 { samples } else { kill_samples };
+                                let pct = if denom > 0 {
+                                    format!("{:.1}%", ((count as f64 / denom as f64) * 100.0).min(100.0))
+                                } else {
+                                    "?".into()
+                                };
+                                lines.push(OgLine {
+                                    text: format!("{} ({})", item_name, pct),
+                                    rgb: quality_rgb(quality),
+                                });
+                            }
+                        }
+                        Some(OgCardSpec {
+                            title: name,
+                            subtitle: format!(
+                                "Level {} {}{}",
+                                if max_level > 0 { max_level } else { min_level },
+                                if !creature_type.is_empty() {
+                                    creature_type
+                                } else {
+                                    "NPC"
+                                },
+                                if !sub_name.is_empty() {
+                                    format!(" - {}", sub_name)
+                                } else {
+                                    String::new()
+                                }
+                            ),
+                            badge: format!("{} NPC #{}", fl, entity_id),
+                            footer: "LITEFORGE.GG - CODEX NPC".to_string(),
+                            accent_rgb: [239, 68, 68],
+                            lines,
+                        })
+                    }
+                    "object" => {
+                        let object_type = data_str(&data, "object_type");
+                        let open_samples = data_i64(&data, "open_samples", 0);
+                        let mut lines: Vec<OgLine> = vec![OgLine {
+                            text: format!("Zone: {}", zone_name),
+                            rgb: [226, 232, 240],
+                        }];
+                        if let Ok(loot_rows) = client
+                            .query(
+                                "SELECT i.name,
+                                        CASE WHEN COALESCE(i.data->>'quality', '') ~ '^[0-9]+$'
+                                             THEN (i.data->>'quality')::bigint ELSE 1 END,
+                                        e.count,
+                                        e.samples
+                                 FROM codex_edges e
+                                 JOIN codex_entries i
+                                   ON i.flavor = e.flavor
+                                  AND i.entry_type = 'item'
+                                  AND i.entry_id = e.to_id
+                                 WHERE e.flavor = $1
+                                   AND e.from_type = 'object'
+                                   AND e.from_id = $2
+                                   AND e.rel = 'drops'
+                                   AND e.to_type = 'item'
+                                 ORDER BY e.count DESC
+                                 LIMIT 6",
+                                &[&fl, &entity_id],
+                            )
+                            .await
+                        {
+                            for lr in loot_rows {
+                                let item_name: String = lr.get(0);
+                                let quality: i64 = lr.get(1);
+                                let count: i64 = lr.get(2);
+                                let samples: i64 = lr.get(3);
+                                let denom = if samples > 0 { samples } else { open_samples };
+                                let pct = if denom > 0 {
+                                    format!("{:.1}%", ((count as f64 / denom as f64) * 100.0).min(100.0))
+                                } else {
+                                    "?".into()
+                                };
+                                lines.push(OgLine {
+                                    text: format!("{} ({})", item_name, pct),
+                                    rgb: quality_rgb(quality),
+                                });
+                            }
+                        }
+                        Some(OgCardSpec {
+                            title: name,
+                            subtitle: format!("{} - {} opens", object_type, open_samples),
+                            badge: format!("{} OBJECT #{}", fl, entity_id),
+                            footer: "LITEFORGE.GG - CODEX OBJECT".to_string(),
+                            accent_rgb: [34, 197, 94],
+                            lines,
+                        })
+                    }
+                    _ => None,
                 }
-            }),
-            "object" => query_object_detail(codex_db, &fl_c, entity_id).map(|d| {
-                let mut lines: Vec<OgLine> = vec![OgLine {
-                    text: format!("Zone: {}", d.zone_name),
-                    rgb: [226, 232, 240],
-                }];
-                for l in d.loot.iter().take(6) {
-                    let pct = l
-                        .drop_pct
-                        .map(|p| format!("{:.1}%", p))
-                        .unwrap_or_else(|| "?".into());
-                    lines.push(OgLine {
-                        text: format!("{} ({})", l.item_name, pct),
-                        rgb: quality_rgb(l.quality),
-                    });
-                }
-                OgCardSpec {
-                    title: d.name,
-                    subtitle: format!("{} - {} opens", d.object_type, d.open_samples),
-                    badge: format!("{} OBJECT #{}", fl_c, entity_id),
-                    footer: "LITEFORGE.GG - CODEX OBJECT".to_string(),
-                    accent_rgb: [34, 197, 94],
-                    lines,
-                }
-            }),
-            _ => None,
-        })
-        })
-    })
-    .await
-    .unwrap_or(None);
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let final_spec = spec.unwrap_or_else(|| OgCardSpec {
         title: format!("{} #{}", k.to_ascii_uppercase(), entity_id),
@@ -638,7 +788,7 @@ pub async fn get_codex_og_card(
 
 /// OpenGraph PNG card for public Guild Profiles (`/api/v1/og/guild/{flavor}/{slug}.png`).
 pub async fn get_guild_og_card(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath((flavor, slug_png)): AxumPath<(String, String)>,
 ) -> Response {
     let slug = slug_png.trim().trim_end_matches(".png").to_ascii_lowercase();
@@ -648,32 +798,33 @@ pub async fn get_guild_og_card(
         return png_response(cached);
     }
 
-    let st = Arc::clone(&state);
-    let fl_c = fl.clone();
-    let slug_c = slug.clone();
-    let spec = tokio::task::spawn_blocking(move || {
-        st.db_readers.with_conn_blocking(&st.db, |db| {
-            let row: Option<(String, String, String, String)> = db
-                .query_row(
-                    "SELECT name, realm, faction, kind FROM guilds WHERE flavor = ?1 AND slug = ?2 LIMIT 1",
-                    rusqlite::params![fl_c, slug_c],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    let spec = if let Some(client) = pg::get_client().await {
+        if let Ok(Some(row)) = client
+            .query_opt(
+                "SELECT name, realm, faction, kind FROM guilds WHERE flavor = $1 AND slug = $2 LIMIT 1",
+                &[&fl, &slug],
+            )
+            .await
+        {
+            let name: String = row.get(0);
+            let realm: String = row.get(1);
+            let faction: String = row.get(2);
+            let kind: String = row.get(3);
+            let roster_count: i64 = client
+                .query_one(
+                    "SELECT COUNT(*)::BIGINT FROM armory_characters WHERE flavor = $1 AND LOWER(guild_name) = LOWER($2)",
+                    &[&fl, &name],
                 )
-                .ok();
-            let (name, realm, faction, kind) = row?;
-            let roster_count: i64 = db
-                .query_row(
-                    "SELECT COUNT(*) FROM armory_characters WHERE flavor = ?1 AND LOWER(guild_name) = LOWER(?2)",
-                    rusqlite::params![fl_c, name],
-                    |r| r.get(0),
-                )
+                .await
+                .map(|r| r.get(0))
                 .unwrap_or(0);
-            let reports_count: i64 = db
-                .query_row(
-                    "SELECT COUNT(*) FROM log_reports r JOIN guilds g ON g.id = r.guild_id WHERE g.flavor = ?1 AND g.slug = ?2",
-                    rusqlite::params![fl_c, slug_c],
-                    |r| r.get(0),
+            let reports_count: i64 = client
+                .query_one(
+                    "SELECT COUNT(*)::BIGINT FROM log_reports r JOIN guilds g ON g.id = r.guild_id WHERE g.flavor = $1 AND g.slug = $2",
+                    &[&fl, &slug],
                 )
+                .await
+                .map(|r| r.get(0))
                 .unwrap_or(0);
             let mut lines = vec![OgLine {
                 text: format!("Realm: {realm} - {faction}"),
@@ -694,15 +845,17 @@ pub async fn get_guild_og_card(
             Some(OgCardSpec {
                 title: name,
                 subtitle: format!("{} - {}", kind.to_ascii_uppercase(), realm),
-                badge: format!("{} GUILD", fl_c.to_ascii_uppercase()),
+                badge: format!("{} GUILD", fl.to_ascii_uppercase()),
                 footer: "LITEFORGE.GG - GUILD PROFILE".to_string(),
                 accent_rgb: [197, 155, 69],
                 lines,
             })
-        })
-    })
-    .await
-    .unwrap_or(None);
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let final_spec = spec.unwrap_or_else(|| OgCardSpec {
         title: slug.clone(),
@@ -723,7 +876,7 @@ pub async fn get_guild_og_card(
 
 /// OpenGraph PNG card for Armory Characters (`/api/v1/og/character/{flavor}/{realm}/{name}.png`).
 pub async fn get_character_og_card(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath((flavor, realm, name_png)): AxumPath<(String, String, String)>,
 ) -> Response {
     let name = name_png.trim().trim_end_matches(".png").to_string();
@@ -734,34 +887,26 @@ pub async fn get_character_og_card(
         return png_response(cached);
     }
 
-    let st = Arc::clone(&state);
-    let fl_c = fl.clone();
-    let realm_c = realm_clean.clone();
-    let name_c = name.clone();
-    let spec = tokio::task::spawn_blocking(move || {
-        st.db_readers.with_conn_blocking(&st.db, |db| {
-            let row: Option<(String, String, i64, String, String, String, String, i64)> = db
-                .query_row(
-                    "SELECT name, realm, level, race, class_name, spec_name, guild_name, avg_item_level
-                     FROM armory_characters
-                     WHERE flavor = ?1 AND (LOWER(realm_slug) = ?2 OR LOWER(realm) = ?2) AND name_lower = LOWER(?3)
-                     ORDER BY avg_item_level DESC, synced_at DESC LIMIT 1",
-                    rusqlite::params![fl_c, realm_c, name_c],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
-                            r.get(7)?,
-                        ))
-                    },
-                )
-                .ok();
-            let (cname, crealm, lvl, race, cls, spec_name, guild, ilvl) = row?;
+    let spec = if let Some(client) = pg::get_client().await {
+        if let Ok(Some(row)) = client
+            .query_opt(
+                "SELECT name, realm, level, race, class_name, spec_name, guild_name, avg_item_level
+                 FROM armory_characters
+                 WHERE flavor = $1 AND (LOWER(realm_slug) = $2 OR LOWER(realm) = $2) AND name_lower = LOWER($3)
+                 ORDER BY avg_item_level DESC, synced_at DESC
+                 LIMIT 1",
+                &[&fl, &realm_clean, &name],
+            )
+            .await
+        {
+            let cname: String = row.get(0);
+            let crealm: String = row.get(1);
+            let lvl: i32 = row.get(2);
+            let race: String = row.get(3);
+            let cls: String = row.get(4);
+            let spec_name: String = row.get(5);
+            let guild: String = row.get(6);
+            let ilvl: i32 = row.get(7);
             let mut lines = vec![OgLine {
                 text: format!("Level {lvl} {race} {spec_name} {cls}"),
                 rgb: [226, 232, 240],
@@ -781,15 +926,17 @@ pub async fn get_character_og_card(
             Some(OgCardSpec {
                 title: cname,
                 subtitle: format!("{crealm} - {cls}"),
-                badge: format!("{} ARMORY", fl_c.to_ascii_uppercase()),
+                badge: format!("{} ARMORY", fl.to_ascii_uppercase()),
                 footer: "LITEFORGE.GG - ARMORY PROFILE".to_string(),
                 accent_rgb: [56, 189, 248],
                 lines,
             })
-        })
-    })
-    .await
-    .unwrap_or(None);
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let final_spec = spec.unwrap_or_else(|| OgCardSpec {
         title: name,

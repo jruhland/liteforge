@@ -7,11 +7,10 @@ use axum::{
     response::{IntoResponse, Redirect},
     Json,
 };
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::guild_ops::is_valid_discord_webhook;
-use crate::{now_secs, packs_auth, sanitize_part, AppState};
+use crate::{now_secs, sanitize_part, AppState};
 
 fn strip_battletag(raw: &str) -> String {
     crate::util::strip_battletag(raw)
@@ -54,81 +53,6 @@ fn normalize_signup_status(raw: &str) -> &'static str {
     }
 }
 
-pub fn init_guild_raid_tables(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS user_discord_links (
-            user_id          INTEGER PRIMARY KEY,
-            discord_user_id  TEXT NOT NULL UNIQUE,
-            discord_username TEXT NOT NULL DEFAULT '',
-            linked_at        INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS discord_oauth_states (
-            state       TEXT PRIMARY KEY,
-            user_id     INTEGER NOT NULL,
-            return_to   TEXT NOT NULL DEFAULT '',
-            expires_at  INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS guild_teams (
-            id                INTEGER PRIMARY KEY AUTOINCREMENT,
-            guild_id          INTEGER NOT NULL,
-            name              TEXT NOT NULL,
-            raid_days         TEXT NOT NULL DEFAULT '',
-            default_loot_rule TEXT NOT NULL DEFAULT 'ms_os',
-            description       TEXT NOT NULL DEFAULT '',
-            created_at        INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_guild_teams_guild
-            ON guild_teams (guild_id, created_at ASC);
-
-        CREATE TABLE IF NOT EXISTS guild_raid_events (
-            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-            guild_id           INTEGER NOT NULL,
-            team_id            INTEGER,
-            title              TEXT NOT NULL,
-            instance_name      TEXT NOT NULL DEFAULT '',
-            starts_at          INTEGER NOT NULL,
-            max_size           INTEGER NOT NULL DEFAULT 40,
-            loot_rule          TEXT NOT NULL DEFAULT 'ms_os',
-            loot_notes         TEXT NOT NULL DEFAULT '',
-            allow_pugs         INTEGER NOT NULL DEFAULT 1,
-            discord_message_id TEXT NOT NULL DEFAULT '',
-            created_by         TEXT NOT NULL DEFAULT '',
-            created_at         INTEGER NOT NULL,
-            updated_at         INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_guild_raid_events_guild
-            ON guild_raid_events (guild_id, starts_at DESC);
-
-        CREATE TABLE IF NOT EXISTS guild_raid_signups (
-            id             INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_id       INTEGER NOT NULL,
-            user_id        INTEGER,
-            display_name   TEXT NOT NULL,
-            character_name TEXT NOT NULL,
-            class_name     TEXT NOT NULL DEFAULT '',
-            spec_note      TEXT NOT NULL DEFAULT '',
-            role           TEXT NOT NULL DEFAULT 'dps',
-            status         TEXT NOT NULL DEFAULT 'confirmed',
-            is_pug         INTEGER NOT NULL DEFAULT 0,
-            sr_item        TEXT NOT NULL DEFAULT '',
-            sr_item_id     INTEGER NOT NULL DEFAULT 0,
-            note           TEXT NOT NULL DEFAULT '',
-            updated_at     INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_guild_raid_signups_event
-            ON guild_raid_signups (event_id, status, role);
-        ",
-    )?;
-    let _ = conn.execute(
-        "ALTER TABLE guild_raid_signups ADD COLUMN sr_item_id INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
-    Ok(())
-}
-
 // ============================================================================
 // 1. Discord Account Linking (alongside Battle.net)
 // ============================================================================
@@ -147,8 +71,14 @@ fn percent_encode(input: &str) -> String {
 
 fn discord_oauth_config() -> Option<(String, String, String)> {
     let cid = std::env::var("DISCORD_CLIENT_ID").ok()?.trim().to_string();
-    let secret = std::env::var("DISCORD_CLIENT_SECRET").ok()?.trim().to_string();
-    let redirect = std::env::var("DISCORD_REDIRECT_URI").ok()?.trim().to_string();
+    let secret = std::env::var("DISCORD_CLIENT_SECRET")
+        .ok()?
+        .trim()
+        .to_string();
+    let redirect = std::env::var("DISCORD_REDIRECT_URI")
+        .ok()?
+        .trim()
+        .to_string();
     if cid.is_empty() || secret.is_empty() || redirect.is_empty() {
         return None;
     }
@@ -156,12 +86,11 @@ fn discord_oauth_config() -> Option<(String, String, String)> {
 }
 
 pub async fn get_discord_link_status(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let configured = discord_oauth_config().is_some();
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::OK,
             Json(serde_json::json!({
@@ -172,9 +101,14 @@ pub async fn get_discord_link_status(
         )
             .into_response();
     };
-    let row = crate::db::guild_raids_repo::get_discord_link(&db, user.id)
-        .ok()
-        .flatten();
+    let row = if let Some(client) = crate::pg::get_client().await {
+        crate::db::guild_raids_repo::get_discord_link(&client, user.id)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
 
     match row {
         Some((did, dname, linked_at)) => (
@@ -207,7 +141,7 @@ pub struct DiscordStartQuery {
 }
 
 pub async fn start_discord_link(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<DiscordStartQuery>,
 ) -> impl IntoResponse {
@@ -227,23 +161,25 @@ pub async fn start_discord_link(
     } else {
         "/forever/guilds".to_string()
     };
-    {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
-            )
-                .into_response();
-        };
-        let _ = crate::db::guild_raids_repo::save_discord_oauth_state(
-            &db,
-            &rand_state,
-            user.id,
-            &safe_return,
-            now + 600,
-        );
-    }
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
+        )
+            .into_response();
+    };
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let _ = crate::db::guild_raids_repo::save_discord_oauth_state(
+        &client,
+        &rand_state,
+        user.id,
+        &safe_return,
+        now + 600,
+    )
+    .await;
 
     let url = format!(
         "https://discord.com/api/oauth2/authorize?client_id={}&redirect_uri={}&response_type=code&scope=identify&state={}",
@@ -268,9 +204,10 @@ pub async fn discord_link_callback(
         return Redirect::to("/forever/guilds?discord=unconfigured").into_response();
     };
     let now = now_secs() as i64;
-    let row = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        crate::db::guild_raids_repo::consume_discord_oauth_state(&db, q.state.trim())
+    let row = if let Some(client) = crate::pg::get_client().await {
+        crate::db::guild_raids_repo::consume_discord_oauth_state(&client, q.state.trim()).await
+    } else {
+        None
     };
     let Some((user_id, return_to, exp)) = row else {
         return Redirect::to("/forever/guilds?discord=invalid_state").into_response();
@@ -325,27 +262,30 @@ pub async fn discord_link_callback(
         .unwrap_or("DiscordUser")
         .to_string();
 
-    {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let _ = crate::db::guild_raids_repo::upsert_discord_link(&db, user_id, did, &dname, now);
+    if let Some(client) = crate::pg::get_client().await {
+        let _ = crate::db::guild_raids_repo::upsert_discord_link(&client, user_id, did, &dname, now)
+            .await;
     }
 
     Redirect::to(&format!("{return_to}?discord=linked")).into_response()
 }
 
 pub async fn unlink_discord(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    let _ = crate::db::guild_raids_repo::delete_discord_link(&db, user.id);
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let _ = crate::db::guild_raids_repo::delete_discord_link(&client, user.id).await;
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
@@ -379,30 +319,36 @@ pub struct CreateTeamRequest {
 }
 
 pub async fn list_guild_teams(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Path(guild_id): Path<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let teams: Vec<GuildTeamView> = db
-        .prepare(
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let teams: Vec<GuildTeamView> = client
+        .query(
             "SELECT id, guild_id, name, raid_days, default_loot_rule, description, created_at
-             FROM guild_teams WHERE guild_id = ?1 ORDER BY created_at ASC",
+             FROM guild_teams WHERE guild_id = $1 ORDER BY created_at ASC",
+            &[&guild_id],
         )
-        .and_then(|mut stmt| {
-            let it = stmt.query_map(params![guild_id], |r| {
-                let rule: String = r.get(4)?;
-                Ok(GuildTeamView {
-                    id: r.get(0)?,
-                    guild_id: r.get(1)?,
-                    name: r.get(2)?,
-                    raid_days: r.get(3)?,
-                    default_loot_rule_label: loot_rule_label(&rule).to_string(),
-                    default_loot_rule: rule,
-                    description: r.get(5)?,
-                    created_at: r.get(6)?,
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| {
+                    let rule: String = r.get(4);
+                    GuildTeamView {
+                        id: r.get(0),
+                        guild_id: r.get(1),
+                        name: r.get(2),
+                        raid_days: r.get(3),
+                        default_loot_rule_label: loot_rule_label(&rule).to_string(),
+                        default_loot_rule: rule,
+                        description: r.get(5),
+                        created_at: r.get(6),
+                    }
                 })
-            })?;
-            Ok(it.filter_map(Result::ok).collect())
+                .collect()
         })
         .unwrap_or_default();
 
@@ -410,7 +356,7 @@ pub async fn list_guild_teams(
 }
 
 pub async fn create_guild_team(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(guild_id): Path<i64>,
     Json(req): Json<CreateTeamRequest>,
@@ -423,57 +369,76 @@ pub async fn create_guild_team(
         )
             .into_response();
     }
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+    if crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_none()
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "Guild membership required." })),
         )
             .into_response();
     }
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     let rule = normalize_loot_rule(&req.default_loot_rule);
     let now = now_secs() as i64;
+    let raid_days: String = req.raid_days.trim().chars().take(80).collect();
+    let description: String = req.description.trim().chars().take(300).collect();
     let id = crate::db::guild_raids_repo::create_team(
-        &db,
+        &client,
         guild_id,
         name,
-        &req.raid_days.trim().chars().take(80).collect::<String>(),
+        &raid_days,
         rule,
-        &req.description.trim().chars().take(300).collect::<String>(),
+        &description,
         now,
     )
+    .await
     .unwrap_or(0);
-    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "id": id }))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "ok": true, "id": id })),
+    )
+        .into_response()
 }
 
 pub async fn delete_guild_team(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((guild_id, team_id)): Path<(i64, i64)>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+    if crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_none()
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "Guild membership required." })),
         )
             .into_response();
     }
-    let _ = crate::db::guild_raids_repo::delete_team(&db, guild_id, team_id);
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let _ = crate::db::guild_raids_repo::delete_team(&client, guild_id, team_id).await;
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
@@ -583,10 +548,7 @@ pub struct EventsQuery {
     pub team_id: Option<i64>,
 }
 
-pub fn build_discord_event_embed(
-    guild_name: &str,
-    ev: &RaidEventView,
-) -> serde_json::Value {
+pub fn build_discord_event_embed(guild_name: &str, ev: &RaidEventView) -> serde_json::Value {
     let fmt_group = |role_filter: &str| -> String {
         let lines: Vec<String> = ev
             .signups
@@ -599,7 +561,11 @@ pub fn build_discord_event_embed(
                 } else {
                     String::new()
                 };
-                let cls = if s.class_name.is_empty() { "" } else { &s.class_name };
+                let cls = if s.class_name.is_empty() {
+                    ""
+                } else {
+                    &s.class_name
+                };
                 format!("• **{}** {} {}{}", s.character_name, cls, pug, sr)
                     .trim()
                     .to_string()
@@ -619,7 +585,11 @@ pub fn build_discord_event_embed(
         .map(|s| format!("{} ({})", s.character_name, s.status))
         .collect();
 
-    let confirmed_count = ev.signups.iter().filter(|s| s.status == "confirmed").count();
+    let confirmed_count = ev
+        .signups
+        .iter()
+        .filter(|s| s.status == "confirmed")
+        .count();
     let team_label = if ev.team_name.is_empty() {
         guild_name.to_string()
     } else {
@@ -671,75 +641,75 @@ pub fn build_discord_event_embed(
 pub(crate) fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
     tokio::spawn(async move {
         let sync_ctx = {
-            let db = state.db.lock().expect("db mutex poisoned");
-            let row = db
-                .query_row(
+            let Some(client) = crate::pg::get_client().await else {
+                return;
+            };
+            let row = client
+                .query_opt(
                     "SELECT e.guild_id, g.name, COALESCE(t.name, ''), e.title, e.instance_name,
-                            e.starts_at, e.max_size, e.loot_rule, e.loot_notes, e.allow_pugs,
+                            e.starts_at, e.max_size::BIGINT, e.loot_rule, e.loot_notes, e.allow_pugs,
                             e.discord_message_id, e.created_by, e.team_id,
-                            COALESCE(w.discord_webhook_url, ''), COALESCE(w.enabled, 0)
+                            COALESCE(w.discord_webhook_url, ''), COALESCE(w.enabled, FALSE)
                      FROM guild_raid_events e
                      JOIN guilds g ON g.id = e.guild_id
                      LEFT JOIN guild_teams t ON t.id = e.team_id
                      LEFT JOIN guild_webhooks w ON w.guild_id = e.guild_id
-                     WHERE e.id = ?1",
-                    params![event_id],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, i64>(5)?,
-                            r.get::<_, i64>(6)?,
-                            r.get::<_, String>(7)?,
-                            r.get::<_, String>(8)?,
-                            r.get::<_, i64>(9)? != 0,
-                            r.get::<_, String>(10)?,
-                            r.get::<_, String>(11)?,
-                            r.get::<_, Option<i64>>(12)?,
-                            r.get::<_, String>(13)?,
-                            r.get::<_, i64>(14)? != 0,
-                        ))
-                    },
+                     WHERE e.id = $1",
+                    &[&event_id],
                 )
-                .optional()
-                .unwrap_or(None);
-            let Some((
-                guild_id, gname, tname, title, inst, starts_at, max_size, loot_rule,
-                loot_notes, allow_pugs, msg_id, created_by, team_id, webhook_url, wh_enabled,
-            )) = row
-            else {
+                .await
+                .ok()
+                .flatten();
+            let Some(r) = row else {
                 return;
             };
-            if !wh_enabled || webhook_url.trim().is_empty() || !is_valid_discord_webhook(&webhook_url) {
+            let guild_id: i64 = r.get(0);
+            let gname: String = r.get(1);
+            let tname: String = r.get(2);
+            let title: String = r.get(3);
+            let inst: String = r.get(4);
+            let starts_at: i64 = r.get(5);
+            let max_size: i64 = r.get(6);
+            let loot_rule: String = r.get(7);
+            let loot_notes: String = r.get(8);
+            let allow_pugs: bool = r.get(9);
+            let msg_id: String = r.get(10);
+            let created_by: String = r.get(11);
+            let team_id: Option<i64> = r.get(12);
+            let webhook_url: String = r.get(13);
+            let wh_enabled: bool = r.get(14);
+
+            if !wh_enabled
+                || webhook_url.trim().is_empty()
+                || !is_valid_discord_webhook(&webhook_url)
+            {
                 return;
             }
-            let signups: Vec<RaidSignupView> = db
-                .prepare(
+            let signups: Vec<RaidSignupView> = client
+                .query(
                     "SELECT id, display_name, character_name, class_name, spec_note, role,
                             status, is_pug, sr_item, note, sr_item_id
-                     FROM guild_raid_signups WHERE event_id = ?1 ORDER BY updated_at ASC",
+                     FROM guild_raid_signups WHERE event_id = $1 ORDER BY updated_at ASC",
+                    &[&event_id],
                 )
-                .and_then(|mut s| {
-                    let it = s.query_map(params![event_id], |r| {
-                        Ok(RaidSignupView {
-                            id: r.get(0)?,
-                            display_name: r.get(1)?,
-                            character_name: r.get(2)?,
-                            class_name: r.get(3)?,
-                            spec_note: r.get(4)?,
-                            role: r.get(5)?,
-                            status: r.get(6)?,
-                            is_pug: r.get::<_, i64>(7)? != 0,
-                            sr_item: r.get(8)?,
-                            sr_item_id: r.get(10)?,
-                            note: r.get(9)?,
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|r| RaidSignupView {
+                            id: r.get(0),
+                            display_name: r.get(1),
+                            character_name: r.get(2),
+                            class_name: r.get(3),
+                            spec_note: r.get(4),
+                            role: r.get(5),
+                            status: r.get(6),
+                            is_pug: r.get(7),
+                            sr_item: r.get(8),
+                            sr_item_id: r.get(10),
+                            note: r.get(9),
                             is_mine: false,
                         })
-                    })?;
-                    Ok(it.filter_map(Result::ok).collect())
+                        .collect()
                 })
                 .unwrap_or_default();
 
@@ -778,12 +748,13 @@ pub(crate) fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
                 if resp.status().is_success() {
                     if let Ok(v) = resp.json::<serde_json::Value>().await {
                         if let Some(new_id) = v.get("id").and_then(|x| x.as_str()) {
-                            let db = state.db.lock().expect("db mutex poisoned");
-                            let _ = crate::db::guild_raids_repo::set_event_discord_message_id(
-                                &db,
-                                event_id,
-                                new_id,
-                            );
+                            if let Some(client) = crate::pg::get_client().await {
+                                let _ =
+                                    crate::db::guild_raids_repo::set_event_discord_message_id(
+                                        &client, event_id, new_id,
+                                    )
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -802,50 +773,57 @@ pub(crate) fn spawn_discord_event_sync(state: Arc<AppState>, event_id: i64) {
 }
 
 pub async fn list_guild_raid_events(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(guild_id): Path<i64>,
     Query(q): Query<EventsQuery>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let viewer_id = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
+    let viewer_id = crate::pg_auth::authenticate_headers_pg(&headers)
+        .await
+        .map(|u| u.id);
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
 
-    let events: Vec<RaidEventView> = db
-        .prepare(
+    let events: Vec<RaidEventView> = client
+        .query(
             "SELECT e.id, e.guild_id, e.team_id, COALESCE(t.name, ''), e.title, e.instance_name,
-                    e.starts_at, e.max_size, e.loot_rule, e.loot_notes, e.allow_pugs,
+                    e.starts_at, e.max_size::BIGINT, e.loot_rule, e.loot_notes, e.allow_pugs,
                     e.discord_message_id, e.created_by, COALESCE(e.report_code, '')
              FROM guild_raid_events e
              LEFT JOIN guild_teams t ON t.id = e.team_id
-             WHERE e.guild_id = ?1 AND (?2 IS NULL OR e.team_id = ?2)
+             WHERE e.guild_id = $1 AND ($2::BIGINT IS NULL OR e.team_id = $2)
              ORDER BY e.starts_at DESC
              LIMIT 40",
+            &[&guild_id, &q.team_id],
         )
-        .and_then(|mut stmt| {
-            let it = stmt.query_map(params![guild_id, q.team_id], |r| {
-                let id: i64 = r.get(0)?;
-                let rule: String = r.get(8)?;
-                let msg_id: String = r.get(11)?;
-                Ok(RaidEventView {
-                    id,
-                    guild_id: r.get(1)?,
-                    team_id: r.get(2)?,
-                    team_name: r.get(3)?,
-                    title: r.get(4)?,
-                    instance_name: r.get(5)?,
-                    starts_at: r.get(6)?,
-                    max_size: r.get(7)?,
-                    loot_rule_label: loot_rule_label(&rule).to_string(),
-                    loot_rule: rule,
-                    loot_notes: r.get(9)?,
-                    allow_pugs: r.get::<_, i64>(10)? != 0,
-                    discord_synced: !msg_id.is_empty(),
-                    report_code: r.get(13).unwrap_or_default(),
-                    created_by: r.get(12)?,
-                    signups: Vec::new(),
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| {
+                    let rule: String = r.get(8);
+                    let msg_id: String = r.get(11);
+                    RaidEventView {
+                        id: r.get(0),
+                        guild_id: r.get(1),
+                        team_id: r.get(2),
+                        team_name: r.get(3),
+                        title: r.get(4),
+                        instance_name: r.get(5),
+                        starts_at: r.get(6),
+                        max_size: r.get(7),
+                        loot_rule_label: loot_rule_label(&rule).to_string(),
+                        loot_rule: rule,
+                        loot_notes: r.get(9),
+                        allow_pugs: r.get(10),
+                        discord_synced: !msg_id.is_empty(),
+                        report_code: r.get(13),
+                        created_by: r.get(12),
+                        signups: Vec::new(),
+                    }
                 })
-            })?;
-            Ok(it.filter_map(Result::ok).collect())
+                .collect()
         })
         .unwrap_or_default();
 
@@ -853,36 +831,35 @@ pub async fn list_guild_raid_events(
     let mut att_map: HashMap<String, (i64, i64)> = HashMap::new();
 
     for mut ev in events {
-        let signups: Vec<RaidSignupView> = db
-            .prepare(
+        let signups: Vec<RaidSignupView> = client
+            .query(
                 "SELECT id, user_id, display_name, character_name, class_name, spec_note,
                         role, status, is_pug, sr_item, note, sr_item_id
-                 FROM guild_raid_signups WHERE event_id = ?1
+                 FROM guild_raid_signups WHERE event_id = $1
                  ORDER BY CASE status WHEN 'confirmed' THEN 0 WHEN 'late' THEN 1 WHEN 'bench' THEN 2 ELSE 3 END, updated_at ASC",
+                &[&ev.id],
             )
-            .and_then(|mut stmt| {
-                let it = stmt.query_map(params![ev.id], |r| {
-                    let uid: Option<i64> = r.get(1)?;
-                    let cname: String = r.get(3)?;
-                    let st: String = r.get(7)?;
-                    Ok((
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|r| {
+                        let uid: Option<i64> = r.get(1);
                         RaidSignupView {
-                            id: r.get(0)?,
-                            display_name: r.get(2)?,
-                            character_name: cname,
-                            class_name: r.get(4)?,
-                            spec_note: r.get(5)?,
-                            role: r.get(6)?,
-                            status: st,
-                            is_pug: r.get::<_, i64>(8)? != 0,
-                            sr_item: r.get(9)?,
-                            sr_item_id: r.get(11)?,
-                            note: r.get(10)?,
+                            id: r.get(0),
+                            display_name: r.get(2),
+                            character_name: r.get(3),
+                            class_name: r.get(4),
+                            spec_note: r.get(5),
+                            role: r.get(6),
+                            status: r.get(7),
+                            is_pug: r.get(8),
+                            sr_item: r.get(9),
+                            sr_item_id: r.get(11),
+                            note: r.get(10),
                             is_mine: viewer_id.is_some() && viewer_id == uid,
-                        },
-                    ))
-                })?;
-                Ok(it.filter_map(Result::ok).map(|(s,)| s).collect())
+                        }
+                    })
+                    .collect()
             })
             .unwrap_or_default();
 
@@ -938,48 +915,72 @@ pub async fn create_guild_raid_event(
         )
             .into_response();
     }
-    let event_id = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    if crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_none()
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Guild membership required." })),
+        )
+            .into_response();
+    }
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let rule = normalize_loot_rule(&req.loot_rule);
+    let now = now_secs() as i64;
+    let max_size = req.max_size.clamp(5, 40) as i32;
+    let instance_name: String = req.instance_name.trim().chars().take(80).collect();
+    let loot_notes: String = req.loot_notes.trim().chars().take(300).collect();
+    let created_by = strip_battletag(&user.battletag);
+    let event_id: i64 = match client
+        .query_one(
+            "INSERT INTO guild_raid_events
+                (guild_id, team_id, title, instance_name, starts_at, max_size, loot_rule, loot_notes, allow_pugs, discord_message_id, created_by, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', $10, $11, $11)
+             RETURNING id",
+            &[
+                &guild_id,
+                &req.team_id,
+                &title,
+                &instance_name,
+                &req.starts_at,
+                &max_size,
+                &rule,
+                &loot_notes,
+                &req.allow_pugs,
+                &created_by,
+                &now,
+            ],
+        )
+        .await
+    {
+        Ok(row) => row.get(0),
+        Err(e) => {
             return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Sign in required." })),
-            )
-                .into_response();
-        };
-        if !packs_auth::is_guild_member(&db, guild_id, user.id) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "Guild membership required." })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Failed creating raid event: {}", crate::pg::fmt_pg_err(&e)) })),
             )
                 .into_response();
         }
-        let rule = normalize_loot_rule(&req.loot_rule);
-        let now = now_secs() as i64;
-        let max_size = req.max_size.clamp(5, 40);
-        let _ = db.execute(
-            "INSERT INTO guild_raid_events
-                (guild_id, team_id, title, instance_name, starts_at, max_size, loot_rule, loot_notes, allow_pugs, discord_message_id, created_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?11, ?11)",
-            params![
-                guild_id,
-                req.team_id,
-                title,
-                req.instance_name.trim().chars().take(80).collect::<String>(),
-                req.starts_at,
-                max_size,
-                rule,
-                req.loot_notes.trim().chars().take(300).collect::<String>(),
-                req.allow_pugs as i64,
-                strip_battletag(&user.battletag),
-                now
-            ],
-        );
-        db.last_insert_rowid()
     };
+    drop(client);
 
     spawn_discord_event_sync(state.clone(), event_id);
-    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "id": event_id }))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "ok": true, "id": event_id })),
+    )
+        .into_response()
 }
 
 pub async fn upsert_raid_signup(
@@ -996,121 +997,137 @@ pub async fn upsert_raid_signup(
         )
             .into_response();
     }
-    let ok = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Sign in with Battle.net to sign up." })),
-            )
-                .into_response();
-        };
-        let is_member = packs_auth::is_guild_member(&db, guild_id, user.id);
-        let allow_pugs: Option<bool> = db
-            .query_row(
-                "SELECT allow_pugs FROM guild_raid_events WHERE id = ?1 AND guild_id = ?2",
-                params![event_id, guild_id],
-                |r| Ok(r.get::<_, i64>(0)? != 0),
-            )
-            .optional()
-            .unwrap_or(None);
-        let Some(pugs_allowed) = allow_pugs else {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Raid event not found." })),
-            )
-                .into_response();
-        };
-        if !is_member && !pugs_allowed {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "This event is guild members only." })),
-            )
-                .into_response();
-        }
-        let role = normalize_role(&req.role);
-        let status = normalize_signup_status(&req.status);
-        let now = now_secs() as i64;
-        let is_pug = (!is_member || req.is_pug) as i64;
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net to sign up." })),
+        )
+            .into_response();
+    };
+    let is_member = crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_some();
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let allow_pugs: Option<bool> = client
+        .query_opt(
+            "SELECT allow_pugs FROM guild_raid_events WHERE id = $1 AND guild_id = $2",
+            &[&event_id, &guild_id],
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get(0));
+    let Some(pugs_allowed) = allow_pugs else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Raid event not found." })),
+        )
+            .into_response();
+    };
+    if !is_member && !pugs_allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "This event is guild members only." })),
+        )
+            .into_response();
+    }
+    let role = normalize_role(&req.role);
+    let status = normalize_signup_status(&req.status);
+    let now = now_secs() as i64;
+    let is_pug = !is_member || req.is_pug;
+    let clean_char: String = char_name.chars().take(64).collect();
+    let clean_class: String = req.class_name.trim().chars().take(32).collect();
+    let clean_spec: String = req.spec_note.trim().chars().take(64).collect();
+    let clean_sr: String = req.sr_item.trim().chars().take(100).collect();
+    let clean_note: String = req.note.trim().chars().take(200).collect();
+    let sr_item_id = req.sr_item_id.max(0);
 
-        // Members manually adding a PUG pass is_pug=true without overwriting their own signup
-        if req.is_pug && is_member {
-            let _ = db.execute(
+    // Members manually adding a PUG pass is_pug=true without overwriting their own signup
+    if req.is_pug && is_member {
+        let _ = client
+            .execute(
                 "INSERT INTO guild_raid_signups
                     (event_id, user_id, display_name, character_name, class_name, spec_note, role, status, is_pug, sr_item, sr_item_id, note, updated_at)
-                 VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?11, ?9, ?10)",
-                params![
-                    event_id,
-                    char_name,
-                    char_name.chars().take(64).collect::<String>(),
-                    req.class_name.trim().chars().take(32).collect::<String>(),
-                    req.spec_note.trim().chars().take(64).collect::<String>(),
-                    role,
-                    status,
-                    req.sr_item.trim().chars().take(100).collect::<String>(),
-                    req.note.trim().chars().take(200).collect::<String>(),
-                    now,
-                    req.sr_item_id.max(0)
+                 VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, TRUE, $8, $9, $10, $11)",
+                &[
+                    &event_id,
+                    &char_name,
+                    &clean_char,
+                    &clean_class,
+                    &clean_spec,
+                    &role,
+                    &status,
+                    &clean_sr,
+                    &sr_item_id,
+                    &clean_note,
+                    &now,
                 ],
-            );
-        } else {
-            let existing: Option<i64> = db
-                .query_row(
-                    "SELECT id FROM guild_raid_signups WHERE event_id = ?1 AND user_id = ?2",
-                    params![event_id, user.id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .unwrap_or(None);
-            if let Some(sid) = existing {
-                let _ = db.execute(
+            )
+            .await;
+    } else {
+        let existing: Option<i64> = client
+            .query_opt(
+                "SELECT id FROM guild_raid_signups WHERE event_id = $1 AND user_id = $2 LIMIT 1",
+                &[&event_id, &user.id],
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.get(0));
+        if let Some(sid) = existing {
+            let _ = client
+                .execute(
                     "UPDATE guild_raid_signups
-                     SET character_name = ?1, class_name = ?2, spec_note = ?3,
-                         role = ?4, status = ?5, sr_item = ?6, sr_item_id = ?10, note = ?7, updated_at = ?8
-                     WHERE id = ?9",
-                    params![
-                        char_name.chars().take(64).collect::<String>(),
-                        req.class_name.trim().chars().take(32).collect::<String>(),
-                        req.spec_note.trim().chars().take(64).collect::<String>(),
-                        role,
-                        status,
-                        req.sr_item.trim().chars().take(100).collect::<String>(),
-                        req.note.trim().chars().take(200).collect::<String>(),
-                        now,
-                        sid,
-                        req.sr_item_id.max(0)
+                     SET character_name = $1, class_name = $2, spec_note = $3,
+                         role = $4, status = $5, sr_item = $6, sr_item_id = $7, note = $8, updated_at = $9
+                     WHERE id = $10",
+                    &[
+                        &clean_char,
+                        &clean_class,
+                        &clean_spec,
+                        &role,
+                        &status,
+                        &clean_sr,
+                        &sr_item_id,
+                        &clean_note,
+                        &now,
+                        &sid,
                     ],
-                );
-            } else {
-                let _ = db.execute(
+                )
+                .await;
+        } else {
+            let display_name = strip_battletag(&user.battletag);
+            let _ = client
+                .execute(
                     "INSERT INTO guild_raid_signups
                         (event_id, user_id, display_name, character_name, class_name, spec_note, role, status, is_pug, sr_item, sr_item_id, note, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?13, ?11, ?12)",
-                    params![
-                        event_id,
-                        user.id,
-                        strip_battletag(&user.battletag),
-                        char_name.chars().take(64).collect::<String>(),
-                        req.class_name.trim().chars().take(32).collect::<String>(),
-                        req.spec_note.trim().chars().take(64).collect::<String>(),
-                        role,
-                        status,
-                        is_pug,
-                        req.sr_item.trim().chars().take(100).collect::<String>(),
-                        req.note.trim().chars().take(200).collect::<String>(),
-                        now,
-                        req.sr_item_id.max(0)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                    &[
+                        &event_id,
+                        &user.id,
+                        &display_name,
+                        &clean_char,
+                        &clean_class,
+                        &clean_spec,
+                        &role,
+                        &status,
+                        &is_pug,
+                        &clean_sr,
+                        &sr_item_id,
+                        &clean_note,
+                        &now,
                     ],
-                );
-            }
+                )
+                .await;
         }
-        let _ = sanitize_part(char_name, 32);
-        true
-    };
-
-    if ok {
-        spawn_discord_event_sync(state.clone(), event_id);
     }
+    let _ = sanitize_part(char_name, 32);
+    drop(client);
+
+    spawn_discord_event_sync(state.clone(), event_id);
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
@@ -1119,40 +1136,49 @@ pub async fn delete_raid_signup(
     headers: HeaderMap,
     Path((guild_id, event_id, signup_id)): Path<(i64, i64, i64)>,
 ) -> impl IntoResponse {
-    let deleted = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Sign in required." })),
-            )
-                .into_response();
-        };
-        let is_member = packs_auth::is_guild_member(&db, guild_id, user.id);
-        let owner: Option<Option<i64>> = db
-            .query_row(
-                "SELECT user_id FROM guild_raid_signups WHERE id = ?1 AND event_id = ?2",
-                params![signup_id, event_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap_or(None);
-        let Some(owner_uid) = owner else {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Signup not found." })),
-            )
-                .into_response();
-        };
-        if owner_uid != Some(user.id) && !is_member {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "Cannot remove another player's signup." })),
-            )
-                .into_response();
-        }
-        crate::db::guild_raids_repo::delete_signup(&db, signup_id).unwrap_or(0) > 0
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
     };
+    let is_member = crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_some();
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let owner: Option<Option<i64>> = client
+        .query_opt(
+            "SELECT user_id FROM guild_raid_signups WHERE id = $1 AND event_id = $2",
+            &[&signup_id, &event_id],
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get(0));
+    let Some(owner_uid) = owner else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Signup not found." })),
+        )
+            .into_response();
+    };
+    if owner_uid != Some(user.id) && !is_member {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Cannot remove another player's signup." })),
+        )
+            .into_response();
+    }
+    let deleted = crate::db::guild_raids_repo::delete_signup(&client, signup_id)
+        .await
+        .unwrap_or(0)
+        > 0;
+    drop(client);
+
     if deleted {
         spawn_discord_event_sync(state.clone(), event_id);
     }
@@ -1181,38 +1207,37 @@ pub struct LinkReportRequest {
 }
 
 pub async fn link_raid_event_report(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((guild_id, event_id)): Path<(i64, i64)>,
     Json(req): Json<LinkReportRequest>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
         );
     };
-    let is_member: bool = db
-        .query_row(
-            "SELECT COUNT(*) FROM guild_members WHERE guild_id = ?1 AND user_id = ?2",
-            params![guild_id, user.id],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|c| c > 0)
-        .unwrap_or(false);
-    if !is_member {
+    if crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_none()
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "Only guild members can link raid logs." })),
         );
     }
-    let clean_code = crate::sanitize_part(req.report_code.trim(), 32);
-    let updated = db
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    let clean_code = sanitize_part(req.report_code.trim(), 32);
+    let updated = client
         .execute(
-            "UPDATE guild_raid_events SET report_code = ?1 WHERE id = ?2 AND guild_id = ?3",
-            params![clean_code, event_id, guild_id],
+            "UPDATE guild_raid_events SET report_code = $1 WHERE id = $2 AND guild_id = $3",
+            &[&clean_code, &event_id, &guild_id],
         )
+        .await
         .unwrap_or(0);
     if updated == 0 {
         return (
@@ -1247,8 +1272,14 @@ pub async fn list_public_raids(
         Some(raids) => (
             StatusCode::OK,
             [
-                (axum::http::header::CACHE_CONTROL, "public, max-age=30, stale-while-revalidate=60"),
-                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=30, stale-while-revalidate=60",
+                ),
+                (
+                    axum::http::header::HeaderName::from_static("x-liteforge-db"),
+                    "postgres",
+                ),
             ],
             Json(serde_json::json!({ "raids": raids })),
         ),
@@ -1256,7 +1287,10 @@ pub async fn list_public_raids(
             StatusCode::SERVICE_UNAVAILABLE,
             [
                 (axum::http::header::CACHE_CONTROL, "no-store"),
-                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+                (
+                    axum::http::header::HeaderName::from_static("x-liteforge-db"),
+                    "postgres",
+                ),
             ],
             Json(serde_json::json!({ "error": "Database unavailable", "raids": [] })),
         ),
@@ -1282,16 +1316,23 @@ pub struct CreateAssignmentRequest {
 }
 
 pub async fn list_raid_assignments(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Path((_guild_id, event_id)): Path<(i64, i64)>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let assignments = crate::db::assignments_repo::list_assignments(&db, event_id);
-    (StatusCode::OK, Json(serde_json::json!({ "assignments": assignments })))
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let assignments = crate::db::assignments_repo::list_assignments(&client, event_id).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "assignments": assignments })),
+    )
+        .into_response()
 }
 
 pub async fn create_raid_assignment(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((guild_id, event_id)): Path<(i64, i64)>,
     Json(req): Json<CreateAssignmentRequest>,
@@ -1304,21 +1345,27 @@ pub async fn create_raid_assignment(
         )
             .into_response();
     }
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+    if crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_none()
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "Guild membership required." })),
         )
             .into_response();
     }
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     let boss_name: String = if req.boss_name.trim().is_empty() {
         "General".to_string()
     } else {
@@ -1339,7 +1386,7 @@ pub async fn create_raid_assignment(
     let updated_by = strip_battletag(&user.battletag);
     let now = now_secs() as i64;
     match crate::db::assignments_repo::insert_assignment(
-        &db,
+        &client,
         &crate::db::assignments_repo::NewAssignment {
             event_id,
             boss_name: &boss_name,
@@ -1350,7 +1397,9 @@ pub async fn create_raid_assignment(
             updated_by: &updated_by,
             now,
         },
-    ) {
+    )
+    .await
+    {
         Ok(id) => (
             StatusCode::CREATED,
             Json(serde_json::json!({ "ok": true, "id": id })),
@@ -1365,26 +1414,32 @@ pub async fn create_raid_assignment(
 }
 
 pub async fn delete_raid_assignment(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((guild_id, event_id, assign_id)): Path<(i64, i64, i64)>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in required." })),
         )
             .into_response();
     };
-    if !packs_auth::is_guild_member(&db, guild_id, user.id) {
+    if crate::pg_auth::guild_member_role_pg(guild_id, user.id)
+        .await
+        .is_none()
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "Guild membership required." })),
         )
             .into_response();
     }
-    let _ = crate::db::assignments_repo::delete_assignment(&db, event_id, assign_id);
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let _ = crate::db::assignments_repo::delete_assignment(&client, event_id, assign_id).await;
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
@@ -1438,12 +1493,5 @@ mod tests {
         assert!(text.contains("[PUG]"));
         assert!(text.contains("Vis'kag"));
         assert!(text.contains("Soft Reserve (SR)"));
-    }
-
-    #[test]
-    fn initializes_guild_raid_and_discord_link_tables() {
-        let conn = Connection::open_in_memory().unwrap();
-        packs_auth::init_auth_and_packs_tables(&conn).unwrap();
-        init_guild_raid_tables(&conn).unwrap();
     }
 }

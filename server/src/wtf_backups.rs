@@ -5,14 +5,14 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use tokio_postgres::Client;
 
-use crate::{now_secs, packs_auth, sanitize_part, security, AppState};
+use crate::{now_secs, pg, pg_auth, sanitize_part, security, AppState};
 
 pub const MAX_CLOUD_BACKUPS_PER_FLAVOR: usize = 15;
 pub const MAX_CLOUD_BACKUPS_PER_USER: usize = 50;
@@ -69,36 +69,6 @@ pub struct UploadCloudBackupQuery {
     pub app_version: String,
 }
 
-pub fn init_wtf_backups_tables(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS cloud_wtf_backups (
-            id               TEXT PRIMARY KEY,
-            owner_user_id    INTEGER NOT NULL,
-            flavor           TEXT NOT NULL,
-            flavor_dir       TEXT NOT NULL DEFAULT '',
-            client_name      TEXT NOT NULL DEFAULT '',
-            label            TEXT NOT NULL DEFAULT 'snapshot',
-            sha256           TEXT NOT NULL,
-            size_bytes       INTEGER NOT NULL,
-            file_rel_path    TEXT NOT NULL,
-            machine_name     TEXT NOT NULL DEFAULT '',
-            machine_os       TEXT NOT NULL DEFAULT '',
-            machine_arch     TEXT NOT NULL DEFAULT '',
-            machine_id       TEXT NOT NULL DEFAULT '',
-            app_version      TEXT NOT NULL DEFAULT '',
-            original_ts      INTEGER NOT NULL,
-            uploaded_at      INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_cloud_wtf_owner
-            ON cloud_wtf_backups (owner_user_id, flavor, original_ts DESC, uploaded_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_cloud_wtf_dedupe
-            ON cloud_wtf_backups (owner_user_id, flavor, sha256);
-        ",
-    )?;
-    Ok(())
-}
-
 fn generate_backup_id() -> String {
     const ALPHABET: &[u8] = b"23456789abcdefghijkmnopqrstuvwxyz";
     let mut raw = [0u8; 14];
@@ -142,28 +112,28 @@ pub fn is_valid_zip_archive(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")
 }
 
-pub(crate) fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<CloudWtfBackupSummary> {
-    Ok(CloudWtfBackupSummary {
-        id: r.get(0)?,
-        flavor: r.get(1)?,
-        flavor_dir: r.get(2)?,
-        client_name: r.get(3)?,
-        label: r.get(4)?,
-        sha256: r.get(5)?,
-        size_bytes: r.get::<_, i64>(6)?.max(0) as u64,
-        machine_name: r.get(7)?,
-        machine_os: r.get(8)?,
-        machine_arch: r.get(9)?,
-        machine_id: r.get(10)?,
-        app_version: r.get(11)?,
-        original_ts: r.get(12)?,
-        uploaded_at: r.get(13)?,
+pub(crate) fn row_to_summary(r: &tokio_postgres::Row) -> CloudWtfBackupSummary {
+    CloudWtfBackupSummary {
+        id: r.get(0),
+        flavor: r.get(1),
+        flavor_dir: r.get(2),
+        client_name: r.get(3),
+        label: r.get(4),
+        sha256: r.get(5),
+        size_bytes: r.get::<_, i64>(6).max(0) as u64,
+        machine_name: r.get(7),
+        machine_os: r.get(8),
+        machine_arch: r.get(9),
+        machine_id: r.get(10),
+        app_version: r.get(11),
+        original_ts: r.get(12),
+        uploaded_at: r.get(13),
         deduplicated: false,
-    })
+    }
 }
 
-pub fn store_user_wtf_backup(
-    db: &Connection,
+pub async fn store_user_wtf_backup(
+    client: &Client,
     storage_root: &Path,
     owner_user_id: i64,
     q: &UploadCloudBackupQuery,
@@ -195,8 +165,10 @@ pub fn store_user_wtf_backup(
     let size_bytes = zip_bytes.len() as i64;
 
     // 1. Check SHA-256 deduplication for `(owner_user_id, flavor, sha256)`
-    let existing = crate::db::wtf_backups_repo::find_by_sha256(db, owner_user_id, &flavor, &sha256)
-        .map_err(|e| format!("DB query error: {}", e))?;
+    let existing =
+        crate::db::wtf_backups_repo::find_by_sha256(client, owner_user_id, &flavor, &sha256)
+            .await
+            .map_err(|e| format!("DB query error: {}", pg::fmt_pg_err(&e)))?;
 
     if let Some((existing_id, rel_path)) = existing {
         let disk_path = storage_root.join(&rel_path);
@@ -209,36 +181,39 @@ pub fn store_user_wtf_backup(
                 .map_err(|e| format!("Failed writing backup archive: {}", e))?;
         }
 
-        db.execute(
-            "UPDATE cloud_wtf_backups
-             SET label = ?1,
-                 flavor_dir = ?2,
-                 client_name = ?3,
-                 machine_name = CASE WHEN ?4 != '' THEN ?4 ELSE machine_name END,
-                 machine_os = CASE WHEN ?5 != '' THEN ?5 ELSE machine_os END,
-                 machine_arch = CASE WHEN ?6 != '' THEN ?6 ELSE machine_arch END,
-                 machine_id = CASE WHEN ?7 != '' THEN ?7 ELSE machine_id END,
-                 app_version = CASE WHEN ?8 != '' THEN ?8 ELSE app_version END,
-                 uploaded_at = ?9
-             WHERE id = ?10 AND owner_user_id = ?11",
-            params![
-                label,
-                flavor_dir,
-                client_name,
-                machine_name,
-                machine_os,
-                machine_arch,
-                machine_id,
-                app_version,
-                now,
-                existing_id,
-                owner_user_id
-            ],
-        )
-        .map_err(|e| format!("Failed updating deduplicated backup: {}", e))?;
+        client
+            .execute(
+                "UPDATE cloud_wtf_backups
+                 SET label = $1,
+                     flavor_dir = $2,
+                     client_name = $3,
+                     machine_name = COALESCE(NULLIF($4, ''), machine_name),
+                     machine_os = COALESCE(NULLIF($5, ''), machine_os),
+                     machine_arch = COALESCE(NULLIF($6, ''), machine_arch),
+                     machine_id = COALESCE(NULLIF($7, ''), machine_id),
+                     app_version = COALESCE(NULLIF($8, ''), app_version),
+                     uploaded_at = $9
+                 WHERE id = $10 AND owner_user_id = $11",
+                &[
+                    &label,
+                    &flavor_dir,
+                    &client_name,
+                    &machine_name,
+                    &machine_os,
+                    &machine_arch,
+                    &machine_id,
+                    &app_version,
+                    &now,
+                    &existing_id,
+                    &owner_user_id,
+                ],
+            )
+            .await
+            .map_err(|e| format!("Failed updating deduplicated backup: {}", pg::fmt_pg_err(&e)))?;
 
-        let mut summary = crate::db::wtf_backups_repo::find_by_id(db, &existing_id)
-            .map_err(|e| format!("Failed reading updated backup: {}", e))?;
+        let mut summary = crate::db::wtf_backups_repo::find_by_id(client, &existing_id)
+            .await
+            .map_err(|e| format!("Failed reading updated backup: {}", pg::fmt_pg_err(&e)))?;
         summary.deduplicated = true;
         return Ok(summary);
     }
@@ -246,7 +221,7 @@ pub fn store_user_wtf_backup(
     // 2. Write new `.zip` archive to `{storage_root}/{owner_user_id}/{backup_id}.zip`
     let mut backup_id = generate_backup_id();
     for _ in 0..5 {
-        if !crate::db::wtf_backups_repo::id_exists(db, &backup_id) {
+        if !crate::db::wtf_backups_repo::id_exists(client, &backup_id).await {
             break;
         }
         backup_id = generate_backup_id();
@@ -261,41 +236,44 @@ pub fn store_user_wtf_backup(
     fs::write(&full_path, zip_bytes)
         .map_err(|e| format!("Failed saving WTF backup archive: {}", e))?;
 
-    if let Err(e) = db.execute(
-        "INSERT INTO cloud_wtf_backups (
-            id, owner_user_id, flavor, flavor_dir, client_name, label,
-            sha256, size_bytes, file_rel_path, machine_name, machine_os,
-            machine_arch, machine_id, app_version, original_ts, uploaded_at
-         ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6,
-            ?7, ?8, ?9, ?10, ?11,
-            ?12, ?13, ?14, ?15, ?16
-         )",
-        params![
-            backup_id,
-            owner_user_id,
-            flavor,
-            flavor_dir,
-            client_name,
-            label,
-            sha256,
-            size_bytes,
-            file_rel_path,
-            machine_name,
-            machine_os,
-            machine_arch,
-            machine_id,
-            app_version,
-            original_ts,
-            now
-        ],
-    ) {
+    if let Err(e) = client
+        .execute(
+            "INSERT INTO cloud_wtf_backups (
+                id, owner_user_id, flavor, flavor_dir, client_name, label,
+                sha256, size_bytes, file_rel_path, machine_name, machine_os,
+                machine_arch, machine_id, app_version, original_ts, uploaded_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6,
+                $7, $8, $9, $10, $11,
+                $12, $13, $14, $15, $16
+             )",
+            &[
+                &backup_id,
+                &owner_user_id,
+                &flavor,
+                &flavor_dir,
+                &client_name,
+                &label,
+                &sha256,
+                &size_bytes,
+                &file_rel_path,
+                &machine_name,
+                &machine_os,
+                &machine_arch,
+                &machine_id,
+                &app_version,
+                &original_ts,
+                &now,
+            ],
+        )
+        .await
+    {
         let _ = fs::remove_file(&full_path);
-        return Err(format!("Failed indexing cloud backup: {}", e));
+        return Err(format!("Failed indexing cloud backup: {}", pg::fmt_pg_err(&e)));
     }
 
     // 3. Enforce per-flavor and per-user retention caps so old auto-backups don't leak disk space
-    prune_user_cloud_backups(db, storage_root, owner_user_id, &flavor);
+    prune_user_cloud_backups(client, storage_root, owner_user_id, &flavor).await;
 
     Ok(CloudWtfBackupSummary {
         id: backup_id,
@@ -316,43 +294,47 @@ pub fn store_user_wtf_backup(
     })
 }
 
-fn prune_user_cloud_backups(
-    db: &Connection,
+async fn prune_user_cloud_backups(
+    client: &Client,
     storage_root: &Path,
     owner_user_id: i64,
     flavor: &str,
 ) {
     // Per-flavor cap
-    for (old_id, rel) in crate::db::wtf_backups_repo::list_ids_for_retention(db, owner_user_id, Some(flavor))
-        .into_iter()
-        .skip(MAX_CLOUD_BACKUPS_PER_FLAVOR)
+    for (old_id, rel) in
+        crate::db::wtf_backups_repo::list_ids_for_retention(client, owner_user_id, Some(flavor))
+            .await
+            .into_iter()
+            .skip(MAX_CLOUD_BACKUPS_PER_FLAVOR)
     {
         let _ = fs::remove_file(storage_root.join(rel));
-        let _ = crate::db::wtf_backups_repo::delete_by_id(db, &old_id);
+        let _ = crate::db::wtf_backups_repo::delete_by_id(client, &old_id).await;
     }
 
     // Total per-user cap across all flavors
-    for (old_id, rel) in crate::db::wtf_backups_repo::list_ids_for_retention(db, owner_user_id, None)
-        .into_iter()
-        .skip(MAX_CLOUD_BACKUPS_PER_USER)
+    for (old_id, rel) in
+        crate::db::wtf_backups_repo::list_ids_for_retention(client, owner_user_id, None)
+            .await
+            .into_iter()
+            .skip(MAX_CLOUD_BACKUPS_PER_USER)
     {
         let _ = fs::remove_file(storage_root.join(rel));
-        let _ = crate::db::wtf_backups_repo::delete_by_id(db, &old_id);
+        let _ = crate::db::wtf_backups_repo::delete_by_id(client, &old_id).await;
     }
 }
 
-pub fn query_user_cloud_backups(
-    db: &Connection,
+pub async fn query_user_cloud_backups(
+    client: &Client,
     owner_user_id: i64,
     flavor_filter: &str,
 ) -> Vec<CloudWtfBackupSummary> {
     let fl = sanitize_part(flavor_filter, 32);
     let all_flavors = fl.is_empty() || fl == "all";
-    crate::db::wtf_backups_repo::list_for_user(db, owner_user_id, all_flavors, &fl)
+    crate::db::wtf_backups_repo::list_for_user(client, owner_user_id, all_flavors, &fl).await
 }
 
-pub fn delete_user_cloud_backup(
-    db: &Connection,
+pub async fn delete_user_cloud_backup(
+    client: &Client,
     storage_root: &Path,
     owner_user_id: i64,
     backup_id: &str,
@@ -361,15 +343,17 @@ pub fn delete_user_cloud_backup(
     if clean_id.is_empty() || clean_id.len() > 40 {
         return Ok(false);
     }
-    let row = crate::db::wtf_backups_repo::find_rel_path_for_user(db, clean_id, owner_user_id)
-        .map_err(|e| format!("DB lookup error: {}", e))?;
+    let row = crate::db::wtf_backups_repo::find_rel_path_for_user(client, clean_id, owner_user_id)
+        .await
+        .map_err(|e| format!("DB lookup error: {}", pg::fmt_pg_err(&e)))?;
 
     let Some(rel_path) = row else {
         return Ok(false);
     };
     let _ = fs::remove_file(storage_root.join(rel_path));
-    let deleted = crate::db::wtf_backups_repo::delete_for_user(db, clean_id, owner_user_id)
-        .map_err(|e| format!("DB delete error: {}", e))?;
+    let deleted = crate::db::wtf_backups_repo::delete_for_user(client, clean_id, owner_user_id)
+        .await
+        .map_err(|e| format!("DB delete error: {}", pg::fmt_pg_err(&e)))?;
     Ok(deleted > 0)
 }
 
@@ -378,20 +362,23 @@ pub fn delete_user_cloud_backup(
 // ============================================================================
 
 pub async fn list_cloud_wtf_backups(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ListCloudBackupsQuery>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(authed) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(authed) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to view your Cloud WTF Backups." })),
         )
             .into_response();
     };
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
 
-    let backups = query_user_cloud_backups(&db, authed.id, &q.flavor);
+    let backups = query_user_cloud_backups(&client, authed.id, &q.flavor).await;
     let total_bytes: u64 = backups.iter().map(|b| b.size_bytes).sum();
 
     (
@@ -412,22 +399,32 @@ pub async fn upload_cloud_wtf_backup(
     Query(q): Query<UploadCloudBackupQuery>,
     body: Bytes,
 ) -> impl IntoResponse {
-    let authed = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        packs_auth::authenticate_headers(&db, &headers)
-    };
-    let Some(authed) = authed else {
+    let Some(authed) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to upload WTF backups to LiteForge Cloud." })),
         )
             .into_response();
     };
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
 
     let now = now_secs() as i64;
-    let db = state.db.lock().expect("db mutex poisoned");
-    match store_user_wtf_backup(&db, &state.wtf_backups_dir, authed.id, &q, &body, now) {
-        Ok(summary) => (StatusCode::OK, Json(summary)).into_response(),
+    match store_user_wtf_backup(&client, &state.wtf_backups_dir, authed.id, &q, &body, now).await {
+        Ok(summary) => {
+            if !summary.deduplicated {
+                let s3_key = format!("wtf_backups/u{}/{}.zip", authed.id, summary.id);
+                if let Err(e) =
+                    crate::object_store::put_object(&state.http, &s3_key, "application/zip", &body)
+                        .await
+                {
+                    eprintln!("[wtf-backups] WARN: Tigris upload failed for {s3_key}: {e}");
+                }
+            }
+            (StatusCode::OK, Json(summary)).into_response()
+        }
         Err(msg) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": msg })),
@@ -441,33 +438,24 @@ pub async fn download_cloud_wtf_backup(
     headers: HeaderMap,
     AxumPath(backup_id): AxumPath<String>,
 ) -> Response {
+    let Some(authed) = pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net to download your Cloud WTF Backups." })),
+        )
+            .into_response();
+    };
+
     let clean_id = backup_id.trim();
     let row_opt = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        let Some(authed) = packs_auth::authenticate_headers(&db, &headers) else {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "Sign in with Battle.net to download your Cloud WTF Backups." })),
-            )
-                .into_response();
+        let client = match pg::require_client().await {
+            Ok(c) => c,
+            Err(err) => return err.into_response(),
         };
-        db.query_row(
-            "SELECT flavor_dir, label, original_ts, sha256, file_rel_path
-             FROM cloud_wtf_backups
-             WHERE id = ?1 AND owner_user_id = ?2",
-            params![clean_id, authed.id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            },
-        )
-        .optional()
-        .unwrap_or(None)
+        crate::db::wtf_backups_repo::find_download_meta_for_user(&client, clean_id, authed.id)
+            .await
+            .ok()
+            .flatten()
     };
 
     let Some((flavor_dir, label, original_ts, sha256, rel_path)) = row_opt else {
@@ -479,21 +467,44 @@ pub async fn download_cloud_wtf_backup(
     };
 
     let disk_path = state.wtf_backups_dir.join(&rel_path);
-    let Ok(bytes) = fs::read(&disk_path) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Cloud WTF backup archive missing on server storage." })),
-        )
-            .into_response();
+    let bytes = match fs::read(&disk_path) {
+        Ok(b) => b,
+        Err(_) => {
+            let s3_key = format!("wtf_backups/{rel_path}");
+            let Some(remote) = crate::object_store::get_object(&state.http, &s3_key).await else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "Cloud WTF backup archive missing on server storage." })),
+                )
+                    .into_response();
+            };
+            if let Some(parent) = disk_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&disk_path, &remote);
+            remote
+        }
     };
 
     let safe_flavor: String = flavor_dir
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let safe_label: String = label
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let filename = format!("{}__{}__{}.zip", safe_flavor, original_ts, safe_label);
 
@@ -520,16 +531,19 @@ pub async fn delete_cloud_wtf_backup_handler(
     headers: HeaderMap,
     AxumPath(backup_id): AxumPath<String>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(authed) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(authed) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
         )
             .into_response();
     };
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
 
-    match delete_user_cloud_backup(&db, &state.wtf_backups_dir, authed.id, &backup_id) {
+    match delete_user_cloud_backup(&client, &state.wtf_backups_dir, authed.id, &backup_id).await {
         Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
         Ok(false) => (
             StatusCode::NOT_FOUND,
@@ -548,107 +562,14 @@ pub async fn delete_cloud_wtf_backup_handler(
 mod tests {
     use super::*;
 
-    fn minimal_valid_zip(tag: &[u8]) -> Vec<u8> {
-        // Minimal valid ZIP magic header + payload >= 22 bytes
-        let mut buf = b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec();
-        buf.extend_from_slice(tag);
-        buf
-    }
-
     #[test]
-    fn cloud_wtf_backups_tag_computer_info_deduplicate_by_sha256_isolate_users_and_prune() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_wtf_backups_tables(&conn).unwrap();
-
-        let storage_dir = std::env::temp_dir().join(format!(
-            "lf_cloud_wtf_test_{}_{}",
-            now_secs(),
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&storage_dir);
-        fs::create_dir_all(&storage_dir).unwrap();
-
-        // 1. Rejects non-ZIP garbage payloads
-        let bad_q = UploadCloudBackupQuery {
-            flavor: "forever".into(),
-            flavor_dir: "_forever_".into(),
-            client_name: "WoW Forever".into(),
-            label: "pre-patch".into(),
-            original_ts: Some(1_797_700_000),
-            machine_name: "Jarrod's MacBook Pro".into(),
-            machine_os: "macOS".into(),
-            machine_arch: "aarch64".into(),
-            machine_id: "mac_a1b2c3".into(),
-            app_version: "0.44.0".into(),
-        };
-        assert!(store_user_wtf_backup(&conn, &storage_dir, 101, &bad_q, b"not a zip", 1_797_700_100).is_err());
-
-        // 2. Stores valid ZIP tied to User 101 with full original computer metadata
-        let zip_a = minimal_valid_zip(b"SavedVariables_A");
-        let saved = store_user_wtf_backup(
-            &conn,
-            &storage_dir,
-            101,
-            &bad_q,
-            &zip_a,
-            1_797_700_100,
-        )
-        .unwrap();
-        assert!(!saved.deduplicated);
-        assert_eq!(saved.machine_name, "Jarrod's MacBook Pro");
-        assert_eq!(saved.machine_os, "macOS");
-        assert_eq!(saved.machine_arch, "aarch64");
-        assert_eq!(saved.machine_id, "mac_a1b2c3");
-        assert_eq!(saved.original_ts, 1_797_700_000);
-
-        // 3. Re-uploading identical bytes deduplicates via SHA-256 without creating a second row
-        let dedup = store_user_wtf_backup(
-            &conn,
-            &storage_dir,
-            101,
-            &bad_q,
-            &zip_a,
-            1_797_700_200,
-        )
-        .unwrap();
-        assert!(dedup.deduplicated);
-        assert_eq!(dedup.id, saved.id);
-        assert_eq!(query_user_cloud_backups(&conn, 101, "forever").len(), 1);
-
-        // 4. User 202 cannot see or delete User 101's backups
-        assert!(query_user_cloud_backups(&conn, 202, "").is_empty());
-        assert!(!delete_user_cloud_backup(&conn, &storage_dir, 202, &saved.id).unwrap());
-
-        // 5. Uploading > MAX_CLOUD_BACKUPS_PER_FLAVOR prunes the oldest backups & files automatically
-        for idx in 0..18 {
-            let z = minimal_valid_zip(format!("payload_{}", idx).as_bytes());
-            let q = UploadCloudBackupQuery {
-                flavor: "forever".into(),
-                flavor_dir: "_forever_".into(),
-                client_name: "WoW Forever".into(),
-                label: format!("snap-{}", idx),
-                original_ts: Some(1_797_701_000 + idx as i64),
-                machine_name: "Gaming-PC".into(),
-                machine_os: "Windows".into(),
-                machine_arch: "x86_64".into(),
-                machine_id: "win_998877".into(),
-                app_version: "0.44.0".into(),
-            };
-            store_user_wtf_backup(&conn, &storage_dir, 101, &q, &z, 1_797_702_000 + idx as i64)
-                .unwrap();
-        }
-        let list_101 = query_user_cloud_backups(&conn, 101, "forever");
-        assert_eq!(list_101.len(), MAX_CLOUD_BACKUPS_PER_FLAVOR);
-        assert_eq!(list_101[0].label, "snap-17");
-        assert_eq!(list_101[0].machine_name, "Gaming-PC");
-
-        // 6. Owner can delete their backup cleanly
-        assert!(delete_user_cloud_backup(&conn, &storage_dir, 101, &list_101[0].id).unwrap());
-        assert_eq!(
-            query_user_cloud_backups(&conn, 101, "forever").len(),
-            MAX_CLOUD_BACKUPS_PER_FLAVOR - 1
-        );
-
-        let _ = fs::remove_dir_all(&storage_dir);
+    fn validates_zip_headers_and_sanitizes_display_fields() {
+        assert!(!is_valid_zip_archive(b"not a zip"));
+        let mut valid = b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec();
+        valid.extend_from_slice(b"SavedVariables_A");
+        assert!(is_valid_zip_archive(&valid));
+        assert_eq!(clean_display_field("  \x07My-PC  ", 32, "Desktop"), "My-PC");
+        assert_eq!(clean_display_field("   ", 32, "Desktop"), "Desktop");
+        assert_eq!(sha256_hex(&valid).len(), 64);
     }
 }

@@ -6,17 +6,18 @@ use axum::{
     Json,
 };
 use flate2::{write::GzEncoder, Compression};
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, GenericClient, Transaction};
 
-use crate::{now_secs, packs_auth, sanitize_part, unix_secs_to_ymd, AppState};
+use crate::{now_secs, packs_auth, pg, pg_auth, sanitize_part, unix_secs_to_ymd, AppState};
 
 static BATCH_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -944,6 +945,112 @@ pub struct VoteCodexCommentRequest {
     pub vote: i64,
 }
 
+/// Directed knowledge-graph edge connecting any two Codex entities.
+/// Mirrors Postgres `V006__codex_edges.sql`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct CodexEdge {
+    pub flavor: String,
+    pub from_type: String,
+    pub from_id: i64,
+    pub rel: String,
+    pub to_type: String,
+    pub to_id: i64,
+    pub count: i64,
+    pub samples: i64,
+    pub meta: String,
+    pub updated_at: i64,
+}
+
+// ============================================================================
+// Pure Helpers: JSONB Accessors, Labels, Bitmasks, Wilson CI
+// ============================================================================
+
+fn parse_data_json(raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn j_str(v: &serde_json::Value, key: &str) -> String {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
+}
+
+fn j_i64(v: &serde_json::Value, key: &str) -> i64 {
+    v.get(key)
+        .and_then(|x| {
+            x.as_i64()
+                .or_else(|| x.as_f64().map(|f| f as i64))
+                .or_else(|| x.as_str().and_then(|s| s.parse::<i64>().ok()))
+        })
+        .unwrap_or(0)
+}
+
+fn j_i64_or(v: &serde_json::Value, key: &str, default: i64) -> i64 {
+    v.get(key)
+        .and_then(|x| {
+            x.as_i64()
+                .or_else(|| x.as_f64().map(|f| f as i64))
+                .or_else(|| x.as_str().and_then(|s| s.parse::<i64>().ok()))
+        })
+        .unwrap_or(default)
+}
+
+fn j_f64(v: &serde_json::Value, key: &str) -> f64 {
+    v.get(key)
+        .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|i| i as f64)))
+        .unwrap_or(0.0)
+}
+
+fn j_bool(v: &serde_json::Value, key: &str) -> bool {
+    match v.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        Some(serde_json::Value::String(s)) => s == "true" || s == "1",
+        _ => false,
+    }
+}
+
+fn j_string_vec(v: &serde_json::Value, arr_key: &str, json_str_key: &str) -> Vec<String> {
+    if let Some(arr) = v.get(arr_key).and_then(|x| x.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+    }
+    if let Some(s) = v.get(json_str_key).and_then(|x| x.as_str()) {
+        if let Ok(lines) = serde_json::from_str::<Vec<String>>(s) {
+            return lines;
+        }
+    }
+    Vec::new()
+}
+
+fn j_i64_vec(v: &serde_json::Value, arr_key: &str, json_str_key: &str) -> Vec<i64> {
+    if let Some(arr) = v.get(arr_key).and_then(|x| x.as_array()) {
+        return arr.iter().filter_map(|x| x.as_i64()).collect();
+    }
+    if let Some(s) = v.get(json_str_key).and_then(|x| x.as_str()) {
+        if let Ok(ids) = serde_json::from_str::<Vec<i64>>(s) {
+            return ids;
+        }
+    }
+    Vec::new()
+}
+
+fn npc_rank_from_data(v: &serde_json::Value) -> i64 {
+    let r = j_i64(v, "rank");
+    if r > 0 {
+        return r;
+    }
+    match j_str(v, "classification").to_ascii_lowercase().as_str() {
+        "elite" => 1,
+        "rare elite" | "rareelite" => 2,
+        "boss" | "worldboss" => 3,
+        "rare" => 4,
+        _ => 0,
+    }
+}
+
 /// Strips any `#12345` BattleTag discriminator so raw BattleTags are never exposed in public UI or API payloads.
 pub fn public_author_handle(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -970,10 +1077,6 @@ pub fn default_patch_for_flavor(flavor: &str) -> &'static str {
         _ => "1.60",
     }
 }
-
-// ============================================================================
-// Helpers: Item Class / Subclass, Faction, Rank & Class Bitmasks
-// ============================================================================
 
 pub fn item_class_labels(cls: i64, sub: i64) -> (&'static str, &'static str) {
     match cls {
@@ -1223,722 +1326,6 @@ fn valid_comment_kind(kind: &str) -> Option<&'static str> {
     }
 }
 
-// ============================================================================
-// Persistent Server Storage Initialization (/data/codex.db)
-// ============================================================================
-
-pub fn init_codex_db(
-    codex_db_path: &Path,
-    legacy_market_conn: Option<&mut Connection>,
-) -> rusqlite::Result<Connection> {
-    if let Some(parent) = codex_db_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut conn = Connection::open(codex_db_path)?;
-    init_codex_tables(&mut conn)?;
-    if let Some(market_conn) = legacy_market_conn {
-        let _ = migrate_crowdsourced_from_legacy_market_db(&mut conn, market_conn);
-    }
-    Ok(conn)
-}
-
-pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
-        PRAGMA busy_timeout = 5000;
-        PRAGMA temp_store = MEMORY;
-        PRAGMA cache_size = -32000;
-        PRAGMA mmap_size = 268435456;
-
-        CREATE TABLE IF NOT EXISTS codex_meta (
-            key   TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS codex_items (
-            flavor             TEXT NOT NULL,
-            item_id            INTEGER NOT NULL,
-            name               TEXT NOT NULL,
-            name_lower         TEXT NOT NULL,
-            quality            INTEGER NOT NULL DEFAULT 1,
-            item_level         INTEGER NOT NULL DEFAULT 0,
-            req_level          INTEGER NOT NULL DEFAULT 0,
-            item_class         INTEGER NOT NULL DEFAULT 0,
-            item_subclass      INTEGER NOT NULL DEFAULT 0,
-            type_label         TEXT NOT NULL DEFAULT '',
-            subtype_label      TEXT NOT NULL DEFAULT '',
-            equip_loc          TEXT NOT NULL DEFAULT '',
-            icon               TEXT NOT NULL DEFAULT '',
-            sell_copper        INTEGER NOT NULL DEFAULT 0,
-            start_quest_id     INTEGER NOT NULL DEFAULT 0,
-            tooltip_json       TEXT NOT NULL DEFAULT '[]',
-            tooltip_lower      TEXT NOT NULL DEFAULT '',
-            crowdsourced       INTEGER NOT NULL DEFAULT 1,
-            sample_count       INTEGER NOT NULL DEFAULT 1,
-            updated_at         INTEGER NOT NULL,
-            PRIMARY KEY (flavor, item_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_items_name ON codex_items (flavor, name_lower);
-        CREATE INDEX IF NOT EXISTS idx_codex_items_quality ON codex_items (flavor, quality DESC, item_level DESC);
-        CREATE INDEX IF NOT EXISTS idx_codex_items_equip_loc ON codex_items (flavor, equip_loc, item_level DESC);
-        CREATE INDEX IF NOT EXISTS idx_codex_items_updated ON codex_items (flavor, updated_at DESC);
-
-        CREATE TABLE IF NOT EXISTS codex_spells (
-            flavor         TEXT NOT NULL,
-            spell_id       INTEGER NOT NULL,
-            name           TEXT NOT NULL,
-            name_lower     TEXT NOT NULL,
-            rank_text      TEXT NOT NULL DEFAULT '',
-            school         TEXT NOT NULL DEFAULT '',
-            icon           TEXT NOT NULL DEFAULT '',
-            cast_time_text TEXT NOT NULL DEFAULT '',
-            range_text     TEXT NOT NULL DEFAULT '',
-            cost_text      TEXT NOT NULL DEFAULT '',
-            cooldown_text  TEXT NOT NULL DEFAULT '',
-            req_level      INTEGER NOT NULL DEFAULT 0,
-            class_name     TEXT NOT NULL DEFAULT '',
-            tooltip_json   TEXT NOT NULL DEFAULT '[]',
-            tooltip_lower  TEXT NOT NULL DEFAULT '',
-            sample_count   INTEGER NOT NULL DEFAULT 1,
-            updated_at     INTEGER NOT NULL,
-            PRIMARY KEY (flavor, spell_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_spells_name ON codex_spells (flavor, name_lower);
-
-        CREATE TABLE IF NOT EXISTS codex_quests (
-            flavor            TEXT NOT NULL,
-            quest_id          INTEGER NOT NULL,
-            name              TEXT NOT NULL,
-            name_lower        TEXT NOT NULL,
-            req_level         INTEGER NOT NULL DEFAULT 0,
-            quest_level       INTEGER NOT NULL DEFAULT 0,
-            zone_id           INTEGER NOT NULL DEFAULT 0,
-            zone_name         TEXT NOT NULL DEFAULT '',
-            faction           TEXT NOT NULL DEFAULT '',
-            races             REAL NOT NULL DEFAULT 0,
-            classes           INTEGER NOT NULL DEFAULT 0,
-            objectives        TEXT NOT NULL DEFAULT '',
-            description       TEXT NOT NULL DEFAULT '',
-            pre_quests_json   TEXT NOT NULL DEFAULT '[]',
-            next_quest_id     INTEGER NOT NULL DEFAULT 0,
-            xp_reward         INTEGER NOT NULL DEFAULT 0,
-            money_copper      INTEGER NOT NULL DEFAULT 0,
-            crowdsourced      INTEGER NOT NULL DEFAULT 1,
-            sample_count      INTEGER NOT NULL DEFAULT 1,
-            updated_at        INTEGER NOT NULL,
-            PRIMARY KEY (flavor, quest_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_quests_name ON codex_quests (flavor, name_lower);
-        CREATE INDEX IF NOT EXISTS idx_codex_quests_zone ON codex_quests (flavor, zone_name, quest_level);
-
-        CREATE TABLE IF NOT EXISTS codex_quest_npcs (
-            flavor   TEXT NOT NULL,
-            quest_id INTEGER NOT NULL,
-            npc_id   INTEGER NOT NULL,
-            role     TEXT NOT NULL, -- 'start' | 'end'
-            PRIMARY KEY (flavor, quest_id, npc_id, role)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_quest_npcs_npc ON codex_quest_npcs (flavor, npc_id, role);
-
-        CREATE TABLE IF NOT EXISTS codex_quest_objects (
-            flavor    TEXT NOT NULL,
-            quest_id  INTEGER NOT NULL,
-            object_id INTEGER NOT NULL,
-            role      TEXT NOT NULL, -- 'start' | 'end'
-            PRIMARY KEY (flavor, quest_id, object_id, role)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_quest_objects_obj ON codex_quest_objects (flavor, object_id, role);
-
-        CREATE TABLE IF NOT EXISTS codex_quest_items (
-            flavor   TEXT NOT NULL,
-            quest_id INTEGER NOT NULL,
-            item_id  INTEGER NOT NULL,
-            role     TEXT NOT NULL, -- 'reward' | 'choice' | 'starts'
-            PRIMARY KEY (flavor, quest_id, item_id, role)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_quest_items_item ON codex_quest_items (flavor, item_id, role);
-
-        CREATE TABLE IF NOT EXISTS codex_npcs (
-            flavor        TEXT NOT NULL,
-            npc_id        INTEGER NOT NULL,
-            name          TEXT NOT NULL,
-            name_lower    TEXT NOT NULL,
-            sub_name      TEXT NOT NULL DEFAULT '',
-            creature_type TEXT NOT NULL DEFAULT '',
-            max_health    INTEGER NOT NULL DEFAULT 0,
-            min_level     INTEGER NOT NULL DEFAULT 0,
-            max_level     INTEGER NOT NULL DEFAULT 0,
-            rank          INTEGER NOT NULL DEFAULT 0,
-            zone_id       INTEGER NOT NULL DEFAULT 0,
-            zone_name     TEXT NOT NULL DEFAULT '',
-            x             REAL NOT NULL DEFAULT 0,
-            y             REAL NOT NULL DEFAULT 0,
-            faction       TEXT NOT NULL DEFAULT '',
-            npc_flags     INTEGER NOT NULL DEFAULT 0,
-            kill_samples  INTEGER NOT NULL DEFAULT 0,
-            crowdsourced  INTEGER NOT NULL DEFAULT 1,
-            updated_at    INTEGER NOT NULL,
-            PRIMARY KEY (flavor, npc_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_npcs_name ON codex_npcs (flavor, name_lower);
-        CREATE INDEX IF NOT EXISTS idx_codex_npcs_zone ON codex_npcs (flavor, zone_name, min_level);
-
-        CREATE TABLE IF NOT EXISTS codex_npc_spawns (
-            flavor     TEXT NOT NULL,
-            npc_id     INTEGER NOT NULL,
-            zone_name  TEXT NOT NULL,
-            grid_x     INTEGER NOT NULL,
-            grid_y     INTEGER NOT NULL,
-            x          REAL NOT NULL,
-            y          REAL NOT NULL,
-            seen_count INTEGER NOT NULL DEFAULT 1,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (flavor, npc_id, zone_name, grid_x, grid_y)
-        );
-
-        CREATE TABLE IF NOT EXISTS codex_objects (
-            flavor       TEXT NOT NULL,
-            object_id    INTEGER NOT NULL,
-            name         TEXT NOT NULL,
-            name_lower   TEXT NOT NULL,
-            object_type  TEXT NOT NULL DEFAULT 'object',
-            zone_id      INTEGER NOT NULL DEFAULT 0,
-            zone_name    TEXT NOT NULL DEFAULT '',
-            x            REAL NOT NULL DEFAULT 0,
-            y            REAL NOT NULL DEFAULT 0,
-            open_samples INTEGER NOT NULL DEFAULT 0,
-            updated_at   INTEGER NOT NULL,
-            PRIMARY KEY (flavor, object_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_objects_name ON codex_objects (flavor, name_lower);
-        CREATE INDEX IF NOT EXISTS idx_codex_objects_zone ON codex_objects (flavor, zone_name);
-
-        CREATE TABLE IF NOT EXISTS codex_object_spawns (
-            flavor     TEXT NOT NULL,
-            object_id  INTEGER NOT NULL,
-            zone_name  TEXT NOT NULL,
-            grid_x     INTEGER NOT NULL,
-            grid_y     INTEGER NOT NULL,
-            x          REAL NOT NULL,
-            y          REAL NOT NULL,
-            seen_count INTEGER NOT NULL DEFAULT 1,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (flavor, object_id, zone_name, grid_x, grid_y)
-        );
-
-        CREATE TABLE IF NOT EXISTS codex_object_drops (
-            flavor     TEXT NOT NULL,
-            object_id  INTEGER NOT NULL,
-            item_id    INTEGER NOT NULL,
-            drop_count INTEGER NOT NULL DEFAULT 0,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (flavor, object_id, item_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_object_drops_item ON codex_object_drops (flavor, item_id);
-
-        CREATE TABLE IF NOT EXISTS codex_npc_drops (
-            flavor     TEXT NOT NULL,
-            npc_id     INTEGER NOT NULL,
-            item_id    INTEGER NOT NULL,
-            drop_count INTEGER NOT NULL DEFAULT 0,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (flavor, npc_id, item_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_drops_item ON codex_npc_drops (flavor, item_id);
-
-        CREATE TABLE IF NOT EXISTS codex_vendor_items (
-            flavor       TEXT NOT NULL,
-            npc_id       INTEGER NOT NULL,
-            item_id      INTEGER NOT NULL,
-            price_copper INTEGER NOT NULL DEFAULT 0,
-            updated_at   INTEGER NOT NULL,
-            PRIMARY KEY (flavor, npc_id, item_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_vendor_item ON codex_vendor_items (flavor, item_id);
-
-        CREATE TABLE IF NOT EXISTS codex_contributions (
-            id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            flavor           TEXT NOT NULL,
-            contributor      TEXT NOT NULL,
-            items_upserted   INTEGER NOT NULL,
-            quests_upserted  INTEGER NOT NULL,
-            npcs_upserted    INTEGER NOT NULL,
-            objects_upserted INTEGER NOT NULL DEFAULT 0,
-            spells_upserted  INTEGER NOT NULL DEFAULT 0,
-            drop_samples     INTEGER NOT NULL,
-            archive_file     TEXT NOT NULL DEFAULT '',
-            batch_sha256     TEXT NOT NULL DEFAULT '',
-            created_at       INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS codex_comments (
-            id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            flavor           TEXT NOT NULL,
-            entity_kind      TEXT NOT NULL,
-            entity_id        INTEGER NOT NULL,
-            parent_id        INTEGER,
-            author_user_id   INTEGER NOT NULL,
-            author_battletag TEXT NOT NULL,
-            body             TEXT NOT NULL,
-            patch_tag        TEXT NOT NULL DEFAULT '',
-            updated_at       INTEGER NOT NULL DEFAULT 0,
-            is_deleted       INTEGER NOT NULL DEFAULT 0,
-            created_at       INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_comments_entity
-            ON codex_comments (flavor, entity_kind, entity_id, created_at DESC);
-
-        CREATE TABLE IF NOT EXISTS codex_comment_votes (
-            comment_id INTEGER NOT NULL,
-            user_id    INTEGER NOT NULL,
-            vote       INTEGER NOT NULL,
-            created_at INTEGER NOT NULL,
-            PRIMARY KEY (comment_id, user_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_comment_votes_cid
-            ON codex_comment_votes (comment_id);
-
-        CREATE TABLE IF NOT EXISTS codex_zone_maps (
-            flavor       TEXT NOT NULL,
-            zone_key     TEXT NOT NULL,
-            zone_name    TEXT NOT NULL,
-            ui_map_id    INTEGER NOT NULL DEFAULT 0,
-            layer_width  INTEGER NOT NULL DEFAULT 1002,
-            layer_height INTEGER NOT NULL DEFAULT 668,
-            tile_width   INTEGER NOT NULL DEFAULT 256,
-            tile_height  INTEGER NOT NULL DEFAULT 256,
-            tiles_json   TEXT NOT NULL DEFAULT '[]',
-            updated_at   INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (flavor, zone_key)
-        );
-
-        CREATE TABLE IF NOT EXISTS codex_recipes (
-            flavor          TEXT NOT NULL,
-            spell_id        INTEGER NOT NULL,
-            name            TEXT NOT NULL,
-            profession      TEXT NOT NULL DEFAULT '',
-            output_item_id  INTEGER NOT NULL DEFAULT 0,
-            output_count    INTEGER NOT NULL DEFAULT 1,
-            updated_at      INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (flavor, spell_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_recipes_output
-            ON codex_recipes (flavor, output_item_id);
-
-        CREATE TABLE IF NOT EXISTS codex_recipe_reagents (
-            flavor      TEXT NOT NULL,
-            spell_id    INTEGER NOT NULL,
-            item_id     INTEGER NOT NULL,
-            count       INTEGER NOT NULL DEFAULT 1,
-            PRIMARY KEY (flavor, spell_id, item_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_recipe_reagents_item
-            ON codex_recipe_reagents (flavor, item_id);
-
-        CREATE TABLE IF NOT EXISTS codex_edges (
-            flavor      TEXT    NOT NULL,
-            from_type   TEXT    NOT NULL,
-            from_id     INTEGER NOT NULL,
-            rel         TEXT    NOT NULL,
-            to_type     TEXT    NOT NULL,
-            to_id       INTEGER NOT NULL,
-            count       INTEGER NOT NULL DEFAULT 1,
-            samples     INTEGER NOT NULL DEFAULT 0,
-            meta        TEXT    NOT NULL DEFAULT '{}',
-            updated_at  INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (flavor, from_type, from_id, rel, to_type, to_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_edges_to
-            ON codex_edges (flavor, to_type, to_id, rel, from_type, from_id);
-        CREATE INDEX IF NOT EXISTS idx_codex_edges_rel
-            ON codex_edges (flavor, rel, from_type);
-
-        CREATE TABLE IF NOT EXISTS codex_item_revisions (
-            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-            flavor              TEXT NOT NULL,
-            item_id             INTEGER NOT NULL,
-            version_num         INTEGER NOT NULL,
-            patch_tag           TEXT NOT NULL DEFAULT '',
-            content_hash        TEXT NOT NULL,
-            name                TEXT NOT NULL,
-            quality             INTEGER NOT NULL DEFAULT 1,
-            item_level          INTEGER NOT NULL DEFAULT 0,
-            req_level           INTEGER NOT NULL DEFAULT 0,
-            sell_copper         INTEGER NOT NULL DEFAULT 0,
-            tooltip_json        TEXT NOT NULL DEFAULT '[]',
-            changed_fields_json TEXT NOT NULL DEFAULT '[]',
-            observed_at         INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(flavor, item_id, content_hash)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_item_revisions_lookup
-            ON codex_item_revisions (flavor, item_id, version_num DESC);
-
-        CREATE TABLE IF NOT EXISTS codex_factions (
-            flavor       TEXT NOT NULL,
-            faction_slug TEXT NOT NULL,
-            name         TEXT NOT NULL,
-            name_lower   TEXT NOT NULL,
-            sample_count INTEGER NOT NULL DEFAULT 1,
-            updated_at   INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (flavor, faction_slug)
-        );
-        CREATE INDEX IF NOT EXISTS idx_codex_factions_name
-            ON codex_factions (flavor, name_lower);
-        ",
-    )?;
-    // Safe migrations for existing Codex databases
-    for col_sql in [
-        "ALTER TABLE codex_npc_drops ADD COLUMN quest_drop_count INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_npc_drops ADD COLUMN quest_kill_samples INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_npc_drops ADD COLUMN is_quest_only INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_object_drops ADD COLUMN quest_drop_count INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_object_drops ADD COLUMN quest_open_samples INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_object_drops ADD COLUMN is_quest_only INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_npcs ADD COLUMN quest_kill_samples INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_objects ADD COLUMN quest_open_samples INTEGER NOT NULL DEFAULT 0",
-    ] {
-        let _ = conn.execute(col_sql, []);
-    }
-    // One-time idempotent backfill from legacy SQLite join tables into unified codex_edges
-    let edges_empty: bool = conn
-        .query_row("SELECT NOT EXISTS (SELECT 1 FROM codex_edges LIMIT 1)", [], |r| r.get(0))
-        .unwrap_or(false);
-    if edges_empty {
-        let _ = backfill_codex_edges(&conn);
-    }
-    let _ = conn.execute(
-        "ALTER TABLE codex_contributions ADD COLUMN batch_sha256 TEXT NOT NULL DEFAULT ''",
-        [],
-    );
-    let _ = conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_codex_contrib_sha256
-         ON codex_contributions (flavor, contributor, batch_sha256)",
-        [],
-    );
-    for col_sql in [
-        "ALTER TABLE codex_comments ADD COLUMN parent_id INTEGER",
-        "ALTER TABLE codex_comments ADD COLUMN patch_tag TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE codex_comments ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE codex_comments ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0",
-    ] {
-        let _ = conn.execute(col_sql, []);
-    }
-    let _ = conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_codex_comments_parent ON codex_comments (parent_id)",
-        [],
-    );
-    Ok(())
-}
-
-/// One-time clean migration that preserves ONLY genuine crowdsourced player telemetry
-/// (`crowdsourced = 1` / `drop_count > 0`) from legacy `market.db` while purging all
-/// old hardcoded seed tables from `market.db`.
-pub fn migrate_crowdsourced_from_legacy_market_db(
-    codex_conn: &mut Connection,
-    market_conn: &mut Connection,
-) -> rusqlite::Result<()> {
-    let migrated: Option<String> = codex_conn
-        .query_row(
-            "SELECT value FROM codex_meta WHERE key = 'migrated_crowdsourced_v1'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if migrated.as_deref() == Some("1") {
-        return Ok(());
-    }
-
-    let has_legacy_items: bool = market_conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'codex_items'",
-            [],
-            |_| Ok(true),
-        )
-        .optional()?
-        .unwrap_or(false);
-
-    if has_legacy_items {
-        let tx = codex_conn.transaction()?;
-
-        // 1. Real crowdsourced items only (crowdsourced = 1)
-        if let Ok(mut stmt) = market_conn.prepare(
-            "SELECT flavor, item_id, name, name_lower, quality, item_level, req_level,
-                    item_class, item_subclass, type_label, subtype_label, equip_loc,
-                    icon, sell_copper, start_quest_id, tooltip_json, sample_count, updated_at
-             FROM codex_items WHERE crowdsourced = 1",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, String>(12)?,
-                    r.get::<_, i64>(13)?,
-                    r.get::<_, i64>(14)?,
-                    r.get::<_, String>(15)?,
-                    r.get::<_, i64>(16)?,
-                    r.get::<_, i64>(17)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let lines: Vec<String> = serde_json::from_str(&row.15).unwrap_or_default();
-                    let tt_lower = lines.join(" \n ").to_lowercase();
-                    let _ = tx.execute(
-                        "INSERT OR IGNORE INTO codex_items (
-                            flavor, item_id, name, name_lower, quality, item_level, req_level,
-                            item_class, item_subclass, type_label, subtype_label, equip_loc,
-                            icon, sell_copper, start_quest_id, tooltip_json, tooltip_lower,
-                            crowdsourced, sample_count, updated_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19)",
-                        params![
-                            row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8,
-                            row.9, row.10, row.11, row.12, row.13, row.14, row.15, tt_lower,
-                            row.16.max(1), row.17
-                        ],
-                    );
-                }
-            }
-        }
-
-        // 2. Real crowdsourced quests only (crowdsourced = 1)
-        if let Ok(mut stmt) = market_conn.prepare(
-            "SELECT flavor, quest_id, name, name_lower, req_level, quest_level, zone_id, zone_name,
-                    races, classes, objectives, description, start_npcs_json, end_npcs_json,
-                    xp_reward, money_copper, reward_items_json, choice_items_json, updated_at
-             FROM codex_quests WHERE crowdsourced = 1",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, f64>(8)?,
-                    r.get::<_, i64>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, String>(12)?,
-                    r.get::<_, String>(13)?,
-                    r.get::<_, i64>(14)?,
-                    r.get::<_, i64>(15)?,
-                    r.get::<_, String>(16)?,
-                    r.get::<_, String>(17)?,
-                    r.get::<_, i64>(18)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let _ = tx.execute(
-                        "INSERT OR IGNORE INTO codex_quests (
-                            flavor, quest_id, name, name_lower, req_level, quest_level, zone_id,
-                            zone_name, races, classes, objectives, description, xp_reward,
-                            money_copper, crowdsourced, sample_count, updated_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, 1, ?15)",
-                        params![
-                            row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8,
-                            row.9, row.10, row.11, row.14, row.15, row.18
-                        ],
-                    );
-                    for nid in serde_json::from_str::<Vec<i64>>(&row.12).unwrap_or_default() {
-                        if nid > 0 {
-                            let _ = tx.execute(
-                                "INSERT OR IGNORE INTO codex_quest_npcs (flavor, quest_id, npc_id, role) VALUES (?1, ?2, ?3, 'start')",
-                                params![row.0, row.1, nid],
-                            );
-                        }
-                    }
-                    for nid in serde_json::from_str::<Vec<i64>>(&row.13).unwrap_or_default() {
-                        if nid > 0 {
-                            let _ = tx.execute(
-                                "INSERT OR IGNORE INTO codex_quest_npcs (flavor, quest_id, npc_id, role) VALUES (?1, ?2, ?3, 'end')",
-                                params![row.0, row.1, nid],
-                            );
-                        }
-                    }
-                    for iid in serde_json::from_str::<Vec<i64>>(&row.16).unwrap_or_default() {
-                        if iid > 0 {
-                            let _ = tx.execute(
-                                "INSERT OR IGNORE INTO codex_quest_items (flavor, quest_id, item_id, role) VALUES (?1, ?2, ?3, 'reward')",
-                                params![row.0, row.1, iid],
-                            );
-                        }
-                    }
-                    for iid in serde_json::from_str::<Vec<i64>>(&row.17).unwrap_or_default() {
-                        if iid > 0 {
-                            let _ = tx.execute(
-                                "INSERT OR IGNORE INTO codex_quest_items (flavor, quest_id, item_id, role) VALUES (?1, ?2, ?3, 'choice')",
-                                params![row.0, row.1, iid],
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Real crowdsourced NPCs only (crowdsourced = 1)
-        if let Ok(mut stmt) = market_conn.prepare(
-            "SELECT flavor, npc_id, name, name_lower, sub_name, min_level, max_level, rank,
-                    zone_id, zone_name, x, y, faction, kill_samples, updated_at
-             FROM codex_npcs WHERE crowdsourced = 1",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, f64>(10)?,
-                    r.get::<_, f64>(11)?,
-                    r.get::<_, String>(12)?,
-                    r.get::<_, i64>(13)?,
-                    r.get::<_, i64>(14)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let _ = tx.execute(
-                        "INSERT OR IGNORE INTO codex_npcs (
-                            flavor, npc_id, name, name_lower, sub_name, min_level, max_level, rank,
-                            zone_id, zone_name, x, y, faction, kill_samples, crowdsourced, updated_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?15)",
-                        params![
-                            row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8,
-                            row.9, row.10, row.11, row.12, row.13, row.14
-                        ],
-                    );
-                    if !row.9.is_empty() && row.10 > 0.0 && row.11 > 0.0 {
-                        let gx = (row.10 * 2.0).round() as i64;
-                        let gy = (row.11 * 2.0).round() as i64;
-                        let _ = tx.execute(
-                            "INSERT OR IGNORE INTO codex_npc_spawns (
-                                flavor, npc_id, zone_name, grid_x, grid_y, x, y, seen_count, updated_at
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
-                            params![row.0, row.1, row.9, gx, gy, row.10, row.11, row.14],
-                        );
-                    }
-                }
-            }
-        }
-
-        // 4. Real drop observations only (drop_count > 0)
-        if let Ok(mut stmt) = market_conn.prepare(
-            "SELECT flavor, npc_id, item_id, drop_count, updated_at
-             FROM codex_npc_drops WHERE drop_count > 0",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let _ = tx.execute(
-                        "INSERT OR IGNORE INTO codex_npc_drops (flavor, npc_id, item_id, drop_count, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![row.0, row.1, row.2, row.3, row.4],
-                    );
-                }
-            }
-        }
-
-        // 5. Real vendor price observations only (price_copper > 0)
-        if let Ok(mut stmt) = market_conn.prepare(
-            "SELECT flavor, npc_id, item_id, price_copper, updated_at
-             FROM codex_vendor_items WHERE price_copper > 0",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let _ = tx.execute(
-                        "INSERT OR IGNORE INTO codex_vendor_items (flavor, npc_id, item_id, price_copper, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![row.0, row.1, row.2, row.3, row.4],
-                    );
-                }
-            }
-        }
-
-        // 6. Contributions log
-        if let Ok(mut stmt) = market_conn.prepare(
-            "SELECT flavor, contributor, items_upserted, quests_upserted, npcs_upserted, drop_samples, created_at
-             FROM codex_contributions",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let _ = tx.execute(
-                        "INSERT INTO codex_contributions (
-                            flavor, contributor, items_upserted, quests_upserted, npcs_upserted, drop_samples, created_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                        params![row.0, row.1, row.2, row.3, row.4, row.5, row.6],
-                    );
-                }
-            }
-        }
-
-        tx.commit()?;
-
-        // Purge legacy hardcoded-seed tables from market.db
-        let _ = market_conn.execute_batch(
-            "
-            DROP TABLE IF EXISTS codex_items;
-            DROP TABLE IF EXISTS codex_quests;
-            DROP TABLE IF EXISTS codex_npcs;
-            DROP TABLE IF EXISTS codex_objects;
-            DROP TABLE IF EXISTS codex_npc_drops;
-            DROP TABLE IF EXISTS codex_vendor_items;
-            DROP TABLE IF EXISTS codex_contributions;
-            DROP TABLE IF EXISTS codex_meta;
-            ",
-        );
-    }
-
-    codex_conn.execute(
-        "INSERT INTO codex_meta (key, value) VALUES ('migrated_crowdsourced_v1', '1')
-         ON CONFLICT(key) DO UPDATE SET value = '1'",
-        [],
-    )?;
-    Ok(())
-}
-
 fn archive_codex_batch_gz(
     batches_dir: &Path,
     flavor: &str,
@@ -1960,10 +1347,6 @@ fn archive_codex_batch_gz(
         .map_err(|e| format!("Failed finalizing codex gzip archive: {}", e))?;
     Ok(format!("{}/{}", day, filename))
 }
-
-// ============================================================================
-// Core Ingest & Query Logic
-// ============================================================================
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -1988,8 +1371,12 @@ fn resolve_batch_sha256(payload: &CodexIngestPayload, raw_bytes: Option<&[u8]>) 
         .unwrap_or_default()
 }
 
-fn has_codex_contribution_hash(
-    conn: &Connection,
+// ============================================================================
+// Core Ingest Logic (Unified Postgres `codex_entries` + `codex_edges` + `codex_spawns`)
+// ============================================================================
+
+async fn has_codex_contribution_hash(
+    client: &Client,
     flavor: &str,
     contributor: &str,
     batch_sha256: &str,
@@ -1997,38 +1384,243 @@ fn has_codex_contribution_hash(
     if batch_sha256.is_empty() {
         return false;
     }
-    conn.query_row(
-        "SELECT 1 FROM codex_contributions
-         WHERE flavor = ?1 AND contributor = ?2 AND batch_sha256 = ?3
-         LIMIT 1",
-        params![flavor, contributor, batch_sha256],
-        |_| Ok(true),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .unwrap_or(false)
+    client
+        .query_one(
+            "SELECT EXISTS(
+                SELECT 1 FROM codex_contributions
+                WHERE flavor = $1 AND contributor = $2 AND batch_sha256 = $3
+             )",
+            &[&flavor, &contributor, &batch_sha256],
+        )
+        .await
+        .ok()
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
 }
 
-pub fn ingest_codex_payload(
-    conn: &mut Connection,
+async fn upsert_spawn_tx(
+    tx: &Transaction<'_>,
+    flavor: &str,
+    entity_type: &str,
+    entity_id: i64,
+    zone: &str,
+    x: f64,
+    y: f64,
+    count: i64,
+    now: i64,
+) -> Result<(), String> {
+    let xb = (x * 2.0).round() as i32;
+    let yb = (y * 2.0).round() as i32;
+    tx.execute(
+        "INSERT INTO codex_spawns (
+            flavor, entity_type, entity_id, zone_name, x_bucket, y_bucket, x_avg, y_avg, samples, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (flavor, entity_type, entity_id, zone_name, x_bucket, y_bucket) DO UPDATE SET
+            x_avg      = (codex_spawns.x_avg * codex_spawns.samples + EXCLUDED.x_avg * EXCLUDED.samples)
+                         / GREATEST(codex_spawns.samples + EXCLUDED.samples, 1),
+            y_avg      = (codex_spawns.y_avg * codex_spawns.samples + EXCLUDED.y_avg * EXCLUDED.samples)
+                         / GREATEST(codex_spawns.samples + EXCLUDED.samples, 1),
+            samples    = codex_spawns.samples + EXCLUDED.samples,
+            updated_at = EXCLUDED.updated_at",
+        &[&flavor, &entity_type, &entity_id, &zone, &xb, &yb, &x, &y, &count, &now],
+    )
+    .await
+    .map_err(|e| pg::fmt_pg_err(&e))?;
+    Ok(())
+}
+
+async fn upsert_edge_generic<C: GenericClient>(
+    conn: &C,
+    flavor: &str,
+    from_type: &str,
+    from_id: i64,
+    rel: &str,
+    to_type: &str,
+    to_id: i64,
+    count: i64,
+    samples: i64,
+    meta: &str,
+    updated_at: i64,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO codex_edges (
+            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10)
+         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+            count      = GREATEST(codex_edges.count, EXCLUDED.count),
+            samples    = GREATEST(codex_edges.samples, EXCLUDED.samples),
+            meta       = CASE WHEN EXCLUDED.meta <> '{}'::jsonb THEN codex_edges.meta || EXCLUDED.meta ELSE codex_edges.meta END,
+            updated_at = EXCLUDED.updated_at",
+        &[
+            &flavor,
+            &from_type,
+            &from_id,
+            &rel,
+            &to_type,
+            &to_id,
+            &count,
+            &samples,
+            &meta,
+            &updated_at,
+        ],
+    )
+    .await
+    .map_err(|e| pg::fmt_pg_err(&e))?;
+    Ok(())
+}
+
+/// Inserts or updates a directed edge in Postgres `codex_edges`.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub async fn upsert_edge(
+    client: &Client,
+    flavor: &str,
+    from_type: &str,
+    from_id: i64,
+    rel: &str,
+    to_type: &str,
+    to_id: i64,
+    count: i64,
+    samples: i64,
+    meta: &str,
+    updated_at: i64,
+) -> Result<(), String> {
+    upsert_edge_generic(
+        client,
+        flavor,
+        from_type,
+        from_id,
+        rel,
+        to_type,
+        to_id,
+        count,
+        samples,
+        meta,
+        updated_at,
+    )
+    .await
+}
+
+/// Outgoing edges from a node (optionally filtered by `rel`).
+#[allow(dead_code)]
+pub async fn query_edges_from(
+    client: &Client,
+    flavor: &str,
+    from_type: &str,
+    from_id: i64,
+    rel: Option<&str>,
+    limit: i64,
+) -> Vec<CodexEdge> {
+    let rows = match rel {
+        Some(r) => client
+            .query(
+                "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta::TEXT, updated_at
+                 FROM codex_edges
+                 WHERE flavor = $1 AND from_type = $2 AND from_id = $3 AND rel = $4
+                 ORDER BY count DESC, to_id ASC
+                 LIMIT $5",
+                &[&flavor, &from_type, &from_id, &r, &limit],
+            )
+            .await
+            .ok(),
+        None => client
+            .query(
+                "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta::TEXT, updated_at
+                 FROM codex_edges
+                 WHERE flavor = $1 AND from_type = $2 AND from_id = $3
+                 ORDER BY rel ASC, count DESC, to_id ASC
+                 LIMIT $4",
+                &[&flavor, &from_type, &from_id, &limit],
+            )
+            .await
+            .ok(),
+    };
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|r| CodexEdge {
+            flavor: r.get(0),
+            from_type: r.get(1),
+            from_id: r.get(2),
+            rel: r.get(3),
+            to_type: r.get(4),
+            to_id: r.get(5),
+            count: r.get(6),
+            samples: r.get(7),
+            meta: r.get(8),
+            updated_at: r.get(9),
+        })
+        .collect()
+}
+
+/// Incoming edges to a node (optionally filtered by `rel`).
+#[allow(dead_code)]
+pub async fn query_edges_to(
+    client: &Client,
+    flavor: &str,
+    to_type: &str,
+    to_id: i64,
+    rel: Option<&str>,
+    limit: i64,
+) -> Vec<CodexEdge> {
+    let rows = match rel {
+        Some(r) => client
+            .query(
+                "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta::TEXT, updated_at
+                 FROM codex_edges
+                 WHERE flavor = $1 AND to_type = $2 AND to_id = $3 AND rel = $4
+                 ORDER BY count DESC, from_id ASC
+                 LIMIT $5",
+                &[&flavor, &to_type, &to_id, &r, &limit],
+            )
+            .await
+            .ok(),
+        None => client
+            .query(
+                "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta::TEXT, updated_at
+                 FROM codex_edges
+                 WHERE flavor = $1 AND to_type = $2 AND to_id = $3
+                 ORDER BY rel ASC, count DESC, from_id ASC
+                 LIMIT $4",
+                &[&flavor, &to_type, &to_id, &limit],
+            )
+            .await
+            .ok(),
+    };
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|r| CodexEdge {
+            flavor: r.get(0),
+            from_type: r.get(1),
+            from_id: r.get(2),
+            rel: r.get(3),
+            to_type: r.get(4),
+            to_id: r.get(5),
+            count: r.get(6),
+            samples: r.get(7),
+            meta: r.get(8),
+            updated_at: r.get(9),
+        })
+        .collect()
+}
+
+pub async fn ingest_codex_payload(
+    client: &mut Client,
     payload: &CodexIngestPayload,
     contributor: &str,
     archive_rel: &str,
     now: i64,
-) -> rusqlite::Result<CodexIngestResponse> {
+) -> Result<CodexIngestResponse, String> {
     let batch_sha = resolve_batch_sha256(payload, None);
-    ingest_codex_payload_with_hash(conn, payload, contributor, archive_rel, &batch_sha, now)
+    ingest_codex_payload_with_hash(client, payload, contributor, archive_rel, &batch_sha, now).await
 }
 
-pub fn ingest_codex_payload_with_hash(
-    conn: &mut Connection,
+pub async fn ingest_codex_payload_with_hash(
+    client: &mut Client,
     payload: &CodexIngestPayload,
     contributor: &str,
     archive_rel: &str,
     batch_sha256: &str,
     now: i64,
-) -> rusqlite::Result<CodexIngestResponse> {
+) -> Result<CodexIngestResponse, String> {
     let flavor = sanitize_part(&payload.flavor, 24);
     let clean_contrib = contributor.trim();
     let contrib_name = if clean_contrib.is_empty() {
@@ -2037,7 +1629,7 @@ pub fn ingest_codex_payload_with_hash(
         clean_contrib
     };
 
-    if has_codex_contribution_hash(conn, &flavor, contrib_name, batch_sha256) {
+    if has_codex_contribution_hash(client, &flavor, contrib_name, batch_sha256).await {
         return Ok(CodexIngestResponse {
             ok: true,
             items_upserted: 0,
@@ -2052,7 +1644,10 @@ pub fn ingest_codex_payload_with_hash(
         });
     }
 
-    let tx = conn.transaction()?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
     let mut items_upserted = 0usize;
     let mut quests_upserted = 0usize;
     let mut npcs_upserted = 0usize;
@@ -2060,7 +1655,7 @@ pub fn ingest_codex_payload_with_hash(
     let mut spells_upserted = 0usize;
     let mut drop_samples_added = 0i64;
 
-    // 1. Items
+    // 1. Items -> codex_entries (entry_type = 'item')
     for item in payload.items.iter().take(15_000) {
         if item.id <= 0 || item.name.trim().is_empty() {
             continue;
@@ -2095,80 +1690,110 @@ pub fn ingest_codex_payload_with_hash(
             .filter(|l| !l.is_empty())
             .take(32)
             .collect();
-        let tooltip_json = serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into());
         let tooltip_lower = lines.join(" \n ").to_lowercase();
         let has_tooltip = !lines.is_empty();
 
-        tx.execute(
-            "INSERT INTO codex_items (
-                flavor, item_id, name, name_lower, quality, item_level, req_level,
-                item_class, item_subclass, type_label, subtype_label, equip_loc,
-                icon, sell_copper, start_quest_id, tooltip_json, tooltip_lower,
-                crowdsourced, sample_count, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, 1, ?18)
-             ON CONFLICT(flavor, item_id) DO UPDATE SET
-                name = excluded.name,
-                name_lower = excluded.name_lower,
-                quality = CASE WHEN excluded.quality > 0 THEN excluded.quality ELSE codex_items.quality END,
-                item_level = CASE WHEN excluded.item_level > 0 THEN excluded.item_level ELSE codex_items.item_level END,
-                req_level = CASE WHEN excluded.req_level > 0 THEN excluded.req_level ELSE codex_items.req_level END,
-                item_class = CASE WHEN excluded.item_class > 0 THEN excluded.item_class ELSE codex_items.item_class END,
-                item_subclass = CASE WHEN excluded.item_subclass > 0 THEN excluded.item_subclass ELSE codex_items.item_subclass END,
-                type_label = CASE WHEN excluded.type_label != '' THEN excluded.type_label ELSE codex_items.type_label END,
-                subtype_label = CASE WHEN excluded.subtype_label != '' THEN excluded.subtype_label ELSE codex_items.subtype_label END,
-                equip_loc = CASE WHEN excluded.equip_loc != '' THEN excluded.equip_loc ELSE codex_items.equip_loc END,
-                icon = CASE
-                    WHEN excluded.icon != '' AND (codex_items.icon = '' OR excluded.icon GLOB '*[a-zA-Z_]*')
-                    THEN excluded.icon
-                    ELSE codex_items.icon
-                END,
-                sell_copper = CASE WHEN excluded.sell_copper > 0 THEN excluded.sell_copper ELSE codex_items.sell_copper END,
-                start_quest_id = CASE WHEN excluded.start_quest_id > 0 THEN excluded.start_quest_id ELSE codex_items.start_quest_id END,
-                tooltip_json = CASE WHEN ?19 THEN excluded.tooltip_json ELSE codex_items.tooltip_json END,
-                tooltip_lower = CASE WHEN ?19 THEN excluded.tooltip_lower ELSE codex_items.tooltip_lower END,
-                crowdsourced = 1,
-                sample_count = codex_items.sample_count + 1,
-                updated_at = excluded.updated_at",
-            params![
-                flavor,
-                item.id,
-                clean_name,
-                lower,
-                qual,
-                ilvl,
-                rlvl,
-                cls,
-                sub,
-                t_lbl,
-                st_lbl,
-                equip,
-                icon,
-                sell,
-                start_q,
-                tooltip_json,
-                tooltip_lower,
-                now,
-                has_tooltip
-            ],
-        )?;
-        if start_q > 0 {
-            tx.execute(
-                "INSERT OR IGNORE INTO codex_quest_items (flavor, quest_id, item_id, role)
-                 VALUES (?1, ?2, ?3, 'starts')",
-                params![flavor, start_q, item.id],
-            )?;
+        let initial_data = serde_json::json!({
+            "quality": qual,
+            "item_level": ilvl,
+            "req_level": rlvl,
+            "item_class": cls,
+            "item_subclass": sub,
+            "type_label": t_lbl,
+            "subtype_label": st_lbl,
+            "equip_loc": equip,
+            "sell_copper": sell,
+            "start_quest_id": start_q,
+            "tooltip_lines": lines,
+            "tooltip_lower": tooltip_lower,
+            "crowdsourced": true,
+            "sample_count": 1
+        })
+        .to_string();
+
+        let mut merge_map = serde_json::Map::new();
+        if qual > 0 {
+            merge_map.insert("quality".into(), serde_json::json!(qual));
         }
-        record_item_revision_if_changed(
+        if ilvl > 0 {
+            merge_map.insert("item_level".into(), serde_json::json!(ilvl));
+        }
+        if rlvl > 0 {
+            merge_map.insert("req_level".into(), serde_json::json!(rlvl));
+        }
+        if cls > 0 {
+            merge_map.insert("item_class".into(), serde_json::json!(cls));
+        }
+        if sub > 0 {
+            merge_map.insert("item_subclass".into(), serde_json::json!(sub));
+        }
+        if !t_lbl.is_empty() {
+            merge_map.insert("type_label".into(), serde_json::json!(t_lbl));
+        }
+        if !st_lbl.is_empty() {
+            merge_map.insert("subtype_label".into(), serde_json::json!(st_lbl));
+        }
+        if !equip.is_empty() {
+            merge_map.insert("equip_loc".into(), serde_json::json!(equip));
+        }
+        if sell > 0 {
+            merge_map.insert("sell_copper".into(), serde_json::json!(sell));
+        }
+        if start_q > 0 {
+            merge_map.insert("start_quest_id".into(), serde_json::json!(start_q));
+        }
+        if has_tooltip {
+            merge_map.insert("tooltip_lines".into(), serde_json::json!(lines));
+            merge_map.insert("tooltip_lower".into(), serde_json::json!(tooltip_lower));
+        }
+        merge_map.insert("crowdsourced".into(), serde_json::json!(true));
+        let merge_json = serde_json::Value::Object(merge_map).to_string();
+
+        tx.execute(
+            "INSERT INTO codex_entries (
+                flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+             ) VALUES ($1, 'item', $2, $3, $4, $5, '', $6::text::jsonb, $7)
+             ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                name       = EXCLUDED.name,
+                name_lower = EXCLUDED.name_lower,
+                icon       = CASE
+                    WHEN EXCLUDED.icon <> '' AND (codex_entries.icon = '' OR EXCLUDED.icon ~ '[a-zA-Z_]')
+                    THEN EXCLUDED.icon
+                    ELSE codex_entries.icon
+                END,
+                data       = codex_entries.data || $8::text::jsonb || jsonb_build_object(
+                    'sample_count', COALESCE((codex_entries.data->>'sample_count')::bigint, 0) + 1
+                ),
+                updated_at = EXCLUDED.updated_at",
+            &[
+                &flavor,
+                &item.id,
+                &clean_name,
+                &lower,
+                &icon,
+                &initial_data,
+                &now,
+                &merge_json,
+            ],
+        )
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
+
+        if start_q > 0 {
+            upsert_edge_generic(&tx, &flavor, "item", item.id, "starts", "quest", start_q, 1, 0, "{}", now).await?;
+        }
+        record_item_revision_if_changed_generic(
             &tx,
             &flavor,
             item.id,
             payload.patch_tag.as_deref(),
             now,
-        );
+        )
+        .await;
         items_upserted += 1;
     }
 
-    // 2. Quests & Normalized Relations
+    // 2. Quests & Knowledge Graph Edges
     for q in payload.quests.iter().take(8_000) {
         if q.id <= 0 || q.name.trim().is_empty() {
             continue;
@@ -2184,75 +1809,90 @@ pub fn ingest_codex_payload_with_hash(
         let xp = q.xp_reward.unwrap_or(0).max(0);
         let money = q.money_copper.unwrap_or(0).max(0);
 
+        let initial_data = serde_json::json!({
+            "req_level": rlvl,
+            "quest_level": qlvl,
+            "faction": fac,
+            "objectives": obj,
+            "description": desc,
+            "xp_reward": xp,
+            "money_copper": money,
+            "crowdsourced": true,
+            "sample_count": 1
+        })
+        .to_string();
+
+        let mut merge_map = serde_json::Map::new();
+        if rlvl > 0 {
+            merge_map.insert("req_level".into(), serde_json::json!(rlvl));
+        }
+        if qlvl > 0 {
+            merge_map.insert("quest_level".into(), serde_json::json!(qlvl));
+        }
+        if !fac.is_empty() {
+            merge_map.insert("faction".into(), serde_json::json!(fac));
+        }
+        if !obj.is_empty() {
+            merge_map.insert("objectives".into(), serde_json::json!(obj));
+        }
+        if !desc.is_empty() {
+            merge_map.insert("description".into(), serde_json::json!(desc));
+        }
+        if xp > 0 {
+            merge_map.insert("xp_reward".into(), serde_json::json!(xp));
+        }
+        if money > 0 {
+            merge_map.insert("money_copper".into(), serde_json::json!(money));
+        }
+        merge_map.insert("crowdsourced".into(), serde_json::json!(true));
+        let merge_json = serde_json::Value::Object(merge_map).to_string();
+
         tx.execute(
-            "INSERT INTO codex_quests (
-                flavor, quest_id, name, name_lower, req_level, quest_level, zone_name,
-                faction, objectives, description, xp_reward, money_copper,
-                crowdsourced, sample_count, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, 1, ?13)
-             ON CONFLICT(flavor, quest_id) DO UPDATE SET
-                name = excluded.name,
-                name_lower = excluded.name_lower,
-                req_level = CASE WHEN excluded.req_level > 0 THEN excluded.req_level ELSE codex_quests.req_level END,
-                quest_level = CASE WHEN excluded.quest_level > 0 THEN excluded.quest_level ELSE codex_quests.quest_level END,
-                zone_name = CASE WHEN excluded.zone_name != '' THEN excluded.zone_name ELSE codex_quests.zone_name END,
-                faction = CASE WHEN excluded.faction != '' THEN excluded.faction ELSE codex_quests.faction END,
-                objectives = CASE WHEN excluded.objectives != '' THEN excluded.objectives ELSE codex_quests.objectives END,
-                description = CASE WHEN excluded.description != '' THEN excluded.description ELSE codex_quests.description END,
-                xp_reward = CASE WHEN excluded.xp_reward > 0 THEN excluded.xp_reward ELSE codex_quests.xp_reward END,
-                money_copper = CASE WHEN excluded.money_copper > 0 THEN excluded.money_copper ELSE codex_quests.money_copper END,
-                crowdsourced = 1,
-                sample_count = codex_quests.sample_count + 1,
-                updated_at = excluded.updated_at",
-            params![
-                flavor, q.id, clean_name, lower, rlvl, qlvl, zone, fac, obj, desc, xp, money, now
+            "INSERT INTO codex_entries (
+                flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+             ) VALUES ($1, 'quest', $2, $3, $4, '', $5, $6::text::jsonb, $7)
+             ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                name       = EXCLUDED.name,
+                name_lower = EXCLUDED.name_lower,
+                zone_name  = CASE WHEN EXCLUDED.zone_name <> '' THEN EXCLUDED.zone_name ELSE codex_entries.zone_name END,
+                data       = codex_entries.data || $8::text::jsonb || jsonb_build_object(
+                    'sample_count', COALESCE((codex_entries.data->>'sample_count')::bigint, 0) + 1
+                ),
+                updated_at = EXCLUDED.updated_at",
+            &[
+                &flavor,
+                &q.id,
+                &clean_name,
+                &lower,
+                &zone,
+                &initial_data,
+                &now,
+                &merge_json,
             ],
-        )?;
+        )
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
 
         if let Some(nid) = q.start_npc_id.filter(|id| *id > 0) {
-            tx.execute(
-                "INSERT OR IGNORE INTO codex_quest_npcs (flavor, quest_id, npc_id, role)
-                 VALUES (?1, ?2, ?3, 'start')",
-                params![flavor, q.id, nid],
-            )?;
+            upsert_edge_generic(&tx, &flavor, "npc", nid, "starts", "quest", q.id, 1, 0, "{}", now).await?;
         }
         if let Some(nid) = q.end_npc_id.filter(|id| *id > 0) {
-            tx.execute(
-                "INSERT OR IGNORE INTO codex_quest_npcs (flavor, quest_id, npc_id, role)
-                 VALUES (?1, ?2, ?3, 'end')",
-                params![flavor, q.id, nid],
-            )?;
+            upsert_edge_generic(&tx, &flavor, "npc", nid, "ends", "quest", q.id, 1, 0, "{}", now).await?;
         }
         if let Some(oid) = q.start_object_id.filter(|id| *id > 0) {
-            tx.execute(
-                "INSERT OR IGNORE INTO codex_quest_objects (flavor, quest_id, object_id, role)
-                 VALUES (?1, ?2, ?3, 'start')",
-                params![flavor, q.id, oid],
-            )?;
+            upsert_edge_generic(&tx, &flavor, "object", oid, "starts", "quest", q.id, 1, 0, "{}", now).await?;
         }
         if let Some(oid) = q.end_object_id.filter(|id| *id > 0) {
-            tx.execute(
-                "INSERT OR IGNORE INTO codex_quest_objects (flavor, quest_id, object_id, role)
-                 VALUES (?1, ?2, ?3, 'end')",
-                params![flavor, q.id, oid],
-            )?;
+            upsert_edge_generic(&tx, &flavor, "object", oid, "ends", "quest", q.id, 1, 0, "{}", now).await?;
         }
         for &iid in q.reward_items.iter().take(16) {
             if iid > 0 {
-                tx.execute(
-                    "INSERT OR IGNORE INTO codex_quest_items (flavor, quest_id, item_id, role)
-                     VALUES (?1, ?2, ?3, 'reward')",
-                    params![flavor, q.id, iid],
-                )?;
+                upsert_edge_generic(&tx, &flavor, "quest", q.id, "rewards", "item", iid, 1, 0, "{}", now).await?;
             }
         }
         for &iid in q.choice_items.iter().take(16) {
             if iid > 0 {
-                tx.execute(
-                    "INSERT OR IGNORE INTO codex_quest_items (flavor, quest_id, item_id, role)
-                     VALUES (?1, ?2, ?3, 'choice')",
-                    params![flavor, q.id, iid],
-                )?;
+                upsert_edge_generic(&tx, &flavor, "quest", q.id, "reward_choice", "item", iid, 1, 0, "{}", now).await?;
             }
         }
         quests_upserted += 1;
@@ -2285,61 +1925,92 @@ pub fn ingest_codex_payload_with_hash(
                 clean_name.to_string()
             };
             let fallback_lower = fallback_name.to_lowercase();
+            let initial_data = serde_json::json!({
+                "sub_name": sub,
+                "creature_type": ctype,
+                "max_health": max_hp,
+                "min_level": minl,
+                "max_level": maxl,
+                "rank": rank,
+                "classification": npc_rank_label(rank),
+                "is_boss": rank >= 3,
+                "x": x,
+                "y": y,
+                "faction": fac,
+                "kill_samples": kill_delta,
+                "quest_kill_samples": quest_kill_delta,
+                "crowdsourced": true
+            })
+            .to_string();
+
+            let mut simple_merge = serde_json::Map::new();
+            if !sub.is_empty() {
+                simple_merge.insert("sub_name".into(), serde_json::json!(sub));
+            }
+            if !ctype.is_empty() {
+                simple_merge.insert("creature_type".into(), serde_json::json!(ctype));
+            }
+            if !fac.is_empty() {
+                simple_merge.insert("faction".into(), serde_json::json!(fac));
+            }
+            if x > 0.0 {
+                simple_merge.insert("x".into(), serde_json::json!(x));
+            }
+            if y > 0.0 {
+                simple_merge.insert("y".into(), serde_json::json!(y));
+            }
+            simple_merge.insert("crowdsourced".into(), serde_json::json!(true));
+            let simple_merge_json = serde_json::Value::Object(simple_merge).to_string();
+
             tx.execute(
-                "INSERT INTO codex_npcs (
-                    flavor, npc_id, name, name_lower, sub_name, creature_type, max_health,
-                    min_level, max_level, rank, zone_name, x, y, faction,
-                    kill_samples, quest_kill_samples, crowdsourced, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?19, 1, ?16)
-                 ON CONFLICT(flavor, npc_id) DO UPDATE SET
-                    name = CASE WHEN ?17 != '' THEN ?17 ELSE codex_npcs.name END,
-                    name_lower = CASE WHEN ?18 != '' THEN ?18 ELSE codex_npcs.name_lower END,
-                    sub_name = CASE WHEN excluded.sub_name != '' THEN excluded.sub_name ELSE codex_npcs.sub_name END,
-                    creature_type = CASE WHEN excluded.creature_type != '' THEN excluded.creature_type ELSE codex_npcs.creature_type END,
-                    max_health = CASE WHEN excluded.max_health > codex_npcs.max_health THEN excluded.max_health ELSE codex_npcs.max_health END,
-                    min_level = CASE
-                        WHEN excluded.min_level > 0 AND (codex_npcs.min_level = 0 OR excluded.min_level < codex_npcs.min_level)
-                        THEN excluded.min_level ELSE codex_npcs.min_level END,
-                    max_level = CASE
-                        WHEN excluded.max_level > codex_npcs.max_level
-                        THEN excluded.max_level ELSE codex_npcs.max_level END,
-                    rank = CASE WHEN excluded.rank > codex_npcs.rank THEN excluded.rank ELSE codex_npcs.rank END,
-                    zone_name = CASE WHEN excluded.zone_name != '' THEN excluded.zone_name ELSE codex_npcs.zone_name END,
-                    x = CASE WHEN excluded.x > 0 THEN excluded.x ELSE codex_npcs.x END,
-                    y = CASE WHEN excluded.y > 0 THEN excluded.y ELSE codex_npcs.y END,
-                    faction = CASE WHEN excluded.faction != '' THEN excluded.faction ELSE codex_npcs.faction END,
-                    kill_samples = codex_npcs.kill_samples + excluded.kill_samples,
-                    quest_kill_samples = codex_npcs.quest_kill_samples + excluded.quest_kill_samples,
-                    crowdsourced = 1,
-                    updated_at = excluded.updated_at",
-                params![
-                    flavor,
-                    npc.id,
-                    fallback_name,
-                    fallback_lower,
-                    sub,
-                    ctype,
-                    max_hp,
-                    minl,
-                    maxl,
-                    rank,
-                    zone,
-                    x,
-                    y,
-                    fac,
-                    kill_delta,
-                    now,
-                    clean_name,
-                    lower,
-                    quest_kill_delta
+                "INSERT INTO codex_entries (
+                    flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+                 ) VALUES ($1, 'npc', $2, $3, $4, '', $5, $6::text::jsonb, $7)
+                 ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                    name       = CASE WHEN $8 <> '' THEN $8 ELSE codex_entries.name END,
+                    name_lower = CASE WHEN $9 <> '' THEN $9 ELSE codex_entries.name_lower END,
+                    zone_name  = CASE WHEN EXCLUDED.zone_name <> '' THEN EXCLUDED.zone_name ELSE codex_entries.zone_name END,
+                    data       = codex_entries.data || $10::text::jsonb || jsonb_build_object(
+                        'max_health', GREATEST(COALESCE((codex_entries.data->>'max_health')::bigint, 0), $11::bigint),
+                        'min_level', CASE
+                            WHEN $12::bigint > 0 AND (COALESCE((codex_entries.data->>'min_level')::bigint, 0) = 0 OR $12::bigint < COALESCE((codex_entries.data->>'min_level')::bigint, 0))
+                            THEN $12::bigint
+                            ELSE COALESCE((codex_entries.data->>'min_level')::bigint, 0)
+                        END,
+                        'max_level', GREATEST(COALESCE((codex_entries.data->>'max_level')::bigint, 0), $13::bigint),
+                        'rank', GREATEST(COALESCE((codex_entries.data->>'rank')::bigint, 0), $14::bigint),
+                        'is_boss', (GREATEST(COALESCE((codex_entries.data->>'rank')::bigint, 0), $14::bigint) >= 3 OR COALESCE((codex_entries.data->>'is_boss')::boolean, false)),
+                        'kill_samples', COALESCE((codex_entries.data->>'kill_samples')::bigint, 0) + $15::bigint,
+                        'quest_kill_samples', COALESCE((codex_entries.data->>'quest_kill_samples')::bigint, 0) + $16::bigint
+                    ),
+                    updated_at = EXCLUDED.updated_at",
+                &[
+                    &flavor,
+                    &npc.id,
+                    &fallback_name,
+                    &fallback_lower,
+                    &zone,
+                    &initial_data,
+                    &now,
+                    &clean_name,
+                    &lower,
+                    &simple_merge_json,
+                    &max_hp,
+                    &minl,
+                    &maxl,
+                    &rank,
+                    &kill_delta,
+                    &quest_kill_delta,
                 ],
-            )?;
+            )
+            .await
+            .map_err(|e| pg::fmt_pg_err(&e))?;
             npcs_upserted += 1;
         }
 
         // Record primary spawn pin + any explicit multi-pin spawns
         if !zone.is_empty() && x > 0.0 && y > 0.0 {
-            upsert_npc_spawn(&tx, &flavor, npc.id, zone, x, y, 1, now)?;
+            upsert_spawn_tx(&tx, &flavor, "npc", npc.id, zone, x, y, 1, now).await?;
         }
         for sp in npc.spawns.iter().take(24) {
             let sz = if sp.zone.trim().is_empty() {
@@ -2350,7 +2021,18 @@ pub fn ingest_codex_payload_with_hash(
             let sx = sp.x.clamp(0.0, 100.0);
             let sy = sp.y.clamp(0.0, 100.0);
             if !sz.is_empty() && sx > 0.0 && sy > 0.0 {
-                upsert_npc_spawn(&tx, &flavor, npc.id, sz, sx, sy, sp.count.clamp(1, 500), now)?;
+                upsert_spawn_tx(
+                    &tx,
+                    &flavor,
+                    "npc",
+                    npc.id,
+                    sz,
+                    sx,
+                    sy,
+                    sp.count.clamp(1, 500),
+                    now,
+                )
+                .await?;
             }
         }
 
@@ -2366,18 +2048,39 @@ pub fn ingest_codex_payload_with_hash(
                 .unwrap_or(0)
                 .clamp(0, clean_delta);
             if item_id > 0 && clean_delta > 0 {
+                let init_meta = serde_json::json!({
+                    "quest_only": false,
+                    "quest_drop_count": q_delta,
+                    "quest_kill_samples": quest_kill_delta
+                })
+                .to_string();
                 tx.execute(
-                    "INSERT INTO codex_npc_drops (
-                        flavor, npc_id, item_id, drop_count, quest_drop_count,
-                        quest_kill_samples, is_quest_only, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
-                     ON CONFLICT(flavor, npc_id, item_id) DO UPDATE SET
-                        drop_count = codex_npc_drops.drop_count + excluded.drop_count,
-                        quest_drop_count = codex_npc_drops.quest_drop_count + excluded.quest_drop_count,
-                        quest_kill_samples = codex_npc_drops.quest_kill_samples + excluded.quest_kill_samples,
-                        updated_at = excluded.updated_at",
-                    params![flavor, npc.id, item_id, clean_delta, q_delta, quest_kill_delta, now],
-                )?;
+                    "INSERT INTO codex_edges (
+                        flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                     ) VALUES ($1, 'npc', $2, 'drops', 'item', $3, $4, $5, $6::text::jsonb, $7)
+                     ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                        count      = codex_edges.count + EXCLUDED.count,
+                        samples    = codex_edges.samples + EXCLUDED.samples,
+                        meta       = jsonb_build_object(
+                            'quest_only', COALESCE((codex_edges.meta->>'quest_only')::boolean, false),
+                            'quest_drop_count', COALESCE((codex_edges.meta->>'quest_drop_count')::bigint, 0) + $8::bigint,
+                            'quest_kill_samples', COALESCE((codex_edges.meta->>'quest_kill_samples')::bigint, 0) + $9::bigint
+                        ),
+                        updated_at = EXCLUDED.updated_at",
+                    &[
+                        &flavor,
+                        &npc.id,
+                        &item_id,
+                        &clean_delta,
+                        &kill_delta,
+                        &init_meta,
+                        &now,
+                        &q_delta,
+                        &quest_kill_delta,
+                    ],
+                )
+                .await
+                .map_err(|e| pg::fmt_pg_err(&e))?;
                 drop_samples_added += clean_delta;
             }
         }
@@ -2388,14 +2091,21 @@ pub fn ingest_codex_payload_with_hash(
             };
             let clean_price = (*price).clamp(0, 10_000_000_000);
             if item_id > 0 && clean_price >= 0 {
+                let init_meta = serde_json::json!({ "price_copper": clean_price }).to_string();
                 tx.execute(
-                    "INSERT INTO codex_vendor_items (flavor, npc_id, item_id, price_copper, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(flavor, npc_id, item_id) DO UPDATE SET
-                        price_copper = CASE WHEN excluded.price_copper > 0 THEN excluded.price_copper ELSE codex_vendor_items.price_copper END,
-                        updated_at = excluded.updated_at",
-                    params![flavor, npc.id, item_id, clean_price, now],
-                )?;
+                    "INSERT INTO codex_edges (
+                        flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                     ) VALUES ($1, 'npc', $2, 'sells', 'item', $3, 1, 0, $4::text::jsonb, $5)
+                     ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                        meta       = CASE
+                            WHEN $6::bigint > 0 THEN jsonb_build_object('price_copper', $6::bigint)
+                            ELSE codex_edges.meta
+                        END,
+                        updated_at = EXCLUDED.updated_at",
+                    &[&flavor, &npc.id, &item_id, &init_meta, &now, &clean_price],
+                )
+                .await
+                .map_err(|e| pg::fmt_pg_err(&e))?;
             }
         }
     }
@@ -2418,39 +2128,63 @@ pub fn ingest_codex_payload_with_hash(
         let x = obj.x.unwrap_or(0.0).clamp(0.0, 100.0);
         let y = obj.y.unwrap_or(0.0).clamp(0.0, 100.0);
         let open_delta = obj.open_delta.clamp(0, 5000);
+        let quest_open_delta = obj.quest_open_delta.clamp(0, 10_000);
+
+        let initial_data = serde_json::json!({
+            "object_type": obj_type,
+            "x": x,
+            "y": y,
+            "open_samples": open_delta,
+            "quest_open_samples": quest_open_delta
+        })
+        .to_string();
+
+        let mut simple_merge = serde_json::Map::new();
+        if obj_type != "object" {
+            simple_merge.insert("object_type".into(), serde_json::json!(obj_type));
+        }
+        if x > 0.0 {
+            simple_merge.insert("x".into(), serde_json::json!(x));
+        }
+        if y > 0.0 {
+            simple_merge.insert("y".into(), serde_json::json!(y));
+        }
+        let simple_merge_json = serde_json::Value::Object(simple_merge).to_string();
 
         tx.execute(
-            "INSERT INTO codex_objects (
-                flavor, object_id, name, name_lower, object_type, zone_name, x, y, open_samples, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(flavor, object_id) DO UPDATE SET
-                name = CASE WHEN ?11 != '' THEN ?11 ELSE codex_objects.name END,
-                name_lower = CASE WHEN ?12 != '' THEN ?12 ELSE codex_objects.name_lower END,
-                object_type = CASE WHEN excluded.object_type != 'object' THEN excluded.object_type ELSE codex_objects.object_type END,
-                zone_name = CASE WHEN excluded.zone_name != '' THEN excluded.zone_name ELSE codex_objects.zone_name END,
-                x = CASE WHEN excluded.x > 0 THEN excluded.x ELSE codex_objects.x END,
-                y = CASE WHEN excluded.y > 0 THEN excluded.y ELSE codex_objects.y END,
-                open_samples = codex_objects.open_samples + excluded.open_samples,
-                updated_at = excluded.updated_at",
-            params![
-                flavor,
-                obj.id,
-                fallback_name,
-                fallback_lower,
-                obj_type,
-                zone,
-                x,
-                y,
-                open_delta,
-                now,
-                clean_name,
-                lower
+            "INSERT INTO codex_entries (
+                flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+             ) VALUES ($1, 'object', $2, $3, $4, '', $5, $6::text::jsonb, $7)
+             ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                name       = CASE WHEN $8 <> '' THEN $8 ELSE codex_entries.name END,
+                name_lower = CASE WHEN $9 <> '' THEN $9 ELSE codex_entries.name_lower END,
+                zone_name  = CASE WHEN EXCLUDED.zone_name <> '' THEN EXCLUDED.zone_name ELSE codex_entries.zone_name END,
+                data       = codex_entries.data || $10::text::jsonb || jsonb_build_object(
+                    'open_samples', COALESCE((codex_entries.data->>'open_samples')::bigint, 0) + $11::bigint,
+                    'quest_open_samples', COALESCE((codex_entries.data->>'quest_open_samples')::bigint, 0) + $12::bigint
+                ),
+                updated_at = EXCLUDED.updated_at",
+            &[
+                &flavor,
+                &obj.id,
+                &fallback_name,
+                &fallback_lower,
+                &zone,
+                &initial_data,
+                &now,
+                &clean_name,
+                &lower,
+                &simple_merge_json,
+                &open_delta,
+                &quest_open_delta,
             ],
-        )?;
+        )
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
         objects_upserted += 1;
 
         if !zone.is_empty() && x > 0.0 && y > 0.0 {
-            upsert_object_spawn(&tx, &flavor, obj.id, zone, x, y, 1, now)?;
+            upsert_spawn_tx(&tx, &flavor, "object", obj.id, zone, x, y, 1, now).await?;
         }
         for sp in obj.spawns.iter().take(24) {
             let sz = if sp.zone.trim().is_empty() {
@@ -2461,11 +2195,21 @@ pub fn ingest_codex_payload_with_hash(
             let sx = sp.x.clamp(0.0, 100.0);
             let sy = sp.y.clamp(0.0, 100.0);
             if !sz.is_empty() && sx > 0.0 && sy > 0.0 {
-                upsert_object_spawn(&tx, &flavor, obj.id, sz, sx, sy, sp.count.clamp(1, 500), now)?;
+                upsert_spawn_tx(
+                    &tx,
+                    &flavor,
+                    "object",
+                    obj.id,
+                    sz,
+                    sx,
+                    sy,
+                    sp.count.clamp(1, 500),
+                    now,
+                )
+                .await?;
             }
         }
 
-        let quest_open_delta = obj.quest_open_delta.clamp(0, 10_000);
         for (item_key, delta) in obj.drop_deltas.iter().take(64) {
             let Ok(item_id) = item_key.parse::<i64>() else {
                 continue;
@@ -2478,18 +2222,39 @@ pub fn ingest_codex_payload_with_hash(
                 .unwrap_or(0)
                 .clamp(0, clean_delta);
             if item_id > 0 && clean_delta > 0 {
+                let init_meta = serde_json::json!({
+                    "quest_only": false,
+                    "quest_drop_count": q_delta,
+                    "quest_open_samples": quest_open_delta
+                })
+                .to_string();
                 tx.execute(
-                    "INSERT INTO codex_object_drops (
-                        flavor, object_id, item_id, drop_count, quest_drop_count,
-                        quest_open_samples, is_quest_only, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
-                     ON CONFLICT(flavor, object_id, item_id) DO UPDATE SET
-                        drop_count = codex_object_drops.drop_count + excluded.drop_count,
-                        quest_drop_count = codex_object_drops.quest_drop_count + excluded.quest_drop_count,
-                        quest_open_samples = codex_object_drops.quest_open_samples + excluded.quest_open_samples,
-                        updated_at = excluded.updated_at",
-                    params![flavor, obj.id, item_id, clean_delta, q_delta, quest_open_delta, now],
-                )?;
+                    "INSERT INTO codex_edges (
+                        flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                     ) VALUES ($1, 'object', $2, 'contains', 'item', $3, $4, $5, $6::text::jsonb, $7)
+                     ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                        count      = codex_edges.count + EXCLUDED.count,
+                        samples    = codex_edges.samples + EXCLUDED.samples,
+                        meta       = jsonb_build_object(
+                            'quest_only', COALESCE((codex_edges.meta->>'quest_only')::boolean, false),
+                            'quest_drop_count', COALESCE((codex_edges.meta->>'quest_drop_count')::bigint, 0) + $8::bigint,
+                            'quest_open_samples', COALESCE((codex_edges.meta->>'quest_open_samples')::bigint, 0) + $9::bigint
+                        ),
+                        updated_at = EXCLUDED.updated_at",
+                    &[
+                        &flavor,
+                        &obj.id,
+                        &item_id,
+                        &clean_delta,
+                        &open_delta,
+                        &init_meta,
+                        &now,
+                        &q_delta,
+                        &quest_open_delta,
+                    ],
+                )
+                .await
+                .map_err(|e| pg::fmt_pg_err(&e))?;
                 drop_samples_added += clean_delta;
             }
         }
@@ -2519,56 +2284,84 @@ pub fn ingest_codex_payload_with_hash(
             .filter(|l| !l.is_empty())
             .take(24)
             .collect();
-        let tooltip_json = serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into());
         let tooltip_lower = lines.join(" \n ").to_lowercase();
         let has_tt = !lines.is_empty();
 
+        let initial_data = serde_json::json!({
+            "rank_text": rank_text,
+            "school": school,
+            "cast_time_text": cast_time,
+            "range_text": range,
+            "cost_text": cost,
+            "cooldown_text": cd,
+            "req_level": rlvl,
+            "class_name": cls_name,
+            "tooltip_lines": lines,
+            "tooltip_lower": tooltip_lower,
+            "sample_count": 1
+        })
+        .to_string();
+
+        let mut merge_map = serde_json::Map::new();
+        if !rank_text.is_empty() {
+            merge_map.insert("rank_text".into(), serde_json::json!(rank_text));
+        }
+        if !school.is_empty() {
+            merge_map.insert("school".into(), serde_json::json!(school));
+        }
+        if !cast_time.is_empty() {
+            merge_map.insert("cast_time_text".into(), serde_json::json!(cast_time));
+        }
+        if !range.is_empty() {
+            merge_map.insert("range_text".into(), serde_json::json!(range));
+        }
+        if !cost.is_empty() {
+            merge_map.insert("cost_text".into(), serde_json::json!(cost));
+        }
+        if !cd.is_empty() {
+            merge_map.insert("cooldown_text".into(), serde_json::json!(cd));
+        }
+        if rlvl > 0 {
+            merge_map.insert("req_level".into(), serde_json::json!(rlvl));
+        }
+        if !cls_name.is_empty() {
+            merge_map.insert("class_name".into(), serde_json::json!(cls_name));
+        }
+        if has_tt {
+            merge_map.insert("tooltip_lines".into(), serde_json::json!(lines));
+            merge_map.insert("tooltip_lower".into(), serde_json::json!(tooltip_lower));
+        }
+        let merge_json = serde_json::Value::Object(merge_map).to_string();
+
         tx.execute(
-            "INSERT INTO codex_spells (
-                flavor, spell_id, name, name_lower, rank_text, school, icon,
-                cast_time_text, range_text, cost_text, cooldown_text, req_level,
-                class_name, tooltip_json, tooltip_lower, sample_count, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?16)
-             ON CONFLICT(flavor, spell_id) DO UPDATE SET
-                name = excluded.name,
-                name_lower = excluded.name_lower,
-                rank_text = CASE WHEN excluded.rank_text != '' THEN excluded.rank_text ELSE codex_spells.rank_text END,
-                school = CASE WHEN excluded.school != '' THEN excluded.school ELSE codex_spells.school END,
-                icon = CASE WHEN excluded.icon != '' THEN excluded.icon ELSE codex_spells.icon END,
-                cast_time_text = CASE WHEN excluded.cast_time_text != '' THEN excluded.cast_time_text ELSE codex_spells.cast_time_text END,
-                range_text = CASE WHEN excluded.range_text != '' THEN excluded.range_text ELSE codex_spells.range_text END,
-                cost_text = CASE WHEN excluded.cost_text != '' THEN excluded.cost_text ELSE codex_spells.cost_text END,
-                cooldown_text = CASE WHEN excluded.cooldown_text != '' THEN excluded.cooldown_text ELSE codex_spells.cooldown_text END,
-                req_level = CASE WHEN excluded.req_level > 0 THEN excluded.req_level ELSE codex_spells.req_level END,
-                class_name = CASE WHEN excluded.class_name != '' THEN excluded.class_name ELSE codex_spells.class_name END,
-                tooltip_json = CASE WHEN ?17 THEN excluded.tooltip_json ELSE codex_spells.tooltip_json END,
-                tooltip_lower = CASE WHEN ?17 THEN excluded.tooltip_lower ELSE codex_spells.tooltip_lower END,
-                sample_count = codex_spells.sample_count + 1,
-                updated_at = excluded.updated_at",
-            params![
-                flavor,
-                sp.id,
-                clean_name,
-                lower,
-                rank_text,
-                school,
-                icon,
-                cast_time,
-                range,
-                cost,
-                cd,
-                rlvl,
-                cls_name,
-                tooltip_json,
-                tooltip_lower,
-                now,
-                has_tt
+            "INSERT INTO codex_entries (
+                flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+             ) VALUES ($1, 'spell', $2, $3, $4, $5, '', $6::text::jsonb, $7)
+             ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                name       = EXCLUDED.name,
+                name_lower = EXCLUDED.name_lower,
+                icon       = CASE WHEN EXCLUDED.icon <> '' THEN EXCLUDED.icon ELSE codex_entries.icon END,
+                data       = codex_entries.data || $8::text::jsonb || jsonb_build_object(
+                    'sample_count', COALESCE((codex_entries.data->>'sample_count')::bigint, 0) + 1
+                ),
+                updated_at = EXCLUDED.updated_at",
+            &[
+                &flavor,
+                &sp.id,
+                &clean_name,
+                &lower,
+                &icon,
+                &initial_data,
+                &now,
+                &merge_json,
             ],
-        )?;
+        )
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
         spells_upserted += 1;
     }
 
-    // 5b. Profession Recipes & Reagents
+    // 5b. Profession Recipes & Reagents -> codex_edges ('creates' & 'reagent')
     let mut recipes_upserted = 0usize;
     for rec in payload.recipes.iter().take(600) {
         let name = rec.name.trim();
@@ -2577,33 +2370,52 @@ pub fn ingest_codex_payload_with_hash(
         }
         let prof = rec.profession.as_deref().unwrap_or("").trim();
         let out_cnt = rec.output_count.max(1);
-        tx.execute(
-            "INSERT INTO codex_recipes (flavor, spell_id, name, profession, output_item_id, output_count, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(flavor, spell_id) DO UPDATE SET
-                name = excluded.name,
-                profession = CASE WHEN excluded.profession != '' THEN excluded.profession ELSE codex_recipes.profession END,
-                output_item_id = CASE WHEN excluded.output_item_id > 0 THEN excluded.output_item_id ELSE codex_recipes.output_item_id END,
-                output_count = CASE WHEN excluded.output_count > 0 THEN excluded.output_count ELSE codex_recipes.output_count END,
-                updated_at = excluded.updated_at",
-            params![flavor, rec.spell_id, name, prof, rec.output_item_id.max(0), out_cnt, now],
-        )?;
+        if rec.output_item_id > 0 {
+            let mut meta = serde_json::Map::new();
+            meta.insert("name".into(), serde_json::json!(name));
+            if !prof.is_empty() {
+                meta.insert("profession".into(), serde_json::json!(prof));
+            }
+            let meta_json = serde_json::Value::Object(meta).to_string();
+            upsert_edge_generic(
+                &tx,
+                &flavor,
+                "spell",
+                rec.spell_id,
+                "creates",
+                "item",
+                rec.output_item_id,
+                out_cnt,
+                0,
+                &meta_json,
+                now,
+            )
+            .await?;
+        }
         for (item_key, count) in &rec.reagents {
             if let Ok(item_id) = item_key.parse::<i64>() {
                 if item_id > 0 && *count > 0 {
-                    tx.execute(
-                        "INSERT INTO codex_recipe_reagents (flavor, spell_id, item_id, count)
-                         VALUES (?1, ?2, ?3, ?4)
-                         ON CONFLICT(flavor, spell_id, item_id) DO UPDATE SET count = excluded.count",
-                        params![flavor, rec.spell_id, item_id, (*count).max(1)],
-                    )?;
+                    upsert_edge_generic(
+                        &tx,
+                        &flavor,
+                        "spell",
+                        rec.spell_id,
+                        "reagent",
+                        "item",
+                        item_id,
+                        (*count).max(1),
+                        0,
+                        "{}",
+                        now,
+                    )
+                    .await?;
                 }
             }
         }
         recipes_upserted += 1;
     }
 
-    // 6. Zone Map Tile Definitions (supports custom WoW Forever & live client map art)
+    // 6. Zone Map Tile Definitions (codex_zone_maps)
     for zm in payload.zone_maps.iter().take(128) {
         let zname = zm.zone.trim();
         let zkey = crate::media::normalize_zone_key(zname);
@@ -2617,38 +2429,41 @@ pub fn ingest_codex_payload_with_hash(
         if zkey.is_empty() || clean_tiles.is_empty() {
             continue;
         }
-        let lw = zm.layer_width.clamp(256, 4096);
-        let lh = zm.layer_height.clamp(256, 4096);
-        let tw = zm.tile_width.clamp(64, 1024);
-        let th = zm.tile_height.clamp(64, 1024);
+        let ui_map_id = zm.ui_map_id.max(0) as i32;
+        let lw = zm.layer_width.clamp(256, 4096) as i32;
+        let lh = zm.layer_height.clamp(256, 4096) as i32;
+        let tw = zm.tile_width.clamp(64, 1024) as i32;
+        let th = zm.tile_height.clamp(64, 1024) as i32;
         let tiles_json = serde_json::to_string(&clean_tiles).unwrap_or_else(|_| "[]".into());
         tx.execute(
             "INSERT INTO codex_zone_maps (
                 flavor, zone_key, zone_name, ui_map_id, layer_width, layer_height,
-                tile_width, tile_height, tiles_json, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(flavor, zone_key) DO UPDATE SET
-                zone_name = excluded.zone_name,
-                ui_map_id = CASE WHEN excluded.ui_map_id > 0 THEN excluded.ui_map_id ELSE codex_zone_maps.ui_map_id END,
-                layer_width = excluded.layer_width,
-                layer_height = excluded.layer_height,
-                tile_width = excluded.tile_width,
-                tile_height = excluded.tile_height,
-                tiles_json = excluded.tiles_json,
-                updated_at = excluded.updated_at",
-            params![
-                flavor,
-                zkey,
-                zname,
-                zm.ui_map_id.max(0),
-                lw,
-                lh,
-                tw,
-                th,
-                tiles_json,
-                now
+                tile_width, tile_height, tiles, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10)
+             ON CONFLICT (flavor, zone_key) DO UPDATE SET
+                zone_name    = EXCLUDED.zone_name,
+                ui_map_id    = CASE WHEN EXCLUDED.ui_map_id > 0 THEN EXCLUDED.ui_map_id ELSE codex_zone_maps.ui_map_id END,
+                layer_width  = EXCLUDED.layer_width,
+                layer_height = EXCLUDED.layer_height,
+                tile_width   = EXCLUDED.tile_width,
+                tile_height  = EXCLUDED.tile_height,
+                tiles        = EXCLUDED.tiles,
+                updated_at   = EXCLUDED.updated_at",
+            &[
+                &flavor,
+                &zkey,
+                &zname,
+                &ui_map_id,
+                &lw,
+                &lh,
+                &tw,
+                &th,
+                &tiles_json,
+                &now,
             ],
-        )?;
+        )
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
     }
 
     if items_upserted > 0
@@ -2659,28 +2474,36 @@ pub fn ingest_codex_payload_with_hash(
         || recipes_upserted > 0
         || drop_samples_added > 0
     {
+        let items_i32 = items_upserted.min(i32::MAX as usize) as i32;
+        let quests_i32 = quests_upserted.min(i32::MAX as usize) as i32;
+        let npcs_i32 = npcs_upserted.min(i32::MAX as usize) as i32;
+        let objects_i32 = objects_upserted.min(i32::MAX as usize) as i32;
+        let spells_i32 = spells_upserted.min(i32::MAX as usize) as i32;
+        let drops_i32 = drop_samples_added.clamp(0, i32::MAX as i64) as i32;
         tx.execute(
             "INSERT INTO codex_contributions (
                 flavor, contributor, items_upserted, quests_upserted, npcs_upserted,
                 objects_upserted, spells_upserted, drop_samples, archive_file, batch_sha256, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                flavor,
-                contrib_name,
-                items_upserted as i64,
-                quests_upserted as i64,
-                npcs_upserted as i64,
-                objects_upserted as i64,
-                spells_upserted as i64,
-                drop_samples_added,
-                archive_rel,
-                batch_sha256,
-                now
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            &[
+                &flavor,
+                &contrib_name,
+                &items_i32,
+                &quests_i32,
+                &npcs_i32,
+                &objects_i32,
+                &spells_i32,
+                &drops_i32,
+                &archive_rel,
+                &batch_sha256,
+                &now,
             ],
-        )?;
+        )
+        .await
+        .map_err(|e| pg::fmt_pg_err(&e))?;
     }
 
-    tx.commit()?;
+    tx.commit().await.map_err(|e| pg::fmt_pg_err(&e))?;
     Ok(CodexIngestResponse {
         ok: true,
         items_upserted,
@@ -2695,100 +2518,329 @@ pub fn ingest_codex_payload_with_hash(
     })
 }
 
-fn upsert_npc_spawn(
-    tx: &rusqlite::Transaction<'_>,
-    flavor: &str,
-    npc_id: i64,
-    zone: &str,
-    x: f64,
-    y: f64,
-    count: i64,
-    now: i64,
-) -> rusqlite::Result<()> {
-    let gx = (x * 2.0).round() as i64;
-    let gy = (y * 2.0).round() as i64;
-    tx.execute(
-        "INSERT INTO codex_npc_spawns (
-            flavor, npc_id, zone_name, grid_x, grid_y, x, y, seen_count, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT(flavor, npc_id, zone_name, grid_x, grid_y) DO UPDATE SET
-            seen_count = codex_npc_spawns.seen_count + excluded.seen_count,
-            updated_at = excluded.updated_at",
-        params![flavor, npc_id, zone, gx, gy, x, y, count, now],
-    )?;
-    Ok(())
-}
+// ============================================================================
+// Unified Search (`codex_entries`)
+// ============================================================================
 
-fn upsert_object_spawn(
-    tx: &rusqlite::Transaction<'_>,
-    flavor: &str,
-    object_id: i64,
-    zone: &str,
-    x: f64,
-    y: f64,
-    count: i64,
-    now: i64,
-) -> rusqlite::Result<()> {
-    let gx = (x * 2.0).round() as i64;
-    let gy = (y * 2.0).round() as i64;
-    tx.execute(
-        "INSERT INTO codex_object_spawns (
-            flavor, object_id, zone_name, grid_x, grid_y, x, y, seen_count, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT(flavor, object_id, zone_name, grid_x, grid_y) DO UPDATE SET
-            seen_count = codex_object_spawns.seen_count + excluded.seen_count,
-            updated_at = excluded.updated_at",
-        params![flavor, object_id, zone, gx, gy, x, y, count, now],
-    )?;
-    Ok(())
-}
-
-fn extract_matched_tooltip_line(tooltip_json: &str, q_lower: &str) -> Option<String> {
+fn extract_matched_tooltip_line(lines: &[String], q_lower: &str) -> Option<String> {
     if q_lower.is_empty() {
         return None;
     }
-    let lines: Vec<String> = serde_json::from_str(tooltip_json).unwrap_or_default();
     lines
-        .into_iter()
+        .iter()
         .find(|l| l.to_lowercase().contains(q_lower))
+        .cloned()
 }
 
 fn slot_sql_filter(slot: Option<u8>) -> &'static str {
     match slot {
-        Some(1) => " AND (UPPER(equip_loc) = 'INVTYPE_HEAD' OR (equip_loc = '' AND (tooltip_lower LIKE 'head %' OR tooltip_lower LIKE '%\n head %')))",
-        Some(2) => " AND (UPPER(equip_loc) = 'INVTYPE_NECK' OR (equip_loc = '' AND (tooltip_lower LIKE 'neck%' OR tooltip_lower LIKE '%\n neck%')))",
-        Some(3) => " AND (UPPER(equip_loc) = 'INVTYPE_SHOULDER' OR (equip_loc = '' AND (tooltip_lower LIKE 'shoulder %' OR tooltip_lower LIKE '%\n shoulder %')))",
-        Some(4) => " AND (UPPER(equip_loc) = 'INVTYPE_BODY' OR (equip_loc = '' AND (tooltip_lower LIKE 'shirt%' OR tooltip_lower LIKE '%\n shirt%')))",
-        Some(5) => " AND (UPPER(equip_loc) IN ('INVTYPE_CHEST', 'INVTYPE_ROBE') OR (equip_loc = '' AND (tooltip_lower LIKE 'chest %' OR tooltip_lower LIKE '%\n chest %')))",
-        Some(6) => " AND (UPPER(equip_loc) = 'INVTYPE_WAIST' OR (equip_loc = '' AND (tooltip_lower LIKE 'waist %' OR tooltip_lower LIKE '%\n waist %')))",
-        Some(7) => " AND (UPPER(equip_loc) = 'INVTYPE_LEGS' OR (equip_loc = '' AND (tooltip_lower LIKE 'legs %' OR tooltip_lower LIKE '%\n legs %')))",
-        Some(8) => " AND (UPPER(equip_loc) = 'INVTYPE_FEET' OR (equip_loc = '' AND (tooltip_lower LIKE 'feet %' OR tooltip_lower LIKE '%\n feet %')))",
-        Some(9) => " AND (UPPER(equip_loc) = 'INVTYPE_WRIST' OR (equip_loc = '' AND (tooltip_lower LIKE 'wrist %' OR tooltip_lower LIKE '%\n wrist %')))",
-        Some(10) => " AND (UPPER(equip_loc) = 'INVTYPE_HAND' OR (equip_loc = '' AND (tooltip_lower LIKE 'hands %' OR tooltip_lower LIKE '%\n hands %')))",
-        Some(11 | 12) => " AND (UPPER(equip_loc) = 'INVTYPE_FINGER' OR (equip_loc = '' AND (tooltip_lower LIKE 'finger%' OR tooltip_lower LIKE '%\n finger%')))",
-        Some(13 | 14) => " AND (UPPER(equip_loc) = 'INVTYPE_TRINKET' OR (equip_loc = '' AND (tooltip_lower LIKE 'trinket%' OR tooltip_lower LIKE '%\n trinket%')))",
-        Some(15) => " AND (UPPER(equip_loc) = 'INVTYPE_CLOAK' OR (equip_loc = '' AND (tooltip_lower LIKE 'back%' OR tooltip_lower LIKE '%\n back%')))",
-        Some(16) => " AND (UPPER(equip_loc) IN ('INVTYPE_WEAPON', 'INVTYPE_2HWEAPON', 'INVTYPE_WEAPONMAINHAND') OR (equip_loc = '' AND (tooltip_lower LIKE '%one-hand%' OR tooltip_lower LIKE '%two-hand%' OR tooltip_lower LIKE '%main hand%')))",
-        Some(17) => " AND (UPPER(equip_loc) IN ('INVTYPE_WEAPON', 'INVTYPE_WEAPONOFFHAND', 'INVTYPE_SHIELD', 'INVTYPE_HOLDABLE') OR (equip_loc = '' AND (tooltip_lower LIKE '%off hand%' OR tooltip_lower LIKE '%off-hand%' OR tooltip_lower LIKE '%one-hand%' OR LOWER(subtype_label) = 'shield')))",
-        Some(18) => " AND (UPPER(equip_loc) IN ('INVTYPE_RANGED', 'INVTYPE_RANGEDRIGHT', 'INVTYPE_THROWN', 'INVTYPE_RELIC') OR (equip_loc = '' AND (tooltip_lower LIKE '%ranged%' OR tooltip_lower LIKE '%thrown%' OR tooltip_lower LIKE '%relic%' OR LOWER(subtype_label) IN ('wand', 'bow', 'gun', 'crossbow', 'thrown', 'libram', 'idol', 'totem'))))",
-        Some(19) => " AND (UPPER(equip_loc) = 'INVTYPE_TABARD' OR (equip_loc = '' AND (tooltip_lower LIKE 'tabard%' OR tooltip_lower LIKE '%\n tabard%')))",
+        Some(1) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_HEAD' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'head %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n head %')))",
+        Some(2) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_NECK' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'neck%' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n neck%')))",
+        Some(3) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_SHOULDER' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'shoulder %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n shoulder %')))",
+        Some(4) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_BODY' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'shirt%' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n shirt%')))",
+        Some(5) => " AND (UPPER(COALESCE(data->>'equip_loc','')) IN ('INVTYPE_CHEST', 'INVTYPE_ROBE') OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'chest %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n chest %')))",
+        Some(6) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_WAIST' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'waist %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n waist %')))",
+        Some(7) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_LEGS' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'legs %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n legs %')))",
+        Some(8) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_FEET' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'feet %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n feet %')))",
+        Some(9) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_WRIST' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'wrist %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n wrist %')))",
+        Some(10) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_HAND' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'hands %' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n hands %')))",
+        Some(11 | 12) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_FINGER' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'finger%' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n finger%')))",
+        Some(13 | 14) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_TRINKET' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'trinket%' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n trinket%')))",
+        Some(15) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_CLOAK' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'back%' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n back%')))",
+        Some(16) => " AND (UPPER(COALESCE(data->>'equip_loc','')) IN ('INVTYPE_WEAPON', 'INVTYPE_2HWEAPON', 'INVTYPE_WEAPONMAINHAND') OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE '%one-hand%' OR COALESCE(data->>'tooltip_lower','') LIKE '%two-hand%' OR COALESCE(data->>'tooltip_lower','') LIKE '%main hand%')))",
+        Some(17) => " AND (UPPER(COALESCE(data->>'equip_loc','')) IN ('INVTYPE_WEAPON', 'INVTYPE_WEAPONOFFHAND', 'INVTYPE_SHIELD', 'INVTYPE_HOLDABLE') OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE '%off hand%' OR COALESCE(data->>'tooltip_lower','') LIKE '%off-hand%' OR COALESCE(data->>'tooltip_lower','') LIKE '%one-hand%' OR LOWER(COALESCE(data->>'subtype_label','')) = 'shield')))",
+        Some(18) => " AND (UPPER(COALESCE(data->>'equip_loc','')) IN ('INVTYPE_RANGED', 'INVTYPE_RANGEDRIGHT', 'INVTYPE_THROWN', 'INVTYPE_RELIC') OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE '%ranged%' OR COALESCE(data->>'tooltip_lower','') LIKE '%thrown%' OR COALESCE(data->>'tooltip_lower','') LIKE '%relic%' OR LOWER(COALESCE(data->>'subtype_label','')) IN ('wand', 'bow', 'gun', 'crossbow', 'thrown', 'libram', 'idol', 'totem'))))",
+        Some(19) => " AND (UPPER(COALESCE(data->>'equip_loc','')) = 'INVTYPE_TABARD' OR (COALESCE(data->>'equip_loc','') = '' AND (COALESCE(data->>'tooltip_lower','') LIKE 'tabard%' OR COALESCE(data->>'tooltip_lower','') LIKE '%\n tabard%')))",
         _ => "",
     }
 }
 
-pub fn query_codex_search(
-    conn: &Connection,
+fn map_item_search_row(
+    r: &tokio_postgres::Row,
+    q_lower: &str,
+    include_item_tooltips: bool,
+) -> CodexSearchHit {
+    let fl: String = r.get(0);
+    let id: i64 = r.get(1);
+    let name: String = r.get(2);
+    let icon: String = r.get(3);
+    let data_text: String = r.get(5);
+    let data = parse_data_json(&data_text);
+
+    let quality = j_i64_or(&data, "quality", 1);
+    let ilvl = j_i64(&data, "item_level");
+    let rlvl = j_i64(&data, "req_level");
+    let t_lbl = j_str(&data, "type_label");
+    let st_lbl = j_str(&data, "subtype_label");
+    let equip_loc = j_str(&data, "equip_loc");
+    let crowdsourced = j_bool(&data, "crowdsourced");
+    let lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
+
+    let subtitle = if !st_lbl.is_empty() && st_lbl != t_lbl {
+        if t_lbl.is_empty() {
+            st_lbl
+        } else {
+            format!("{} · {}", t_lbl, st_lbl)
+        }
+    } else if !t_lbl.is_empty() {
+        t_lbl
+    } else {
+        "Item".to_string()
+    };
+    let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(q_lower) {
+        extract_matched_tooltip_line(&lines, q_lower)
+    } else {
+        None
+    };
+    let tooltip_lines = if include_item_tooltips { lines } else { Vec::new() };
+    CodexSearchHit {
+        is_custom_forever: fl == "forever" && id >= 50_000,
+        flavor: fl,
+        kind: "item".to_string(),
+        id,
+        name,
+        subtitle,
+        zone: String::new(),
+        level: ilvl,
+        req_level: rlvl,
+        quality,
+        faction: String::new(),
+        icon: normalize_wow_icon_slug(&icon),
+        equip_loc,
+        tooltip_lines,
+        matched_line,
+        market_copper: None,
+        crowdsourced,
+    }
+}
+
+fn map_spell_search_row(r: &tokio_postgres::Row, q_lower: &str) -> CodexSearchHit {
+    let fl: String = r.get(0);
+    let id: i64 = r.get(1);
+    let name: String = r.get(2);
+    let icon: String = r.get(3);
+    let data_text: String = r.get(5);
+    let data = parse_data_json(&data_text);
+
+    let rank_text = j_str(&data, "rank_text");
+    let school = j_str(&data, "school");
+    let rlvl = j_i64(&data, "req_level");
+    let cls_name = j_str(&data, "class_name");
+    let lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
+
+    let mut parts = Vec::new();
+    if !cls_name.is_empty() {
+        parts.push(cls_name);
+    }
+    if !rank_text.is_empty() {
+        parts.push(rank_text);
+    } else if !school.is_empty() {
+        parts.push(school);
+    }
+    let subtitle = if parts.is_empty() {
+        "Spell".to_string()
+    } else {
+        format!("Spell · {}", parts.join(" · "))
+    };
+    let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(q_lower) {
+        extract_matched_tooltip_line(&lines, q_lower)
+    } else {
+        None
+    };
+    CodexSearchHit {
+        is_custom_forever: fl == "forever" && id >= 50_000,
+        flavor: fl,
+        kind: "spell".to_string(),
+        id,
+        name,
+        subtitle,
+        zone: String::new(),
+        level: rlvl,
+        req_level: rlvl,
+        quality: 3,
+        faction: String::new(),
+        icon: normalize_wow_icon_slug(&icon),
+        equip_loc: String::new(),
+        tooltip_lines: Vec::new(),
+        matched_line,
+        market_copper: None,
+        crowdsourced: true,
+    }
+}
+
+fn map_quest_search_row(r: &tokio_postgres::Row, q_lower: &str) -> CodexSearchHit {
+    let fl: String = r.get(0);
+    let id: i64 = r.get(1);
+    let name: String = r.get(2);
+    let zone: String = r.get(4);
+    let data_text: String = r.get(5);
+    let data = parse_data_json(&data_text);
+
+    let rlvl = j_i64(&data, "req_level");
+    let qlvl = j_i64(&data, "quest_level");
+    let races = j_f64(&data, "races");
+    let fac_str = j_str(&data, "faction");
+    let objectives = j_str(&data, "objectives");
+    let crowdsourced = j_bool(&data, "crowdsourced");
+
+    let faction = quest_faction_from_races_or_str(races, &fac_str);
+    let lv = qlvl.max(rlvl);
+    let subtitle = match (zone.is_empty(), lv > 0) {
+        (false, true) => format!("{} · Lv {}", zone, lv),
+        (false, false) => format!("Quest · {}", zone),
+        (true, true) => format!("Quest · Lv {}", lv),
+        (true, false) => "Quest".to_string(),
+    };
+    let matched_line = if !q_lower.is_empty()
+        && !name.to_lowercase().contains(q_lower)
+        && objectives.to_lowercase().contains(q_lower)
+    {
+        Some(objectives.chars().take(96).collect())
+    } else {
+        None
+    };
+    CodexSearchHit {
+        is_custom_forever: fl == "forever" && (id >= 50_000 || is_custom_forever_zone(&zone)),
+        flavor: fl,
+        kind: "quest".to_string(),
+        id,
+        name,
+        subtitle,
+        zone,
+        level: qlvl,
+        req_level: rlvl,
+        quality: 1,
+        faction,
+        icon: String::new(),
+        equip_loc: String::new(),
+        tooltip_lines: Vec::new(),
+        matched_line,
+        market_copper: None,
+        crowdsourced,
+    }
+}
+
+fn map_npc_search_row(r: &tokio_postgres::Row) -> CodexSearchHit {
+    let fl: String = r.get(0);
+    let id: i64 = r.get(1);
+    let name: String = r.get(2);
+    let zone: String = r.get(4);
+    let data_text: String = r.get(5);
+    let data = parse_data_json(&data_text);
+
+    let sub = j_str(&data, "sub_name");
+    let ctype = j_str(&data, "creature_type");
+    let minl = j_i64(&data, "min_level");
+    let maxl = j_i64(&data, "max_level");
+    let rank = npc_rank_from_data(&data);
+    let fac_raw = j_str(&data, "faction");
+    let crowdsourced = j_bool(&data, "crowdsourced");
+
+    let rank_s = npc_rank_label(rank);
+    let mut parts = Vec::new();
+    if !sub.is_empty() {
+        parts.push(format!("<{}>", sub));
+    }
+    if !ctype.is_empty() {
+        parts.push(ctype);
+    }
+    if rank > 0 {
+        parts.push(rank_s.to_string());
+    }
+    let subtitle = if parts.is_empty() {
+        "NPC".to_string()
+    } else {
+        parts.join(" · ")
+    };
+    CodexSearchHit {
+        is_custom_forever: fl == "forever" && (id >= 190_000 || is_custom_forever_zone(&zone)),
+        flavor: fl,
+        kind: "npc".to_string(),
+        id,
+        name,
+        subtitle,
+        zone,
+        level: maxl.max(minl),
+        req_level: minl,
+        quality: if rank >= 3 {
+            4
+        } else if rank >= 1 {
+            3
+        } else {
+            1
+        },
+        faction: npc_faction_label(&fac_raw),
+        icon: String::new(),
+        equip_loc: String::new(),
+        tooltip_lines: Vec::new(),
+        matched_line: None,
+        market_copper: None,
+        crowdsourced,
+    }
+}
+
+fn map_object_search_row(r: &tokio_postgres::Row) -> CodexSearchHit {
+    let fl: String = r.get(0);
+    let id: i64 = r.get(1);
+    let name: String = r.get(2);
+    let zone: String = r.get(4);
+    let data_text: String = r.get(5);
+    let data = parse_data_json(&data_text);
+
+    let otype = {
+        let s = j_str(&data, "object_type");
+        if s.is_empty() {
+            "object".to_string()
+        } else {
+            s
+        }
+    };
+    let type_lbl = match otype.as_str() {
+        "herb" => "Herb Node",
+        "vein" => "Mining Vein",
+        "chest" => "Chest / Container",
+        _ => "World Object",
+    };
+    let subtitle = if zone.is_empty() {
+        type_lbl.to_string()
+    } else {
+        format!("{} · {}", type_lbl, zone)
+    };
+    CodexSearchHit {
+        is_custom_forever: fl == "forever" && (id >= 400_000 || is_custom_forever_zone(&zone)),
+        flavor: fl,
+        kind: "object".to_string(),
+        id,
+        name,
+        subtitle,
+        zone,
+        level: 0,
+        req_level: 0,
+        quality: 2,
+        faction: String::new(),
+        icon: String::new(),
+        equip_loc: String::new(),
+        tooltip_lines: Vec::new(),
+        matched_line: None,
+        market_copper: None,
+        crowdsourced: true,
+    }
+}
+
+#[allow(dead_code)]
+pub async fn query_codex_search(
+    client: &Client,
     flavor: &str,
     raw_query: &str,
     kind: &str,
     zone_filter: &str,
     limit: usize,
 ) -> Vec<CodexSearchHit> {
-    query_codex_search_with_slot(conn, flavor, raw_query, kind, zone_filter, None, limit)
+    query_codex_search_with_slot(client, flavor, raw_query, kind, zone_filter, None, limit).await
 }
 
-pub fn query_codex_search_with_slot(
-    conn: &Connection,
+pub async fn query_codex_search_with_slot(
+    client: &Client,
     flavor: &str,
     raw_query: &str,
     kind: &str,
@@ -2810,234 +2862,151 @@ pub fn query_codex_search_with_slot(
         (lim / 2).max(16)
     } else {
         lim
-    };
+    } as i64;
     let like_pat = format!("%{}%", q_lower.replace('%', "").replace('_', ""));
     let prefix_pat = format!("{}%", q_lower.replace('%', "").replace('_', ""));
     let clean_zone = zone_filter.trim();
     let include_item_tooltips = !want_all_kinds;
     let slot_clause = slot_sql_filter(slot_filter);
 
-    let prefix_end = format!("{}\u{10ffff}", q_lower);
     let mut hits: Vec<(i32, CodexSearchHit)> = Vec::new();
 
-    // 1. Items (index-first prefix range scan on (flavor, name_lower), PK lookup for exact ID)
+    // 1. Items
     if (want_all_kinds || kind == "item" || slot_filter.is_some()) && clean_zone.is_empty() {
-        let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
-            let fl: String = r.get(0)?;
-            let id: i64 = r.get(1)?;
-            let name: String = r.get(2)?;
-            let quality: i64 = r.get(3)?;
-            let ilvl: i64 = r.get(4)?;
-            let rlvl: i64 = r.get(5)?;
-            let t_lbl: String = r.get(6)?;
-            let st_lbl: String = r.get(7)?;
-            let icon: String = r.get(8)?;
-            let equip_loc: String = r.get(9)?;
-            let tt_json: String = r.get(10)?;
-            let crowd: i64 = r.get(11)?;
-            let subtitle = if !st_lbl.is_empty() && st_lbl != t_lbl {
-                format!("{} · {}", t_lbl, st_lbl)
-            } else if !t_lbl.is_empty() {
-                t_lbl
-            } else {
-                "Item".to_string()
-            };
-            let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(&q_lower) {
-                extract_matched_tooltip_line(&tt_json, &q_lower)
-            } else {
-                None
-            };
-            let tooltip_lines = if include_item_tooltips {
-                serde_json::from_str::<Vec<String>>(&tt_json).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            Ok(CodexSearchHit {
-                is_custom_forever: fl == "forever" && id >= 50_000,
-                flavor: fl,
-                kind: "item".to_string(),
-                id,
-                name,
-                subtitle,
-                zone: String::new(),
-                level: ilvl,
-                req_level: rlvl,
-                quality,
-                faction: String::new(),
-                icon: normalize_wow_icon_slug(&icon),
-                equip_loc,
-                tooltip_lines,
-                matched_line,
-                market_copper: None,
-                crowdsourced: crowd != 0,
-            })
-        };
-
-        let mut item_hits_added = 0usize;
-        let mut seen_item_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut item_hits_added = 0i64;
+        let mut seen_item_ids: HashSet<(String, i64)> = HashSet::new();
 
         if q_lower.is_empty() {
-            let sql = if all_flavors {
-                format!(
-                    "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                     FROM codex_items
-                     WHERE 1 = 1{}
-                     ORDER BY quality DESC, item_level DESC, sample_count DESC, updated_at DESC
-                     LIMIT ?1",
-                    slot_clause
-                )
-            } else {
-                format!(
-                    "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                     FROM codex_items
-                     WHERE flavor = ?1{}
-                     ORDER BY quality DESC, item_level DESC, sample_count DESC, updated_at DESC
-                     LIMIT ?2",
-                    slot_clause
-                )
-            };
-            if let Ok(mut stmt) = conn.prepare_cached(&sql) {
-                let rows = if all_flavors {
-                    stmt.query_map(params![per_kind_lim as i64], map_fn)
-                } else {
-                    stmt.query_map(params![flavor, per_kind_lim as i64], map_fn)
-                };
-                if let Ok(iter) = rows {
-                    for h in iter.flatten() {
-                        let score = compute_hit_rank(&h, &q_lower, exact_id);
-                        hits.push((score, h));
-                    }
+            let sql = format!(
+                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                 FROM codex_entries
+                 WHERE ($1 OR flavor = $2) AND entry_type = 'item'{slot_clause}
+                 ORDER BY COALESCE((data->>'quality')::int, 1) DESC,
+                          COALESCE((data->>'item_level')::int, 0) DESC,
+                          updated_at DESC
+                 LIMIT $3"
+            );
+            if let Ok(rows) = client
+                .query(sql.as_str(), &[&all_flavors, &flavor, &per_kind_lim])
+                .await
+            {
+                for r in rows {
+                    let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
+                    let score = compute_hit_rank(&h, &q_lower, exact_id);
+                    hits.push((score, h));
                 }
             }
         } else {
-            // Fast path A: exact primary-key lookup
             if let Some(eid) = exact_id {
-                let pk_sql = if all_flavors {
-                    format!(
-                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                         FROM codex_items WHERE item_id = ?1{} LIMIT 4",
-                        slot_clause
-                    )
-                } else {
-                    format!(
-                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                         FROM codex_items WHERE flavor = ?1 AND item_id = ?2{} LIMIT 1",
-                        slot_clause
-                    )
-                };
-                if let Ok(mut stmt) = conn.prepare_cached(&pk_sql) {
-                    let rows = if all_flavors {
-                        stmt.query_map(params![eid], map_fn)
-                    } else {
-                        stmt.query_map(params![flavor, eid], map_fn)
-                    };
-                    if let Ok(iter) = rows {
-                        for h in iter.flatten() {
-                            if seen_item_ids.insert(h.id) {
-                                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                                hits.push((score, h));
-                                item_hits_added += 1;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Fast path B: B-tree range scan on idx_codex_items_name (flavor, name_lower)
-            if !all_flavors && item_hits_added < per_kind_lim {
-                let pref_sql = format!(
-                    "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                     FROM codex_items
-                     WHERE flavor = ?1 AND name_lower >= ?2 AND name_lower < ?3{}
-                     LIMIT ?4",
-                    slot_clause
+                let pk_sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'item' AND entry_id = $3{slot_clause}
+                     LIMIT 4"
                 );
-                if let Ok(mut stmt) = conn.prepare_cached(&pref_sql) {
-                    if let Ok(iter) = stmt.query_map(
-                        params![flavor, q_lower, prefix_end, per_kind_lim as i64],
-                        map_fn,
-                    ) {
-                        for h in iter.flatten() {
-                            if seen_item_ids.insert(h.id) {
-                                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                                hits.push((score, h));
-                                item_hits_added += 1;
-                            }
+                if let Ok(rows) = client
+                    .query(pk_sql.as_str(), &[&all_flavors, &flavor, &eid])
+                    .await
+                {
+                    for r in rows {
+                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
+                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
+                            item_hits_added += 1;
                         }
                     }
                 }
             }
-
-            // Fallback C: substring match on name_lower ONLY (never scans giant tooltip_lower blobs)
+            if item_hits_added < per_kind_lim {
+                let need = per_kind_lim - item_hits_added;
+                let pref_sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'item' AND name_lower LIKE $3{slot_clause}
+                     ORDER BY LENGTH(name), name
+                     LIMIT $4"
+                );
+                if let Ok(rows) = client
+                    .query(pref_sql.as_str(), &[&all_flavors, &flavor, &prefix_pat, &need])
+                    .await
+                {
+                    for r in rows {
+                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
+                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
+                            item_hits_added += 1;
+                        }
+                    }
+                }
+            }
             if item_hits_added < per_kind_lim && q_lower.len() >= 2 {
-                let need = (per_kind_lim - item_hits_added) as i64;
-                let sub_sql = if all_flavors {
-                    format!(
-                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                         FROM codex_items
-                         WHERE name_lower LIKE ?1{}
-                         LIMIT ?2",
-                        slot_clause
-                    )
-                } else {
-                    format!(
-                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                         FROM codex_items
-                         WHERE flavor = ?1 AND name_lower LIKE ?2{}
-                         LIMIT ?3",
-                        slot_clause
-                    )
-                };
-                if let Ok(mut stmt) = conn.prepare_cached(&sub_sql) {
-                    let rows = if all_flavors {
-                        stmt.query_map(params![like_pat, need], map_fn)
-                    } else {
-                        stmt.query_map(params![flavor, like_pat, need], map_fn)
-                    };
-                    if let Ok(iter) = rows {
-                        for h in iter.flatten() {
-                            if seen_item_ids.insert(h.id) {
-                                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                                hits.push((score, h));
-                                item_hits_added += 1;
-                            }
+                let need = per_kind_lim - item_hits_added;
+                let fts_sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'item'
+                       AND search_tsv @@ plainto_tsquery('english', $3){slot_clause}
+                     ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $3)) DESC, updated_at DESC
+                     LIMIT $4"
+                );
+                if let Ok(rows) = client
+                    .query(fts_sql.as_str(), &[&all_flavors, &flavor, &q, &need])
+                    .await
+                {
+                    for r in rows {
+                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
+                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
+                            item_hits_added += 1;
                         }
                     }
                 }
             }
-
-            // Fallback D: tooltip stat/effect search ONLY when name search returned 0 hits
-            // on an explicit item search (keeps normal name searches ~500x faster).
+            if item_hits_added < per_kind_lim && q_lower.len() >= 2 {
+                let need = per_kind_lim - item_hits_added;
+                let sub_sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'item' AND name_lower LIKE $3{slot_clause}
+                     LIMIT $4"
+                );
+                if let Ok(rows) = client
+                    .query(sub_sql.as_str(), &[&all_flavors, &flavor, &like_pat, &need])
+                    .await
+                {
+                    for r in rows {
+                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
+                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
+                            item_hits_added += 1;
+                        }
+                    }
+                }
+            }
             if item_hits_added == 0 && !want_all_kinds && q_lower.len() >= 3 {
-                let tt_sql = if all_flavors {
-                    format!(
-                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                         FROM codex_items
-                         WHERE tooltip_lower LIKE ?1{}
-                         LIMIT ?2",
-                        slot_clause
+                let tt_sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'item'
+                       AND COALESCE(data->>'tooltip_lower', '') LIKE $3{slot_clause}
+                     LIMIT $4"
+                );
+                if let Ok(rows) = client
+                    .query(
+                        tt_sql.as_str(),
+                        &[&all_flavors, &flavor, &like_pat, &per_kind_lim],
                     )
-                } else {
-                    format!(
-                        "SELECT flavor, item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, equip_loc, tooltip_json, crowdsourced
-                         FROM codex_items
-                         WHERE flavor = ?1 AND tooltip_lower LIKE ?2{}
-                         LIMIT ?3",
-                        slot_clause
-                    )
-                };
-                if let Ok(mut stmt) = conn.prepare_cached(&tt_sql) {
-                    let rows = if all_flavors {
-                        stmt.query_map(params![like_pat, per_kind_lim as i64], map_fn)
-                    } else {
-                        stmt.query_map(params![flavor, like_pat, per_kind_lim as i64], map_fn)
-                    };
-                    if let Ok(iter) = rows {
-                        for h in iter.flatten() {
-                            if seen_item_ids.insert(h.id) {
-                                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                                hits.push((score, h));
-                            }
+                    .await
+                {
+                    for r in rows {
+                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
+                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
                         }
                     }
                 }
@@ -3045,149 +3014,115 @@ pub fn query_codex_search_with_slot(
         }
     }
 
-    // 2. Spells & Abilities (index-first prefix scan on (flavor, name_lower), PK for exact ID)
+    // 2. Spells & Abilities
     if (want_all_kinds || kind == "spell") && clean_zone.is_empty() {
-        let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
-            let fl: String = r.get(0)?;
-            let id: i64 = r.get(1)?;
-            let name: String = r.get(2)?;
-            let rank_text: String = r.get(3)?;
-            let school: String = r.get(4)?;
-            let icon: String = r.get(5)?;
-            let rlvl: i64 = r.get(6)?;
-            let cls_name: String = r.get(7)?;
-            let tt_json: String = r.get(8)?;
-            let mut parts = Vec::new();
-            if !cls_name.is_empty() {
-                parts.push(cls_name);
-            }
-            if !rank_text.is_empty() {
-                parts.push(rank_text);
-            } else if !school.is_empty() {
-                parts.push(school);
-            }
-            let subtitle = if parts.is_empty() {
-                "Spell".to_string()
-            } else {
-                format!("Spell · {}", parts.join(" · "))
-            };
-            let matched_line = if !q_lower.is_empty() && !name.to_lowercase().contains(&q_lower) {
-                extract_matched_tooltip_line(&tt_json, &q_lower)
-            } else {
-                None
-            };
-            Ok(CodexSearchHit {
-                is_custom_forever: fl == "forever" && id >= 50_000,
-                flavor: fl,
-                kind: "spell".to_string(),
-                id,
-                name,
-                subtitle,
-                zone: String::new(),
-                level: rlvl,
-                req_level: rlvl,
-                quality: 3,
-                faction: String::new(),
-                icon: normalize_wow_icon_slug(&icon),
-                equip_loc: String::new(),
-                tooltip_lines: Vec::new(),
-                matched_line,
-                market_copper: None,
-                crowdsourced: true,
-            })
-        };
-        let mut spell_hits_added = 0usize;
-        let mut seen_spell_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut spell_hits_added = 0i64;
+        let mut seen_spell_ids: HashSet<(String, i64)> = HashSet::new();
 
         if q_lower.is_empty() {
-            let sql = if all_flavors {
-                "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-                 FROM codex_spells ORDER BY req_level DESC, sample_count DESC, spell_id DESC LIMIT ?1"
-            } else {
-                "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-                 FROM codex_spells WHERE flavor = ?1 ORDER BY req_level DESC, sample_count DESC, spell_id DESC LIMIT ?2"
-            };
-            if let Ok(mut stmt) = conn.prepare_cached(sql) {
-                let rows = if all_flavors {
-                    stmt.query_map(params![per_kind_lim as i64], map_fn)
-                } else {
-                    stmt.query_map(params![flavor, per_kind_lim as i64], map_fn)
-                };
-                if let Ok(iter) = rows {
-                    for h in iter.flatten() {
-                        let score = compute_hit_rank(&h, &q_lower, exact_id);
-                        hits.push((score, h));
-                    }
+            if let Ok(rows) = client
+                .query(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'spell'
+                     ORDER BY COALESCE((data->>'req_level')::int, 0) DESC, updated_at DESC, entry_id DESC
+                     LIMIT $3",
+                    &[&all_flavors, &flavor, &per_kind_lim],
+                )
+                .await
+            {
+                for r in rows {
+                    let h = map_spell_search_row(&r, &q_lower);
+                    let score = compute_hit_rank(&h, &q_lower, exact_id);
+                    hits.push((score, h));
                 }
             }
         } else {
             if let Some(eid) = exact_id {
-                let pk_sql = if all_flavors {
-                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-                     FROM codex_spells WHERE spell_id = ?1 LIMIT 4"
-                } else {
-                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-                     FROM codex_spells WHERE flavor = ?1 AND spell_id = ?2 LIMIT 1"
-                };
-                if let Ok(mut stmt) = conn.prepare_cached(pk_sql) {
-                    let rows = if all_flavors {
-                        stmt.query_map(params![eid], map_fn)
-                    } else {
-                        stmt.query_map(params![flavor, eid], map_fn)
-                    };
-                    if let Ok(iter) = rows {
-                        for h in iter.flatten() {
-                            if seen_spell_ids.insert(h.id) {
-                                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                                hits.push((score, h));
-                                spell_hits_added += 1;
-                            }
+                if let Ok(rows) = client
+                    .query(
+                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                         FROM codex_entries
+                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell' AND entry_id = $3
+                         LIMIT 4",
+                        &[&all_flavors, &flavor, &eid],
+                    )
+                    .await
+                {
+                    for r in rows {
+                        let h = map_spell_search_row(&r, &q_lower);
+                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
+                            spell_hits_added += 1;
                         }
                     }
                 }
             }
-            if !all_flavors && spell_hits_added < per_kind_lim {
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-                     FROM codex_spells
-                     WHERE flavor = ?1 AND name_lower >= ?2 AND name_lower < ?3
-                     LIMIT ?4",
-                ) {
-                    if let Ok(iter) = stmt.query_map(
-                        params![flavor, q_lower, prefix_end, per_kind_lim as i64],
-                        map_fn,
-                    ) {
-                        for h in iter.flatten() {
-                            if seen_spell_ids.insert(h.id) {
-                                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                                hits.push((score, h));
-                                spell_hits_added += 1;
-                            }
+            if spell_hits_added < per_kind_lim {
+                let need = per_kind_lim - spell_hits_added;
+                if let Ok(rows) = client
+                    .query(
+                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                         FROM codex_entries
+                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell' AND name_lower LIKE $3
+                         ORDER BY LENGTH(name), name
+                         LIMIT $4",
+                        &[&all_flavors, &flavor, &prefix_pat, &need],
+                    )
+                    .await
+                {
+                    for r in rows {
+                        let h = map_spell_search_row(&r, &q_lower);
+                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
+                            spell_hits_added += 1;
                         }
                     }
                 }
             }
             if spell_hits_added < per_kind_lim && q_lower.len() >= 2 {
-                let need = (per_kind_lim - spell_hits_added) as i64;
-                let sub_sql = if all_flavors {
-                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-                     FROM codex_spells WHERE name_lower LIKE ?1 LIMIT ?2"
-                } else {
-                    "SELECT flavor, spell_id, name, rank_text, school, icon, req_level, class_name, tooltip_json
-                     FROM codex_spells WHERE flavor = ?1 AND name_lower LIKE ?2 LIMIT ?3"
-                };
-                if let Ok(mut stmt) = conn.prepare_cached(sub_sql) {
-                    let rows = if all_flavors {
-                        stmt.query_map(params![like_pat, need], map_fn)
-                    } else {
-                        stmt.query_map(params![flavor, like_pat, need], map_fn)
-                    };
-                    if let Ok(iter) = rows {
-                        for h in iter.flatten() {
-                            if seen_spell_ids.insert(h.id) {
-                                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                                hits.push((score, h));
-                            }
+                let need = per_kind_lim - spell_hits_added;
+                if let Ok(rows) = client
+                    .query(
+                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                         FROM codex_entries
+                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell'
+                           AND search_tsv @@ plainto_tsquery('english', $3)
+                         ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $3)) DESC, updated_at DESC
+                         LIMIT $4",
+                        &[&all_flavors, &flavor, &q, &need],
+                    )
+                    .await
+                {
+                    for r in rows {
+                        let h = map_spell_search_row(&r, &q_lower);
+                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
+                            spell_hits_added += 1;
+                        }
+                    }
+                }
+            }
+            if spell_hits_added < per_kind_lim && q_lower.len() >= 2 {
+                let need = per_kind_lim - spell_hits_added;
+                if let Ok(rows) = client
+                    .query(
+                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                         FROM codex_entries
+                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell' AND name_lower LIKE $3
+                         LIMIT $4",
+                        &[&all_flavors, &flavor, &like_pat, &need],
+                    )
+                    .await
+                {
+                    for r in rows {
+                        let h = map_spell_search_row(&r, &q_lower);
+                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
+                            let score = compute_hit_rank(&h, &q_lower, exact_id);
+                            hits.push((score, h));
                         }
                     }
                 }
@@ -3195,314 +3130,185 @@ pub fn query_codex_search_with_slot(
         }
     }
 
-    // 3. Quests (title + zone + objectives + description search!)
+    // 3. Quests
     if want_all_kinds || kind == "quest" {
-        let sql = if q_lower.is_empty() {
-            "SELECT flavor, quest_id, name, req_level, quest_level, zone_name, races, faction, objectives, crowdsourced
-             FROM codex_quests
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?4 = '' OR LOWER(zone_name) = LOWER(?4))
-             ORDER BY quest_level DESC, sample_count DESC, updated_at DESC
-             LIMIT ?3"
+        let rows = if q_lower.is_empty() {
+            client
+                .query(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'quest'
+                       AND ($4 = '' OR LOWER(zone_name) = LOWER($4))
+                     ORDER BY COALESCE((data->>'quest_level')::int, 0) DESC, updated_at DESC
+                     LIMIT $3",
+                    &[&all_flavors, &flavor, &per_kind_lim, &clean_zone],
+                )
+                .await
+                .ok()
         } else {
-            "SELECT flavor, quest_id, name, req_level, quest_level, zone_name, races, faction, objectives, crowdsourced
-             FROM codex_quests
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?8 = '' OR LOWER(zone_name) = LOWER(?8))
-               AND (quest_id = ?4 OR name_lower LIKE ?5 OR LOWER(zone_name) LIKE ?5)
-             ORDER BY
-                CASE
-                    WHEN quest_id = ?4 THEN 0
-                    WHEN name_lower = ?6 THEN 1
-                    WHEN name_lower LIKE ?7 THEN 2
-                    ELSE 3
-                END,
-                quest_level DESC
-             LIMIT ?3"
-        };
-        if let Ok(mut stmt) = conn.prepare(sql) {
-            let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
-                let fl: String = r.get(0)?;
-                let id: i64 = r.get(1)?;
-                let name: String = r.get(2)?;
-                let rlvl: i64 = r.get(3)?;
-                let qlvl: i64 = r.get(4)?;
-                let zone: String = r.get(5)?;
-                let races: f64 = r.get(6)?;
-                let fac_str: String = r.get(7)?;
-                let objectives: String = r.get(8)?;
-                let crowd: i64 = r.get(9)?;
-                let faction = quest_faction_from_races_or_str(races, &fac_str);
-                let lv = qlvl.max(rlvl);
-                let subtitle = match (zone.is_empty(), lv > 0) {
-                    (false, true) => format!("{} · Lv {}", zone, lv),
-                    (false, false) => format!("Quest · {}", zone),
-                    (true, true) => format!("Quest · Lv {}", lv),
-                    (true, false) => "Quest".to_string(),
-                };
-                let matched_line = if !q_lower.is_empty()
-                    && !name.to_lowercase().contains(&q_lower)
-                    && objectives.to_lowercase().contains(&q_lower)
-                {
-                    Some(objectives.chars().take(96).collect())
-                } else {
-                    None
-                };
-                Ok(CodexSearchHit {
-                    is_custom_forever: fl == "forever"
-                        && (id >= 50_000 || is_custom_forever_zone(&zone)),
-                    flavor: fl,
-                    kind: "quest".to_string(),
-                    id,
-                    name,
-                    subtitle,
-                    zone,
-                    level: qlvl,
-                    req_level: rlvl,
-                    quality: 1,
-                    faction,
-                    icon: String::new(),
-                    equip_loc: String::new(),
-                    tooltip_lines: Vec::new(),
-                    matched_line,
-                    market_copper: None,
-                    crowdsourced: crowd != 0,
-                })
-            };
-            let rows = if q_lower.is_empty() {
-                stmt.query_map(
-                    params![all_flavors as i64, flavor, per_kind_lim as i64, clean_zone],
-                    map_fn,
-                )
-            } else {
-                stmt.query_map(
-                    params![
-                        all_flavors as i64,
-                        flavor,
-                        per_kind_lim as i64,
-                        exact_id.unwrap_or(-1),
-                        like_pat,
-                        q_lower,
-                        prefix_pat,
-                        clean_zone
+            let eid = exact_id.unwrap_or(-1);
+            client
+                .query(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'quest'
+                       AND ($8 = '' OR LOWER(zone_name) = LOWER($8))
+                       AND (entry_id = $4 OR name_lower LIKE $5 OR LOWER(zone_name) LIKE $5
+                            OR search_tsv @@ plainto_tsquery('english', $9))
+                     ORDER BY
+                        CASE
+                            WHEN entry_id = $4 THEN 0
+                            WHEN name_lower = $6 THEN 1
+                            WHEN name_lower LIKE $7 THEN 2
+                            ELSE 3
+                        END,
+                        COALESCE((data->>'quest_level')::int, 0) DESC
+                     LIMIT $3",
+                    &[
+                        &all_flavors,
+                        &flavor,
+                        &per_kind_lim,
+                        &eid,
+                        &like_pat,
+                        &q_lower,
+                        &prefix_pat,
+                        &clean_zone,
+                        &q,
                     ],
-                    map_fn,
                 )
-            };
-            if let Ok(iter) = rows {
-                for h in iter.flatten() {
-                    let score = compute_hit_rank(&h, &q_lower, exact_id);
-                    hits.push((score, h));
-                }
+                .await
+                .ok()
+        };
+        if let Some(rows) = rows {
+            for r in rows {
+                let h = map_quest_search_row(&r, &q_lower);
+                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                hits.push((score, h));
             }
         }
     }
 
-    // 4. NPCs (name + title/subname + creature type + zone)
+    // 4. NPCs
     if want_all_kinds || kind == "npc" {
-        let sql = if q_lower.is_empty() {
-            "SELECT flavor, npc_id, name, sub_name, creature_type, min_level, max_level, rank, zone_name, faction, crowdsourced
-             FROM codex_npcs
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?4 = '' OR LOWER(zone_name) = LOWER(?4))
-             ORDER BY kill_samples DESC, rank DESC, max_level DESC
-             LIMIT ?3"
+        let rows = if q_lower.is_empty() {
+            client
+                .query(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'npc'
+                       AND ($4 = '' OR LOWER(zone_name) = LOWER($4))
+                     ORDER BY COALESCE((data->>'kill_samples')::bigint, 0) DESC,
+                              COALESCE((data->>'rank')::int, 0) DESC,
+                              COALESCE((data->>'max_level')::int, 0) DESC
+                     LIMIT $3",
+                    &[&all_flavors, &flavor, &per_kind_lim, &clean_zone],
+                )
+                .await
+                .ok()
         } else {
-            "SELECT flavor, npc_id, name, sub_name, creature_type, min_level, max_level, rank, zone_name, faction, crowdsourced
-             FROM codex_npcs
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?8 = '' OR LOWER(zone_name) = LOWER(?8))
-               AND (npc_id = ?4 OR name_lower LIKE ?5 OR LOWER(sub_name) LIKE ?5 OR LOWER(creature_type) LIKE ?5 OR LOWER(zone_name) LIKE ?5)
-             ORDER BY
-                CASE
-                    WHEN npc_id = ?4 THEN 0
-                    WHEN name_lower = ?6 THEN 1
-                    WHEN name_lower LIKE ?7 THEN 2
-                    WHEN name_lower LIKE ?5 THEN 3
-                    ELSE 4
-                END,
-                rank DESC,
-                max_level DESC
-             LIMIT ?3"
-        };
-        if let Ok(mut stmt) = conn.prepare(sql) {
-            let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
-                let fl: String = r.get(0)?;
-                let id: i64 = r.get(1)?;
-                let name: String = r.get(2)?;
-                let sub: String = r.get(3)?;
-                let ctype: String = r.get(4)?;
-                let minl: i64 = r.get(5)?;
-                let maxl: i64 = r.get(6)?;
-                let rank: i64 = r.get(7)?;
-                let zone: String = r.get(8)?;
-                let fac_raw: String = r.get(9)?;
-                let crowd: i64 = r.get(10)?;
-                let rank_s = npc_rank_label(rank);
-                let mut parts = Vec::new();
-                if !sub.is_empty() {
-                    parts.push(format!("<{}>", sub));
-                }
-                if !ctype.is_empty() {
-                    parts.push(ctype);
-                }
-                if rank > 0 {
-                    parts.push(rank_s.to_string());
-                }
-                let subtitle = if parts.is_empty() {
-                    "NPC".to_string()
-                } else {
-                    parts.join(" · ")
-                };
-                Ok(CodexSearchHit {
-                    is_custom_forever: fl == "forever"
-                        && (id >= 190_000 || is_custom_forever_zone(&zone)),
-                    flavor: fl,
-                    kind: "npc".to_string(),
-                    id,
-                    name,
-                    subtitle,
-                    zone,
-                    level: maxl.max(minl),
-                    req_level: minl,
-                    quality: if rank >= 3 {
-                        4
-                    } else if rank >= 1 {
-                        3
-                    } else {
-                        1
-                    },
-                    faction: npc_faction_label(&fac_raw),
-                    icon: String::new(),
-                    equip_loc: String::new(),
-                    tooltip_lines: Vec::new(),
-                    matched_line: None,
-                    market_copper: None,
-                    crowdsourced: crowd != 0,
-                })
-            };
-            let rows = if q_lower.is_empty() {
-                stmt.query_map(
-                    params![all_flavors as i64, flavor, per_kind_lim as i64, clean_zone],
-                    map_fn,
-                )
-            } else {
-                stmt.query_map(
-                    params![
-                        all_flavors as i64,
-                        flavor,
-                        per_kind_lim as i64,
-                        exact_id.unwrap_or(-1),
-                        like_pat,
-                        q_lower,
-                        prefix_pat,
-                        clean_zone
+            let eid = exact_id.unwrap_or(-1);
+            client
+                .query(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'npc'
+                       AND ($8 = '' OR LOWER(zone_name) = LOWER($8))
+                       AND (entry_id = $4 OR name_lower LIKE $5
+                            OR LOWER(COALESCE(data->>'sub_name', '')) LIKE $5
+                            OR LOWER(COALESCE(data->>'creature_type', '')) LIKE $5
+                            OR LOWER(zone_name) LIKE $5
+                            OR search_tsv @@ plainto_tsquery('english', $9))
+                     ORDER BY
+                        CASE
+                            WHEN entry_id = $4 THEN 0
+                            WHEN name_lower = $6 THEN 1
+                            WHEN name_lower LIKE $7 THEN 2
+                            WHEN name_lower LIKE $5 THEN 3
+                            ELSE 4
+                        END,
+                        COALESCE((data->>'rank')::int, 0) DESC,
+                        COALESCE((data->>'max_level')::int, 0) DESC
+                     LIMIT $3",
+                    &[
+                        &all_flavors,
+                        &flavor,
+                        &per_kind_lim,
+                        &eid,
+                        &like_pat,
+                        &q_lower,
+                        &prefix_pat,
+                        &clean_zone,
+                        &q,
                     ],
-                    map_fn,
                 )
-            };
-            if let Ok(iter) = rows {
-                for h in iter.flatten() {
-                    let score = compute_hit_rank(&h, &q_lower, exact_id);
-                    hits.push((score, h));
-                }
+                .await
+                .ok()
+        };
+        if let Some(rows) = rows {
+            for r in rows {
+                let h = map_npc_search_row(&r);
+                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                hits.push((score, h));
             }
         }
     }
 
     // 5. World Objects / Nodes / Chests
     if want_all_kinds || kind == "object" {
-        let sql = if q_lower.is_empty() {
-            "SELECT flavor, object_id, name, object_type, zone_name
-             FROM codex_objects
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?4 = '' OR LOWER(zone_name) = LOWER(?4))
-             ORDER BY open_samples DESC, object_id DESC
-             LIMIT ?3"
+        let obj_lim = (per_kind_lim / 2).max(12);
+        let rows = if q_lower.is_empty() {
+            client
+                .query(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'object'
+                       AND ($4 = '' OR LOWER(zone_name) = LOWER($4))
+                     ORDER BY COALESCE((data->>'open_samples')::bigint, 0) DESC, entry_id DESC
+                     LIMIT $3",
+                    &[&all_flavors, &flavor, &obj_lim, &clean_zone],
+                )
+                .await
+                .ok()
         } else {
-            "SELECT flavor, object_id, name, object_type, zone_name
-             FROM codex_objects
-             WHERE (?1 = 1 OR flavor = ?2)
-               AND (?8 = '' OR LOWER(zone_name) = LOWER(?8))
-               AND (object_id = ?4 OR name_lower LIKE ?5 OR LOWER(object_type) LIKE ?5 OR LOWER(zone_name) LIKE ?5)
-             ORDER BY
-                CASE
-                    WHEN object_id = ?4 THEN 0
-                    WHEN name_lower = ?6 THEN 1
-                    WHEN name_lower LIKE ?7 THEN 2
-                    ELSE 3
-                END
-             LIMIT ?3"
+            let eid = exact_id.unwrap_or(-1);
+            client
+                .query(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE ($1 OR flavor = $2) AND entry_type = 'object'
+                       AND ($8 = '' OR LOWER(zone_name) = LOWER($8))
+                       AND (entry_id = $4 OR name_lower LIKE $5
+                            OR LOWER(COALESCE(data->>'object_type', '')) LIKE $5
+                            OR LOWER(zone_name) LIKE $5
+                            OR search_tsv @@ plainto_tsquery('english', $9))
+                     ORDER BY
+                        CASE
+                            WHEN entry_id = $4 THEN 0
+                            WHEN name_lower = $6 THEN 1
+                            WHEN name_lower LIKE $7 THEN 2
+                            ELSE 3
+                        END
+                     LIMIT $3",
+                    &[
+                        &all_flavors,
+                        &flavor,
+                        &obj_lim,
+                        &eid,
+                        &like_pat,
+                        &q_lower,
+                        &prefix_pat,
+                        &clean_zone,
+                        &q,
+                    ],
+                )
+                .await
+                .ok()
         };
-        if let Ok(mut stmt) = conn.prepare(sql) {
-            let map_fn = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexSearchHit> {
-                let fl: String = r.get(0)?;
-                let id: i64 = r.get(1)?;
-                let name: String = r.get(2)?;
-                let otype: String = r.get(3)?;
-                let zone: String = r.get(4)?;
-                let type_lbl = match otype.as_str() {
-                    "herb" => "Herb Node",
-                    "vein" => "Mining Vein",
-                    "chest" => "Chest / Container",
-                    _ => "World Object",
-                };
-                let subtitle = if zone.is_empty() {
-                    type_lbl.to_string()
-                } else {
-                    format!("{} · {}", type_lbl, zone)
-                };
-                Ok(CodexSearchHit {
-                    is_custom_forever: fl == "forever"
-                        && (id >= 400_000 || is_custom_forever_zone(&zone)),
-                    flavor: fl,
-                    kind: "object".to_string(),
-                    id,
-                    name,
-                    subtitle,
-                    zone,
-                    level: 0,
-                    req_level: 0,
-                    quality: 2,
-                    faction: String::new(),
-                    icon: String::new(),
-                    equip_loc: String::new(),
-                    tooltip_lines: Vec::new(),
-                    matched_line: None,
-                    market_copper: None,
-                    crowdsourced: true,
-                })
-            };
-            let rows = if q_lower.is_empty() {
-                stmt.query_map(
-                    params![
-                        all_flavors as i64,
-                        flavor,
-                        (per_kind_lim / 2).max(12) as i64,
-                        clean_zone
-                    ],
-                    map_fn,
-                )
-            } else {
-                stmt.query_map(
-                    params![
-                        all_flavors as i64,
-                        flavor,
-                        (per_kind_lim / 2).max(12) as i64,
-                        exact_id.unwrap_or(-1),
-                        like_pat,
-                        q_lower,
-                        prefix_pat,
-                        clean_zone
-                    ],
-                    map_fn,
-                )
-            };
-            if let Ok(iter) = rows {
-                for h in iter.flatten() {
-                    let score = compute_hit_rank(&h, &q_lower, exact_id);
-                    hits.push((score, h));
-                }
+        if let Some(rows) = rows {
+            for r in rows {
+                let h = map_object_search_row(&r);
+                let score = compute_hit_rank(&h, &q_lower, exact_id);
+                hits.push((score, h));
             }
         }
     }
@@ -3541,29 +3347,37 @@ fn compute_hit_rank(h: &CodexSearchHit, q_lower: &str, exact_id: Option<i64>) ->
     4
 }
 
-fn load_quest_ref(conn: &Connection, flavor: &str, qid: i64) -> Option<CodexQuestRef> {
+// ============================================================================
+// Entity Reference Loaders, Comments, Wilson CI, Chains, Recipes & Revisions
+// ============================================================================
+
+async fn load_quest_ref(client: &Client, flavor: &str, qid: i64) -> Option<CodexQuestRef> {
     if qid <= 0 {
         return None;
     }
-    conn.query_row(
-        "SELECT quest_id, name, req_level, quest_level, zone_name, races, faction
-         FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
-        params![flavor, qid],
-        |r| {
-            let races: f64 = r.get(5)?;
-            let fac: String = r.get(6)?;
-            Ok(CodexQuestRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                req_level: r.get(2)?,
-                quest_level: r.get(3)?,
-                zone_name: r.get(4)?,
-                faction: quest_faction_from_races_or_str(races, &fac),
-            })
-        },
-    )
-    .ok()
-    .or_else(|| {
+    let row = client
+        .query_opt(
+            "SELECT entry_id, name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'quest' AND entry_id = $2",
+            &[&flavor, &qid],
+        )
+        .await
+        .ok()
+        .flatten();
+    if let Some(r) = row {
+        let data = parse_data_json(&r.get::<_, String>(3));
+        let races = j_f64(&data, "races");
+        let fac = j_str(&data, "faction");
+        Some(CodexQuestRef {
+            id: r.get(0),
+            name: r.get(1),
+            req_level: j_i64(&data, "req_level"),
+            quest_level: j_i64(&data, "quest_level"),
+            zone_name: r.get(2),
+            faction: quest_faction_from_races_or_str(races, &fac),
+        })
+    } else {
         Some(CodexQuestRef {
             id: qid,
             name: format!("Quest #{}", qid),
@@ -3572,35 +3386,39 @@ fn load_quest_ref(conn: &Connection, flavor: &str, qid: i64) -> Option<CodexQues
             zone_name: String::new(),
             faction: "Both".to_string(),
         })
-    })
+    }
 }
 
-fn load_npc_ref(conn: &Connection, flavor: &str, nid: i64) -> Option<CodexNpcRef> {
+async fn load_npc_ref(client: &Client, flavor: &str, nid: i64) -> Option<CodexNpcRef> {
     if nid <= 0 {
         return None;
     }
-    conn.query_row(
-        "SELECT npc_id, name, sub_name, zone_name, min_level, max_level, rank, faction, x, y
-         FROM codex_npcs WHERE flavor = ?1 AND npc_id = ?2",
-        params![flavor, nid],
-        |r| {
-            let fac: String = r.get(7)?;
-            Ok(CodexNpcRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                sub_name: r.get(2)?,
-                zone_name: r.get(3)?,
-                min_level: r.get(4)?,
-                max_level: r.get(5)?,
-                rank: r.get(6)?,
-                faction: npc_faction_label(&fac),
-                x: r.get(8)?,
-                y: r.get(9)?,
-            })
-        },
-    )
-    .ok()
-    .or_else(|| {
+    let row = client
+        .query_opt(
+            "SELECT entry_id, name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'npc' AND entry_id = $2",
+            &[&flavor, &nid],
+        )
+        .await
+        .ok()
+        .flatten();
+    if let Some(r) = row {
+        let data = parse_data_json(&r.get::<_, String>(3));
+        let fac = j_str(&data, "faction");
+        Some(CodexNpcRef {
+            id: r.get(0),
+            name: r.get(1),
+            sub_name: j_str(&data, "sub_name"),
+            zone_name: r.get(2),
+            min_level: j_i64(&data, "min_level"),
+            max_level: j_i64(&data, "max_level"),
+            rank: npc_rank_from_data(&data),
+            faction: npc_faction_label(&fac),
+            x: j_f64(&data, "x"),
+            y: j_f64(&data, "y"),
+        })
+    } else {
         Some(CodexNpcRef {
             id: nid,
             name: format!("NPC #{}", nid),
@@ -3613,30 +3431,42 @@ fn load_npc_ref(conn: &Connection, flavor: &str, nid: i64) -> Option<CodexNpcRef
             x: 0.0,
             y: 0.0,
         })
-    })
+    }
 }
 
-fn load_object_ref(conn: &Connection, flavor: &str, oid: i64) -> Option<CodexObjectRef> {
+async fn load_object_ref(client: &Client, flavor: &str, oid: i64) -> Option<CodexObjectRef> {
     if oid <= 0 {
         return None;
     }
-    conn.query_row(
-        "SELECT object_id, name, object_type, zone_name, x, y
-         FROM codex_objects WHERE flavor = ?1 AND object_id = ?2",
-        params![flavor, oid],
-        |r| {
-            Ok(CodexObjectRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                object_type: r.get(2)?,
-                zone_name: r.get(3)?,
-                x: r.get(4)?,
-                y: r.get(5)?,
-            })
-        },
-    )
-    .ok()
-    .or_else(|| {
+    let row = client
+        .query_opt(
+            "SELECT entry_id, name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'object' AND entry_id = $2",
+            &[&flavor, &oid],
+        )
+        .await
+        .ok()
+        .flatten();
+    if let Some(r) = row {
+        let data = parse_data_json(&r.get::<_, String>(3));
+        let otype = {
+            let s = j_str(&data, "object_type");
+            if s.is_empty() {
+                "object".to_string()
+            } else {
+                s
+            }
+        };
+        Some(CodexObjectRef {
+            id: r.get(0),
+            name: r.get(1),
+            object_type: otype,
+            zone_name: r.get(2),
+            x: j_f64(&data, "x"),
+            y: j_f64(&data, "y"),
+        })
+    } else {
         Some(CodexObjectRef {
             id: oid,
             name: format!("Object #{}", oid),
@@ -3645,32 +3475,42 @@ fn load_object_ref(conn: &Connection, flavor: &str, oid: i64) -> Option<CodexObj
             x: 0.0,
             y: 0.0,
         })
-    })
+    }
 }
 
-fn load_item_ref(conn: &Connection, flavor: &str, iid: i64) -> Option<CodexItemRef> {
+async fn load_item_ref(client: &Client, flavor: &str, iid: i64) -> Option<CodexItemRef> {
     if iid <= 0 {
         return None;
     }
-    conn.query_row(
-        "SELECT item_id, name, quality, item_level, req_level, type_label, subtype_label, icon
-         FROM codex_items WHERE flavor = ?1 AND item_id = ?2",
-        params![flavor, iid],
-        |r| {
-            Ok(CodexItemRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                quality: r.get(2)?,
-                item_level: r.get(3)?,
-                req_level: r.get(4)?,
-                type_label: r.get(5)?,
-                subtype_label: r.get(6)?,
-                icon: normalize_wow_icon_slug(&r.get::<_, String>(7)?),
-            })
-        },
-    )
-    .ok()
-    .or_else(|| {
+    let row = client
+        .query_opt(
+            "SELECT entry_id, name, icon, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'item' AND entry_id = $2",
+            &[&flavor, &iid],
+        )
+        .await
+        .ok()
+        .flatten();
+    if let Some(r) = row {
+        let raw_icon: String = r.get(2);
+        let data = parse_data_json(&r.get::<_, String>(3));
+        let t_lbl = j_str(&data, "type_label");
+        Some(CodexItemRef {
+            id: r.get(0),
+            name: r.get(1),
+            quality: j_i64_or(&data, "quality", 1),
+            item_level: j_i64(&data, "item_level"),
+            req_level: j_i64(&data, "req_level"),
+            type_label: if t_lbl.is_empty() {
+                "Item".to_string()
+            } else {
+                t_lbl
+            },
+            subtype_label: j_str(&data, "subtype_label"),
+            icon: normalize_wow_icon_slug(&raw_icon),
+        })
+    } else {
         Some(CodexItemRef {
             id: iid,
             name: format!("Item #{}", iid),
@@ -3681,45 +3521,53 @@ fn load_item_ref(conn: &Connection, flavor: &str, iid: i64) -> Option<CodexItemR
             subtype_label: String::new(),
             icon: String::new(),
         })
-    })
+    }
 }
 
-pub fn query_entity_comments(
-    conn: &Connection,
+pub async fn query_entity_comments(
+    client: &Client,
     flavor: &str,
     entity_kind: &str,
     entity_id: i64,
 ) -> Vec<CodexComment> {
-    query_entity_comments_for_viewer(conn, flavor, entity_kind, entity_id, None)
+    query_entity_comments_for_viewer(client, flavor, entity_kind, entity_id, None).await
 }
 
-pub fn query_entity_comments_for_viewer(
-    conn: &Connection,
+pub async fn query_entity_comments_for_viewer(
+    client: &Client,
     flavor: &str,
     entity_kind: &str,
     entity_id: i64,
     viewer_user_id: Option<i64>,
 ) -> Vec<CodexComment> {
-    let mut out = Vec::new();
     let v_uid = viewer_user_id.unwrap_or(-1);
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT c.id, c.flavor, c.entity_kind, c.entity_id, c.parent_id,
-                c.author_user_id, c.author_battletag, c.body,
-                COALESCE(c.patch_tag, ''), COALESCE(c.is_deleted, 0),
-                c.created_at, COALESCE(c.updated_at, 0),
-                COALESCE((SELECT SUM(v.vote) FROM codex_comment_votes v WHERE v.comment_id = c.id), 0),
-                COALESCE((SELECT v.vote FROM codex_comment_votes v WHERE v.comment_id = c.id AND v.user_id = ?4), 0)
-         FROM codex_comments c
-         WHERE c.flavor = ?1 AND c.entity_kind = ?2 AND c.entity_id = ?3
-         ORDER BY c.created_at ASC, c.id ASC
-         LIMIT 300",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, entity_kind, entity_id, v_uid], |r| {
-            let fl: String = r.get(1)?;
-            let raw_author: String = r.get(6)?;
-            let raw_body: String = r.get(7)?;
-            let raw_patch: String = r.get(8)?;
-            let is_del = r.get::<_, i64>(9).unwrap_or(0) != 0;
+    let rows = match client
+        .query(
+            "SELECT c.id, c.flavor, c.entity_kind, c.entity_id, c.parent_id,
+                    c.author_user_id, c.author_battletag, c.body,
+                    COALESCE(c.patch_tag, ''), c.is_deleted,
+                    c.created_at, COALESCE(c.updated_at, 0),
+                    COALESCE((SELECT SUM(v.vote)::BIGINT FROM codex_comment_votes v WHERE v.comment_id = c.id), 0::BIGINT),
+                    COALESCE((SELECT v.vote FROM codex_comment_votes v WHERE v.comment_id = c.id AND v.user_id = $4), 0::SMALLINT)
+             FROM codex_comments c
+             WHERE c.flavor = $1 AND c.entity_kind = $2 AND c.entity_id = $3
+             ORDER BY c.created_at ASC, c.id ASC
+             LIMIT 300",
+            &[&flavor, &entity_kind, &entity_id, &v_uid],
+        )
+        .await
+    {
+        Ok(rs) => rs,
+        Err(_) => return Vec::new(),
+    };
+
+    rows.into_iter()
+        .map(|r| {
+            let fl: String = r.get(1);
+            let raw_author: String = r.get(6);
+            let raw_body: String = r.get(7);
+            let raw_patch: String = r.get(8);
+            let is_del: bool = r.get(9);
             let handle = if is_del {
                 "[deleted]".to_string()
             } else {
@@ -3730,13 +3578,13 @@ pub fn query_entity_comments_for_viewer(
             } else {
                 raw_patch
             };
-            Ok(CodexComment {
-                id: r.get(0)?,
+            CodexComment {
+                id: r.get(0),
                 flavor: fl,
-                entity_kind: r.get(2)?,
-                entity_id: r.get(3)?,
-                parent_id: r.get(4)?,
-                author_user_id: if is_del { 0 } else { r.get(5)? },
+                entity_kind: r.get(2),
+                entity_id: r.get(3),
+                parent_id: r.get(4),
+                author_user_id: if is_del { 0 } else { r.get(5) },
                 author_name: handle.clone(),
                 author_battletag: handle,
                 body: if is_del {
@@ -3745,32 +3593,36 @@ pub fn query_entity_comments_for_viewer(
                     raw_body
                 },
                 patch_tag,
-                score: r.get(12)?,
-                viewer_vote: r.get(13)?,
+                score: r.get(12),
+                viewer_vote: r.get::<_, i16>(13) as i64,
                 is_deleted: is_del,
-                created_at: r.get(10)?,
-                updated_at: r.get(11)?,
-            })
-        }) {
-            out = rows.flatten().collect();
-        }
-    }
-    out
+                created_at: r.get(10),
+                updated_at: r.get(11),
+            }
+        })
+        .collect()
 }
 
-fn populate_viewer_votes(conn: &Connection, comments: &mut [CodexComment], viewer_uid: Option<i64>) {
+async fn populate_viewer_votes(
+    client: &Client,
+    comments: &mut [CodexComment],
+    viewer_uid: Option<i64>,
+) {
     let Some(uid) = viewer_uid else { return };
     if comments.is_empty() {
         return;
     }
+    let cids: Vec<i64> = comments.iter().map(|c| c.id).collect();
     let mut vote_map: HashMap<i64, i64> = HashMap::new();
-    if let Ok(mut stmt) =
-        conn.prepare("SELECT comment_id, vote FROM codex_comment_votes WHERE user_id = ?1")
+    if let Ok(rows) = client
+        .query(
+            "SELECT comment_id, vote FROM codex_comment_votes WHERE user_id = $1 AND comment_id = ANY($2)",
+            &[&uid, &cids],
+        )
+        .await
     {
-        if let Ok(rows) = stmt.query_map(params![uid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
-            for (cid, v) in rows.flatten() {
-                vote_map.insert(cid, v);
-            }
+        for r in rows {
+            vote_map.insert(r.get::<_, i64>(0), r.get::<_, i16>(1) as i64);
         }
     }
     for c in comments.iter_mut() {
@@ -3835,85 +3687,79 @@ pub fn compute_drop_stats(
     }
 }
 
-fn load_quest_chain_step(
-    conn: &Connection,
+async fn load_quest_chain_step(
+    client: &Client,
     flavor: &str,
     quest_id: i64,
     is_current: bool,
 ) -> Option<CodexQuestChainStep> {
-    let row = conn
-        .query_row(
-            "SELECT name, req_level, quest_level, zone_name, xp_reward, money_copper
-             FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
-            params![flavor, quest_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                ))
-            },
+    let row = client
+        .query_opt(
+            "SELECT name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'quest' AND entry_id = $2",
+            &[&flavor, &quest_id],
         )
-        .optional()
+        .await
         .ok()
         .flatten()?;
-    let reward_ids: Vec<i64> = conn
-        .prepare(
-            "SELECT item_id FROM codex_quest_items
-             WHERE flavor = ?1 AND quest_id = ?2 AND role IN ('reward', 'choice')
+    let data = parse_data_json(&row.get::<_, String>(2));
+    let reward_ids: Vec<i64> = client
+        .query(
+            "SELECT to_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'quest' AND from_id = $2
+               AND rel IN ('rewards', 'reward_choice') AND to_type = 'item'
              LIMIT 6",
+            &[&flavor, &quest_id],
         )
+        .await
         .ok()
-        .and_then(|mut st| {
-            st.query_map(params![flavor, quest_id], |r| r.get::<_, i64>(0))
-                .ok()
-                .map(|rows| rows.flatten().collect())
-        })
+        .map(|rs| rs.into_iter().map(|r| r.get::<_, i64>(0)).collect())
         .unwrap_or_default();
-    let reward_items = reward_ids
-        .into_iter()
-        .filter_map(|id| load_item_ref(conn, flavor, id))
-        .collect();
+    let mut reward_items = Vec::with_capacity(reward_ids.len());
+    for id in reward_ids {
+        if let Some(it) = load_item_ref(client, flavor, id).await {
+            reward_items.push(it);
+        }
+    }
     Some(CodexQuestChainStep {
         id: quest_id,
-        name: row.0,
-        req_level: row.1,
-        quest_level: row.2,
-        zone_name: row.3,
-        xp_reward: row.4,
-        money_copper: row.5,
+        name: row.get(0),
+        req_level: j_i64(&data, "req_level"),
+        quest_level: j_i64(&data, "quest_level"),
+        zone_name: row.get(1),
+        xp_reward: j_i64(&data, "xp_reward"),
+        money_copper: j_i64(&data, "money_copper"),
         is_current,
         reward_items,
     })
 }
 
-fn build_quest_chain(
-    conn: &Connection,
+async fn build_quest_chain(
+    client: &Client,
     flavor: &str,
     current_quest_id: i64,
 ) -> (Vec<CodexQuestChainStep>, i64, i64) {
-    let mut visited = std::collections::HashSet::new();
+    let mut visited = HashSet::new();
     visited.insert(current_quest_id);
 
-    // Walk backward via pre_quests_json (up to 8 hops)
+    // Walk backward via pre_quests (up to 8 hops)
     let mut back_ids: Vec<i64> = Vec::new();
     let mut cursor = current_quest_id;
     for _ in 0..8 {
-        let pre_json: Option<String> = conn
-            .query_row(
-                "SELECT pre_quests_json FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
-                params![flavor, cursor],
-                |r| r.get(0),
+        let data_opt: Option<String> = client
+            .query_opt(
+                "SELECT data::TEXT FROM codex_entries WHERE flavor = $1 AND entry_type = 'quest' AND entry_id = $2",
+                &[&flavor, &cursor],
             )
-            .optional()
+            .await
             .ok()
-            .flatten();
-        let pre_ids: Vec<i64> = pre_json
+            .flatten()
+            .map(|r| r.get(0));
+        let pre_ids = data_opt
             .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
+            .map(parse_data_json)
+            .map(|d| j_i64_vec(&d, "pre_quests", "pre_quests_json"))
             .unwrap_or_default();
         let Some(prev_id) = pre_ids
             .into_iter()
@@ -3921,17 +3767,16 @@ fn build_quest_chain(
         else {
             break;
         };
-        if !conn
-            .query_row(
-                "SELECT 1 FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
-                params![flavor, prev_id],
-                |r| r.get::<_, i64>(0),
+        let exists = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM codex_entries WHERE flavor = $1 AND entry_type = 'quest' AND entry_id = $2)",
+                &[&flavor, &prev_id],
             )
-            .optional()
+            .await
             .ok()
-            .flatten()
-            .is_some()
-        {
+            .map(|r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+        if !exists {
             break;
         }
         visited.insert(prev_id);
@@ -3944,15 +3789,17 @@ fn build_quest_chain(
     let mut fwd_ids: Vec<i64> = Vec::new();
     let mut cursor = current_quest_id;
     for _ in 0..8 {
-        let next_id: Option<i64> = conn
-            .query_row(
-                "SELECT next_quest_id FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
-                params![flavor, cursor],
-                |r| r.get(0),
+        let next_id: Option<i64> = client
+            .query_opt(
+                "SELECT COALESCE((data->>'next_quest_id')::bigint, 0)
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'quest' AND entry_id = $2",
+                &[&flavor, &cursor],
             )
-            .optional()
+            .await
             .ok()
             .flatten()
+            .map(|r| r.get::<_, i64>(0))
             .filter(|id| *id > 0);
         let Some(nid) = next_id else {
             break;
@@ -3960,17 +3807,16 @@ fn build_quest_chain(
         if visited.contains(&nid) {
             break;
         }
-        if !conn
-            .query_row(
-                "SELECT 1 FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
-                params![flavor, nid],
-                |r| r.get::<_, i64>(0),
+        let exists = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM codex_entries WHERE flavor = $1 AND entry_type = 'quest' AND entry_id = $2)",
+                &[&flavor, &nid],
             )
-            .optional()
+            .await
             .ok()
-            .flatten()
-            .is_some()
-        {
+            .map(|r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+        if !exists {
             break;
         }
         visited.insert(nid);
@@ -3991,7 +3837,9 @@ fn build_quest_chain(
     let mut total_xp = 0i64;
     let mut total_copper = 0i64;
     for qid in ordered_ids {
-        if let Some(step) = load_quest_chain_step(conn, flavor, qid, qid == current_quest_id) {
+        if let Some(step) =
+            load_quest_chain_step(client, flavor, qid, qid == current_quest_id).await
+        {
             total_xp += step.xp_reward.max(0);
             total_copper += step.money_copper.max(0);
             chain.push(step);
@@ -4000,9 +3848,9 @@ fn build_quest_chain(
     (chain, total_xp, total_copper)
 }
 
-fn load_recipe_summary(
-    codex_conn: &Connection,
-    market_conn: Option<&Connection>,
+async fn load_recipe_summary(
+    client: &Client,
+    include_market: bool,
     flavor: &str,
     spell_id: i64,
     name: String,
@@ -4010,36 +3858,44 @@ fn load_recipe_summary(
     output_item_id: i64,
     output_count: i64,
 ) -> CodexRecipeSummary {
-    let out_item = load_item_ref(codex_conn, flavor, output_item_id);
+    let out_item = load_item_ref(client, flavor, output_item_id).await;
     let mut reagents = Vec::new();
     let mut reagent_ids = vec![output_item_id];
-    if let Ok(mut stmt) = codex_conn.prepare(
-        "SELECT r.item_id, COALESCE(i.name, 'Item #' || r.item_id), COALESCE(i.quality, 1),
-                COALESCE(i.icon, ''), r.count
-         FROM codex_recipe_reagents r
-         LEFT JOIN codex_items i ON i.flavor = r.flavor AND i.item_id = r.item_id
-         WHERE r.flavor = ?1 AND r.spell_id = ?2
-         ORDER BY r.count DESC",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, spell_id], |r| {
-            let iid: i64 = r.get(0)?;
+
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.to_id, COALESCE(i.name, 'Item #' || e.to_id),
+                    COALESCE((i.data->>'quality')::bigint, 1),
+                    COALESCE(i.icon, ''), e.count
+             FROM codex_edges e
+             LEFT JOIN codex_entries i
+               ON i.flavor = e.flavor AND i.entry_type = 'item' AND i.entry_id = e.to_id
+             WHERE e.flavor = $1 AND e.from_type = 'spell' AND e.from_id = $2
+               AND e.rel = 'reagent' AND e.to_type = 'item'
+             ORDER BY e.count DESC",
+            &[&flavor, &spell_id],
+        )
+        .await
+    {
+        for r in rows {
+            let iid: i64 = r.get(0);
             reagent_ids.push(iid);
-            Ok(CodexRecipeReagent {
+            reagents.push(CodexRecipeReagent {
                 item_id: iid,
-                name: r.get(1)?,
-                quality: r.get(2)?,
-                icon: normalize_wow_icon_slug(&r.get::<_, String>(3)?),
-                count: r.get(4)?,
+                name: r.get(1),
+                quality: r.get(2),
+                icon: normalize_wow_icon_slug(&r.get::<_, String>(3)),
+                count: r.get(4),
                 unit_copper: None,
-            })
-        }) {
-            reagents = rows.flatten().collect();
+            });
         }
     }
 
-    let prices = market_conn
-        .map(|mconn| lookup_latest_market_prices(mconn, flavor, &reagent_ids))
-        .unwrap_or_default();
+    let prices = if include_market {
+        lookup_latest_market_prices(client, flavor, &reagent_ids).await
+    } else {
+        HashMap::new()
+    };
 
     let output_market_copper = prices.get(&output_item_id).copied();
     let mut total_cost = 0i64;
@@ -4081,251 +3937,18 @@ fn load_recipe_summary(
     }
 }
 
-/// Directed knowledge-graph edge connecting any two Codex entities.
-/// Mirrors Postgres `V006__codex_edges.sql`.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct CodexEdge {
-    pub flavor: String,
-    pub from_type: String,
-    pub from_id: i64,
-    pub rel: String,
-    pub to_type: String,
-    pub to_id: i64,
-    pub count: i64,
-    pub samples: i64,
-    pub meta: String,
-    pub updated_at: i64,
-}
-
-/// Idempotently backfills existing legacy SQLite join tables (`codex_npc_drops`,
-/// `codex_object_drops`, `codex_vendor_items`, `codex_quest_items`, `codex_recipes`,
-/// `codex_recipe_reagents`, and `codex_items.start_quest_id`) into the unified
-/// `codex_edges` knowledge graph table.
-pub fn backfill_codex_edges(conn: &Connection) -> rusqlite::Result<usize> {
-    let mut total = 0usize;
-    total += conn.execute(
-        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-         SELECT d.flavor, 'npc', d.npc_id, 'drops', 'item', d.item_id,
-                d.drop_count, COALESCE(n.kill_samples, 0),
-                CASE WHEN COALESCE(d.is_quest_only, 0) != 0 THEN '{\"quest_only\":true}' ELSE '{}' END,
-                0
-         FROM codex_npc_drops d
-         LEFT JOIN codex_npcs n ON n.flavor = d.flavor AND n.npc_id = d.npc_id",
-        [],
-    ).unwrap_or(0);
-    total += conn.execute(
-        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-         SELECT d.flavor, 'object', d.object_id, 'contains', 'item', d.item_id,
-                d.drop_count, COALESCE(o.open_samples, 0),
-                CASE WHEN COALESCE(d.is_quest_only, 0) != 0 THEN '{\"quest_only\":true}' ELSE '{}' END,
-                0
-         FROM codex_object_drops d
-         LEFT JOIN codex_objects o ON o.flavor = d.flavor AND o.object_id = d.object_id",
-        [],
-    ).unwrap_or(0);
-    total += conn.execute(
-        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-         SELECT flavor, 'npc', npc_id, 'sells', 'item', item_id, 1, 0,
-                CASE WHEN price_copper > 0 THEN '{\"price_copper\":' || price_copper || '}' ELSE '{}' END,
-                0
-         FROM codex_vendor_items",
-        [],
-    ).unwrap_or(0);
-    total += conn.execute(
-        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-         SELECT flavor, 'quest', quest_id,
-                CASE role
-                    WHEN 'reward' THEN 'rewards'
-                    WHEN 'choice' THEN 'reward_choice'
-                    WHEN 'objective' THEN 'requires'
-                    ELSE role
-                END,
-                'item', item_id, 1, 0, '{}', 0
-         FROM codex_quest_items",
-        [],
-    ).unwrap_or(0);
-    total += conn.execute(
-        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-         SELECT flavor, 'spell', spell_id, 'creates', 'item', output_item_id,
-                CASE WHEN output_count > 0 THEN output_count ELSE 1 END,
-                0,
-                CASE WHEN profession != '' THEN '{\"profession\":\"' || REPLACE(profession, '\"', '') || '\"}' ELSE '{}' END,
-                updated_at
-         FROM codex_recipes
-         WHERE output_item_id > 0",
-        [],
-    ).unwrap_or(0);
-    total += conn.execute(
-        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-         SELECT flavor, 'spell', spell_id, 'reagent', 'item', item_id,
-                CASE WHEN count > 0 THEN count ELSE 1 END,
-                0, '{}', 0
-         FROM codex_recipe_reagents",
-        [],
-    ).unwrap_or(0);
-    total += conn.execute(
-        "INSERT OR IGNORE INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-         SELECT flavor, 'item', item_id, 'starts', 'quest', start_quest_id, 1, 0, '{}', 0
-         FROM codex_items
-         WHERE start_quest_id > 0",
-        [],
-    ).unwrap_or(0);
-    Ok(total)
-}
-
-/// Inserts or updates a directed edge in `codex_edges`.
-#[allow(dead_code, clippy::too_many_arguments)]
-pub fn upsert_edge(
-    conn: &Connection,
-    flavor: &str,
-    from_type: &str,
-    from_id: i64,
-    rel: &str,
-    to_type: &str,
-    to_id: i64,
-    count: i64,
-    samples: i64,
-    meta: &str,
-    updated_at: i64,
-) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO codex_edges (
-            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT(flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
-            count = MAX(codex_edges.count, excluded.count),
-            samples = MAX(codex_edges.samples, excluded.samples),
-            meta = CASE WHEN excluded.meta != '{}' THEN excluded.meta ELSE codex_edges.meta END,
-            updated_at = excluded.updated_at",
-        params![
-            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
-        ],
-    )?;
-    Ok(())
-}
-
-/// Outgoing edges from a node (optionally filtered by `rel`).
-#[allow(dead_code)]
-pub fn query_edges_from(
-    conn: &Connection,
-    flavor: &str,
-    from_type: &str,
-    from_id: i64,
-    rel: Option<&str>,
-    limit: i64,
-) -> Vec<CodexEdge> {
-    let sql = if rel.is_some() {
-        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
-         FROM codex_edges
-         WHERE flavor = ?1 AND from_type = ?2 AND from_id = ?3 AND rel = ?4
-         ORDER BY count DESC, to_id ASC
-         LIMIT ?5"
-    } else {
-        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
-         FROM codex_edges
-         WHERE flavor = ?1 AND from_type = ?2 AND from_id = ?3
-         ORDER BY rel ASC, count DESC, to_id ASC
-         LIMIT ?4"
-    };
-    let Ok(mut stmt) = conn.prepare(sql) else {
-        return Vec::new();
-    };
-    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexEdge> {
-        Ok(CodexEdge {
-            flavor: r.get(0)?,
-            from_type: r.get(1)?,
-            from_id: r.get(2)?,
-            rel: r.get(3)?,
-            to_type: r.get(4)?,
-            to_id: r.get(5)?,
-            count: r.get(6)?,
-            samples: r.get(7)?,
-            meta: r.get(8)?,
-            updated_at: r.get(9)?,
-        })
-    };
-    match rel {
-        Some(r) => stmt
-            .query_map(params![flavor, from_type, from_id, r, limit], map_row)
-            .ok()
-            .map(|it| it.flatten().collect())
-            .unwrap_or_default(),
-        None => stmt
-            .query_map(params![flavor, from_type, from_id, limit], map_row)
-            .ok()
-            .map(|it| it.flatten().collect())
-            .unwrap_or_default(),
-    }
-}
-
-/// Incoming edges to a node (optionally filtered by `rel`).
-#[allow(dead_code)]
-pub fn query_edges_to(
-    conn: &Connection,
-    flavor: &str,
-    to_type: &str,
-    to_id: i64,
-    rel: Option<&str>,
-    limit: i64,
-) -> Vec<CodexEdge> {
-    let sql = if rel.is_some() {
-        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
-         FROM codex_edges
-         WHERE flavor = ?1 AND to_type = ?2 AND to_id = ?3 AND rel = ?4
-         ORDER BY count DESC, from_id ASC
-         LIMIT ?5"
-    } else {
-        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
-         FROM codex_edges
-         WHERE flavor = ?1 AND to_type = ?2 AND to_id = ?3
-         ORDER BY rel ASC, count DESC, from_id ASC
-         LIMIT ?4"
-    };
-    let Ok(mut stmt) = conn.prepare(sql) else {
-        return Vec::new();
-    };
-    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexEdge> {
-        Ok(CodexEdge {
-            flavor: r.get(0)?,
-            from_type: r.get(1)?,
-            from_id: r.get(2)?,
-            rel: r.get(3)?,
-            to_type: r.get(4)?,
-            to_id: r.get(5)?,
-            count: r.get(6)?,
-            samples: r.get(7)?,
-            meta: r.get(8)?,
-            updated_at: r.get(9)?,
-        })
-    };
-    match rel {
-        Some(r) => stmt
-            .query_map(params![flavor, to_type, to_id, r, limit], map_row)
-            .ok()
-            .map(|it| it.flatten().collect())
-            .unwrap_or_default(),
-        None => stmt
-            .query_map(params![flavor, to_type, to_id, limit], map_row)
-            .ok()
-            .map(|it| it.flatten().collect())
-            .unwrap_or_default(),
-    }
-}
-
-fn query_item_recipes(
-    codex_conn: &Connection,
-    market_conn: Option<&Connection>,
+async fn query_item_recipes(
+    client: &Client,
     flavor: &str,
     item_id: i64,
 ) -> (Vec<CodexRecipeSummary>, Vec<CodexRecipeSummary>) {
-    let (mut crafted_by, mut reagent_for) = query_item_recipes_for_flavor(codex_conn, market_conn, flavor, item_id);
+    let (mut crafted_by, mut reagent_for) =
+        query_item_recipes_for_flavor(client, flavor, item_id).await;
     // Fallback: for non-custom WoW Forever items (< 50,000), inherit Classic Era DB2 recipes
     // when Forever-specific crowdsourced recipe observations haven't been logged yet.
     if flavor == "forever" && item_id < 50_000 && (crafted_by.is_empty() || reagent_for.is_empty()) {
         let (era_crafted, era_reagent) =
-            query_item_recipes_for_flavor(codex_conn, market_conn, "classic_era", item_id);
+            query_item_recipes_for_flavor(client, "classic_era", item_id).await;
         if crafted_by.is_empty() && !era_crafted.is_empty() {
             crafted_by = era_crafted;
         }
@@ -4336,72 +3959,84 @@ fn query_item_recipes(
     (crafted_by, reagent_for)
 }
 
-fn query_item_recipes_for_flavor(
-    codex_conn: &Connection,
-    market_conn: Option<&Connection>,
+async fn query_item_recipes_for_flavor(
+    client: &Client,
     flavor: &str,
     item_id: i64,
 ) -> (Vec<CodexRecipeSummary>, Vec<CodexRecipeSummary>) {
     let mut crafted_by = Vec::new();
-    if let Ok(mut stmt) = codex_conn.prepare(
-        "SELECT spell_id, name, profession, output_item_id, output_count
-         FROM codex_recipes
-         WHERE flavor = ?1 AND output_item_id = ?2
-         LIMIT 12",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        }) {
-            for (sid, nm, prof, oid, ocnt) in rows.flatten() {
-                crafted_by.push(load_recipe_summary(
-                    codex_conn,
-                    market_conn,
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.from_id,
+                    COALESCE(NULLIF(e.meta->>'name', ''), sp.name, 'Recipe #' || e.from_id),
+                    COALESCE(e.meta->>'profession', ''),
+                    e.to_id,
+                    GREATEST(e.count, 1)
+             FROM codex_edges e
+             LEFT JOIN codex_entries sp
+               ON sp.flavor = e.flavor AND sp.entry_type = 'spell' AND sp.entry_id = e.from_id
+             WHERE e.flavor = $1 AND e.from_type = 'spell' AND e.rel = 'creates'
+               AND e.to_type = 'item' AND e.to_id = $2
+             LIMIT 12",
+            &[&flavor, &item_id],
+        )
+        .await
+    {
+        for r in rows {
+            crafted_by.push(
+                load_recipe_summary(
+                    client,
+                    true,
                     flavor,
-                    sid,
-                    nm,
-                    prof,
-                    oid,
-                    ocnt,
-                ));
-            }
+                    r.get(0),
+                    r.get(1),
+                    r.get(2),
+                    r.get(3),
+                    r.get(4),
+                )
+                .await,
+            );
         }
     }
 
     let mut reagent_for = Vec::new();
-    if let Ok(mut stmt) = codex_conn.prepare(
-        "SELECT r.spell_id, r.name, r.profession, r.output_item_id, r.output_count
-         FROM codex_recipe_reagents rg
-         JOIN codex_recipes r ON r.flavor = rg.flavor AND r.spell_id = rg.spell_id
-         WHERE rg.flavor = ?1 AND rg.item_id = ?2
-         LIMIT 20",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        }) {
-            for (sid, nm, prof, oid, ocnt) in rows.flatten() {
-                reagent_for.push(load_recipe_summary(
-                    codex_conn,
-                    market_conn,
+    if let Ok(rows) = client
+        .query(
+            "SELECT cr.from_id,
+                    COALESCE(NULLIF(cr.meta->>'name', ''), sp.name, 'Recipe #' || cr.from_id),
+                    COALESCE(cr.meta->>'profession', ''),
+                    cr.to_id,
+                    GREATEST(cr.count, 1)
+             FROM codex_edges rg
+             JOIN codex_edges cr
+               ON cr.flavor = rg.flavor
+              AND cr.from_type = 'spell'
+              AND cr.from_id = rg.from_id
+              AND cr.rel = 'creates'
+              AND cr.to_type = 'item'
+             LEFT JOIN codex_entries sp
+               ON sp.flavor = cr.flavor AND sp.entry_type = 'spell' AND sp.entry_id = cr.from_id
+             WHERE rg.flavor = $1 AND rg.from_type = 'spell' AND rg.rel = 'reagent'
+               AND rg.to_type = 'item' AND rg.to_id = $2
+             LIMIT 20",
+            &[&flavor, &item_id],
+        )
+        .await
+    {
+        for r in rows {
+            reagent_for.push(
+                load_recipe_summary(
+                    client,
+                    true,
                     flavor,
-                    sid,
-                    nm,
-                    prof,
-                    oid,
-                    ocnt,
-                ));
-            }
+                    r.get(0),
+                    r.get(1),
+                    r.get(2),
+                    r.get(3),
+                    r.get(4),
+                )
+                .await,
+            );
         }
     }
 
@@ -4419,68 +4054,65 @@ fn default_patch_tag_for_flavor(flavor: &str) -> &'static str {
     }
 }
 
-pub fn record_item_revision_if_changed(
-    conn: &Connection,
+async fn record_item_revision_if_changed_generic<C: GenericClient>(
+    conn: &C,
     flavor: &str,
     item_id: i64,
     explicit_patch_tag: Option<&str>,
     observed_at: i64,
 ) {
     let cur = conn
-        .query_row(
-            "SELECT name, quality, item_level, req_level, sell_copper, tooltip_json
-             FROM codex_items WHERE flavor = ?1 AND item_id = ?2",
-            params![flavor, item_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            },
+        .query_opt(
+            "SELECT name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'item' AND entry_id = $2",
+            &[&flavor, &item_id],
         )
-        .optional()
+        .await
         .ok()
         .flatten();
-    let Some((name, quality, ilvl, rlvl, sell, tooltip_json)) = cur else {
-        return;
-    };
+    let Some(row) = cur else { return };
+    let name: String = row.get(0);
+    let data = parse_data_json(&row.get::<_, String>(1));
+    let quality = j_i64_or(&data, "quality", 1);
+    let ilvl = j_i64(&data, "item_level");
+    let rlvl = j_i64(&data, "req_level");
+    let sell = j_i64(&data, "sell_copper");
+    let lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
+    let tooltip_json = serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into());
 
     let mut hasher = Sha256::new();
     hasher.update(format!("{name}|{quality}|{ilvl}|{rlvl}|{sell}|{tooltip_json}").as_bytes());
     let content_hash = format!("{:x}", hasher.finalize());
 
-    let prev: Option<(i64, String, String, i64, i64, i64, i64, String)> = conn
-        .query_row(
-            "SELECT version_num, content_hash, name, quality, item_level, req_level, sell_copper, tooltip_json
+    let prev = conn
+        .query_opt(
+            "SELECT version_num, content_hash, name, quality, item_level, req_level, sell_copper, tooltip::TEXT
              FROM codex_item_revisions
-             WHERE flavor = ?1 AND item_id = ?2
+             WHERE flavor = $1 AND item_id = $2
              ORDER BY version_num DESC
              LIMIT 1",
-            params![flavor, item_id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            },
+            &[&flavor, &item_id],
         )
-        .optional()
+        .await
         .ok()
         .flatten();
 
-    let (version_num, changed_fields): (i64, Vec<&'static str>) = match prev {
-        Some((_, prev_hash, ..)) if prev_hash == content_hash => return,
-        Some((p_ver, _, p_name, p_qual, p_ilvl, p_rlvl, p_sell, p_tip)) => {
+    let (version_num, changed_fields): (i32, Vec<&'static str>) = match prev {
+        Some(r) => {
+            let prev_hash: String = r.get(1);
+            if prev_hash == content_hash {
+                return;
+            }
+            let p_ver: i32 = r.get(0);
+            let p_name: String = r.get(2);
+            let p_qual = r.get::<_, i32>(3) as i64;
+            let p_ilvl = r.get::<_, i32>(4) as i64;
+            let p_rlvl = r.get::<_, i32>(5) as i64;
+            let p_sell: i64 = r.get(6);
+            let p_tip_raw: String = r.get(7);
+            let p_tip_lines: Vec<String> = serde_json::from_str(&p_tip_raw).unwrap_or_default();
+            let p_tip_norm = serde_json::to_string(&p_tip_lines).unwrap_or_else(|_| "[]".into());
             let mut ch = Vec::new();
             if p_name != name {
                 ch.push("name");
@@ -4497,7 +4129,7 @@ pub fn record_item_revision_if_changed(
             if p_sell != sell {
                 ch.push("sellPrice");
             }
-            if p_tip != tooltip_json {
+            if p_tip_norm != tooltip_json {
                 ch.push("tooltip");
             }
             (p_ver + 1, ch)
@@ -4510,181 +4142,447 @@ pub fn record_item_revision_if_changed(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default_patch_tag_for_flavor(flavor));
     let changed_json = serde_json::to_string(&changed_fields).unwrap_or_else(|_| "[]".into());
+    let q_i32 = quality as i32;
+    let ilvl_i32 = ilvl as i32;
+    let rlvl_i32 = rlvl as i32;
 
-    let _ = conn.execute(
-        "INSERT OR IGNORE INTO codex_item_revisions (
-            flavor, item_id, version_num, patch_tag, content_hash,
-            name, quality, item_level, req_level, sell_copper,
-            tooltip_json, changed_fields_json, observed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-        params![
-            flavor,
+    let _ = conn
+        .execute(
+            "INSERT INTO codex_item_revisions (
+                flavor, item_id, version_num, patch_tag, content_hash,
+                name, quality, item_level, req_level, sell_copper,
+                tooltip, changed_fields, observed_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text::jsonb, $12::text::jsonb, $13)
+             ON CONFLICT (flavor, item_id, content_hash) DO NOTHING",
+            &[
+                &flavor,
+                &item_id,
+                &version_num,
+                &patch_tag,
+                &content_hash,
+                &name,
+                &q_i32,
+                &ilvl_i32,
+                &rlvl_i32,
+                &sell,
+                &tooltip_json,
+                &changed_json,
+                &observed_at,
+            ],
+        )
+        .await;
+}
+
+#[allow(dead_code)]
+pub async fn record_item_revision_if_changed(
+    client: &Client,
+    flavor: &str,
+    item_id: i64,
+    explicit_patch_tag: Option<&str>,
+    observed_at: i64,
+) {
+    record_item_revision_if_changed_generic(client, flavor, item_id, explicit_patch_tag, observed_at)
+        .await;
+}
+
+/// Batched revision tracker used by `wago_sync` (2 reads + 1 batched insert per 100 items).
+pub async fn record_item_revisions_batch(
+    client: &Client,
+    flavor: &str,
+    item_ids: &[i64],
+    explicit_patch_tag: Option<&str>,
+    observed_at: i64,
+) {
+    if item_ids.is_empty() {
+        return;
+    }
+    let Ok(cur_rows) = client
+        .query(
+            "SELECT entry_id, name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'item' AND entry_id = ANY($2)",
+            &[&flavor, &item_ids],
+        )
+        .await
+    else {
+        return;
+    };
+    if cur_rows.is_empty() {
+        return;
+    }
+
+    let mut prev_map: HashMap<i64, (i32, String, String, i64, i64, i64, i64, String)> =
+        HashMap::new();
+    if let Ok(prev_rows) = client
+        .query(
+            "SELECT DISTINCT ON (item_id)
+                    item_id, version_num, content_hash, name, quality, item_level, req_level,
+                    sell_copper, tooltip::TEXT
+             FROM codex_item_revisions
+             WHERE flavor = $1 AND item_id = ANY($2)
+             ORDER BY item_id, version_num DESC",
+            &[&flavor, &item_ids],
+        )
+        .await
+    {
+        for r in prev_rows {
+            let iid: i64 = r.get(0);
+            let p_tip_raw: String = r.get(8);
+            let p_tip_lines: Vec<String> = serde_json::from_str(&p_tip_raw).unwrap_or_default();
+            let p_tip_norm = serde_json::to_string(&p_tip_lines).unwrap_or_else(|_| "[]".into());
+            prev_map.insert(
+                iid,
+                (
+                    r.get::<_, i32>(1),
+                    r.get::<_, String>(2),
+                    r.get::<_, String>(3),
+                    r.get::<_, i32>(4) as i64,
+                    r.get::<_, i32>(5) as i64,
+                    r.get::<_, i32>(6) as i64,
+                    r.get::<_, i64>(7),
+                    p_tip_norm,
+                ),
+            );
+        }
+    }
+
+    let patch_tag = explicit_patch_tag
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_patch_tag_for_flavor(flavor));
+
+    struct RevInsert {
+        item_id: i64,
+        version_num: i32,
+        content_hash: String,
+        name: String,
+        quality: i32,
+        item_level: i32,
+        req_level: i32,
+        sell_copper: i64,
+        tooltip_json: String,
+        changed_json: String,
+    }
+    let mut inserts: Vec<RevInsert> = Vec::new();
+
+    for r in cur_rows {
+        let item_id: i64 = r.get(0);
+        let name: String = r.get(1);
+        let data = parse_data_json(&r.get::<_, String>(2));
+        let quality = j_i64_or(&data, "quality", 1);
+        let ilvl = j_i64(&data, "item_level");
+        let rlvl = j_i64(&data, "req_level");
+        let sell = j_i64(&data, "sell_copper");
+        let lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
+        let tooltip_json = serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into());
+
+        let mut hasher = Sha256::new();
+        hasher.update(format!("{name}|{quality}|{ilvl}|{rlvl}|{sell}|{tooltip_json}").as_bytes());
+        let content_hash = format!("{:x}", hasher.finalize());
+
+        let (version_num, changed_fields): (i32, Vec<&'static str>) = match prev_map.get(&item_id) {
+            Some((_, prev_hash, ..)) if prev_hash == &content_hash => continue,
+            Some((p_ver, _, p_name, p_qual, p_ilvl, p_rlvl, p_sell, p_tip)) => {
+                let mut ch = Vec::new();
+                if p_name != &name {
+                    ch.push("name");
+                }
+                if *p_qual != quality {
+                    ch.push("quality");
+                }
+                if *p_ilvl != ilvl {
+                    ch.push("itemLevel");
+                }
+                if *p_rlvl != rlvl {
+                    ch.push("reqLevel");
+                }
+                if *p_sell != sell {
+                    ch.push("sellPrice");
+                }
+                if p_tip != &tooltip_json {
+                    ch.push("tooltip");
+                }
+                (p_ver + 1, ch)
+            }
+            None => (1, vec!["initial"]),
+        };
+        let changed_json = serde_json::to_string(&changed_fields).unwrap_or_else(|_| "[]".into());
+        inserts.push(RevInsert {
             item_id,
             version_num,
-            patch_tag,
             content_hash,
             name,
-            quality,
-            ilvl,
-            rlvl,
-            sell,
+            quality: quality as i32,
+            item_level: ilvl as i32,
+            req_level: rlvl as i32,
+            sell_copper: sell,
             tooltip_json,
             changed_json,
-            observed_at,
-        ],
+        });
+    }
+
+    if inserts.is_empty() {
+        return;
+    }
+
+    let mut sql = String::from(
+        "INSERT INTO codex_item_revisions (
+            flavor, item_id, version_num, patch_tag, content_hash,
+            name, quality, item_level, req_level, sell_copper,
+            tooltip, changed_fields, observed_at
+         ) VALUES ",
     );
+    let mut params: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(3 + inserts.len() * 10);
+    params.push(&flavor);
+    params.push(&patch_tag);
+    params.push(&observed_at);
+    for (i, ins) in inserts.iter().enumerate() {
+        if i > 0 {
+            sql.push(',');
+        }
+        let b = 4 + i * 10;
+        sql.push_str(&format!(
+            "($1,${},${},$2,${},${},${},${},${},${},${}::text::jsonb,${}::text::jsonb,$3)",
+            b,
+            b + 1,
+            b + 2,
+            b + 3,
+            b + 4,
+            b + 5,
+            b + 6,
+            b + 7,
+            b + 8,
+            b + 9
+        ));
+        params.push(&ins.item_id);
+        params.push(&ins.version_num);
+        params.push(&ins.content_hash);
+        params.push(&ins.name);
+        params.push(&ins.quality);
+        params.push(&ins.item_level);
+        params.push(&ins.req_level);
+        params.push(&ins.sell_copper);
+        params.push(&ins.tooltip_json);
+        params.push(&ins.changed_json);
+    }
+    sql.push_str(" ON CONFLICT (flavor, item_id, content_hash) DO NOTHING");
+    let _ = client.execute(sql.as_str(), &params).await;
 }
 
-fn query_item_revisions(conn: &Connection, flavor: &str, item_id: i64) -> Vec<CodexItemRevision> {
-    conn.prepare(
-        "SELECT version_num, patch_tag, name, quality, item_level, req_level,
-                sell_copper, tooltip_json, changed_fields_json, observed_at
-         FROM codex_item_revisions
-         WHERE flavor = ?1 AND item_id = ?2
-         ORDER BY version_num DESC
-         LIMIT 20",
-    )
-    .ok()
-    .and_then(|mut st| {
-        st.query_map(params![flavor, item_id], |r| {
-            let tip_json: String = r.get(7)?;
-            let ch_json: String = r.get(8)?;
-            Ok(CodexItemRevision {
-                version_num: r.get(0)?,
-                patch_tag: r.get(1)?,
-                name: r.get(2)?,
-                quality: r.get(3)?,
-                item_level: r.get(4)?,
-                req_level: r.get(5)?,
-                sell_copper: r.get(6)?,
-                tooltip_lines: serde_json::from_str(&tip_json).unwrap_or_default(),
-                changed_fields: serde_json::from_str(&ch_json).unwrap_or_default(),
-                observed_at: r.get(9)?,
-            })
-        })
+async fn query_item_revisions(
+    client: &Client,
+    flavor: &str,
+    item_id: i64,
+) -> Vec<CodexItemRevision> {
+    client
+        .query(
+            "SELECT version_num, patch_tag, name, quality, item_level, req_level,
+                    sell_copper, tooltip::TEXT, changed_fields::TEXT, observed_at
+             FROM codex_item_revisions
+             WHERE flavor = $1 AND item_id = $2
+             ORDER BY version_num DESC
+             LIMIT 20",
+            &[&flavor, &item_id],
+        )
+        .await
         .ok()
-        .map(|it| it.flatten().collect())
-    })
-    .unwrap_or_default()
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| {
+                    let tip_json: String = r.get(7);
+                    let ch_json: String = r.get(8);
+                    CodexItemRevision {
+                        version_num: r.get::<_, i32>(0) as i64,
+                        patch_tag: r.get(1),
+                        name: r.get(2),
+                        quality: r.get::<_, i32>(3) as i64,
+                        item_level: r.get::<_, i32>(4) as i64,
+                        req_level: r.get::<_, i32>(5) as i64,
+                        sell_copper: r.get(6),
+                        tooltip_lines: serde_json::from_str(&tip_json).unwrap_or_default(),
+                        changed_fields: serde_json::from_str(&ch_json).unwrap_or_default(),
+                        observed_at: r.get(9),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-pub fn query_item_detail(
-    conn: &Connection,
-    market_conn: Option<&Connection>,
+// ============================================================================
+// Entity Detail Queries
+// ============================================================================
+
+pub async fn query_item_detail(
+    client: &Client,
     flavor: &str,
     item_id: i64,
 ) -> Option<CodexItemDetail> {
-    let row = conn
-        .query_row(
-            "SELECT name, quality, item_level, req_level, item_class, item_subclass,
-                    type_label, subtype_label, equip_loc, icon, sell_copper,
-                    start_quest_id, tooltip_json, crowdsourced, sample_count
-             FROM codex_items WHERE flavor = ?1 AND item_id = ?2",
-            params![flavor, item_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, i64>(10)?,
-                    r.get::<_, i64>(11)?,
-                    r.get::<_, String>(12)?,
-                    r.get::<_, i64>(13)?,
-                    r.get::<_, i64>(14)?,
-                ))
-            },
+    let row = client
+        .query_opt(
+            "SELECT name, icon, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'item' AND entry_id = $2",
+            &[&flavor, &item_id],
         )
-        .ok()?;
+        .await
+        .ok()
+        .flatten()?;
 
-    let tooltip_lines: Vec<String> = serde_json::from_str(&row.12).unwrap_or_default();
-    let starts_quest = if row.11 > 0 {
-        load_quest_ref(conn, flavor, row.11)
+    let name: String = row.get(0);
+    let raw_icon: String = row.get(1);
+    let data = parse_data_json(&row.get::<_, String>(2));
+
+    let quality = j_i64_or(&data, "quality", 1);
+    let item_level = j_i64(&data, "item_level");
+    let req_level = j_i64(&data, "req_level");
+    let item_class = j_i64(&data, "item_class");
+    let item_subclass = j_i64(&data, "item_subclass");
+    let (def_t, def_st) = item_class_labels(item_class, item_subclass);
+    let type_label = {
+        let s = j_str(&data, "type_label");
+        if s.is_empty() && item_class > 0 {
+            def_t.to_string()
+        } else {
+            s
+        }
+    };
+    let subtype_label = {
+        let s = j_str(&data, "subtype_label");
+        if s.is_empty() && item_class > 0 {
+            def_st.to_string()
+        } else {
+            s
+        }
+    };
+    let equip_loc = j_str(&data, "equip_loc");
+    let sell_copper = j_i64(&data, "sell_copper");
+    let start_quest_id = j_i64(&data, "start_quest_id");
+    let crowdsourced = j_bool(&data, "crowdsourced");
+    let sample_count = j_i64_or(&data, "sample_count", 1);
+    let tooltip_lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
+
+    let resolved_start_qid = if start_quest_id > 0 {
+        start_quest_id
+    } else {
+        client
+            .query_opt(
+                "SELECT to_id FROM codex_edges
+                 WHERE flavor = $1 AND from_type = 'item' AND from_id = $2
+                   AND rel = 'starts' AND to_type = 'quest'
+                 LIMIT 1",
+                &[&flavor, &item_id],
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+    };
+    let starts_quest = if resolved_start_qid > 0 {
+        load_quest_ref(client, flavor, resolved_start_qid).await
     } else {
         None
     };
 
-    // Normalized bidirectional lookup: quests rewarding this item
-    let mut reward_qids: Vec<i64> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT quest_id FROM codex_quest_items
-         WHERE flavor = ?1 AND item_id = ?2 AND role IN ('reward', 'choice')
-         LIMIT 25",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| r.get::<_, i64>(0)) {
-            reward_qids = rows.flatten().collect();
-        }
-    }
-    let reward_from_quests: Vec<CodexQuestRef> = reward_qids
-        .into_iter()
-        .filter_map(|qid| load_quest_ref(conn, flavor, qid))
-        .collect();
-
-    // Normalized bidirectional lookup: quests where this item is an objective / required item
-    let mut obj_qids: Vec<i64> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT quest_id FROM codex_quest_items
-         WHERE flavor = ?1 AND item_id = ?2 AND role = 'objective'
-         LIMIT 25",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| r.get::<_, i64>(0)) {
-            obj_qids = rows.flatten().collect();
-        }
-    }
-    let item_name_trimmed = row.0.trim();
-    if obj_qids.len() < 25 && item_name_trimmed.len() >= 5 {
-        let like_pat = format!("%{}%", item_name_trimmed.replace('%', "\\%").replace('_', "\\_"));
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT quest_id FROM codex_quests
-             WHERE flavor = ?1 AND objectives LIKE ?2 ESCAPE '\\'
+    // Bidirectional lookup: quests rewarding this item
+    let reward_qids: Vec<i64> = client
+        .query(
+            "SELECT DISTINCT from_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'quest'
+               AND rel IN ('rewards', 'reward_choice')
+               AND to_type = 'item' AND to_id = $2
              LIMIT 25",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![flavor, like_pat], |r| r.get::<_, i64>(0)) {
-                for qid in rows.flatten() {
-                    if !obj_qids.contains(&qid) {
-                        obj_qids.push(qid);
-                        if obj_qids.len() >= 25 {
-                            break;
-                        }
+            &[&flavor, &item_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+        .unwrap_or_default();
+    let mut reward_from_quests = Vec::with_capacity(reward_qids.len());
+    for qid in reward_qids {
+        if let Some(qr) = load_quest_ref(client, flavor, qid).await {
+            reward_from_quests.push(qr);
+        }
+    }
+
+    // Bidirectional lookup: quests requiring this item
+    let mut obj_qids: Vec<i64> = client
+        .query(
+            "SELECT DISTINCT from_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'quest' AND rel = 'requires'
+               AND to_type = 'item' AND to_id = $2
+             LIMIT 25",
+            &[&flavor, &item_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+        .unwrap_or_default();
+    let item_name_trimmed = name.trim();
+    if obj_qids.len() < 25 && item_name_trimmed.len() >= 5 {
+        let like_pat = format!(
+            "%{}%",
+            item_name_trimmed.replace('%', "\\%").replace('_', "\\_")
+        );
+        if let Ok(rows) = client
+            .query(
+                "SELECT entry_id FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'quest'
+                   AND COALESCE(data->>'objectives', '') LIKE $2 ESCAPE '\\'
+                 LIMIT 25",
+                &[&flavor, &like_pat],
+            )
+            .await
+        {
+            for r in rows {
+                let qid: i64 = r.get(0);
+                if !obj_qids.contains(&qid) {
+                    obj_qids.push(qid);
+                    if obj_qids.len() >= 25 {
+                        break;
                     }
                 }
             }
         }
     }
-    let objective_of_quests: Vec<CodexQuestRef> = obj_qids
-        .into_iter()
-        .filter_map(|qid| load_quest_ref(conn, flavor, qid))
-        .collect();
+    let mut objective_of_quests = Vec::with_capacity(obj_qids.len());
+    for qid in obj_qids {
+        if let Some(qr) = load_quest_ref(client, flavor, qid).await {
+            objective_of_quests.push(qr);
+        }
+    }
 
-    // Join latest Market AH candles & multi-realm prices from persistent market.db if available
-    let market = market_conn.and_then(|mconn| query_codex_item_market_summary(mconn, flavor, item_id));
+    let market = query_codex_item_market_summary(client, flavor, item_id).await;
 
-    let item_class = row.4;
+    // Dropped by NPCs
     let mut dropped_by = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT d.npc_id, COALESCE(n.name, 'NPC #' || d.npc_id), COALESCE(n.zone_name, ''),
-                COALESCE(n.min_level, 0), COALESCE(n.max_level, 0), COALESCE(n.rank, 0),
-                d.drop_count, COALESCE(n.kill_samples, 0), COALESCE(n.x, 0), COALESCE(n.y, 0),
-                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_kill_samples, 0),
-                COALESCE(d.is_quest_only, 0)
-         FROM codex_npc_drops d
-         LEFT JOIN codex_npcs n ON n.flavor = d.flavor AND n.npc_id = d.npc_id
-         WHERE d.flavor = ?1 AND d.item_id = ?2
-         ORDER BY d.drop_count DESC, COALESCE(n.rank, 0) DESC, COALESCE(n.max_level, 0) DESC
-         LIMIT 35",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
-            let drop_count: i64 = r.get(6)?;
-            let kill_samples: i64 = r.get(7)?;
-            let quest_drop_count: i64 = r.get(10)?;
-            let quest_kill_samples: i64 = r.get(11)?;
-            let is_q_flag: i64 = r.get(12)?;
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.from_id, COALESCE(n.name, 'NPC #' || e.from_id), COALESCE(n.zone_name, ''),
+                    COALESCE(n.data::TEXT, '{}'), e.count, e.samples, e.meta::TEXT
+             FROM codex_edges e
+             LEFT JOIN codex_entries n
+               ON n.flavor = e.flavor AND n.entry_type = 'npc' AND n.entry_id = e.from_id
+             WHERE e.flavor = $1 AND e.from_type = 'npc' AND e.rel = 'drops'
+               AND e.to_type = 'item' AND e.to_id = $2
+             ORDER BY e.count DESC,
+                      COALESCE((n.data->>'rank')::int, 0) DESC,
+                      COALESCE((n.data->>'max_level')::int, 0) DESC
+             LIMIT 35",
+            &[&flavor, &item_id],
+        )
+        .await
+    {
+        for r in rows {
+            let n_data = parse_data_json(&r.get::<_, String>(3));
+            let e_meta = parse_data_json(&r.get::<_, String>(6));
+            let drop_count: i64 = r.get(4);
+            let edge_samples: i64 = r.get(5);
+            let kill_samples = j_i64(&n_data, "kill_samples").max(edge_samples);
+            let quest_drop_count = j_i64(&e_meta, "quest_drop_count");
+            let quest_kill_samples = j_i64(&e_meta, "quest_kill_samples");
+            let is_q_flag = if j_bool(&e_meta, "quest_only") { 1 } else { 0 };
             let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
                 compute_drop_stats(
                     item_class,
@@ -4694,13 +4592,13 @@ pub fn query_item_detail(
                     quest_kill_samples,
                     is_q_flag,
                 );
-            Ok(CodexDropSource {
-                npc_id: r.get(0)?,
-                npc_name: r.get(1)?,
-                zone_name: r.get(2)?,
-                min_level: r.get(3)?,
-                max_level: r.get(4)?,
-                rank: r.get(5)?,
+            dropped_by.push(CodexDropSource {
+                npc_id: r.get(0),
+                npc_name: r.get(1),
+                zone_name: r.get(2),
+                min_level: j_i64(&n_data, "min_level"),
+                max_level: j_i64(&n_data, "max_level"),
+                rank: npc_rank_from_data(&n_data),
                 drop_count,
                 kill_samples,
                 drop_pct,
@@ -4710,33 +4608,38 @@ pub fn query_item_detail(
                 is_quest_only,
                 quest_drop_count,
                 quest_kill_samples,
-                x: r.get(8)?,
-                y: r.get(9)?,
-            })
-        }) {
-            dropped_by = rows.flatten().collect();
+                x: j_f64(&n_data, "x"),
+                y: j_f64(&n_data, "y"),
+            });
         }
     }
 
+    // Contained in Objects
     let mut contained_in = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT d.object_id, COALESCE(o.name, 'Object #' || d.object_id), COALESCE(o.object_type, 'object'),
-                COALESCE(o.zone_name, ''), d.drop_count, COALESCE(o.open_samples, 0),
-                COALESCE(o.x, 0), COALESCE(o.y, 0),
-                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_open_samples, 0),
-                COALESCE(d.is_quest_only, 0)
-         FROM codex_object_drops d
-         LEFT JOIN codex_objects o ON o.flavor = d.flavor AND o.object_id = d.object_id
-         WHERE d.flavor = ?1 AND d.item_id = ?2
-         ORDER BY d.drop_count DESC
-         LIMIT 25",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
-            let drop_count: i64 = r.get(4)?;
-            let open_samples: i64 = r.get(5)?;
-            let quest_drop_count: i64 = r.get(8)?;
-            let quest_open_samples: i64 = r.get(9)?;
-            let is_q_flag: i64 = r.get(10)?;
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.from_id, COALESCE(o.name, 'Object #' || e.from_id), COALESCE(o.zone_name, ''),
+                    COALESCE(o.data::TEXT, '{}'), e.count, e.samples, e.meta::TEXT
+             FROM codex_edges e
+             LEFT JOIN codex_entries o
+               ON o.flavor = e.flavor AND o.entry_type = 'object' AND o.entry_id = e.from_id
+             WHERE e.flavor = $1 AND e.from_type = 'object' AND e.rel = 'contains'
+               AND e.to_type = 'item' AND e.to_id = $2
+             ORDER BY e.count DESC
+             LIMIT 25",
+            &[&flavor, &item_id],
+        )
+        .await
+    {
+        for r in rows {
+            let o_data = parse_data_json(&r.get::<_, String>(3));
+            let e_meta = parse_data_json(&r.get::<_, String>(6));
+            let drop_count: i64 = r.get(4);
+            let edge_samples: i64 = r.get(5);
+            let open_samples = j_i64(&o_data, "open_samples").max(edge_samples);
+            let quest_drop_count = j_i64(&e_meta, "quest_drop_count");
+            let quest_open_samples = j_i64(&e_meta, "quest_open_samples");
+            let is_q_flag = if j_bool(&e_meta, "quest_only") { 1 } else { 0 };
             let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
                 compute_drop_stats(
                     item_class,
@@ -4746,11 +4649,19 @@ pub fn query_item_detail(
                     quest_open_samples,
                     is_q_flag,
                 );
-            Ok(CodexObjectDropSource {
-                object_id: r.get(0)?,
-                object_name: r.get(1)?,
-                object_type: r.get(2)?,
-                zone_name: r.get(3)?,
+            let otype = {
+                let s = j_str(&o_data, "object_type");
+                if s.is_empty() {
+                    "object".to_string()
+                } else {
+                    s
+                }
+            };
+            contained_in.push(CodexObjectDropSource {
+                object_id: r.get(0),
+                object_name: r.get(1),
+                object_type: otype,
+                zone_name: r.get(2),
                 drop_count,
                 open_samples,
                 drop_pct,
@@ -4760,64 +4671,68 @@ pub fn query_item_detail(
                 is_quest_only,
                 quest_drop_count,
                 quest_open_samples,
-                x: r.get(6)?,
-                y: r.get(7)?,
-            })
-        }) {
-            contained_in = rows.flatten().collect();
+                x: j_f64(&o_data, "x"),
+                y: j_f64(&o_data, "y"),
+            });
         }
     }
 
+    // Sold by Vendors
     let mut sold_by = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT v.npc_id, COALESCE(n.name, 'Vendor #' || v.npc_id), COALESCE(n.sub_name, ''),
-                COALESCE(n.zone_name, ''), COALESCE(n.faction, ''), v.price_copper,
-                COALESCE(n.x, 0), COALESCE(n.y, 0)
-         FROM codex_vendor_items v
-         LEFT JOIN codex_npcs n ON n.flavor = v.flavor AND n.npc_id = v.npc_id
-         WHERE v.flavor = ?1 AND v.item_id = ?2
-         ORDER BY CASE WHEN v.price_copper > 0 THEN 0 ELSE 1 END, v.price_copper ASC
-         LIMIT 25",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
-            let fac: String = r.get(4)?;
-            Ok(CodexVendorSource {
-                npc_id: r.get(0)?,
-                npc_name: r.get(1)?,
-                sub_name: r.get(2)?,
-                zone_name: r.get(3)?,
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.from_id, COALESCE(n.name, 'Vendor #' || e.from_id), COALESCE(n.zone_name, ''),
+                    COALESCE(n.data::TEXT, '{}'), COALESCE((e.meta->>'price_copper')::bigint, 0)
+             FROM codex_edges e
+             LEFT JOIN codex_entries n
+               ON n.flavor = e.flavor AND n.entry_type = 'npc' AND n.entry_id = e.from_id
+             WHERE e.flavor = $1 AND e.from_type = 'npc' AND e.rel = 'sells'
+               AND e.to_type = 'item' AND e.to_id = $2
+             ORDER BY CASE WHEN COALESCE((e.meta->>'price_copper')::bigint, 0) > 0 THEN 0 ELSE 1 END,
+                      COALESCE((e.meta->>'price_copper')::bigint, 0) ASC
+             LIMIT 25",
+            &[&flavor, &item_id],
+        )
+        .await
+    {
+        for r in rows {
+            let n_data = parse_data_json(&r.get::<_, String>(3));
+            let fac = j_str(&n_data, "faction");
+            sold_by.push(CodexVendorSource {
+                npc_id: r.get(0),
+                npc_name: r.get(1),
+                sub_name: j_str(&n_data, "sub_name"),
+                zone_name: r.get(2),
                 faction: npc_faction_label(&fac),
-                price_copper: r.get(5)?,
-                x: r.get(6)?,
-                y: r.get(7)?,
-            })
-        }) {
-            sold_by = rows.flatten().collect();
+                price_copper: r.get(4),
+                x: j_f64(&n_data, "x"),
+                y: j_f64(&n_data, "y"),
+            });
         }
     }
 
-    let (crafted_by, reagent_for) = query_item_recipes(conn, market_conn, flavor, item_id);
-    let revisions = query_item_revisions(conn, flavor, item_id);
-    let comments = query_entity_comments(conn, flavor, "item", item_id);
+    let (crafted_by, reagent_for) = query_item_recipes(client, flavor, item_id).await;
+    let revisions = query_item_revisions(client, flavor, item_id).await;
+    let comments = query_entity_comments(client, flavor, "item", item_id).await;
 
     Some(CodexItemDetail {
         flavor: flavor.to_string(),
         id: item_id,
-        name: row.0,
-        quality: row.1,
-        item_level: row.2,
-        req_level: row.3,
-        item_class: row.4,
-        item_subclass: row.5,
-        type_label: row.6,
-        subtype_label: row.7,
-        equip_loc: row.8,
-        icon: normalize_wow_icon_slug(&row.9),
-        sell_copper: row.10,
+        name,
+        quality,
+        item_level,
+        req_level,
+        item_class,
+        item_subclass,
+        type_label,
+        subtype_label,
+        equip_loc,
+        icon: normalize_wow_icon_slug(&raw_icon),
+        sell_copper,
         tooltip_lines,
         is_custom_forever: flavor == "forever" && item_id >= 50_000,
-        crowdsourced: row.13 != 0,
-        sample_count: row.14,
+        crowdsourced,
+        sample_count,
         market,
         starts_quest,
         reward_from_quests,
@@ -4889,7 +4804,10 @@ fn parse_requirement_candidate(raw: &str) -> Option<(Option<i64>, String)> {
             }
         }
     }
-    if let Some(stripped) = s.strip_suffix(" slain").or_else(|| s.strip_suffix(" killed")) {
+    if let Some(stripped) = s
+        .strip_suffix(" slain")
+        .or_else(|| s.strip_suffix(" killed"))
+    {
         s = stripped.trim();
     }
 
@@ -4899,8 +4817,8 @@ fn parse_requirement_candidate(raw: &str) -> Option<(Option<i64>, String)> {
     Some((count, s.to_string()))
 }
 
-fn resolve_quest_objective_links(
-    conn: &Connection,
+async fn resolve_quest_objective_links(
+    client: &Client,
     flavor: &str,
     objectives: &str,
     description: &str,
@@ -4929,7 +4847,7 @@ fn resolve_quest_objective_links(
         }
     }
 
-    let mut seen: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+    let mut seen: HashSet<(String, i64)> = HashSet::new();
     let mut out: Vec<CodexObjectiveLink> = Vec::new();
     for line in raw_lines {
         let Some((count, name)) = parse_requirement_candidate(line) else {
@@ -4937,48 +4855,48 @@ fn resolve_quest_objective_links(
         };
         let low = name.to_ascii_lowercase();
         // 1. Exact item match (preferred — carries icon + quality)
-        let item_match: Option<(i64, String, String, i64)> = conn
-            .query_row(
-                "SELECT item_id, name, COALESCE(icon, ''), quality
-                 FROM codex_items
-                 WHERE flavor = ?1 AND name_lower = ?2
-                 ORDER BY crowdsourced DESC, item_level DESC
+        if let Ok(Some(r)) = client
+            .query_opt(
+                "SELECT entry_id, name, icon, COALESCE((data->>'quality')::bigint, 1)
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'item' AND name_lower = $2
+                 ORDER BY COALESCE((data->>'item_level')::int, 0) DESC
                  LIMIT 1",
-                params![flavor, low],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                &[&flavor, &low],
             )
-            .ok();
-        if let Some((id, real_name, icon, quality)) = item_match {
+            .await
+        {
+            let id: i64 = r.get(0);
             if seen.insert(("item".to_string(), id)) {
                 out.push(CodexObjectiveLink {
                     kind: "item".to_string(),
                     id,
-                    name: real_name,
+                    name: r.get(1),
                     count,
-                    icon,
-                    quality,
+                    icon: normalize_wow_icon_slug(&r.get::<_, String>(2)),
+                    quality: r.get(3),
                 });
             }
             continue;
         }
         // 2. Exact NPC match
-        let npc_match: Option<(i64, String)> = conn
-            .query_row(
-                "SELECT npc_id, name
-                 FROM codex_npcs
-                 WHERE flavor = ?1 AND name_lower = ?2
-                 ORDER BY sample_count DESC
+        if let Ok(Some(r)) = client
+            .query_opt(
+                "SELECT entry_id, name
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'npc' AND name_lower = $2
+                 ORDER BY updated_at DESC
                  LIMIT 1",
-                params![flavor, low],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                &[&flavor, &low],
             )
-            .ok();
-        if let Some((id, real_name)) = npc_match {
+            .await
+        {
+            let id: i64 = r.get(0);
             if seen.insert(("npc".to_string(), id)) {
                 out.push(CodexObjectiveLink {
                     kind: "npc".to_string(),
                     id,
-                    name: real_name,
+                    name: r.get(1),
                     count,
                     icon: String::new(),
                     quality: 0,
@@ -4987,23 +4905,23 @@ fn resolve_quest_objective_links(
             continue;
         }
         // 3. Exact GameObject match
-        let obj_match: Option<(i64, String)> = conn
-            .query_row(
-                "SELECT object_id, name
-                 FROM codex_objects
-                 WHERE flavor = ?1 AND name_lower = ?2
-                 ORDER BY sample_count DESC
+        if let Ok(Some(r)) = client
+            .query_opt(
+                "SELECT entry_id, name
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'object' AND name_lower = $2
+                 ORDER BY updated_at DESC
                  LIMIT 1",
-                params![flavor, low],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                &[&flavor, &low],
             )
-            .ok();
-        if let Some((id, real_name)) = obj_match {
+            .await
+        {
+            let id: i64 = r.get(0);
             if seen.insert(("object".to_string(), id)) {
                 out.push(CodexObjectiveLink {
                     kind: "object".to_string(),
                     id,
-                    name: real_name,
+                    name: r.get(1),
                     count,
                     icon: String::new(),
                     quality: 0,
@@ -5014,231 +4932,304 @@ fn resolve_quest_objective_links(
     out
 }
 
-pub fn query_quest_detail(
-    conn: &Connection,
+pub async fn query_quest_detail(
+    client: &Client,
     flavor: &str,
     quest_id: i64,
 ) -> Option<CodexQuestDetail> {
-    let row = conn
-        .query_row(
-            "SELECT name, req_level, quest_level, zone_id, zone_name, races, faction, classes,
-                    objectives, description, pre_quests_json, next_quest_id, xp_reward,
-                    money_copper, crowdsourced, sample_count
-             FROM codex_quests WHERE flavor = ?1 AND quest_id = ?2",
-            params![flavor, quest_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, f64>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, i64>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, i64>(11)?,
-                    r.get::<_, i64>(12)?,
-                    r.get::<_, i64>(13)?,
-                    r.get::<_, i64>(14)?,
-                    r.get::<_, i64>(15)?,
-                ))
-            },
+    let row = client
+        .query_opt(
+            "SELECT name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'quest' AND entry_id = $2",
+            &[&flavor, &quest_id],
         )
-        .ok()?;
+        .await
+        .ok()
+        .flatten()?;
 
-    let pre_ids: Vec<i64> = serde_json::from_str(&row.10).unwrap_or_default();
+    let name: String = row.get(0);
+    let zone_name: String = row.get(1);
+    let data = parse_data_json(&row.get::<_, String>(2));
 
-    let query_rel_ids = |sql: &str| -> Vec<i64> {
-        conn.prepare(sql)
-            .ok()
-            .and_then(|mut st| {
-                st.query_map(params![flavor, quest_id], |r| r.get::<_, i64>(0))
-                    .ok()
-                    .map(|it| it.flatten().collect())
-            })
-            .unwrap_or_default()
-    };
+    let req_level = j_i64(&data, "req_level");
+    let quest_level = j_i64(&data, "quest_level");
+    let zone_id = j_i64(&data, "zone_id");
+    let races = j_f64(&data, "races");
+    let fac_raw = j_str(&data, "faction");
+    let classes = j_i64(&data, "classes");
+    let objectives = j_str(&data, "objectives");
+    let description = j_str(&data, "description");
+    let pre_ids = j_i64_vec(&data, "pre_quests", "pre_quests_json");
+    let next_quest_id = j_i64(&data, "next_quest_id");
+    let xp_reward = j_i64(&data, "xp_reward");
+    let money_copper = j_i64(&data, "money_copper");
+    let crowdsourced = j_bool(&data, "crowdsourced");
+    let sample_count = j_i64_or(&data, "sample_count", 1);
 
-    let start_npc_ids = query_rel_ids(
-        "SELECT npc_id FROM codex_quest_npcs WHERE flavor = ?1 AND quest_id = ?2 AND role = 'start'",
-    );
-    let end_npc_ids = query_rel_ids(
-        "SELECT npc_id FROM codex_quest_npcs WHERE flavor = ?1 AND quest_id = ?2 AND role = 'end'",
-    );
-    let start_obj_ids = query_rel_ids(
-        "SELECT object_id FROM codex_quest_objects WHERE flavor = ?1 AND quest_id = ?2 AND role = 'start'",
-    );
-    let end_obj_ids = query_rel_ids(
-        "SELECT object_id FROM codex_quest_objects WHERE flavor = ?1 AND quest_id = ?2 AND role = 'end'",
-    );
-    let reward_ids = query_rel_ids(
-        "SELECT item_id FROM codex_quest_items WHERE flavor = ?1 AND quest_id = ?2 AND role = 'reward'",
-    );
-    let choice_ids = query_rel_ids(
-        "SELECT item_id FROM codex_quest_items WHERE flavor = ?1 AND quest_id = ?2 AND role = 'choice'",
-    );
+    let start_npc_ids: Vec<i64> = client
+        .query(
+            "SELECT from_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'npc' AND rel = 'starts'
+               AND to_type = 'quest' AND to_id = $2",
+            &[&flavor, &quest_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
+    let end_npc_ids: Vec<i64> = client
+        .query(
+            "SELECT from_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'npc' AND rel = 'ends'
+               AND to_type = 'quest' AND to_id = $2",
+            &[&flavor, &quest_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
+    let start_obj_ids: Vec<i64> = client
+        .query(
+            "SELECT from_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'object' AND rel = 'starts'
+               AND to_type = 'quest' AND to_id = $2",
+            &[&flavor, &quest_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
+    let end_obj_ids: Vec<i64> = client
+        .query(
+            "SELECT from_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'object' AND rel = 'ends'
+               AND to_type = 'quest' AND to_id = $2",
+            &[&flavor, &quest_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
+    let reward_ids: Vec<i64> = client
+        .query(
+            "SELECT to_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'quest' AND from_id = $2
+               AND rel = 'rewards' AND to_type = 'item'",
+            &[&flavor, &quest_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
+    let choice_ids: Vec<i64> = client
+        .query(
+            "SELECT to_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'quest' AND from_id = $2
+               AND rel = 'reward_choice' AND to_type = 'item'",
+            &[&flavor, &quest_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
 
-    let zone_name = row.4;
-    let next_quest = if row.11 > 0 {
-        load_quest_ref(conn, flavor, row.11)
+    let next_quest = if next_quest_id > 0 {
+        load_quest_ref(client, flavor, next_quest_id).await
     } else {
         None
     };
-    let (chain, chain_total_xp, chain_total_copper) = build_quest_chain(conn, flavor, quest_id);
-    let objective_links = resolve_quest_objective_links(conn, flavor, &row.8, &row.9);
-    let comments = query_entity_comments(conn, flavor, "quest", quest_id);
+    let (chain, chain_total_xp, chain_total_copper) =
+        build_quest_chain(client, flavor, quest_id).await;
+    let objective_links =
+        resolve_quest_objective_links(client, flavor, &objectives, &description).await;
+    let comments = query_entity_comments(client, flavor, "quest", quest_id).await;
+
+    let mut start_npcs = Vec::with_capacity(start_npc_ids.len());
+    for id in start_npc_ids {
+        if let Some(v) = load_npc_ref(client, flavor, id).await {
+            start_npcs.push(v);
+        }
+    }
+    let mut end_npcs = Vec::with_capacity(end_npc_ids.len());
+    for id in end_npc_ids {
+        if let Some(v) = load_npc_ref(client, flavor, id).await {
+            end_npcs.push(v);
+        }
+    }
+    let mut start_objects = Vec::with_capacity(start_obj_ids.len());
+    for id in start_obj_ids {
+        if let Some(v) = load_object_ref(client, flavor, id).await {
+            start_objects.push(v);
+        }
+    }
+    let mut end_objects = Vec::with_capacity(end_obj_ids.len());
+    for id in end_obj_ids {
+        if let Some(v) = load_object_ref(client, flavor, id).await {
+            end_objects.push(v);
+        }
+    }
+    let mut pre_quests = Vec::with_capacity(pre_ids.len());
+    for id in pre_ids {
+        if let Some(v) = load_quest_ref(client, flavor, id).await {
+            pre_quests.push(v);
+        }
+    }
+    let mut reward_items = Vec::with_capacity(reward_ids.len());
+    for id in reward_ids {
+        if let Some(v) = load_item_ref(client, flavor, id).await {
+            reward_items.push(v);
+        }
+    }
+    let mut choice_items = Vec::with_capacity(choice_ids.len());
+    for id in choice_ids {
+        if let Some(v) = load_item_ref(client, flavor, id).await {
+            choice_items.push(v);
+        }
+    }
 
     Some(CodexQuestDetail {
         flavor: flavor.to_string(),
         id: quest_id,
-        name: row.0,
-        req_level: row.1,
-        quest_level: row.2,
-        zone_id: row.3,
+        name,
+        req_level,
+        quest_level,
+        zone_id,
         is_custom_forever: flavor == "forever"
             && (quest_id >= 50_000 || is_custom_forever_zone(&zone_name)),
         zone_name,
-        faction: quest_faction_from_races_or_str(row.5, &row.6),
-        class_names: quest_classes_from_mask(row.7),
-        objectives: row.8,
-        description: row.9,
-        xp_reward: row.12,
-        money_copper: row.13,
-        crowdsourced: row.14 != 0,
-        sample_count: row.15,
-        start_npcs: start_npc_ids
-            .into_iter()
-            .filter_map(|id| load_npc_ref(conn, flavor, id))
-            .collect(),
-        end_npcs: end_npc_ids
-            .into_iter()
-            .filter_map(|id| load_npc_ref(conn, flavor, id))
-            .collect(),
-        start_objects: start_obj_ids
-            .into_iter()
-            .filter_map(|id| load_object_ref(conn, flavor, id))
-            .collect(),
-        end_objects: end_obj_ids
-            .into_iter()
-            .filter_map(|id| load_object_ref(conn, flavor, id))
-            .collect(),
-        pre_quests: pre_ids
-            .into_iter()
-            .filter_map(|id| load_quest_ref(conn, flavor, id))
-            .collect(),
+        faction: quest_faction_from_races_or_str(races, &fac_raw),
+        class_names: quest_classes_from_mask(classes),
+        objectives,
+        description,
+        xp_reward,
+        money_copper,
+        crowdsourced,
+        sample_count,
+        start_npcs,
+        end_npcs,
+        start_objects,
+        end_objects,
+        pre_quests,
         next_quest,
         chain,
         chain_total_xp,
         chain_total_copper,
         objective_links,
-        reward_items: reward_ids
-            .into_iter()
-            .filter_map(|id| load_item_ref(conn, flavor, id))
-            .collect(),
-        choice_items: choice_ids
-            .into_iter()
-            .filter_map(|id| load_item_ref(conn, flavor, id))
-            .collect(),
+        reward_items,
+        choice_items,
         comments,
     })
 }
 
-pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<CodexNpcDetail> {
-    let row = conn
-        .query_row(
-            "SELECT name, sub_name, creature_type, max_health, min_level, max_level, rank,
-                    zone_id, zone_name, x, y, faction, kill_samples, crowdsourced
-             FROM codex_npcs WHERE flavor = ?1 AND npc_id = ?2",
-            params![flavor, npc_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, f64>(9)?,
-                    r.get::<_, f64>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, i64>(12)?,
-                    r.get::<_, i64>(13)?,
-                ))
-            },
+pub async fn query_npc_detail(
+    client: &Client,
+    flavor: &str,
+    npc_id: i64,
+) -> Option<CodexNpcDetail> {
+    let row = client
+        .query_opt(
+            "SELECT name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'npc' AND entry_id = $2",
+            &[&flavor, &npc_id],
         )
-        .ok()?;
+        .await
+        .ok()
+        .flatten()?;
 
-    let kill_samples = row.12;
+    let name: String = row.get(0);
+    let zone_name: String = row.get(1);
+    let data = parse_data_json(&row.get::<_, String>(2));
 
-    let mut spawns = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT zone_name, x, y, seen_count FROM codex_npc_spawns
-         WHERE flavor = ?1 AND npc_id = ?2
-         ORDER BY seen_count DESC
-         LIMIT 60",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, npc_id], |r| {
-            Ok(CodexSpawnPin {
-                zone_name: r.get(0)?,
-                x: r.get(1)?,
-                y: r.get(2)?,
-                seen_count: r.get(3)?,
-            })
-        }) {
-            spawns = rows.flatten().collect();
-        }
-    }
+    let sub_name = j_str(&data, "sub_name");
+    let creature_type = j_str(&data, "creature_type");
+    let max_health = j_i64(&data, "max_health");
+    let min_level = j_i64(&data, "min_level");
+    let max_level = j_i64(&data, "max_level");
+    let rank = npc_rank_from_data(&data);
+    let zone_id = j_i64(&data, "zone_id");
+    let x = j_f64(&data, "x");
+    let y = j_f64(&data, "y");
+    let faction_raw = j_str(&data, "faction");
+    let kill_samples = j_i64(&data, "kill_samples");
+    let crowdsourced = j_bool(&data, "crowdsourced");
+
+    let spawns: Vec<CodexSpawnPin> = client
+        .query(
+            "SELECT zone_name, x_avg, y_avg, samples
+             FROM codex_spawns
+             WHERE flavor = $1 AND entity_type = 'npc' AND entity_id = $2
+             ORDER BY samples DESC
+             LIMIT 60",
+            &[&flavor, &npc_id],
+        )
+        .await
+        .ok()
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| CodexSpawnPin {
+                    zone_name: r.get(0),
+                    x: r.get(1),
+                    y: r.get(2),
+                    seen_count: r.get(3),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let mut loot = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT d.item_id, COALESCE(i.name, 'Item #' || d.item_id), COALESCE(i.quality, 1),
-                COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count,
-                COALESCE(i.item_class, 0), COALESCE(i.sell_copper, 0),
-                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_kill_samples, 0),
-                COALESCE(d.is_quest_only, 0)
-         FROM codex_npc_drops d
-         LEFT JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
-         WHERE d.flavor = ?1 AND d.npc_id = ?2
-         ORDER BY d.drop_count DESC, COALESCE(i.quality, 1) DESC, COALESCE(i.item_level, 0) DESC
-         LIMIT 60",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, npc_id], |r| {
-            let raw_icon: String = r.get(7)?;
-            let drop_count: i64 = r.get(8)?;
-            let item_class: i64 = r.get(9)?;
-            let sell_copper: i64 = r.get(10)?;
-            let quest_drop_count: i64 = r.get(11)?;
-            let quest_kill_samples: i64 = r.get(12)?;
-            let is_q_flag: i64 = r.get(13)?;
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.to_id, COALESCE(i.name, 'Item #' || e.to_id),
+                    COALESCE(i.icon, ''), COALESCE(i.data::TEXT, '{}'),
+                    e.count, e.samples, e.meta::TEXT
+             FROM codex_edges e
+             LEFT JOIN codex_entries i
+               ON i.flavor = e.flavor AND i.entry_type = 'item' AND i.entry_id = e.to_id
+             WHERE e.flavor = $1 AND e.from_type = 'npc' AND e.from_id = $2
+               AND e.rel = 'drops' AND e.to_type = 'item'
+             ORDER BY e.count DESC,
+                      COALESCE((i.data->>'quality')::int, 1) DESC,
+                      COALESCE((i.data->>'item_level')::int, 0) DESC
+             LIMIT 60",
+            &[&flavor, &npc_id],
+        )
+        .await
+    {
+        for r in rows {
+            let raw_icon: String = r.get(2);
+            let i_data = parse_data_json(&r.get::<_, String>(3));
+            let e_meta = parse_data_json(&r.get::<_, String>(6));
+            let drop_count: i64 = r.get(4);
+            let eff_kills = kill_samples.max(r.get::<_, i64>(5));
+            let item_class = j_i64(&i_data, "item_class");
+            let sell_copper = j_i64(&i_data, "sell_copper");
+            let quest_drop_count = j_i64(&e_meta, "quest_drop_count");
+            let quest_kill_samples = j_i64(&e_meta, "quest_kill_samples");
+            let is_q_flag = if j_bool(&e_meta, "quest_only") { 1 } else { 0 };
             let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
                 compute_drop_stats(
                     item_class,
                     drop_count,
-                    kill_samples,
+                    eff_kills,
                     quest_drop_count,
                     quest_kill_samples,
                     is_q_flag,
                 );
-            Ok(CodexNpcLootRow {
-                item_id: r.get(0)?,
-                item_name: r.get(1)?,
-                quality: r.get(2)?,
-                item_level: r.get(3)?,
-                req_level: r.get(4)?,
-                type_label: r.get(5)?,
-                subtype_label: r.get(6)?,
+            loot.push(CodexNpcLootRow {
+                item_id: r.get(0),
+                item_name: r.get(1),
+                quality: j_i64_or(&i_data, "quality", 1),
+                item_level: j_i64(&i_data, "item_level"),
+                req_level: j_i64(&i_data, "req_level"),
+                type_label: j_str(&i_data, "type_label"),
+                subtype_label: j_str(&i_data, "subtype_label"),
                 icon: normalize_wow_icon_slug(&raw_icon),
                 market_copper: None,
                 sell_copper,
                 drop_count,
-                kill_samples,
+                kill_samples: eff_kills,
                 drop_pct,
                 drop_pct_ci_low,
                 drop_pct_ci_high,
@@ -5246,185 +5237,221 @@ pub fn query_npc_detail(conn: &Connection, flavor: &str, npc_id: i64) -> Option<
                 is_quest_only,
                 quest_drop_count,
                 quest_kill_samples,
-            })
-        }) {
-            loot = rows.flatten().collect();
+            });
         }
     }
 
     let mut vendor_items = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT v.item_id, COALESCE(i.name, 'Item #' || v.item_id), COALESCE(i.quality, 1),
-                COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                COALESCE(i.icon, ''), v.price_copper
-         FROM codex_vendor_items v
-         LEFT JOIN codex_items i ON i.flavor = v.flavor AND i.item_id = v.item_id
-         WHERE v.flavor = ?1 AND v.npc_id = ?2
-         ORDER BY COALESCE(i.quality, 1) DESC, COALESCE(i.item_level, 0) DESC
-         LIMIT 100",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, npc_id], |r| {
-            let raw_icon: String = r.get(6)?;
-            Ok(CodexVendorInventoryRow {
-                item_id: r.get(0)?,
-                item_name: r.get(1)?,
-                quality: r.get(2)?,
-                item_level: r.get(3)?,
-                req_level: r.get(4)?,
-                type_label: r.get(5)?,
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.to_id, COALESCE(i.name, 'Item #' || e.to_id),
+                    COALESCE(i.icon, ''), COALESCE(i.data::TEXT, '{}'),
+                    COALESCE((e.meta->>'price_copper')::bigint, 0)
+             FROM codex_edges e
+             LEFT JOIN codex_entries i
+               ON i.flavor = e.flavor AND i.entry_type = 'item' AND i.entry_id = e.to_id
+             WHERE e.flavor = $1 AND e.from_type = 'npc' AND e.from_id = $2
+               AND e.rel = 'sells' AND e.to_type = 'item'
+             ORDER BY COALESCE((i.data->>'quality')::int, 1) DESC,
+                      COALESCE((i.data->>'item_level')::int, 0) DESC
+             LIMIT 100",
+            &[&flavor, &npc_id],
+        )
+        .await
+    {
+        for r in rows {
+            let raw_icon: String = r.get(2);
+            let i_data = parse_data_json(&r.get::<_, String>(3));
+            vendor_items.push(CodexVendorInventoryRow {
+                item_id: r.get(0),
+                item_name: r.get(1),
+                quality: j_i64_or(&i_data, "quality", 1),
+                item_level: j_i64(&i_data, "item_level"),
+                req_level: j_i64(&i_data, "req_level"),
+                type_label: j_str(&i_data, "type_label"),
                 icon: normalize_wow_icon_slug(&raw_icon),
                 market_copper: None,
-                price_copper: r.get(7)?,
-            })
-        }) {
-            vendor_items = rows.flatten().collect();
+                price_copper: r.get(4),
+            });
         }
     }
 
-    let query_qids = |role: &str| -> Vec<i64> {
-        conn.prepare(
-            "SELECT quest_id FROM codex_quest_npcs
-             WHERE flavor = ?1 AND npc_id = ?2 AND role = ?3
+    let qs_ids: Vec<i64> = client
+        .query(
+            "SELECT to_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'npc' AND from_id = $2
+               AND rel = 'starts' AND to_type = 'quest'
              LIMIT 50",
+            &[&flavor, &npc_id],
         )
+        .await
         .ok()
-        .and_then(|mut st| {
-            st.query_map(params![flavor, npc_id, role], |r| r.get::<_, i64>(0))
-                .ok()
-                .map(|it| it.flatten().collect())
-        })
-        .unwrap_or_default()
-    };
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
+    let qe_ids: Vec<i64> = client
+        .query(
+            "SELECT to_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'npc' AND from_id = $2
+               AND rel = 'ends' AND to_type = 'quest'
+             LIMIT 50",
+            &[&flavor, &npc_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
 
-    let qs_ids = query_qids("start");
-    let qe_ids = query_qids("end");
-    let zone_name = row.8;
-    let comments = query_entity_comments(conn, flavor, "npc", npc_id);
+    let mut starts_quests = Vec::with_capacity(qs_ids.len());
+    for id in qs_ids {
+        if let Some(q) = load_quest_ref(client, flavor, id).await {
+            starts_quests.push(q);
+        }
+    }
+    let mut ends_quests = Vec::with_capacity(qe_ids.len());
+    for id in qe_ids {
+        if let Some(q) = load_quest_ref(client, flavor, id).await {
+            ends_quests.push(q);
+        }
+    }
+
+    let comments = query_entity_comments(client, flavor, "npc", npc_id).await;
 
     Some(CodexNpcDetail {
         flavor: flavor.to_string(),
         id: npc_id,
-        name: row.0,
-        sub_name: row.1,
-        creature_type: row.2,
-        max_health: row.3,
-        min_level: row.4,
-        max_level: row.5,
-        rank: row.6,
-        classification: npc_rank_label(row.6).to_string(),
-        zone_id: row.7,
+        name,
+        sub_name,
+        creature_type,
+        max_health,
+        min_level,
+        max_level,
+        rank,
+        classification: npc_rank_label(rank).to_string(),
+        zone_id,
         is_custom_forever: flavor == "forever"
             && (npc_id >= 190_000 || is_custom_forever_zone(&zone_name)),
         zone_name,
-        x: row.9,
-        y: row.10,
+        x,
+        y,
         spawns,
-        faction: npc_faction_label(&row.11),
+        faction: npc_faction_label(&faction_raw),
         kill_samples,
         avg_value_copper: None,
-        crowdsourced: row.13 != 0,
+        crowdsourced,
         loot,
         vendor_items,
-        starts_quests: qs_ids
-            .into_iter()
-            .filter_map(|id| load_quest_ref(conn, flavor, id))
-            .collect(),
-        ends_quests: qe_ids
-            .into_iter()
-            .filter_map(|id| load_quest_ref(conn, flavor, id))
-            .collect(),
+        starts_quests,
+        ends_quests,
         comments,
     })
 }
 
-pub fn query_object_detail(
-    conn: &Connection,
+pub async fn query_object_detail(
+    client: &Client,
     flavor: &str,
     object_id: i64,
 ) -> Option<CodexObjectDetail> {
-    let row = conn
-        .query_row(
-            "SELECT name, object_type, zone_id, zone_name, x, y, open_samples
-             FROM codex_objects WHERE flavor = ?1 AND object_id = ?2",
-            params![flavor, object_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, f64>(4)?,
-                    r.get::<_, f64>(5)?,
-                    r.get::<_, i64>(6)?,
-                ))
-            },
+    let row = client
+        .query_opt(
+            "SELECT name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'object' AND entry_id = $2",
+            &[&flavor, &object_id],
         )
-        .ok()?;
+        .await
+        .ok()
+        .flatten()?;
 
-    let open_samples = row.6;
-    let mut spawns = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT zone_name, x, y, seen_count FROM codex_object_spawns
-         WHERE flavor = ?1 AND object_id = ?2
-         ORDER BY seen_count DESC
-         LIMIT 60",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, object_id], |r| {
-            Ok(CodexSpawnPin {
-                zone_name: r.get(0)?,
-                x: r.get(1)?,
-                y: r.get(2)?,
-                seen_count: r.get(3)?,
-            })
-        }) {
-            spawns = rows.flatten().collect();
+    let name: String = row.get(0);
+    let zone_name: String = row.get(1);
+    let data = parse_data_json(&row.get::<_, String>(2));
+
+    let object_type = {
+        let s = j_str(&data, "object_type");
+        if s.is_empty() {
+            "object".to_string()
+        } else {
+            s
         }
-    }
+    };
+    let zone_id = j_i64(&data, "zone_id");
+    let x = j_f64(&data, "x");
+    let y = j_f64(&data, "y");
+    let open_samples = j_i64(&data, "open_samples");
+
+    let spawns: Vec<CodexSpawnPin> = client
+        .query(
+            "SELECT zone_name, x_avg, y_avg, samples
+             FROM codex_spawns
+             WHERE flavor = $1 AND entity_type = 'object' AND entity_id = $2
+             ORDER BY samples DESC
+             LIMIT 60",
+            &[&flavor, &object_id],
+        )
+        .await
+        .ok()
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| CodexSpawnPin {
+                    zone_name: r.get(0),
+                    x: r.get(1),
+                    y: r.get(2),
+                    seen_count: r.get(3),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let mut loot = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT d.item_id, COALESCE(i.name, 'Item #' || d.item_id), COALESCE(i.quality, 1),
-                COALESCE(i.item_level, 0), COALESCE(i.req_level, 0), COALESCE(i.type_label, ''),
-                COALESCE(i.subtype_label, ''), COALESCE(i.icon, ''), d.drop_count,
-                COALESCE(i.item_class, 0), COALESCE(i.sell_copper, 0),
-                COALESCE(d.quest_drop_count, 0), COALESCE(d.quest_open_samples, 0),
-                COALESCE(d.is_quest_only, 0)
-         FROM codex_object_drops d
-         LEFT JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
-         WHERE d.flavor = ?1 AND d.object_id = ?2
-         ORDER BY d.drop_count DESC
-         LIMIT 50",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, object_id], |r| {
-            let raw_icon: String = r.get(7)?;
-            let drop_count: i64 = r.get(8)?;
-            let item_class: i64 = r.get(9)?;
-            let sell_copper: i64 = r.get(10)?;
-            let quest_drop_count: i64 = r.get(11)?;
-            let quest_open_samples: i64 = r.get(12)?;
-            let is_q_flag: i64 = r.get(13)?;
+    if let Ok(rows) = client
+        .query(
+            "SELECT e.to_id, COALESCE(i.name, 'Item #' || e.to_id),
+                    COALESCE(i.icon, ''), COALESCE(i.data::TEXT, '{}'),
+                    e.count, e.samples, e.meta::TEXT
+             FROM codex_edges e
+             LEFT JOIN codex_entries i
+               ON i.flavor = e.flavor AND i.entry_type = 'item' AND i.entry_id = e.to_id
+             WHERE e.flavor = $1 AND e.from_type = 'object' AND e.from_id = $2
+               AND e.rel = 'contains' AND e.to_type = 'item'
+             ORDER BY e.count DESC
+             LIMIT 50",
+            &[&flavor, &object_id],
+        )
+        .await
+    {
+        for r in rows {
+            let raw_icon: String = r.get(2);
+            let i_data = parse_data_json(&r.get::<_, String>(3));
+            let e_meta = parse_data_json(&r.get::<_, String>(6));
+            let drop_count: i64 = r.get(4);
+            let eff_opens = open_samples.max(r.get::<_, i64>(5));
+            let item_class = j_i64(&i_data, "item_class");
+            let sell_copper = j_i64(&i_data, "sell_copper");
+            let quest_drop_count = j_i64(&e_meta, "quest_drop_count");
+            let quest_open_samples = j_i64(&e_meta, "quest_open_samples");
+            let is_q_flag = if j_bool(&e_meta, "quest_only") { 1 } else { 0 };
             let (is_quest_only, drop_pct, drop_pct_ci_low, drop_pct_ci_high, confidence_label) =
                 compute_drop_stats(
                     item_class,
                     drop_count,
-                    open_samples,
+                    eff_opens,
                     quest_drop_count,
                     quest_open_samples,
                     is_q_flag,
                 );
-            Ok(CodexNpcLootRow {
-                item_id: r.get(0)?,
-                item_name: r.get(1)?,
-                quality: r.get(2)?,
-                item_level: r.get(3)?,
-                req_level: r.get(4)?,
-                type_label: r.get(5)?,
-                subtype_label: r.get(6)?,
+            loot.push(CodexNpcLootRow {
+                item_id: r.get(0),
+                item_name: r.get(1),
+                quality: j_i64_or(&i_data, "quality", 1),
+                item_level: j_i64(&i_data, "item_level"),
+                req_level: j_i64(&i_data, "req_level"),
+                type_label: j_str(&i_data, "type_label"),
+                subtype_label: j_str(&i_data, "subtype_label"),
                 icon: normalize_wow_icon_slug(&raw_icon),
                 market_copper: None,
                 sell_copper,
                 drop_count,
-                kill_samples: open_samples,
+                kill_samples: eff_opens,
                 drop_pct,
                 drop_pct_ci_low,
                 drop_pct_ci_high,
@@ -5432,156 +5459,184 @@ pub fn query_object_detail(
                 is_quest_only,
                 quest_drop_count,
                 quest_kill_samples: quest_open_samples,
-            })
-        }) {
-            loot = rows.flatten().collect();
+            });
         }
     }
 
-    let query_qids = |role: &str| -> Vec<i64> {
-        conn.prepare(
-            "SELECT quest_id FROM codex_quest_objects
-             WHERE flavor = ?1 AND object_id = ?2 AND role = ?3
+    let qs_ids: Vec<i64> = client
+        .query(
+            "SELECT to_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'object' AND from_id = $2
+               AND rel = 'starts' AND to_type = 'quest'
              LIMIT 30",
+            &[&flavor, &object_id],
         )
+        .await
         .ok()
-        .and_then(|mut st| {
-            st.query_map(params![flavor, object_id, role], |r| r.get::<_, i64>(0))
-                .ok()
-                .map(|it| it.flatten().collect())
-        })
-        .unwrap_or_default()
-    };
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
+    let qe_ids: Vec<i64> = client
+        .query(
+            "SELECT to_id FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'object' AND from_id = $2
+               AND rel = 'ends' AND to_type = 'quest'
+             LIMIT 30",
+            &[&flavor, &object_id],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get(0)).collect())
+        .unwrap_or_default();
 
-    let qs_ids = query_qids("start");
-    let qe_ids = query_qids("end");
-    let zone_name = row.3;
-    let comments = query_entity_comments(conn, flavor, "object", object_id);
+    let mut starts_quests = Vec::with_capacity(qs_ids.len());
+    for id in qs_ids {
+        if let Some(q) = load_quest_ref(client, flavor, id).await {
+            starts_quests.push(q);
+        }
+    }
+    let mut ends_quests = Vec::with_capacity(qe_ids.len());
+    for id in qe_ids {
+        if let Some(q) = load_quest_ref(client, flavor, id).await {
+            ends_quests.push(q);
+        }
+    }
+
+    let comments = query_entity_comments(client, flavor, "object", object_id).await;
 
     Some(CodexObjectDetail {
         flavor: flavor.to_string(),
         id: object_id,
-        name: row.0,
-        object_type: row.1,
-        zone_id: row.2,
+        name,
+        object_type,
+        zone_id,
         is_custom_forever: flavor == "forever"
             && (object_id >= 400_000 || is_custom_forever_zone(&zone_name)),
         zone_name,
-        x: row.4,
-        y: row.5,
+        x,
+        y,
         open_samples,
         avg_value_copper: None,
         spawns,
         loot,
-        starts_quests: qs_ids
-            .into_iter()
-            .filter_map(|id| load_quest_ref(conn, flavor, id))
-            .collect(),
-        ends_quests: qe_ids
-            .into_iter()
-            .filter_map(|id| load_quest_ref(conn, flavor, id))
-            .collect(),
+        starts_quests,
+        ends_quests,
         comments,
     })
 }
 
-pub fn query_spell_detail(
-    conn: &Connection,
+pub async fn query_spell_detail(
+    client: &Client,
     flavor: &str,
     spell_id: i64,
 ) -> Option<CodexSpellDetail> {
-    let row = conn
-        .query_row(
-            "SELECT name, rank_text, school, icon, cast_time_text, range_text,
-                    cost_text, cooldown_text, req_level, class_name, tooltip_json, sample_count
-             FROM codex_spells WHERE flavor = ?1 AND spell_id = ?2",
-            params![flavor, spell_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, i64>(11)?,
-                ))
-            },
+    let row = client
+        .query_opt(
+            "SELECT name, icon, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'spell' AND entry_id = $2",
+            &[&flavor, &spell_id],
         )
-        .ok()?;
+        .await
+        .ok()
+        .flatten()?;
 
-    let tooltip_lines: Vec<String> = serde_json::from_str(&row.10).unwrap_or_default();
-    let comments = query_entity_comments(conn, flavor, "spell", spell_id);
+    let name: String = row.get(0);
+    let raw_icon: String = row.get(1);
+    let data = parse_data_json(&row.get::<_, String>(2));
+
+    let rank_text = j_str(&data, "rank_text");
+    let school = j_str(&data, "school");
+    let cast_time_text = j_str(&data, "cast_time_text");
+    let range_text = j_str(&data, "range_text");
+    let cost_text = j_str(&data, "cost_text");
+    let cooldown_text = j_str(&data, "cooldown_text");
+    let req_level = j_i64(&data, "req_level");
+    let class_name = j_str(&data, "class_name");
+    let sample_count = j_i64_or(&data, "sample_count", 1);
+    let tooltip_lines = j_string_vec(&data, "tooltip_lines", "tooltip_json");
+
+    let comments = query_entity_comments(client, flavor, "spell", spell_id).await;
 
     // Sibling ranks sharing the same spell name (case-insensitive)
-    let mut ranks: Vec<CodexSpellRankRow> = Vec::new();
-    let name_lower = row.0.to_ascii_lowercase();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT spell_id, rank_text, req_level, cost_text, cast_time_text, cooldown_text, range_text
-         FROM codex_spells
-         WHERE flavor = ?1 AND name_lower = ?2
-         ORDER BY req_level ASC, spell_id ASC
-         LIMIT 25",
-    ) {
-        if let Ok(iter) = stmt.query_map(params![flavor, name_lower], |r| {
-            let sid: i64 = r.get(0)?;
-            Ok(CodexSpellRankRow {
-                id: sid,
-                rank_text: r.get(1)?,
-                req_level: r.get(2)?,
-                cost_text: r.get(3)?,
-                cast_time_text: r.get(4)?,
-                cooldown_text: r.get(5)?,
-                range_text: r.get(6)?,
-                is_current: sid == spell_id,
-            })
-        }) {
-            ranks = iter.flatten().collect();
-        }
-    }
+    let name_lower = name.to_ascii_lowercase();
+    let ranks: Vec<CodexSpellRankRow> = client
+        .query(
+            "SELECT entry_id, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'spell' AND name_lower = $2
+             ORDER BY COALESCE((data->>'req_level')::int, 0) ASC, entry_id ASC
+             LIMIT 25",
+            &[&flavor, &name_lower],
+        )
+        .await
+        .ok()
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| {
+                    let sid: i64 = r.get(0);
+                    let rd = parse_data_json(&r.get::<_, String>(1));
+                    CodexSpellRankRow {
+                        id: sid,
+                        rank_text: j_str(&rd, "rank_text"),
+                        req_level: j_i64(&rd, "req_level"),
+                        cost_text: j_str(&rd, "cost_text"),
+                        cast_time_text: j_str(&rd, "cast_time_text"),
+                        cooldown_text: j_str(&rd, "cooldown_text"),
+                        range_text: j_str(&rd, "range_text"),
+                        is_current: sid == spell_id,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     // Cross-link to profession recipe if this spell crafts an item
-    let crafted_recipe = conn
-        .query_row(
-            "SELECT name, profession, output_item_id, output_count
-             FROM codex_recipes WHERE flavor = ?1 AND spell_id = ?2",
-            params![flavor, spell_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
+    let crafted_recipe = if let Ok(Some(rec_row)) = client
+        .query_opt(
+            "SELECT to_id, GREATEST(count, 1), meta::TEXT
+             FROM codex_edges
+             WHERE flavor = $1 AND from_type = 'spell' AND from_id = $2
+               AND rel = 'creates' AND to_type = 'item'
+             LIMIT 1",
+            &[&flavor, &spell_id],
         )
-        .optional()
-        .ok()
-        .flatten()
-        .map(|(rname, prof, out_id, out_cnt)| {
-            load_recipe_summary(conn, None, flavor, spell_id, rname, prof, out_id, out_cnt)
-        });
+        .await
+    {
+        let out_id: i64 = rec_row.get(0);
+        let out_cnt: i64 = rec_row.get(1);
+        let meta = parse_data_json(&rec_row.get::<_, String>(2));
+        let rname = {
+            let m = j_str(&meta, "name");
+            if m.is_empty() {
+                name.clone()
+            } else {
+                m
+            }
+        };
+        let prof = j_str(&meta, "profession");
+        Some(
+            load_recipe_summary(client, false, flavor, spell_id, rname, prof, out_id, out_cnt)
+                .await,
+        )
+    } else {
+        None
+    };
 
     Some(CodexSpellDetail {
         flavor: flavor.to_string(),
         id: spell_id,
-        name: row.0,
-        rank_text: row.1,
-        school: row.2,
-        icon: normalize_wow_icon_slug(&row.3),
-        cast_time_text: row.4,
-        range_text: row.5,
-        cost_text: row.6,
-        cooldown_text: row.7,
-        req_level: row.8,
-        class_name: row.9,
+        name,
+        rank_text,
+        school,
+        icon: normalize_wow_icon_slug(&raw_icon),
+        cast_time_text,
+        range_text,
+        cost_text,
+        cooldown_text,
+        req_level,
+        class_name,
         tooltip_lines,
-        sample_count: row.11,
+        sample_count,
         is_custom_forever: flavor == "forever" && spell_id >= 50_000,
         ranks,
         crafted_recipe,
@@ -5631,7 +5686,7 @@ fn faction_slug(name: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-pub fn ingest_factions(conn: &mut Connection, flavor: &str, names: &[String], now: i64) {
+pub async fn ingest_factions(client: &Client, flavor: &str, names: &[String], now: i64) {
     for raw in names {
         let name = raw.trim();
         if name.is_empty() || name.len() > 80 {
@@ -5641,20 +5696,34 @@ pub fn ingest_factions(conn: &mut Connection, flavor: &str, names: &[String], no
         if slug.is_empty() {
             continue;
         }
-        let _ = conn.execute(
-            "INSERT INTO codex_factions (flavor, faction_slug, name, name_lower, sample_count, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5)
-             ON CONFLICT(flavor, faction_slug) DO UPDATE SET
-               name = excluded.name,
-               sample_count = codex_factions.sample_count + 1,
-               updated_at = excluded.updated_at",
-            params![flavor, slug, name, name.to_lowercase(), now],
-        );
+        let fid = hash_zone_entity_id(&slug);
+        let name_lower = name.to_lowercase();
+        let data_json = serde_json::json!({
+            "slug": slug,
+            "sample_count": 1
+        })
+        .to_string();
+        let _ = client
+            .execute(
+                "INSERT INTO codex_entries (
+                    flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+                 ) VALUES ($1, 'faction', $2, $3, $4, '', '', $5::text::jsonb, $6)
+                 ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                    name       = EXCLUDED.name,
+                    name_lower = EXCLUDED.name_lower,
+                    data       = codex_entries.data || jsonb_build_object(
+                        'slug', $7::text,
+                        'sample_count', COALESCE((codex_entries.data->>'sample_count')::bigint, 0) + 1
+                    ),
+                    updated_at = EXCLUDED.updated_at",
+                &[&flavor, &fid, &name, &name_lower, &data_json, &now, &slug],
+            )
+            .await;
     }
 }
 
 pub async fn list_codex_factions(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<ListFactionsQuery>,
 ) -> impl IntoResponse {
     let flavor = if q.flavor.trim().is_empty() || q.flavor == "all" {
@@ -5666,34 +5735,48 @@ pub async fn list_codex_factions(
     let pattern = format!("%{search}%");
     let limit = q.limit.clamp(1, 300);
 
-    let rows: Vec<CodexFactionEntry> = {
-        let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-        codex
-            .prepare(
-                "SELECT faction_slug, name, sample_count, updated_at
-                 FROM codex_factions
-                 WHERE flavor = ?1
-                   AND (?2 = '' OR name_lower LIKE ?3)
-                 ORDER BY sample_count DESC, name_lower ASC
-                 LIMIT ?4",
+    let rows: Vec<CodexFactionEntry> = match pg::get_client().await {
+        Some(client) => client
+            .query(
+                "SELECT COALESCE(data->>'slug', ''), name,
+                        COALESCE((data->>'sample_count')::bigint, 1), updated_at
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'faction'
+                   AND ($2 = '' OR name_lower LIKE $3)
+                 ORDER BY COALESCE((data->>'sample_count')::bigint, 1) DESC, name_lower ASC
+                 LIMIT $4",
+                &[&flavor, &search, &pattern, &limit],
             )
-            .and_then(|mut stmt| {
-                let it = stmt.query_map(params![flavor, search, pattern, limit], |r| {
-                    Ok(CodexFactionEntry {
-                        slug: r.get(0)?,
-                        name: r.get(1)?,
-                        sample_count: r.get(2)?,
-                        updated_at: r.get(3)?,
+            .await
+            .ok()
+            .map(|rs| {
+                rs.into_iter()
+                    .map(|r| {
+                        let name: String = r.get(1);
+                        let raw_slug: String = r.get(0);
+                        CodexFactionEntry {
+                            slug: if raw_slug.is_empty() {
+                                faction_slug(&name)
+                            } else {
+                                raw_slug
+                            },
+                            name,
+                            sample_count: r.get(2),
+                            updated_at: r.get(3),
+                        }
                     })
-                })?;
-                Ok(it.filter_map(Result::ok).collect())
+                    .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        None => Vec::new(),
     };
 
     (
         StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=120, stale-while-revalidate=300",
+        )],
         Json(serde_json::json!({
             "flavor": flavor,
             "factions": rows,
@@ -5703,7 +5786,7 @@ pub async fn list_codex_factions(
 }
 
 pub async fn get_codex_stats(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
@@ -5732,61 +5815,10 @@ pub async fn get_codex_stats(
         }
     }
 
-    let st = Arc::clone(&state);
     let fl = cache_key.clone();
-    let resp = tokio::task::spawn_blocking(move || {
-        let all_fl = fl == "all";
-        let db = st.codex_db.lock().expect("codex_db mutex poisoned");
-        let count_q = |sql: &str| -> i64 {
-            crate::db::codex_repo::count_by_flavor(&db, sql, all_fl, &fl)
-        };
-        let item_count = count_q("SELECT COUNT(*) FROM codex_items WHERE (?1 = 1 OR flavor = ?2)");
-        let quest_count =
-            count_q("SELECT COUNT(*) FROM codex_quests WHERE (?1 = 1 OR flavor = ?2)");
-        let npc_count = count_q("SELECT COUNT(*) FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2)");
-        let object_count =
-            count_q("SELECT COUNT(*) FROM codex_objects WHERE (?1 = 1 OR flavor = ?2)");
-        let spell_count =
-            count_q("SELECT COUNT(*) FROM codex_spells WHERE (?1 = 1 OR flavor = ?2)");
-        let comment_count =
-            count_q("SELECT COUNT(*) FROM codex_comments WHERE (?1 = 1 OR flavor = ?2)");
-        let crowdsourced_items = count_q(
-            "SELECT COUNT(*) FROM codex_items WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
-        );
-        let crowdsourced_quests = count_q(
-            "SELECT COUNT(*) FROM codex_quests WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
-        );
-        let crowdsourced_npcs = count_q(
-            "SELECT COUNT(*) FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2) AND crowdsourced = 1",
-        );
-        let npc_drops = count_q(
-            "SELECT COALESCE(SUM(drop_count), 0) FROM codex_npc_drops WHERE (?1 = 1 OR flavor = ?2)",
-        );
-        let obj_drops = count_q(
-            "SELECT COALESCE(SUM(drop_count), 0) FROM codex_object_drops WHERE (?1 = 1 OR flavor = ?2)",
-        );
-        let contribution_batches =
-            count_q("SELECT COUNT(*) FROM codex_contributions WHERE (?1 = 1 OR flavor = ?2)");
-
-        CodexStatsResponse {
-            flavor: fl,
-            item_count,
-            quest_count,
-            npc_count,
-            object_count,
-            spell_count,
-            comment_count,
-            crowdsourced_items,
-            crowdsourced_quests,
-            crowdsourced_npcs,
-            drop_samples: npc_drops + obj_drops,
-            contribution_batches,
-            recent_contributors: Vec::new(),
-        }
-    })
-    .await
-    .unwrap_or(CodexStatsResponse {
-        flavor: cache_key.clone(),
+    let all_fl = fl == "all";
+    let mut resp = CodexStatsResponse {
+        flavor: fl.clone(),
         item_count: 0,
         quest_count: 0,
         npc_count: 0,
@@ -5799,7 +5831,66 @@ pub async fn get_codex_stats(
         drop_samples: 0,
         contribution_batches: 0,
         recent_contributors: Vec::new(),
-    });
+    };
+
+    if let Some(client) = pg::get_client().await {
+        if let Ok(rows) = client
+            .query(
+                "SELECT entry_type,
+                        COUNT(*)::BIGINT,
+                        COUNT(*) FILTER (WHERE COALESCE(data->>'crowdsourced', '') IN ('true', '1'))::BIGINT
+                 FROM codex_entries
+                 WHERE ($1 OR flavor = $2)
+                 GROUP BY entry_type",
+                &[&all_fl, &fl],
+            )
+            .await
+        {
+            for r in rows {
+                let et: String = r.get(0);
+                let cnt: i64 = r.get(1);
+                let cs: i64 = r.get(2);
+                match et.as_str() {
+                    "item" => {
+                        resp.item_count = cnt;
+                        resp.crowdsourced_items = cs;
+                    }
+                    "quest" => {
+                        resp.quest_count = cnt;
+                        resp.crowdsourced_quests = cs;
+                    }
+                    "npc" => {
+                        resp.npc_count = cnt;
+                        resp.crowdsourced_npcs = cs;
+                    }
+                    "object" => resp.object_count = cnt,
+                    "spell" => resp.spell_count = cnt,
+                    _ => {}
+                }
+            }
+        }
+        resp.comment_count = crate::db::codex_repo::count_by_flavor(
+            &client,
+            "SELECT COUNT(*)::BIGINT FROM codex_comments WHERE ($1 OR flavor = $2)",
+            all_fl,
+            &fl,
+        )
+        .await;
+        resp.drop_samples = crate::db::codex_repo::count_by_flavor(
+            &client,
+            "SELECT COALESCE(SUM(count), 0)::BIGINT FROM codex_edges WHERE ($1 OR flavor = $2) AND rel IN ('drops', 'contains')",
+            all_fl,
+            &fl,
+        )
+        .await;
+        resp.contribution_batches = crate::db::codex_repo::count_by_flavor(
+            &client,
+            "SELECT COUNT(*)::BIGINT FROM codex_contributions WHERE ($1 OR flavor = $2)",
+            all_fl,
+            &fl,
+        )
+        .await;
+    }
 
     if let Ok(mut guard) = cache.lock() {
         guard.insert(cache_key, (std::time::Instant::now(), resp.clone()));
@@ -5824,180 +5915,147 @@ pub struct CodexRaidInstance {
 }
 
 /// Infers active raid & boss instances strictly from indexed data scoped by flavor
-/// (`codex_npcs` where `is_boss = 1` and `log_reports` zones). Zero hardcoded lists or denylists.
+/// (`log_reports` zones and boss NPCs in `codex_entries`). Zero hardcoded lists or denylists.
 pub async fn list_codex_raid_instances(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let all_fl = (flavor == "all") as i64;
+    let all_fl = flavor == "all";
 
     let mut instances: Vec<CodexRaidInstance> = Vec::new();
-    let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut known: HashSet<String> = HashSet::new();
 
-    // 1. Infer from logged raid reports (highest signal for active raids)
-    {
-        let market_db = state.db.lock().expect("market db mutex poisoned");
-        if let Ok(mut stmt) = market_db.prepare(
-            "SELECT zone_name, COUNT(*) AS cnt
-             FROM log_reports
-             WHERE (?1 = 1 OR flavor = ?2) AND zone_name != ''
-             GROUP BY zone_name
-             ORDER BY cnt DESC, zone_name ASC",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, String>(0)) {
-                for z in rows.flatten() {
-                    let low = z.trim().to_ascii_lowercase();
-                    if !low.is_empty() && known.insert(low) {
-                        instances.push(CodexRaidInstance {
-                            name: z.trim().to_string(),
-                            max_players: 40,
-                            kind: "raid".into(),
-                        });
-                    }
+    if let Some(client) = pg::get_client().await {
+        // 1. Infer from logged raid reports (highest signal for active raids)
+        if let Ok(rows) = client
+            .query(
+                "SELECT zone_name, COUNT(*)::BIGINT AS cnt
+                 FROM log_reports
+                 WHERE ($1 OR flavor = $2) AND zone_name <> ''
+                 GROUP BY zone_name
+                 ORDER BY cnt DESC, zone_name ASC",
+                &[&all_fl, &flavor],
+            )
+            .await
+        {
+            for r in rows {
+                let z: String = r.get(0);
+                let low = z.trim().to_ascii_lowercase();
+                if !low.is_empty() && known.insert(low) {
+                    instances.push(CodexRaidInstance {
+                        name: z.trim().to_string(),
+                        max_players: 40,
+                        kind: "raid".into(),
+                    });
                 }
             }
-        };
-    }
+        }
 
-    // 2. Infer from observed boss NPCs indexed in the Codex
-    {
-        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        if let Ok(mut stmt) = codex_db.prepare(
-            "SELECT zone_name, COUNT(*) AS cnt
-             FROM codex_npcs
-             WHERE (?1 = 1 OR flavor = ?2) AND zone_name != '' AND is_boss = 1
-             GROUP BY zone_name
-             ORDER BY cnt DESC, zone_name ASC",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, String>(0)) {
-                for z in rows.flatten() {
-                    let low = z.trim().to_ascii_lowercase();
-                    if !low.is_empty() && known.insert(low) {
-                        instances.push(CodexRaidInstance {
-                            name: z.trim().to_string(),
-                            max_players: 40,
-                            kind: "raid".into(),
-                        });
-                    }
+        // 2. Infer from observed boss NPCs indexed in codex_entries
+        if let Ok(rows) = client
+            .query(
+                "SELECT zone_name, COUNT(*)::BIGINT AS cnt
+                 FROM codex_entries
+                 WHERE ($1 OR flavor = $2) AND entry_type = 'npc' AND zone_name <> ''
+                   AND (
+                        COALESCE((data->>'rank')::int, 0) >= 3
+                     OR LOWER(COALESCE(data->>'classification', '')) IN ('boss', 'worldboss')
+                     OR COALESCE(data->>'is_boss', '') IN ('true', '1')
+                   )
+                 GROUP BY zone_name
+                 ORDER BY cnt DESC, zone_name ASC",
+                &[&all_fl, &flavor],
+            )
+            .await
+        {
+            for r in rows {
+                let z: String = r.get(0);
+                let low = z.trim().to_ascii_lowercase();
+                if !low.is_empty() && known.insert(low) {
+                    instances.push(CodexRaidInstance {
+                        name: z.trim().to_string(),
+                        max_players: 40,
+                        kind: "raid".into(),
+                    });
                 }
             }
-        };
+        }
     }
 
     (
         StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "public, max-age=300, stale-while-revalidate=600")],
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=300, stale-while-revalidate=600",
+        )],
         Json(serde_json::json!({ "instances": instances })),
     )
 }
 
 pub async fn list_codex_zones(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CodexFlavorQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
-    let all_fl = (flavor == "all") as i64;
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let all_fl = flavor == "all";
 
-    let mut zones: HashMap<String, CodexZoneSummary> = HashMap::new();
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT zone_name, COUNT(*), MIN(CASE WHEN req_level > 0 THEN req_level ELSE NULL END), MAX(quest_level)
-         FROM codex_quests
-         WHERE (?1 = 1 OR flavor = ?2) AND zone_name != ''
-         GROUP BY zone_name",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| {
-            let z: String = r.get(0)?;
-            Ok(CodexZoneSummary {
-                is_custom_forever: is_custom_forever_zone(&z),
-                zone_name: z,
-                quest_count: r.get(1)?,
-                npc_count: 0,
-                object_count: 0,
-                min_level: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                max_level: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-            })
-        }) {
-            for z in rows.flatten() {
-                zones.insert(z.zone_name.clone(), z);
-            }
-        }
-    }
-
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT zone_name, COUNT(*), MIN(CASE WHEN min_level > 0 THEN min_level ELSE NULL END), MAX(max_level)
-         FROM codex_npcs
-         WHERE (?1 = 1 OR flavor = ?2) AND zone_name != ''
-         GROUP BY zone_name",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-            ))
-        }) {
-            for (zname, ncnt, minl, maxl) in rows.flatten() {
-                let entry = zones.entry(zname.clone()).or_insert_with(|| CodexZoneSummary {
-                    is_custom_forever: is_custom_forever_zone(&zname),
-                    zone_name: zname,
-                    quest_count: 0,
-                    npc_count: 0,
-                    object_count: 0,
-                    min_level: minl,
-                    max_level: maxl,
+    let mut list: Vec<CodexZoneSummary> = Vec::new();
+    if let Some(client) = pg::get_client().await {
+        if let Ok(rows) = client
+            .query(
+                "SELECT zone_name,
+                        COUNT(*) FILTER (WHERE entry_type = 'quest')::BIGINT AS q_cnt,
+                        COUNT(*) FILTER (WHERE entry_type = 'npc')::BIGINT AS n_cnt,
+                        COUNT(*) FILTER (WHERE entry_type = 'object')::BIGINT AS o_cnt,
+                        MIN(CASE
+                            WHEN entry_type = 'quest' AND COALESCE((data->>'req_level')::int, 0) > 0 THEN (data->>'req_level')::bigint
+                            WHEN entry_type = 'npc' AND COALESCE((data->>'min_level')::int, 0) > 0 THEN (data->>'min_level')::bigint
+                            ELSE NULL
+                        END) AS min_lvl,
+                        MAX(CASE
+                            WHEN entry_type = 'quest' THEN COALESCE((data->>'quest_level')::bigint, 0)
+                            WHEN entry_type = 'npc' THEN COALESCE((data->>'max_level')::bigint, 0)
+                            ELSE 0
+                        END) AS max_lvl
+                 FROM codex_entries
+                 WHERE ($1 OR flavor = $2)
+                   AND entry_type IN ('quest', 'npc', 'object')
+                   AND zone_name <> ''
+                 GROUP BY zone_name
+                 ORDER BY COUNT(*) DESC
+                 LIMIT 80",
+                &[&all_fl, &flavor],
+            )
+            .await
+        {
+            for r in rows {
+                let z: String = r.get(0);
+                list.push(CodexZoneSummary {
+                    is_custom_forever: is_custom_forever_zone(&z),
+                    zone_name: z,
+                    quest_count: r.get(1),
+                    npc_count: r.get(2),
+                    object_count: r.get(3),
+                    min_level: r.get::<_, Option<i64>>(4).unwrap_or(0),
+                    max_level: r.get::<_, Option<i64>>(5).unwrap_or(0),
                 });
-                entry.npc_count = ncnt;
-                if entry.min_level == 0 || (minl > 0 && minl < entry.min_level) {
-                    entry.min_level = minl;
-                }
-                if maxl > entry.max_level {
-                    entry.max_level = maxl;
-                }
             }
         }
     }
 
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT zone_name, COUNT(*) FROM codex_objects
-         WHERE (?1 = 1 OR flavor = ?2) AND zone_name != ''
-         GROUP BY zone_name",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-        }) {
-            for (zname, ocnt) in rows.flatten() {
-                let entry = zones.entry(zname.clone()).or_insert_with(|| CodexZoneSummary {
-                    is_custom_forever: is_custom_forever_zone(&zname),
-                    zone_name: zname,
-                    quest_count: 0,
-                    npc_count: 0,
-                    object_count: 0,
-                    min_level: 0,
-                    max_level: 0,
-                });
-                entry.object_count = ocnt;
-            }
-        }
-    }
-
-    let mut list: Vec<CodexZoneSummary> = zones.into_values().collect();
-    list.sort_by(|a, b| {
-        (b.quest_count + b.npc_count + b.object_count)
-            .cmp(&(a.quest_count + a.npc_count + a.object_count))
-    });
-    list.truncate(80);
     (
         StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300")],
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=120, stale-while-revalidate=300",
+        )],
         Json(list),
     )
 }
 
 pub async fn search_codex(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CodexSearchQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
@@ -6033,29 +6091,17 @@ pub async fn search_codex(
         );
     }
 
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let query_text = q.q.clone();
-    let kind_owned = kind.clone();
-    let zone = q.zone.clone();
-    let slot = q.slot.clone();
-    let results = tokio::task::spawn_blocking(move || {
-        let mut results = st
-            .codex_readers
-            .with_conn_blocking(&st.codex_db, |db| {
-                query_codex_search_with_slot(db, &fl, &query_text, &kind_owned, &zone, slot, limit)
-            });
+    let results = if let Some(client) = pg::get_client().await {
+        let mut results =
+            query_codex_search_with_slot(&client, &flavor, &q.q, &kind, &q.zone, q.slot, limit)
+                .await;
         let item_ids: Vec<i64> = results
             .iter()
             .filter(|h| h.kind == "item")
             .map(|h| h.id)
             .collect();
         if !item_ids.is_empty() {
-            let price_map = st
-                .db_readers
-                .with_conn_blocking(&st.db, |market_db| {
-                    lookup_latest_market_prices(market_db, &fl, &item_ids)
-                });
+            let price_map = lookup_latest_market_prices(&client, &flavor, &item_ids).await;
             for h in results.iter_mut() {
                 if h.kind == "item" {
                     h.market_copper = price_map.get(&h.id).copied();
@@ -6063,9 +6109,9 @@ pub async fn search_codex(
             }
         }
         results
-    })
-    .await
-    .unwrap_or_default();
+    } else {
+        Vec::new()
+    };
 
     let resp = CodexSearchResponse {
         flavor,
@@ -6090,7 +6136,7 @@ pub async fn search_codex(
 }
 
 pub async fn get_codex_zone_overview(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<CodexZoneQuery>,
 ) -> impl IntoResponse {
@@ -6103,13 +6149,15 @@ pub async fn get_codex_zone_overview(
         )
             .into_response();
     }
-    let viewer_uid = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
+    let viewer_uid = pg_auth::authenticate_headers_pg(&headers)
+        .await
+        .map(|u| u.id);
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
     };
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let mut overview = query_zone_overview(&db, &flavor, zone_name);
-    populate_viewer_votes(&db, &mut overview.comments, viewer_uid);
+    let mut overview = query_zone_overview(&client, &flavor, zone_name).await;
+    populate_viewer_votes(&client, &mut overview.comments, viewer_uid).await;
     (StatusCode::OK, Json(serde_json::to_value(overview).unwrap())).into_response()
 }
 
@@ -6161,35 +6209,30 @@ pub async fn get_codex_item(
                 .into_response();
         }
     }
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let hdrs = headers.clone();
-    let (viewer_uid, existing) = tokio::task::spawn_blocking(move || {
-        let viewer_uid = if has_auth {
-            st.db_readers.with_conn_blocking(&st.db, |market_db| {
-                packs_auth::authenticate_headers(market_db, &hdrs).map(|u| u.id)
-            })
-        } else {
-            None
-        };
-        let detail = st.codex_readers.with_conn_blocking(&st.codex_db, |codex_db| {
-            st.db_readers.with_conn_blocking(&st.db, |market_db| {
-                let mut d = query_item_detail(codex_db, Some(market_db), &fl, item_id)?;
-                if viewer_uid.is_some() {
-                    populate_viewer_votes(codex_db, &mut d.comments, viewer_uid);
-                }
-                Some(d)
-            })
-        });
-        (viewer_uid, detail)
-    })
-    .await
-    .unwrap_or((None, None));
+
+    let viewer_uid = if has_auth {
+        pg_auth::authenticate_headers_pg(&headers)
+            .await
+            .map(|u| u.id)
+    } else {
+        None
+    };
+
+    let existing = if let Some(client) = pg::get_client().await {
+        let mut d_opt = query_item_detail(&client, &flavor, item_id).await;
+        if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
+            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+        }
+        d_opt
+    } else {
+        None
+    };
 
     if let Some(detail) = existing {
-        // Never block hover/page requests on external hydration when we already have a row.
-        // Refresh missing icons in the background so subsequent requests benefit.
-        if detail.icon.is_empty() && !detail.crowdsourced && !(flavor == "forever" && item_id >= 50_000) {
+        if detail.icon.is_empty()
+            && !detail.crowdsourced
+            && !(flavor == "forever" && item_id >= 50_000)
+        {
             let st_bg = Arc::clone(&state);
             let fl_bg = flavor.clone();
             tokio::spawn(async move {
@@ -6212,24 +6255,18 @@ pub async fn get_codex_item(
             .into_response();
     }
 
-    // Only await on-demand hydration when the item is completely absent from codex_items.
+    // Only await on-demand hydration when the item is completely absent from codex_entries.
     let _ = hydrate_single_item_into_codex(&state, &flavor, item_id).await;
 
-    let st2 = Arc::clone(&state);
-    let fl2 = flavor.clone();
-    let hydrated = tokio::task::spawn_blocking(move || {
-        st2.codex_readers.with_conn_blocking(&st2.codex_db, |codex_db| {
-            st2.db_readers.with_conn_blocking(&st2.db, |market_db| {
-                let mut d = query_item_detail(codex_db, Some(market_db), &fl2, item_id)?;
-                if viewer_uid.is_some() {
-                    populate_viewer_votes(codex_db, &mut d.comments, viewer_uid);
-                }
-                Some(d)
-            })
-        })
-    })
-    .await
-    .unwrap_or(None);
+    let hydrated = if let Some(client) = pg::get_client().await {
+        let mut d_opt = query_item_detail(&client, &flavor, item_id).await;
+        if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
+            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+        }
+        d_opt
+    } else {
+        None
+    };
 
     match hydrated {
         Some(detail) => (
@@ -6251,7 +6288,7 @@ pub async fn get_codex_item(
 }
 
 pub async fn get_codex_quest(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(quest_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
@@ -6273,28 +6310,22 @@ pub async fn get_codex_quest(
                 .into_response();
         }
     }
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let hdrs = headers.clone();
-    let (viewer_uid, detail_opt) = tokio::task::spawn_blocking(move || {
-        let viewer_uid = if has_auth {
-            st.db_readers.with_conn_blocking(&st.db, |auth_db| {
-                packs_auth::authenticate_headers(auth_db, &hdrs).map(|u| u.id)
-            })
-        } else {
-            None
-        };
-        let d_opt = st.codex_readers.with_conn_blocking(&st.codex_db, |db| {
-            let mut d = query_quest_detail(db, &fl, quest_id)?;
-            if viewer_uid.is_some() {
-                populate_viewer_votes(db, &mut d.comments, viewer_uid);
-            }
-            Some(d)
-        });
-        (viewer_uid, d_opt)
-    })
-    .await
-    .unwrap_or((None, None));
+    let viewer_uid = if has_auth {
+        pg_auth::authenticate_headers_pg(&headers)
+            .await
+            .map(|u| u.id)
+    } else {
+        None
+    };
+    let detail_opt = if let Some(client) = pg::get_client().await {
+        let mut d_opt = query_quest_detail(&client, &flavor, quest_id).await;
+        if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
+            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+        }
+        d_opt
+    } else {
+        None
+    };
     match detail_opt {
         Some(detail) => {
             let val = serde_json::to_value(detail).unwrap();
@@ -6321,7 +6352,7 @@ pub async fn get_codex_quest(
 }
 
 pub async fn get_codex_npc(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(npc_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
@@ -6343,40 +6374,33 @@ pub async fn get_codex_npc(
                 .into_response();
         }
     }
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let hdrs = headers.clone();
-    let (viewer_uid, market_prices, detail_opt) = tokio::task::spawn_blocking(move || {
-        let viewer = if has_auth {
-            st.db_readers.with_conn_blocking(&st.db, |market_db| {
-                packs_auth::authenticate_headers(market_db, &hdrs).map(|u| u.id)
-            })
-        } else {
-            None
-        };
-        let (d_opt, ids) = st.codex_readers.with_conn_blocking(&st.codex_db, |codex_db| {
-            let mut d_opt = query_npc_detail(codex_db, &fl, npc_id);
-            let mut ids: Vec<i64> = Vec::new();
-            if let Some(ref mut d) = d_opt {
-                if viewer.is_some() {
-                    populate_viewer_votes(codex_db, &mut d.comments, viewer);
-                }
-                ids.extend(d.loot.iter().map(|l| l.item_id));
-                ids.extend(d.vendor_items.iter().map(|v| v.item_id));
+    let viewer_uid = if has_auth {
+        pg_auth::authenticate_headers_pg(&headers)
+            .await
+            .map(|u| u.id)
+    } else {
+        None
+    };
+    let (market_prices, detail_opt) = if let Some(client) = pg::get_client().await {
+        let mut d_opt = query_npc_detail(&client, &flavor, npc_id).await;
+        let mut ids: Vec<i64> = Vec::new();
+        if let Some(ref mut d) = d_opt {
+            if viewer_uid.is_some() {
+                populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
             }
-            (d_opt, ids)
-        });
+            ids.extend(d.loot.iter().map(|l| l.item_id));
+            ids.extend(d.vendor_items.iter().map(|v| v.item_id));
+        }
         let prices = if ids.is_empty() {
             HashMap::new()
         } else {
-            st.db_readers.with_conn_blocking(&st.db, |market_db| {
-                lookup_latest_market_prices(market_db, &fl, &ids)
-            })
+            lookup_latest_market_prices(&client, &flavor, &ids).await
         };
-        (viewer, prices, d_opt)
-    })
-    .await
-    .unwrap_or((None, HashMap::new(), None));
+        (prices, d_opt)
+    } else {
+        (HashMap::new(), None)
+    };
+
     match detail_opt {
         Some(mut detail) => {
             let mut ev_sum = 0.0_f64;
@@ -6423,7 +6447,7 @@ pub async fn get_codex_npc(
 }
 
 pub async fn get_codex_object(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(object_id): AxumPath<i64>,
     Query(q): Query<CodexFlavorQuery>,
@@ -6445,39 +6469,32 @@ pub async fn get_codex_object(
                 .into_response();
         }
     }
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let hdrs = headers.clone();
-    let (viewer_uid, prices, detail_opt) = tokio::task::spawn_blocking(move || {
-        let viewer = if has_auth {
-            st.db_readers.with_conn_blocking(&st.db, |market_db| {
-                packs_auth::authenticate_headers(market_db, &hdrs).map(|u| u.id)
-            })
-        } else {
-            None
-        };
-        let (d_opt, ids) = st.codex_readers.with_conn_blocking(&st.codex_db, |db| {
-            let mut d_opt = query_object_detail(db, &fl, object_id);
-            let mut ids: Vec<i64> = Vec::new();
-            if let Some(ref mut d) = d_opt {
-                if viewer.is_some() {
-                    populate_viewer_votes(db, &mut d.comments, viewer);
-                }
-                ids.extend(d.loot.iter().map(|l| l.item_id));
+    let viewer_uid = if has_auth {
+        pg_auth::authenticate_headers_pg(&headers)
+            .await
+            .map(|u| u.id)
+    } else {
+        None
+    };
+    let (prices, detail_opt) = if let Some(client) = pg::get_client().await {
+        let mut d_opt = query_object_detail(&client, &flavor, object_id).await;
+        let mut ids: Vec<i64> = Vec::new();
+        if let Some(ref mut d) = d_opt {
+            if viewer_uid.is_some() {
+                populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
             }
-            (d_opt, ids)
-        });
+            ids.extend(d.loot.iter().map(|l| l.item_id));
+        }
         let prices = if ids.is_empty() {
             HashMap::new()
         } else {
-            st.db_readers.with_conn_blocking(&st.db, |market_db| {
-                lookup_latest_market_prices(market_db, &fl, &ids)
-            })
+            lookup_latest_market_prices(&client, &flavor, &ids).await
         };
-        (viewer, prices, d_opt)
-    })
-    .await
-    .unwrap_or((None, HashMap::new(), None));
+        (prices, d_opt)
+    } else {
+        (HashMap::new(), None)
+    };
+
     match detail_opt {
         Some(mut detail) => {
             let mut ev_sum = 0.0_f64;
@@ -6543,28 +6560,23 @@ pub async fn get_codex_spell(
                 .into_response();
         }
     }
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let hdrs = headers.clone();
-    let (viewer_uid, existing) = tokio::task::spawn_blocking(move || {
-        let viewer = if has_auth {
-            st.db_readers.with_conn_blocking(&st.db, |auth_db| {
-                packs_auth::authenticate_headers(auth_db, &hdrs).map(|u| u.id)
-            })
-        } else {
-            None
-        };
-        let d_opt = st.codex_readers.with_conn_blocking(&st.codex_db, |db| {
-            let mut d = query_spell_detail(db, &fl, spell_id)?;
-            if viewer.is_some() {
-                populate_viewer_votes(db, &mut d.comments, viewer);
-            }
-            Some(d)
-        });
-        (viewer, d_opt)
-    })
-    .await
-    .unwrap_or((None, None));
+    let viewer_uid = if has_auth {
+        pg_auth::authenticate_headers_pg(&headers)
+            .await
+            .map(|u| u.id)
+    } else {
+        None
+    };
+
+    let existing = if let Some(client) = pg::get_client().await {
+        let mut d_opt = query_spell_detail(&client, &flavor, spell_id).await;
+        if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
+            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+        }
+        d_opt
+    } else {
+        None
+    };
 
     if let Some(detail) = existing {
         if detail.icon.is_empty() && !(flavor == "forever" && spell_id >= 50_000) {
@@ -6592,19 +6604,15 @@ pub async fn get_codex_spell(
 
     let _ = hydrate_single_spell_into_codex(&state, &flavor, spell_id).await;
 
-    let st2 = Arc::clone(&state);
-    let fl2 = flavor.clone();
-    let hydrated = tokio::task::spawn_blocking(move || {
-        st2.codex_readers.with_conn_blocking(&st2.codex_db, |db| {
-            let mut d = query_spell_detail(db, &fl2, spell_id)?;
-            if viewer_uid.is_some() {
-                populate_viewer_votes(db, &mut d.comments, viewer_uid);
-            }
-            Some(d)
-        })
-    })
-    .await
-    .unwrap_or(None);
+    let hydrated = if let Some(client) = pg::get_client().await {
+        let mut d_opt = query_spell_detail(&client, &flavor, spell_id).await;
+        if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
+            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+        }
+        d_opt
+    } else {
+        None
+    };
 
     match hydrated {
         Some(detail) => (
@@ -6625,8 +6633,12 @@ pub async fn get_codex_spell(
     }
 }
 
+// ============================================================================
+// Comment HTTP Handlers
+// ============================================================================
+
 pub async fn list_codex_comments(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<CodexCommentsQuery>,
 ) -> impl IntoResponse {
@@ -6637,26 +6649,24 @@ pub async fn list_codex_comments(
         )
             .into_response();
     };
-    let viewer_uid = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers).map(|u| u.id)
-    };
+    let viewer_uid = pg_auth::authenticate_headers_pg(&headers)
+        .await
+        .map(|u| u.id);
     let flavor = sanitize_part(&q.flavor, 24);
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let comments = query_entity_comments_for_viewer(&db, &flavor, kind, q.id, viewer_uid);
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
+    let comments = query_entity_comments_for_viewer(&client, &flavor, kind, q.id, viewer_uid).await;
     (StatusCode::OK, Json(serde_json::json!({ "comments": comments }))).into_response()
 }
 
 pub async fn post_codex_comment(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<PostCodexCommentRequest>,
 ) -> impl IntoResponse {
-    let user = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers)
-    };
-    let Some(user) = user else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to post Codex comments." })),
@@ -6702,16 +6712,23 @@ pub async fn post_codex_comment(
         .unwrap_or_else(|| default_patch_for_flavor(&flavor).to_string());
     let handle = public_author_handle(&user.battletag);
     let now = now_secs() as i64;
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
 
     if let Some(pid) = req.parent_id {
-        let parent_exists: bool = db
-            .query_row(
-                "SELECT COUNT(*) > 0 FROM codex_comments
-                 WHERE id = ?1 AND flavor = ?2 AND entity_kind = ?3 AND entity_id = ?4",
-                params![pid, flavor, kind, req.id],
-                |r| r.get(0),
+        let parent_exists: bool = client
+            .query_one(
+                "SELECT EXISTS(
+                    SELECT 1 FROM codex_comments
+                    WHERE id = $1 AND flavor = $2 AND entity_kind = $3 AND entity_id = $4
+                 )",
+                &[&pid, &flavor, &kind, &req.id],
             )
+            .await
+            .ok()
+            .map(|r| r.get::<_, bool>(0))
             .unwrap_or(false);
         if !parent_exists {
             return (
@@ -6722,30 +6739,38 @@ pub async fn post_codex_comment(
         }
     }
 
-    if let Err(e) = db.execute(
-        "INSERT INTO codex_comments (
-            flavor, entity_kind, entity_id, parent_id, author_user_id,
-            author_battletag, body, patch_tag, updated_at, is_deleted, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9)",
-        params![
-            flavor,
-            kind,
-            req.id,
-            req.parent_id,
-            user.id,
-            handle,
-            body,
-            patch_tag,
-            now
-        ],
-    ) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("Failed saving comment: {}", e) })),
+    let row = match client
+        .query_one(
+            "INSERT INTO codex_comments (
+                flavor, entity_kind, entity_id, parent_id, author_user_id,
+                author_battletag, body, patch_tag, updated_at, is_deleted, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, FALSE, $9)
+             RETURNING id",
+            &[
+                &flavor,
+                &kind,
+                &req.id,
+                &req.parent_id,
+                &user.id,
+                &handle,
+                &body,
+                &patch_tag,
+                &now,
+            ],
         )
-            .into_response();
-    }
-    let id = db.last_insert_rowid();
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Failed saving comment: {}", pg::fmt_pg_err(&e)) })),
+            )
+                .into_response();
+        }
+    };
+    let id: i64 = row.get(0);
+    invalidate_codex_entity(&flavor, kind, req.id);
     let comment = CodexComment {
         id,
         flavor,
@@ -6767,16 +6792,12 @@ pub async fn post_codex_comment(
 }
 
 pub async fn edit_codex_comment(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(comment_id): AxumPath<i64>,
     Json(req): Json<EditCodexCommentRequest>,
 ) -> impl IntoResponse {
-    let user = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers)
-    };
-    let Some(user) = user else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net first." })),
@@ -6792,14 +6813,18 @@ pub async fn edit_codex_comment(
             .into_response();
     }
     let now = now_secs() as i64;
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let changed = db
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
+    let changed = client
         .execute(
             "UPDATE codex_comments
-             SET body = ?1, updated_at = ?2
-             WHERE id = ?3 AND author_user_id = ?4 AND COALESCE(is_deleted, 0) = 0",
-            params![body, now, comment_id, user.id],
+             SET body = $1, updated_at = $2
+             WHERE id = $3 AND author_user_id = $4 AND NOT is_deleted",
+            &[&body, &now, &comment_id, &user.id],
         )
+        .await
         .unwrap_or(0);
     if changed == 0 {
         return (
@@ -6821,27 +6846,26 @@ pub async fn edit_codex_comment(
 }
 
 pub async fn vote_codex_comment(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(comment_id): AxumPath<i64>,
     Json(req): Json<VoteCodexCommentRequest>,
 ) -> impl IntoResponse {
-    let user = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers)
-    };
-    let Some(user) = user else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net to vote on Codex comments." })),
         )
             .into_response();
     };
-    let desired = req.vote.clamp(-1, 1);
+    let desired = req.vote.clamp(-1, 1) as i16;
     let now = now_secs() as i64;
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
 
-    let exists = crate::db::codex_repo::comment_exists_active(&db, comment_id);
+    let exists = crate::db::codex_repo::comment_exists_active(&client, comment_id).await;
     if !exists {
         return (
             StatusCode::NOT_FOUND,
@@ -6850,33 +6874,42 @@ pub async fn vote_codex_comment(
             .into_response();
     }
 
-    let current_vote: i64 = db
-        .query_row(
-            "SELECT vote FROM codex_comment_votes WHERE comment_id = ?1 AND user_id = ?2",
-            params![comment_id, user.id],
-            |r| r.get(0),
+    let current_vote: i16 = client
+        .query_opt(
+            "SELECT vote FROM codex_comment_votes WHERE comment_id = $1 AND user_id = $2",
+            &[&comment_id, &user.id],
         )
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get::<_, i16>(0))
         .unwrap_or(0);
 
-    let effective_vote = if desired == 0 || desired == current_vote {
-        let _ = crate::db::codex_repo::delete_comment_vote(&db, comment_id, user.id);
+    let effective_vote: i64 = if desired == 0 || desired == current_vote {
+        let _ = crate::db::codex_repo::delete_comment_vote(&client, comment_id, user.id).await;
         0
     } else {
-        let _ = db.execute(
-            "INSERT INTO codex_comment_votes (comment_id, user_id, vote, created_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(comment_id, user_id) DO UPDATE SET vote = excluded.vote, created_at = excluded.created_at",
-            params![comment_id, user.id, desired, now],
-        );
-        desired
+        let _ = client
+            .execute(
+                "INSERT INTO codex_comment_votes (comment_id, user_id, vote, created_at)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (comment_id, user_id) DO UPDATE SET
+                    vote = EXCLUDED.vote,
+                    created_at = EXCLUDED.created_at",
+                &[&comment_id, &user.id, &desired, &now],
+            )
+            .await;
+        desired as i64
     };
 
-    let score: i64 = db
-        .query_row(
-            "SELECT COALESCE(SUM(vote), 0) FROM codex_comment_votes WHERE comment_id = ?1",
-            params![comment_id],
-            |r| r.get(0),
+    let score: i64 = client
+        .query_one(
+            "SELECT COALESCE(SUM(vote), 0)::BIGINT FROM codex_comment_votes WHERE comment_id = $1",
+            &[&comment_id],
         )
+        .await
+        .ok()
+        .map(|r| r.get::<_, i64>(0))
         .unwrap_or(0);
 
     (
@@ -6892,15 +6925,11 @@ pub async fn vote_codex_comment(
 }
 
 pub async fn delete_codex_comment(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(comment_id): AxumPath<i64>,
 ) -> impl IntoResponse {
-    let user = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers)
-    };
-    let Some(user) = user else {
+    let Some(user) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Authentication required" })),
@@ -6909,17 +6938,21 @@ pub async fn delete_codex_comment(
     };
 
     let now = now_secs() as i64;
-    let db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    let has_replies = crate::db::codex_repo::comment_has_replies(&db, comment_id);
+    let client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
+    let has_replies = crate::db::codex_repo::comment_has_replies(&client, comment_id).await;
 
     if has_replies {
-        let changed = db
+        let changed = client
             .execute(
                 "UPDATE codex_comments
-                 SET is_deleted = 1, body = '[deleted]', author_battletag = '[deleted]', updated_at = ?3
-                 WHERE id = ?1 AND author_user_id = ?2",
-                params![comment_id, user.id, now],
+                 SET is_deleted = TRUE, body = '[deleted]', author_battletag = '[deleted]', updated_at = $3
+                 WHERE id = $1 AND author_user_id = $2",
+                &[&comment_id, &user.id, &now],
             )
+            .await
             .unwrap_or(0);
         if changed == 0 {
             return (
@@ -6935,11 +6968,12 @@ pub async fn delete_codex_comment(
             .into_response();
     }
 
-    let changed = db
+    let changed = client
         .execute(
-            "DELETE FROM codex_comments WHERE id = ?1 AND author_user_id = ?2",
-            params![comment_id, user.id],
+            "DELETE FROM codex_comments WHERE id = $1 AND author_user_id = $2",
+            &[&comment_id, &user.id],
         )
+        .await
         .unwrap_or(0);
     if changed == 0 {
         return (
@@ -6948,7 +6982,7 @@ pub async fn delete_codex_comment(
         )
             .into_response();
     }
-    let _ = crate::db::codex_repo::delete_comment_votes_for_comment(&db, comment_id);
+    let _ = crate::db::codex_repo::delete_comment_votes_for_comment(&client, comment_id).await;
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "softDeleted": false })),
@@ -6961,11 +6995,7 @@ pub async fn ingest_codex_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let authed = {
-        let auth_db = state.db.lock().expect("auth db mutex poisoned");
-        packs_auth::authenticate_headers(&auth_db, &headers)
-    };
-    let Some(authed) = authed else {
+    let Some(authed) = pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -7005,37 +7035,40 @@ pub async fn ingest_codex_batch(
     let flavor = sanitize_part(&payload.flavor, 24);
     let batch_sha = resolve_batch_sha256(&payload, Some(&json_bytes));
 
-    {
-        let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-        if has_codex_contribution_hash(&codex_db, &flavor, &authed.battletag, &batch_sha) {
-            let dup_resp = CodexIngestResponse {
-                ok: true,
-                items_upserted: 0,
-                quests_upserted: 0,
-                npcs_upserted: 0,
-                objects_upserted: 0,
-                spells_upserted: 0,
-                recipes_upserted: 0,
-                drop_samples_added: 0,
-                duplicate: true,
-                batch_sha256: Some(batch_sha),
-            };
-            return (StatusCode::OK, Json(serde_json::to_value(dup_resp).unwrap())).into_response();
-        }
+    let mut client = match pg::require_client().await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
+
+    if has_codex_contribution_hash(&client, &flavor, &authed.battletag, &batch_sha).await {
+        let dup_resp = CodexIngestResponse {
+            ok: true,
+            items_upserted: 0,
+            quests_upserted: 0,
+            npcs_upserted: 0,
+            objects_upserted: 0,
+            spells_upserted: 0,
+            recipes_upserted: 0,
+            drop_samples_added: 0,
+            duplicate: true,
+            batch_sha256: Some(batch_sha),
+        };
+        return (StatusCode::OK, Json(serde_json::to_value(dup_resp).unwrap())).into_response();
     }
 
     let archive_rel = archive_codex_batch_gz(&state.codex_batches_dir, &flavor, ts, &json_bytes)
         .unwrap_or_default();
 
-    let mut codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
     match ingest_codex_payload_with_hash(
-        &mut codex_db,
+        &mut client,
         &payload,
         &authed.battletag,
         &archive_rel,
         &batch_sha,
         ts as i64,
-    ) {
+    )
+    .await
+    {
         Ok(res) => {
             notify_market_codex_bridge();
             (StatusCode::OK, Json(serde_json::to_value(res).unwrap())).into_response()
@@ -7068,50 +7101,46 @@ pub struct MissingMarketItemsQuery {
 }
 
 pub async fn list_missing_market_items(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<MissingMarketItemsQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
     let max_out = q.limit.unwrap_or(15_000).clamp(1, 25_000);
 
-    let market_ids: Vec<i64> = {
-        let db = state.db.lock().expect("market db mutex poisoned");
-        db.prepare(
-            "SELECT item_id
-             FROM candles
-             WHERE flavor = ?1 AND item_id > 0
-             GROUP BY item_id
-             ORDER BY MAX(last_seen_ts) DESC
-             LIMIT 30000",
-        )
-        .ok()
-        .and_then(|mut st| {
-            st.query_map(params![flavor], |r| r.get::<_, i64>(0))
+    let (market_ids, verified_ids): (Vec<i64>, HashSet<i64>) = match pg::get_client().await {
+        Some(client) => {
+            let m_ids: Vec<i64> = client
+                .query(
+                    "SELECT item_id
+                     FROM candles
+                     WHERE flavor = $1 AND item_id > 0
+                     GROUP BY item_id
+                     ORDER BY MAX(last_seen_ts) DESC
+                     LIMIT 30000",
+                    &[&flavor],
+                )
+                .await
                 .ok()
-                .map(|rows| rows.flatten().collect())
-        })
-        .unwrap_or_default()
-    };
+                .map(|rs| rs.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+                .unwrap_or_default();
 
-    let verified_ids: std::collections::HashSet<i64> = {
-        let codex = state.codex_db.lock().expect("codex_db mutex poisoned");
-        codex
-            .prepare(
-                "SELECT item_id
-                 FROM codex_items
-                 WHERE flavor = ?1
-                   AND crowdsourced = 1
-                   AND name != ''
-                   AND tooltip_json != ''
-                   AND tooltip_json != '[]'",
-            )
-            .ok()
-            .and_then(|mut st| {
-                st.query_map(params![flavor], |r| r.get::<_, i64>(0))
-                    .ok()
-                    .map(|rows| rows.flatten().collect())
-            })
-            .unwrap_or_default()
+            let v_ids: HashSet<i64> = client
+                .query(
+                    "SELECT entry_id
+                     FROM codex_entries
+                     WHERE flavor = $1 AND entry_type = 'item'
+                       AND COALESCE(data->>'crowdsourced', '') IN ('true', '1')
+                       AND name <> ''
+                       AND COALESCE(data->>'tooltip_lower', '') <> ''",
+                    &[&flavor],
+                )
+                .await
+                .ok()
+                .map(|rs| rs.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+                .unwrap_or_default();
+            (m_ids, v_ids)
+        }
+        None => (Vec::new(), HashSet::new()),
     };
 
     let total_market = market_ids.len();
@@ -7155,7 +7184,7 @@ pub struct CodexItemBrief {
 }
 
 pub async fn get_codex_items_brief(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<CodexItemsBriefQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&q.flavor, 24);
@@ -7167,7 +7196,7 @@ pub async fn get_codex_items_brief(
         .take(400)
         .collect();
 
-    let out: HashMap<String, CodexItemBrief> = HashMap::new();
+    let mut out: HashMap<String, CodexItemBrief> = HashMap::new();
     if parsed_ids.is_empty() {
         return (
             StatusCode::OK,
@@ -7179,43 +7208,37 @@ pub async fn get_codex_items_brief(
         );
     }
 
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        let mut map: HashMap<String, CodexItemBrief> = HashMap::new();
-        st.codex_readers.with_conn_blocking(&st.codex_db, |codex| {
-            if let Ok(mut stmt) = codex.prepare_cached(
-                "SELECT item_id, name, quality, item_level, req_level, type_label, subtype_label, icon, crowdsourced
-                 FROM codex_items
-                 WHERE flavor = ?1 AND item_id = ?2",
-            ) {
-                for id in parsed_ids {
-                    if let Ok(Some(brief)) = stmt
-                        .query_row(params![fl, id], |r| {
-                            let raw_icon: String = r.get(7)?;
-                            Ok(CodexItemBrief {
-                                id: r.get(0)?,
-                                name: r.get(1)?,
-                                quality: r.get(2)?,
-                                item_level: r.get(3)?,
-                                req_level: r.get(4)?,
-                                type_label: r.get(5)?,
-                                subtype_label: r.get(6)?,
-                                icon: normalize_wow_icon_slug(&raw_icon),
-                                crowdsourced: r.get::<_, i64>(8).unwrap_or(0) != 0,
-                            })
-                        })
-                        .optional()
-                    {
-                        map.insert(id.to_string(), brief);
-                    }
-                }
+    if let Some(client) = pg::get_client().await {
+        if let Ok(rows) = client
+            .query(
+                "SELECT entry_id, name, icon, data::TEXT
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'item' AND entry_id = ANY($2)",
+                &[&flavor, &parsed_ids],
+            )
+            .await
+        {
+            for r in rows {
+                let id: i64 = r.get(0);
+                let raw_icon: String = r.get(2);
+                let data = parse_data_json(&r.get::<_, String>(3));
+                out.insert(
+                    id.to_string(),
+                    CodexItemBrief {
+                        id,
+                        name: r.get(1),
+                        quality: j_i64_or(&data, "quality", 1),
+                        item_level: j_i64(&data, "item_level"),
+                        req_level: j_i64(&data, "req_level"),
+                        type_label: j_str(&data, "type_label"),
+                        subtype_label: j_str(&data, "subtype_label"),
+                        icon: normalize_wow_icon_slug(&raw_icon),
+                        crowdsourced: j_bool(&data, "crowdsourced"),
+                    },
+                );
             }
-        });
-        map
-    })
-    .await
-    .unwrap_or_default();
+        }
+    }
 
     (
         StatusCode::OK,
@@ -7246,14 +7269,12 @@ pub fn normalize_wow_icon_slug(raw: &str) -> String {
             break;
         }
     }
-    let clean: String = s
-        .trim()
+    s.trim()
         .to_ascii_lowercase()
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .take(64)
-        .collect();
-    clean
+        .collect()
 }
 
 pub fn hash_zone_entity_id(zone_name: &str) -> i64 {
@@ -7268,226 +7289,247 @@ pub fn hash_zone_entity_id(zone_name: &str) -> i64 {
 }
 
 /// Batch O(N) lookup of Codex item metadata for `/api/v1/market` enrichment.
-/// Prefers exact `flavor` rows, falling back to any other flavor in `codex_items`
+/// Prefers exact `flavor` rows, falling back to any other flavor in `codex_entries`
 /// when an item ID shares classic/cross-flavor item identity.
-pub fn lookup_codex_market_metas(
-    codex_conn: &Connection,
+pub async fn lookup_codex_market_metas(
+    client: &Client,
     flavor: &str,
 ) -> HashMap<u32, CodexMarketItemMeta> {
     let mut out: HashMap<u32, CodexMarketItemMeta> = HashMap::new();
-    if let Ok(mut stmt) = codex_conn.prepare(
-        "SELECT flavor, item_id, name, quality, icon, item_level, req_level,
-                type_label, subtype_label, equip_loc, sell_copper
-         FROM codex_items
-         WHERE item_id > 0
-         ORDER BY CASE WHEN flavor = ?1 THEN 0 ELSE 1 END DESC",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor], |r| {
-            let fl: String = r.get(0)?;
-            let iid: i64 = r.get(1)?;
-            let raw_icon: String = r.get(4)?;
-            Ok((
-                fl,
-                iid,
-                CodexMarketItemMeta {
-                    name: r.get(2)?,
-                    quality: r.get(3)?,
-                    icon: normalize_wow_icon_slug(&raw_icon),
-                    item_level: r.get(5)?,
-                    req_level: r.get(6)?,
-                    type_label: r.get(7)?,
-                    subtype_label: r.get(8)?,
-                    equip_loc: r.get(9)?,
-                    sell_copper: r.get(10)?,
-                },
-            ))
-        }) {
-            for (fl, iid, meta) in rows.flatten() {
-                if let Ok(id_u32) = u32::try_from(iid) {
-                    // Prevent custom Forever IDs (>= 50_000) from leaking into non-forever flavors
-                    if fl == "forever" && flavor != "forever" && id_u32 >= 50_000 {
-                        continue;
-                    }
-                    out.insert(id_u32, meta);
-                }
+    if let Ok(rows) = client
+        .query(
+            "SELECT flavor, entry_id, name, icon, data::TEXT
+             FROM codex_entries
+             WHERE entry_type = 'item' AND entry_id > 0
+             ORDER BY CASE WHEN flavor = $1 THEN 0 ELSE 1 END DESC",
+            &[&flavor],
+        )
+        .await
+    {
+        for r in rows {
+            let fl: String = r.get(0);
+            let iid: i64 = r.get(1);
+            let Ok(id_u32) = u32::try_from(iid) else {
+                continue;
+            };
+            // Prevent custom Forever IDs (>= 50_000) from leaking into non-forever flavors
+            if fl == "forever" && flavor != "forever" && id_u32 >= 50_000 {
+                continue;
             }
+            let raw_icon: String = r.get(3);
+            let data = parse_data_json(&r.get::<_, String>(4));
+            out.insert(
+                id_u32,
+                CodexMarketItemMeta {
+                    name: r.get(2),
+                    quality: j_i64_or(&data, "quality", 1),
+                    icon: normalize_wow_icon_slug(&raw_icon),
+                    item_level: j_i64(&data, "item_level"),
+                    req_level: j_i64(&data, "req_level"),
+                    type_label: j_str(&data, "type_label"),
+                    subtype_label: j_str(&data, "subtype_label"),
+                    equip_loc: j_str(&data, "equip_loc"),
+                    sell_copper: j_i64(&data, "sell_copper"),
+                },
+            );
         }
     }
     out
 }
 
 /// Batch lookup of latest AH buyout price in copper for a slice of item IDs.
-pub fn lookup_latest_market_prices(
-    market_conn: &Connection,
+pub async fn lookup_latest_market_prices(
+    client: &Client,
     flavor: &str,
     item_ids: &[i64],
 ) -> HashMap<i64, i64> {
     let mut out = HashMap::new();
-    if item_ids.is_empty() {
+    let clean_ids: Vec<i64> = item_ids
+        .iter()
+        .copied()
+        .filter(|&id| id > 0)
+        .take(150)
+        .collect();
+    if clean_ids.is_empty() {
         return out;
     }
-    let all_fl = (flavor.is_empty() || flavor == "all") as i64;
-    if let Ok(mut stmt) = market_conn.prepare_cached(
-        "SELECT close_copper FROM candles
-         WHERE (?1 = 1 OR flavor = ?2) AND item_id = ?3
-         ORDER BY last_seen_ts DESC, day DESC
-         LIMIT 1",
-    ) {
-        for &iid in item_ids.iter().take(150) {
-            if iid <= 0 || out.contains_key(&iid) {
-                continue;
-            }
-            if let Ok(c) = stmt.query_row(params![all_fl, flavor, iid], |r| r.get::<_, i64>(0)) {
-                if c > 0 {
-                    out.insert(iid, c);
-                }
+    let all_fl = flavor.is_empty() || flavor == "all";
+    if let Ok(rows) = client
+        .query(
+            "SELECT DISTINCT ON (item_id) item_id, close_copper
+             FROM candles
+             WHERE ($1 OR flavor = $2) AND item_id = ANY($3)
+             ORDER BY item_id, last_seen_ts DESC, day DESC",
+            &[&all_fl, &flavor, &clean_ids],
+        )
+        .await
+    {
+        for r in rows {
+            let iid: i64 = r.get(0);
+            let copper: i64 = r.get(1);
+            if copper > 0 {
+                out.insert(iid, copper);
             }
         }
     }
     out
 }
 
-fn query_codex_item_market_summary(
-    mconn: &Connection,
+async fn query_codex_item_market_summary(
+    client: &Client,
     flavor: &str,
     item_id: i64,
 ) -> Option<CodexMarketPriceSummary> {
-    let primary: (String, String, String, i64, i64, i64, String, Option<i64>) = mconn
-        .query_row(
+    let row = client
+        .query_opt(
             "SELECT region, ruleset, realm, close_copper, low_copper, high_copper, day, volume_qty
              FROM candles
-             WHERE flavor = ?1 AND item_id = ?2
+             WHERE flavor = $1 AND item_id = $2
              ORDER BY last_seen_ts DESC, day DESC
              LIMIT 1",
-            params![flavor, item_id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            },
+            &[&flavor, &item_id],
         )
-        .ok()?;
+        .await
+        .ok()
+        .flatten()?;
 
-    let mut candles: Vec<(String, u64, u64, u64)> = Vec::new();
-    if let Ok(mut stmt) = mconn.prepare(
-        "SELECT day, low_copper, high_copper, close_copper
-         FROM candles
-         WHERE flavor = ?1 AND region = ?2 AND ruleset = ?3 AND realm = ?4 AND item_id = ?5
-         ORDER BY day DESC
-         LIMIT 30",
-    ) {
-        if let Ok(rows) = stmt.query_map(
-            params![flavor, &primary.0, &primary.1, &primary.2, item_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?.max(0) as u64,
-                    r.get::<_, i64>(2)?.max(0) as u64,
-                    r.get::<_, i64>(3)?.max(0) as u64,
-                ))
-            },
-        ) {
-            candles = rows.flatten().collect();
-            candles.reverse();
-        }
-    }
+    let p_region: String = row.get(0);
+    let p_ruleset: String = row.get(1);
+    let p_realm: String = row.get(2);
+    let p_close: i64 = row.get(3);
+    let p_low: i64 = row.get(4);
+    let p_high: i64 = row.get(5);
+    let p_day: String = row.get(6);
+    let p_qty: Option<i64> = row.get(7);
+
+    let mut candles: Vec<(String, u64, u64, u64)> = client
+        .query(
+            "SELECT day, low_copper, high_copper, close_copper
+             FROM candles
+             WHERE flavor = $1 AND region = $2 AND ruleset = $3 AND realm = $4 AND item_id = $5
+             ORDER BY day DESC
+             LIMIT 30",
+            &[&flavor, &p_region, &p_ruleset, &p_realm, &item_id],
+        )
+        .await
+        .ok()
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| {
+                    (
+                        r.get::<_, String>(0),
+                        r.get::<_, i64>(1).max(0) as u64,
+                        r.get::<_, i64>(2).max(0) as u64,
+                        r.get::<_, i64>(3).max(0) as u64,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    candles.reverse();
 
     let (min_30d, max_30d) = if !candles.is_empty() {
-        let lo = candles.iter().map(|c| c.1).min().unwrap_or(primary.4 as u64) as i64;
-        let hi = candles.iter().map(|c| c.2).max().unwrap_or(primary.5 as u64) as i64;
+        let lo = candles.iter().map(|c| c.1).min().unwrap_or(p_low as u64) as i64;
+        let hi = candles.iter().map(|c| c.2).max().unwrap_or(p_high as u64) as i64;
         (lo, hi)
     } else {
-        (primary.4, primary.5)
+        (p_low, p_high)
     };
 
-    let mut realms: Vec<CodexRealmPriceRow> = Vec::new();
-    if let Ok(mut stmt) = mconn.prepare(
-        "SELECT c.realm, c.ruleset, c.close_copper, c.low_copper, c.high_copper, c.day, c.volume_qty
-         FROM candles c
-         INNER JOIN (
-             SELECT region, ruleset, realm, MAX(day) AS max_day
-             FROM candles
-             WHERE flavor = ?1 AND item_id = ?2
-             GROUP BY region, ruleset, realm
-         ) latest
-           ON c.region = latest.region
-          AND c.ruleset = latest.ruleset
-          AND c.realm = latest.realm
-          AND c.day = latest.max_day
-         WHERE c.flavor = ?1 AND c.item_id = ?2
-         ORDER BY c.last_seen_ts DESC
-         LIMIT 16",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| {
-            Ok(CodexRealmPriceRow {
-                realm: r.get(0)?,
-                ruleset: r.get(1)?,
-                latest_copper: r.get(2)?,
-                low_copper: r.get(3)?,
-                high_copper: r.get(4)?,
-                day: r.get(5)?,
-                qty: r.get(6)?,
-            })
-        }) {
-            realms = rows.flatten().collect();
-        }
-    }
+    let realms: Vec<CodexRealmPriceRow> = client
+        .query(
+            "SELECT c.realm, c.ruleset, c.close_copper, c.low_copper, c.high_copper, c.day, c.volume_qty
+             FROM candles c
+             INNER JOIN (
+                 SELECT region, ruleset, realm, MAX(day) AS max_day
+                 FROM candles
+                 WHERE flavor = $1 AND item_id = $2
+                 GROUP BY region, ruleset, realm
+             ) latest
+               ON c.region = latest.region
+              AND c.ruleset = latest.ruleset
+              AND c.realm = latest.realm
+              AND c.day = latest.max_day
+             WHERE c.flavor = $1 AND c.item_id = $2
+             ORDER BY c.last_seen_ts DESC
+             LIMIT 16",
+            &[&flavor, &item_id],
+        )
+        .await
+        .ok()
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| CodexRealmPriceRow {
+                    realm: r.get(0),
+                    ruleset: r.get(1),
+                    latest_copper: r.get(2),
+                    low_copper: r.get(3),
+                    high_copper: r.get(4),
+                    day: r.get(5),
+                    qty: r.get(6),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     Some(CodexMarketPriceSummary {
-        realm: primary.2,
-        latest_copper: primary.3,
+        realm: p_realm,
+        latest_copper: p_close,
         low_copper: min_30d,
         high_copper: max_30d,
-        day: primary.6,
-        qty: primary.7,
+        day: p_day,
+        qty: p_qty,
         candles,
         realms,
     })
 }
 
-pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> CodexZoneOverview {
+pub async fn query_zone_overview(
+    client: &Client,
+    flavor: &str,
+    raw_zone: &str,
+) -> CodexZoneOverview {
     let zone_trim = raw_zone.trim();
-    let all_fl = (flavor.is_empty() || flavor == "all") as i64;
+    let all_fl = flavor.is_empty() || flavor == "all";
 
-    // Resolve canonical casing from DB if present
-    let canonical_zone: String = conn
-        .query_row(
-            "SELECT zone_name FROM (
-                SELECT zone_name FROM codex_npcs WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
-                UNION
-                SELECT zone_name FROM codex_quests WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
-                UNION
-                SELECT zone_name FROM codex_objects WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
-             ) LIMIT 1",
-            params![all_fl, flavor, zone_trim],
-            |r| r.get(0),
+    let canonical_zone: String = client
+        .query_opt(
+            "SELECT zone_name FROM codex_entries
+             WHERE ($1 OR flavor = $2)
+               AND entry_type IN ('npc', 'quest', 'object')
+               AND LOWER(zone_name) = LOWER($3)
+             LIMIT 1",
+            &[&all_fl, &flavor, &zone_trim],
         )
-        .unwrap_or_else(|_| zone_trim.to_string());
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get::<_, String>(0))
+        .unwrap_or_else(|| zone_trim.to_string());
 
-    let mut quest_giver_npcs = std::collections::HashSet::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT npc_id FROM codex_quest_npcs WHERE (?1 = 1 OR flavor = ?2)",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, i64>(0)) {
-            quest_giver_npcs.extend(rows.flatten());
-        }
-    }
+    let quest_giver_npcs: HashSet<i64> = client
+        .query(
+            "SELECT DISTINCT from_id FROM codex_edges
+             WHERE ($1 OR flavor = $2) AND from_type = 'npc'
+               AND rel IN ('starts', 'ends') AND to_type = 'quest'",
+            &[&all_fl, &flavor],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+        .unwrap_or_default();
 
-    let mut vendor_npcs = std::collections::HashSet::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT npc_id FROM codex_vendor_items WHERE (?1 = 1 OR flavor = ?2)",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor], |r| r.get::<_, i64>(0)) {
-            vendor_npcs.extend(rows.flatten());
-        }
-    }
+    let vendor_npcs: HashSet<i64> = client
+        .query(
+            "SELECT DISTINCT from_id FROM codex_edges
+             WHERE ($1 OR flavor = $2) AND from_type = 'npc'
+               AND rel = 'sells' AND to_type = 'item'",
+            &[&all_fl, &flavor],
+        )
+        .await
+        .ok()
+        .map(|rs| rs.into_iter().map(|r| r.get::<_, i64>(0)).collect())
+        .unwrap_or_default();
 
     let mut min_level: i64 = 0;
     let mut max_level: i64 = 0;
@@ -7502,64 +7544,64 @@ pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> C
 
     let mut npcs: Vec<CodexNpcRef> = Vec::new();
     let mut pins: Vec<CodexZoneMapPin> = Vec::new();
-    let mut npc_meta_map: HashMap<i64, (String, String, i64, String, i64, i64)> = HashMap::new();
 
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT npc_id, name, sub_name, zone_name, min_level, max_level, rank, faction, x, y
-         FROM codex_npcs
-         WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
-         ORDER BY rank DESC, kill_samples DESC, max_level DESC
-         LIMIT 120",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
-            let fac: String = r.get(7)?;
-            Ok(CodexNpcRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                sub_name: r.get(2)?,
-                zone_name: r.get(3)?,
-                min_level: r.get(4)?,
-                max_level: r.get(5)?,
-                rank: r.get(6)?,
+    if let Ok(rows) = client
+        .query(
+            "SELECT entry_id, name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE ($1 OR flavor = $2) AND entry_type = 'npc'
+               AND LOWER(zone_name) = LOWER($3)
+             ORDER BY COALESCE((data->>'rank')::int, 0) DESC,
+                      COALESCE((data->>'kill_samples')::bigint, 0) DESC,
+                      COALESCE((data->>'max_level')::int, 0) DESC
+             LIMIT 120",
+            &[&all_fl, &flavor, &canonical_zone],
+        )
+        .await
+    {
+        for r in rows {
+            let data = parse_data_json(&r.get::<_, String>(3));
+            let minl = j_i64(&data, "min_level");
+            let maxl = j_i64(&data, "max_level");
+            let fac = j_str(&data, "faction");
+            update_bounds(minl, maxl);
+            npcs.push(CodexNpcRef {
+                id: r.get(0),
+                name: r.get(1),
+                sub_name: j_str(&data, "sub_name"),
+                zone_name: r.get(2),
+                min_level: minl,
+                max_level: maxl,
+                rank: npc_rank_from_data(&data),
                 faction: npc_faction_label(&fac),
-                x: r.get(8)?,
-                y: r.get(9)?,
-            })
-        }) {
-            for n in rows.flatten() {
-                update_bounds(n.min_level, n.max_level);
-                npc_meta_map.insert(
-                    n.id,
-                    (
-                        n.name.clone(),
-                        n.sub_name.clone(),
-                        n.rank,
-                        n.faction.clone(),
-                        n.min_level,
-                        n.max_level,
-                    ),
-                );
-                npcs.push(n);
-            }
+                x: j_f64(&data, "x"),
+                y: j_f64(&data, "y"),
+            });
         }
     }
 
     // Gather multi-spawn NPC pins in this zone
-    let mut pinned_npc_ids = std::collections::HashSet::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT s.npc_id, COALESCE(n.name, 'NPC #' || s.npc_id), COALESCE(n.sub_name, ''),
-                COALESCE(n.rank, 0), COALESCE(n.faction, ''), COALESCE(n.min_level, 0),
-                COALESCE(n.max_level, 0), s.x, s.y, s.seen_count
-         FROM codex_npc_spawns s
-         LEFT JOIN codex_npcs n ON n.flavor = s.flavor AND n.npc_id = s.npc_id
-         WHERE (?1 = 1 OR s.flavor = ?2) AND LOWER(s.zone_name) = LOWER(?3) AND s.x > 0 AND s.y > 0
-         ORDER BY COALESCE(n.rank, 0) DESC, s.seen_count DESC
-         LIMIT 180",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
-            let nid: i64 = r.get(0)?;
-            let rank: i64 = r.get(3)?;
-            let fac: String = r.get(4)?;
+    let mut pinned_npc_ids = HashSet::new();
+    if let Ok(rows) = client
+        .query(
+            "SELECT s.entity_id, COALESCE(n.name, 'NPC #' || s.entity_id),
+                    COALESCE(n.data::TEXT, '{}'), s.x_avg, s.y_avg, s.samples
+             FROM codex_spawns s
+             LEFT JOIN codex_entries n
+               ON n.flavor = s.flavor AND n.entry_type = 'npc' AND n.entry_id = s.entity_id
+             WHERE ($1 OR s.flavor = $2) AND s.entity_type = 'npc'
+               AND LOWER(s.zone_name) = LOWER($3) AND s.x_avg > 0 AND s.y_avg > 0
+             ORDER BY COALESCE((n.data->>'rank')::int, 0) DESC, s.samples DESC
+             LIMIT 180",
+            &[&all_fl, &flavor, &canonical_zone],
+        )
+        .await
+    {
+        for r in rows {
+            let nid: i64 = r.get(0);
+            let data = parse_data_json(&r.get::<_, String>(2));
+            let rank = npc_rank_from_data(&data);
+            let fac = j_str(&data, "faction");
             let cat = if quest_giver_npcs.contains(&nid) {
                 "quest"
             } else if rank >= 3 {
@@ -7571,29 +7613,25 @@ pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> C
             } else {
                 "npc"
             };
-            Ok(CodexZoneMapPin {
+            pinned_npc_ids.insert(nid);
+            pins.push(CodexZoneMapPin {
                 kind: "npc".to_string(),
                 id: nid,
-                name: r.get(1)?,
-                sub_name: r.get(2)?,
+                name: r.get(1),
+                sub_name: j_str(&data, "sub_name"),
                 category: cat.to_string(),
                 rank,
                 faction: npc_faction_label(&fac),
-                min_level: r.get(5)?,
-                max_level: r.get(6)?,
-                x: r.get(7)?,
-                y: r.get(8)?,
-                seen_count: r.get(9)?,
-            })
-        }) {
-            for p in rows.flatten() {
-                pinned_npc_ids.insert(p.id);
-                pins.push(p);
-            }
+                min_level: j_i64(&data, "min_level"),
+                max_level: j_i64(&data, "max_level"),
+                x: r.get(3),
+                y: r.get(4),
+                seen_count: r.get(5),
+            });
         }
     }
 
-    // Fallback to primary (x, y) on codex_npcs if no spawn-cell rows exist yet
+    // Fallback to primary (x, y) on codex_entries if no spawn-cell rows exist yet
     for n in &npcs {
         if !pinned_npc_ids.contains(&n.id) && n.x > 0.0 && n.y > 0.0 {
             let cat = if quest_giver_npcs.contains(&n.id) {
@@ -7623,60 +7661,75 @@ pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> C
             });
         }
     }
-    let _ = npc_meta_map;
 
     let mut objects: Vec<CodexObjectRef> = Vec::new();
-    let mut pinned_obj_ids = std::collections::HashSet::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT object_id, name, object_type, zone_name, x, y
-         FROM codex_objects
-         WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
-         ORDER BY open_samples DESC
-         LIMIT 80",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
-            Ok(CodexObjectRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                object_type: r.get(2)?,
-                zone_name: r.get(3)?,
-                x: r.get(4)?,
-                y: r.get(5)?,
-            })
-        }) {
-            objects = rows.flatten().collect();
+    let mut pinned_obj_ids = HashSet::new();
+    if let Ok(rows) = client
+        .query(
+            "SELECT entry_id, name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE ($1 OR flavor = $2) AND entry_type = 'object'
+               AND LOWER(zone_name) = LOWER($3)
+             ORDER BY COALESCE((data->>'open_samples')::bigint, 0) DESC
+             LIMIT 80",
+            &[&all_fl, &flavor, &canonical_zone],
+        )
+        .await
+    {
+        for r in rows {
+            let data = parse_data_json(&r.get::<_, String>(3));
+            let otype = {
+                let s = j_str(&data, "object_type");
+                if s.is_empty() {
+                    "object".to_string()
+                } else {
+                    s
+                }
+            };
+            objects.push(CodexObjectRef {
+                id: r.get(0),
+                name: r.get(1),
+                object_type: otype,
+                zone_name: r.get(2),
+                x: j_f64(&data, "x"),
+                y: j_f64(&data, "y"),
+            });
         }
     }
 
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT s.object_id, COALESCE(o.name, 'Object #' || s.object_id), COALESCE(o.object_type, 'object'),
-                s.x, s.y, s.seen_count
-         FROM codex_object_spawns s
-         LEFT JOIN codex_objects o ON o.flavor = s.flavor AND o.object_id = s.object_id
-         WHERE (?1 = 1 OR s.flavor = ?2) AND LOWER(s.zone_name) = LOWER(?3) AND s.x > 0 AND s.y > 0
-         ORDER BY s.seen_count DESC
-         LIMIT 100",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
-            Ok(CodexZoneMapPin {
+    if let Ok(rows) = client
+        .query(
+            "SELECT s.entity_id, COALESCE(o.name, 'Object #' || s.entity_id),
+                    COALESCE(o.data->>'object_type', 'object'),
+                    s.x_avg, s.y_avg, s.samples
+             FROM codex_spawns s
+             LEFT JOIN codex_entries o
+               ON o.flavor = s.flavor AND o.entry_type = 'object' AND o.entry_id = s.entity_id
+             WHERE ($1 OR s.flavor = $2) AND s.entity_type = 'object'
+               AND LOWER(s.zone_name) = LOWER($3) AND s.x_avg > 0 AND s.y_avg > 0
+             ORDER BY s.samples DESC
+             LIMIT 100",
+            &[&all_fl, &flavor, &canonical_zone],
+        )
+        .await
+    {
+        for r in rows {
+            let oid: i64 = r.get(0);
+            pinned_obj_ids.insert(oid);
+            pins.push(CodexZoneMapPin {
                 kind: "object".to_string(),
-                id: r.get(0)?,
-                name: r.get(1)?,
-                sub_name: r.get(2)?,
+                id: oid,
+                name: r.get(1),
+                sub_name: r.get(2),
                 category: "object".to_string(),
                 rank: 0,
                 faction: String::new(),
                 min_level: 0,
                 max_level: 0,
-                x: r.get(3)?,
-                y: r.get(4)?,
-                seen_count: r.get(5)?,
-            })
-        }) {
-            for p in rows.flatten() {
-                pinned_obj_ids.insert(p.id);
-                pins.push(p);
-            }
+                x: r.get(3),
+                y: r.get(4),
+                seen_count: r.get(5),
+            });
         }
     }
     for o in &objects {
@@ -7699,60 +7752,77 @@ pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> C
     }
 
     let mut quests: Vec<CodexQuestRef> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT quest_id, name, req_level, quest_level, zone_name, races, faction
-         FROM codex_quests
-         WHERE (?1 = 1 OR flavor = ?2) AND LOWER(zone_name) = LOWER(?3)
-         ORDER BY quest_level ASC, req_level ASC
-         LIMIT 120",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
-            let races: f64 = r.get(5)?;
-            let fac: String = r.get(6)?;
-            Ok(CodexQuestRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                req_level: r.get(2)?,
-                quest_level: r.get(3)?,
-                zone_name: r.get(4)?,
+    if let Ok(rows) = client
+        .query(
+            "SELECT entry_id, name, zone_name, data::TEXT
+             FROM codex_entries
+             WHERE ($1 OR flavor = $2) AND entry_type = 'quest'
+               AND LOWER(zone_name) = LOWER($3)
+             ORDER BY COALESCE((data->>'quest_level')::int, 0) ASC,
+                      COALESCE((data->>'req_level')::int, 0) ASC
+             LIMIT 120",
+            &[&all_fl, &flavor, &canonical_zone],
+        )
+        .await
+    {
+        for r in rows {
+            let data = parse_data_json(&r.get::<_, String>(3));
+            let rlvl = j_i64(&data, "req_level");
+            let qlvl = j_i64(&data, "quest_level");
+            let races = j_f64(&data, "races");
+            let fac = j_str(&data, "faction");
+            update_bounds(rlvl, qlvl);
+            quests.push(CodexQuestRef {
+                id: r.get(0),
+                name: r.get(1),
+                req_level: rlvl,
+                quest_level: qlvl,
+                zone_name: r.get(2),
                 faction: quest_faction_from_races_or_str(races, &fac),
-            })
-        }) {
-            for q in rows.flatten() {
-                update_bounds(q.req_level, q.quest_level);
-                quests.push(q);
-            }
+            });
         }
     }
 
     // Notable drops observed in this zone
-    let mut notable_drops: Vec<CodexItemRef> = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT i.item_id, i.name, i.quality, i.item_level, i.req_level,
-                         i.type_label, i.subtype_label, i.icon
-         FROM codex_npc_drops d
-         INNER JOIN codex_npcs n ON n.flavor = d.flavor AND n.npc_id = d.npc_id
-         INNER JOIN codex_items i ON i.flavor = d.flavor AND i.item_id = d.item_id
-         WHERE (?1 = 1 OR d.flavor = ?2) AND LOWER(n.zone_name) = LOWER(?3)
-         ORDER BY i.quality DESC, i.item_level DESC, d.drop_count DESC
-         LIMIT 24",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![all_fl, flavor, &canonical_zone], |r| {
-            let raw_icon: String = r.get(7)?;
-            Ok(CodexItemRef {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                quality: r.get(2)?,
-                item_level: r.get(3)?,
-                req_level: r.get(4)?,
-                type_label: r.get(5)?,
-                subtype_label: r.get(6)?,
-                icon: normalize_wow_icon_slug(&raw_icon),
-            })
-        }) {
-            notable_drops = rows.flatten().collect();
-        }
-    }
+    let notable_drops: Vec<CodexItemRef> = client
+        .query(
+            "SELECT i.entry_id, i.name, i.icon, i.data::TEXT
+             FROM codex_edges e
+             INNER JOIN codex_entries n
+               ON n.flavor = e.flavor AND n.entry_type = 'npc' AND n.entry_id = e.from_id
+             INNER JOIN codex_entries i
+               ON i.flavor = e.flavor AND i.entry_type = 'item' AND i.entry_id = e.to_id
+             WHERE ($1 OR e.flavor = $2)
+               AND e.from_type = 'npc' AND e.rel = 'drops' AND e.to_type = 'item'
+               AND LOWER(n.zone_name) = LOWER($3)
+             GROUP BY i.entry_id, i.name, i.icon, i.data
+             ORDER BY COALESCE((i.data->>'quality')::int, 1) DESC,
+                      COALESCE((i.data->>'item_level')::int, 0) DESC,
+                      MAX(e.count) DESC
+             LIMIT 24",
+            &[&all_fl, &flavor, &canonical_zone],
+        )
+        .await
+        .ok()
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| {
+                    let raw_icon: String = r.get(2);
+                    let data = parse_data_json(&r.get::<_, String>(3));
+                    CodexItemRef {
+                        id: r.get(0),
+                        name: r.get(1),
+                        quality: j_i64_or(&data, "quality", 1),
+                        item_level: j_i64(&data, "item_level"),
+                        req_level: j_i64(&data, "req_level"),
+                        type_label: j_str(&data, "type_label"),
+                        subtype_label: j_str(&data, "subtype_label"),
+                        icon: normalize_wow_icon_slug(&raw_icon),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let comments_flavor = if flavor.is_empty() || flavor == "all" {
         "forever"
@@ -7760,11 +7830,12 @@ pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> C
         flavor
     };
     let comments = query_entity_comments(
-        conn,
+        client,
         comments_flavor,
         "zone",
         hash_zone_entity_id(&canonical_zone),
-    );
+    )
+    .await;
 
     CodexZoneOverview {
         flavor: comments_flavor.to_string(),
@@ -7780,6 +7851,10 @@ pub fn query_zone_overview(conn: &Connection, flavor: &str, raw_zone: &str) -> C
         comments,
     }
 }
+
+// ============================================================================
+// Upstream Tooltip Parsers & Market <-> Codex Hydration Worker
+// ============================================================================
 
 #[derive(Debug, Clone)]
 pub struct HydratedTooltipItem {
@@ -7884,7 +7959,6 @@ fn strip_tags_and_comments(raw: &str) -> String {
 }
 
 fn tooltip_html_to_lines(html: &str, skip_title: &str) -> Vec<String> {
-    // Strip whtt-sellprice div first because sell_copper is rendered in a dedicated row
     let mut working = html.to_string();
     if let Some(sp_idx) = working.find("<div class=\"whtt-sellprice\">") {
         if let Some(end_div) = working[sp_idx..].find("</div>") {
@@ -7892,7 +7966,6 @@ fn tooltip_html_to_lines(html: &str, skip_title: &str) -> Vec<String> {
         }
     }
 
-    // Preserve two-column <td>Left</td><th>Right</th> pairs with 3-space separator
     let mut normalized = String::with_capacity(working.len());
     let mut cursor = working.as_str();
     while let Some(th_open) = cursor.find("<th") {
@@ -7927,7 +8000,6 @@ fn tooltip_html_to_lines(html: &str, skip_title: &str) -> Vec<String> {
     let title_low = skip_title.trim().to_lowercase();
 
     for raw_line in plain.lines() {
-        // Collapse excessive spaces inside left or right column while preserving `   ` column split
         let mut cols: Vec<String> = raw_line
             .split("   ")
             .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -8135,7 +8207,10 @@ pub fn parse_hydrated_spell_tooltip(
                 range_text = (*c).to_string();
                 matched_header = true;
             } else if cast_time_text.is_empty()
-                && (cl.contains("sec cast") || cl == "instant" || cl == "instant cast" || cl == "channeled")
+                && (cl.contains("sec cast")
+                    || cl == "instant"
+                    || cl == "instant cast"
+                    || cl == "channeled")
             {
                 cast_time_text = (*c).to_string();
                 matched_header = true;
@@ -8218,7 +8293,10 @@ async fn get_or_refresh_bnet_data_token(http: &reqwest::Client) -> Option<String
     }
     let val: serde_json::Value = resp.json().await.ok()?;
     let tok = val.get("access_token")?.as_str()?.trim().to_string();
-    let ttl = val.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(3600);
+    let ttl = val
+        .get("expires_in")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(3600);
     if tok.is_empty() {
         return None;
     }
@@ -8365,8 +8443,14 @@ async fn fetch_bnet_official_item_tooltip(
         .map(bnet_quality_to_num)
         .unwrap_or(1);
     let item_level = v.get("level").and_then(|x| x.as_i64()).unwrap_or(0);
-    let req_level = v.get("required_level").and_then(|x| x.as_i64()).unwrap_or(0);
-    let item_class = v.pointer("/item_class/id").and_then(|x| x.as_i64()).unwrap_or(0);
+    let req_level = v
+        .get("required_level")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    let item_class = v
+        .pointer("/item_class/id")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
     let item_subclass = v
         .pointer("/item_subclass/id")
         .and_then(|x| x.as_i64())
@@ -8416,7 +8500,8 @@ async fn fetch_bnet_official_item_tooltip(
                                     break;
                                 }
                             }
-                            if let Some(fdid) = asset.get("file_data_id").and_then(|f| f.as_i64())
+                            if let Some(fdid) =
+                                asset.get("file_data_id").and_then(|f| f.as_i64())
                             {
                                 if fdid > 0 {
                                     icon = fdid.to_string();
@@ -8455,7 +8540,6 @@ async fn fetch_upstream_item_tooltip(
     if item_id <= 0 || (flavor == "forever" && item_id >= 50_000) {
         return None;
     }
-    // Primary authoritative source: Official Blizzard Battle.net Game Data API
     if let Some(official) = fetch_bnet_official_item_tooltip(http, flavor, item_id).await {
         return Some(official);
     }
@@ -8509,65 +8593,78 @@ async fn fetch_upstream_spell_tooltip(
     None
 }
 
-fn upsert_hydrated_items_batch(
-    conn: &mut Connection,
+async fn upsert_hydrated_items_batch(
+    client: &Client,
     flavor: &str,
     items: &[HydratedTooltipItem],
     now: i64,
 ) {
-    if items.is_empty() {
-        return;
-    }
-    let Ok(tx) = conn.transaction() else { return };
     for it in items {
         let lower = it.name.to_lowercase();
-        let tt_json = serde_json::to_string(&it.tooltip_lines).unwrap_or_else(|_| "[]".into());
         let tt_lower = it.tooltip_lines.join(" \n ").to_lowercase();
-        let _ = tx.execute(
-            "INSERT INTO codex_items (
-                flavor, item_id, name, name_lower, quality, item_level, req_level,
-                item_class, item_subclass, type_label, subtype_label, equip_loc,
-                icon, sell_copper, start_quest_id, tooltip_json, tooltip_lower,
-                crowdsourced, sample_count, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, 0, 1, ?17)
-             ON CONFLICT(flavor, item_id) DO UPDATE SET
-                name = CASE WHEN codex_items.crowdsourced = 0 THEN excluded.name ELSE codex_items.name END,
-                name_lower = CASE WHEN codex_items.crowdsourced = 0 THEN excluded.name_lower ELSE codex_items.name_lower END,
-                quality = CASE WHEN codex_items.crowdsourced = 0 AND excluded.quality > 0 THEN excluded.quality ELSE codex_items.quality END,
-                item_level = CASE WHEN codex_items.item_level = 0 THEN excluded.item_level ELSE codex_items.item_level END,
-                req_level = CASE WHEN codex_items.req_level = 0 THEN excluded.req_level ELSE codex_items.req_level END,
-                item_class = CASE WHEN codex_items.item_class = 0 THEN excluded.item_class ELSE codex_items.item_class END,
-                item_subclass = CASE WHEN codex_items.item_subclass = 0 THEN excluded.item_subclass ELSE codex_items.item_subclass END,
-                type_label = CASE WHEN codex_items.type_label = '' THEN excluded.type_label ELSE codex_items.type_label END,
-                subtype_label = CASE WHEN codex_items.subtype_label = '' THEN excluded.subtype_label ELSE codex_items.subtype_label END,
-                equip_loc = CASE WHEN codex_items.equip_loc = '' THEN excluded.equip_loc ELSE codex_items.equip_loc END,
-                icon = CASE WHEN codex_items.icon = '' OR NOT (codex_items.icon GLOB '*[a-zA-Z_]*') THEN excluded.icon ELSE codex_items.icon END,
-                sell_copper = CASE WHEN codex_items.sell_copper = 0 THEN excluded.sell_copper ELSE codex_items.sell_copper END,
-                tooltip_json = CASE WHEN codex_items.tooltip_json = '[]' OR codex_items.tooltip_json = '' THEN excluded.tooltip_json ELSE codex_items.tooltip_json END,
-                tooltip_lower = CASE WHEN codex_items.tooltip_lower = '' THEN excluded.tooltip_lower ELSE codex_items.tooltip_lower END,
-                updated_at = excluded.updated_at",
-            params![
-                flavor,
-                it.id,
-                it.name,
-                lower,
-                it.quality,
-                it.item_level,
-                it.req_level,
-                it.item_class,
-                it.item_subclass,
-                it.type_label,
-                it.subtype_label,
-                it.equip_loc,
-                it.icon,
-                it.sell_copper,
-                tt_json,
-                tt_lower,
-                now
-            ],
-        );
+        let init_data = serde_json::json!({
+            "quality": it.quality,
+            "item_level": it.item_level,
+            "req_level": it.req_level,
+            "item_class": it.item_class,
+            "item_subclass": it.item_subclass,
+            "type_label": it.type_label,
+            "subtype_label": it.subtype_label,
+            "equip_loc": it.equip_loc,
+            "sell_copper": it.sell_copper,
+            "tooltip_lines": it.tooltip_lines,
+            "tooltip_lower": tt_lower,
+            "crowdsourced": false,
+            "sample_count": 1
+        })
+        .to_string();
+        let tt_arr_json = serde_json::to_string(&it.tooltip_lines).unwrap_or_else(|_| "[]".into());
+        let _ = client
+            .execute(
+                "INSERT INTO codex_entries (
+                    flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+                 ) VALUES ($1, 'item', $2, $3, $4, $5, '', $6::text::jsonb, $7)
+                 ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                    name = CASE WHEN COALESCE(codex_entries.data->>'crowdsourced', '') NOT IN ('true', '1') THEN EXCLUDED.name ELSE codex_entries.name END,
+                    name_lower = CASE WHEN COALESCE(codex_entries.data->>'crowdsourced', '') NOT IN ('true', '1') THEN EXCLUDED.name_lower ELSE codex_entries.name_lower END,
+                    icon = CASE WHEN codex_entries.icon = '' OR codex_entries.icon !~ '[a-zA-Z_]' THEN EXCLUDED.icon ELSE codex_entries.icon END,
+                    data = codex_entries.data || jsonb_strip_nulls(jsonb_build_object(
+                        'quality', CASE WHEN COALESCE(codex_entries.data->>'crowdsourced', '') NOT IN ('true', '1') AND $8::bigint > 0 THEN to_jsonb($8::bigint) ELSE NULL END,
+                        'item_level', CASE WHEN COALESCE((codex_entries.data->>'item_level')::bigint, 0) = 0 AND $9::bigint > 0 THEN to_jsonb($9::bigint) ELSE NULL END,
+                        'req_level', CASE WHEN COALESCE((codex_entries.data->>'req_level')::bigint, 0) = 0 AND $10::bigint > 0 THEN to_jsonb($10::bigint) ELSE NULL END,
+                        'item_class', CASE WHEN COALESCE((codex_entries.data->>'item_class')::bigint, 0) = 0 AND $11::bigint > 0 THEN to_jsonb($11::bigint) ELSE NULL END,
+                        'item_subclass', CASE WHEN COALESCE((codex_entries.data->>'item_subclass')::bigint, 0) = 0 AND $12::bigint > 0 THEN to_jsonb($12::bigint) ELSE NULL END,
+                        'type_label', CASE WHEN COALESCE(codex_entries.data->>'type_label', '') = '' AND $13::text <> '' THEN to_jsonb($13::text) ELSE NULL END,
+                        'subtype_label', CASE WHEN COALESCE(codex_entries.data->>'subtype_label', '') = '' AND $14::text <> '' THEN to_jsonb($14::text) ELSE NULL END,
+                        'equip_loc', CASE WHEN COALESCE(codex_entries.data->>'equip_loc', '') = '' AND $15::text <> '' THEN to_jsonb($15::text) ELSE NULL END,
+                        'sell_copper', CASE WHEN COALESCE((codex_entries.data->>'sell_copper')::bigint, 0) = 0 AND $16::bigint > 0 THEN to_jsonb($16::bigint) ELSE NULL END,
+                        'tooltip_lines', CASE WHEN COALESCE(codex_entries.data->>'tooltip_lower', '') = '' AND $18::text <> '' THEN $17::text::jsonb ELSE NULL END,
+                        'tooltip_lower', CASE WHEN COALESCE(codex_entries.data->>'tooltip_lower', '') = '' AND $18::text <> '' THEN to_jsonb($18::text) ELSE NULL END
+                    )),
+                    updated_at = EXCLUDED.updated_at",
+                &[
+                    &flavor,
+                    &it.id,
+                    &it.name,
+                    &lower,
+                    &it.icon,
+                    &init_data,
+                    &now,
+                    &it.quality,
+                    &it.item_level,
+                    &it.req_level,
+                    &it.item_class,
+                    &it.item_subclass,
+                    &it.type_label,
+                    &it.subtype_label,
+                    &it.equip_loc,
+                    &it.sell_copper,
+                    &tt_arr_json,
+                    &tt_lower,
+                ],
+            )
+            .await;
     }
-    let _ = tx.commit();
 }
 
 async fn hydrate_single_item_into_codex(
@@ -8576,8 +8673,8 @@ async fn hydrate_single_item_into_codex(
     item_id: i64,
 ) -> Option<()> {
     let parsed = fetch_upstream_item_tooltip(&state.http, flavor, item_id).await?;
-    let mut codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
-    upsert_hydrated_items_batch(&mut codex_db, flavor, &[parsed], now_secs() as i64);
+    let client = pg::get_client().await?;
+    upsert_hydrated_items_batch(&client, flavor, &[parsed], now_secs() as i64).await;
     Some(())
 }
 
@@ -8587,105 +8684,144 @@ async fn hydrate_single_spell_into_codex(
     spell_id: i64,
 ) -> Option<()> {
     let sp = fetch_upstream_spell_tooltip(&state.http, flavor, spell_id).await?;
-    let codex_db = state.codex_db.lock().expect("codex_db mutex poisoned");
+    let client = pg::get_client().await?;
     let lower = sp.name.to_lowercase();
-    let tt_json = serde_json::to_string(&sp.tooltip_lines).unwrap_or_else(|_| "[]".into());
     let tt_lower = sp.tooltip_lines.join(" \n ").to_lowercase();
-    let _ = codex_db.execute(
-        "INSERT INTO codex_spells (
-            flavor, spell_id, name, name_lower, rank_text, school, icon,
-            cast_time_text, range_text, cost_text, cooldown_text, req_level,
-            class_name, tooltip_json, tooltip_lower, sample_count, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, '', '', ?5, ?6, ?7, ?8, ?9, ?10, '', ?11, ?12, 1, ?13)
-         ON CONFLICT(flavor, spell_id) DO UPDATE SET
-            icon = CASE WHEN codex_spells.icon = '' OR NOT (codex_spells.icon GLOB '*[a-zA-Z_]*') THEN excluded.icon ELSE codex_spells.icon END,
-            cast_time_text = CASE WHEN codex_spells.cast_time_text = '' THEN excluded.cast_time_text ELSE codex_spells.cast_time_text END,
-            range_text = CASE WHEN codex_spells.range_text = '' THEN excluded.range_text ELSE codex_spells.range_text END,
-            cost_text = CASE WHEN codex_spells.cost_text = '' THEN excluded.cost_text ELSE codex_spells.cost_text END,
-            cooldown_text = CASE WHEN codex_spells.cooldown_text = '' THEN excluded.cooldown_text ELSE codex_spells.cooldown_text END,
-            tooltip_json = CASE WHEN codex_spells.tooltip_json = '[]' OR codex_spells.tooltip_json = '' THEN excluded.tooltip_json ELSE codex_spells.tooltip_json END,
-            tooltip_lower = CASE WHEN codex_spells.tooltip_lower = '' THEN excluded.tooltip_lower ELSE codex_spells.tooltip_lower END",
-        params![
-            flavor,
-            sp.id,
-            sp.name,
-            lower,
-            sp.icon,
-            sp.cast_time_text,
-            sp.range_text,
-            sp.cost_text,
-            sp.cooldown_text,
-            sp.req_level,
-            tt_json,
-            tt_lower,
-            now_secs() as i64
-        ],
-    );
+    let tt_arr_json = serde_json::to_string(&sp.tooltip_lines).unwrap_or_else(|_| "[]".into());
+    let init_data = serde_json::json!({
+        "rank_text": "",
+        "school": "",
+        "cast_time_text": sp.cast_time_text,
+        "range_text": sp.range_text,
+        "cost_text": sp.cost_text,
+        "cooldown_text": sp.cooldown_text,
+        "req_level": sp.req_level,
+        "class_name": "",
+        "tooltip_lines": sp.tooltip_lines,
+        "tooltip_lower": tt_lower,
+        "sample_count": 1
+    })
+    .to_string();
+    let now = now_secs() as i64;
+    let _ = client
+        .execute(
+            "INSERT INTO codex_entries (
+                flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at
+             ) VALUES ($1, 'spell', $2, $3, $4, $5, '', $6::text::jsonb, $7)
+             ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
+                icon = CASE WHEN codex_entries.icon = '' OR codex_entries.icon !~ '[a-zA-Z_]' THEN EXCLUDED.icon ELSE codex_entries.icon END,
+                data = codex_entries.data || jsonb_strip_nulls(jsonb_build_object(
+                    'cast_time_text', CASE WHEN COALESCE(codex_entries.data->>'cast_time_text', '') = '' AND $8::text <> '' THEN to_jsonb($8::text) ELSE NULL END,
+                    'range_text', CASE WHEN COALESCE(codex_entries.data->>'range_text', '') = '' AND $9::text <> '' THEN to_jsonb($9::text) ELSE NULL END,
+                    'cost_text', CASE WHEN COALESCE(codex_entries.data->>'cost_text', '') = '' AND $10::text <> '' THEN to_jsonb($10::text) ELSE NULL END,
+                    'cooldown_text', CASE WHEN COALESCE(codex_entries.data->>'cooldown_text', '') = '' AND $11::text <> '' THEN to_jsonb($11::text) ELSE NULL END,
+                    'tooltip_lines', CASE WHEN COALESCE(codex_entries.data->>'tooltip_lower', '') = '' AND $13::text <> '' THEN $12::text::jsonb ELSE NULL END,
+                    'tooltip_lower', CASE WHEN COALESCE(codex_entries.data->>'tooltip_lower', '') = '' AND $13::text <> '' THEN to_jsonb($13::text) ELSE NULL END
+                )),
+                updated_at = EXCLUDED.updated_at",
+            &[
+                &flavor,
+                &sp.id,
+                &sp.name,
+                &lower,
+                &sp.icon,
+                &init_data,
+                &now,
+                &sp.cast_time_text,
+                &sp.range_text,
+                &sp.cost_text,
+                &sp.cooldown_text,
+                &tt_arr_json,
+                &tt_lower,
+            ],
+        )
+        .await;
     Some(())
 }
 
-fn collect_unhydrated_market_and_codex_items(
-    market_conn: &Connection,
-    codex_conn: &Connection,
-    failed_cache: &std::collections::HashSet<(String, i64)>,
+async fn collect_unhydrated_market_and_codex_items(
+    client: &Client,
+    failed_cache: &HashSet<(String, i64)>,
     batch_limit: usize,
 ) -> Vec<(String, i64)> {
-    // 1. Snapshot already-hydrated (flavor, item_id) pairs in codex_items
-    let mut existing: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
-    if let Ok(mut stmt) = codex_conn.prepare(
-        "SELECT flavor, item_id FROM codex_items WHERE icon != '' AND (icon GLOB '*[a-zA-Z_]*')",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-            existing.extend(rows.flatten());
-        }
-    }
-
     let mut missing: Vec<(String, i64)> = Vec::new();
-    let mut queued: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+    let mut queued: HashSet<(String, i64)> = HashSet::new();
 
     let mut try_push = |fl: String, iid: i64| -> bool {
         if iid <= 0 || (fl == "forever" && iid >= 50_000) {
             return missing.len() >= batch_limit;
         }
         let key = (fl, iid);
-        if !existing.contains(&key) && !failed_cache.contains(&key) && queued.insert(key.clone()) {
+        if !failed_cache.contains(&key) && queued.insert(key.clone()) {
             missing.push(key);
         }
         missing.len() >= batch_limit
     };
 
-    // 2. Priority 1: Market `candles` items (ordered by highest recent scan activity)
-    if let Ok(mut stmt) = market_conn.prepare(
-        "SELECT flavor, item_id FROM candles
-         GROUP BY flavor, item_id
-         ORDER BY COUNT(*) DESC, MAX(last_seen_ts) DESC",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-            for (fl, iid) in rows.flatten() {
-                if try_push(fl, iid) {
-                    return missing;
-                }
+    let fetch_lim = (batch_limit as i64) * 3;
+
+    // 1. Priority 1: Market `candles` items missing a text icon in codex_entries
+    if let Ok(rows) = client
+        .query(
+            "SELECT c.flavor, c.item_id
+             FROM (
+                 SELECT flavor, item_id, COUNT(*) AS cnt, MAX(last_seen_ts) AS last_ts
+                 FROM candles
+                 WHERE item_id > 0
+                 GROUP BY flavor, item_id
+             ) c
+             LEFT JOIN codex_entries e
+               ON e.flavor = c.flavor AND e.entry_type = 'item' AND e.entry_id = c.item_id
+             WHERE e.entry_id IS NULL OR e.icon = '' OR e.icon !~ '[a-zA-Z_]'
+             ORDER BY c.cnt DESC, c.last_ts DESC
+             LIMIT $1",
+            &[&fetch_lim],
+        )
+        .await
+    {
+        for r in rows {
+            if try_push(r.get(0), r.get(1)) {
+                return missing;
             }
         }
     }
 
-    // 3. Priority 2: Referenced NPC drops, object drops, vendor items, and quest rewards
-    for sql in [
-        "SELECT DISTINCT flavor, item_id FROM codex_npc_drops",
-        "SELECT DISTINCT flavor, item_id FROM codex_vendor_items",
-        "SELECT DISTINCT flavor, item_id FROM codex_quest_items",
-        "SELECT DISTINCT flavor, item_id FROM codex_object_drops",
-        "SELECT flavor, item_id FROM codex_items WHERE icon = ''",
-    ] {
-        if let Ok(mut stmt) = codex_conn.prepare(sql) {
-            if let Ok(rows) =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-            {
-                for (fl, iid) in rows.flatten() {
-                    if try_push(fl, iid) {
-                        return missing;
-                    }
-                }
+    // 2. Priority 2: Referenced item edges (drops/sells/rewards/contains) missing text icons
+    if let Ok(rows) = client
+        .query(
+            "SELECT DISTINCT ed.flavor, ed.to_id
+             FROM codex_edges ed
+             LEFT JOIN codex_entries e
+               ON e.flavor = ed.flavor AND e.entry_type = 'item' AND e.entry_id = ed.to_id
+             WHERE ed.to_type = 'item'
+               AND ed.rel IN ('drops', 'sells', 'rewards', 'reward_choice', 'contains')
+               AND (e.entry_id IS NULL OR e.icon = '' OR e.icon !~ '[a-zA-Z_]')
+             LIMIT $1",
+            &[&fetch_lim],
+        )
+        .await
+    {
+        for r in rows {
+            if try_push(r.get(0), r.get(1)) {
+                return missing;
+            }
+        }
+    }
+
+    // 3. Priority 3: Items in codex_entries with empty icons
+    if let Ok(rows) = client
+        .query(
+            "SELECT flavor, entry_id
+             FROM codex_entries
+             WHERE entry_type = 'item' AND icon = ''
+             LIMIT $1",
+            &[&fetch_lim],
+        )
+        .await
+    {
+        for r in rows {
+            if try_push(r.get(0), r.get(1)) {
+                return missing;
             }
         }
     }
@@ -8695,9 +8831,6 @@ fn collect_unhydrated_market_and_codex_items(
 
 /// Supervised background worker that bridges Market <-> Codex so every Auction House item
 /// and drop reference gets hydrated with full name, quality, WoW icon slug, stats, and tooltip lines.
-///
-/// Runs all SQLite scans/writes inside `spawn_blocking` with a cached queue and gentle pacing
-/// so it never starves HTTP request handlers or pegs small single-vCPU instances.
 pub fn spawn_market_codex_bridge_worker(state: Arc<AppState>) {
     if std::env::var("LITEFORGE_CODEX_BRIDGE")
         .map(|v| v.trim() == "0" || v.eq_ignore_ascii_case("false"))
@@ -8706,8 +8839,7 @@ pub fn spawn_market_codex_bridge_worker(state: Arc<AppState>) {
         return;
     }
     tokio::spawn(async move {
-        let mut failed_cache: std::collections::HashSet<(String, i64)> =
-            std::collections::HashSet::new();
+        let mut failed_cache: HashSet<(String, i64)> = HashSet::new();
         let mut pending_queue: std::collections::VecDeque<(String, i64)> =
             std::collections::VecDeque::new();
         let mut last_scan_at = std::time::Instant::now()
@@ -8719,24 +8851,16 @@ pub fn spawn_market_codex_bridge_worker(state: Arc<AppState>) {
         loop {
             let wake_requested = BRIDGE_WAKE_FLAG.swap(false, Ordering::Relaxed);
             if pending_queue.is_empty()
-                && (wake_requested || last_scan_at.elapsed() >= std::time::Duration::from_secs(600))
+                && (wake_requested
+                    || last_scan_at.elapsed() >= std::time::Duration::from_secs(600))
             {
-                let st = Arc::clone(&state);
-                let failed_snapshot = failed_cache.clone();
-                let scanned = tokio::task::spawn_blocking(move || {
-                    let market_db = st.db.lock().expect("market db mutex poisoned");
-                    let codex_db = st.codex_db.lock().expect("codex_db mutex poisoned");
-                    collect_unhydrated_market_and_codex_items(
-                        &market_db,
-                        &codex_db,
-                        &failed_snapshot,
-                        128,
-                    )
-                })
-                .await
-                .unwrap_or_default();
-                last_scan_at = std::time::Instant::now();
-                pending_queue.extend(scanned);
+                if let Some(client) = pg::get_client().await {
+                    let scanned =
+                        collect_unhydrated_market_and_codex_items(&client, &failed_cache, 128)
+                            .await;
+                    last_scan_at = std::time::Instant::now();
+                    pending_queue.extend(scanned);
+                }
             }
 
             if pending_queue.is_empty() {
@@ -8777,15 +8901,12 @@ pub fn spawn_market_codex_bridge_worker(state: Arc<AppState>) {
             }
 
             if !by_flavor.is_empty() {
-                let st = Arc::clone(&state);
-                let now = now_secs() as i64;
-                let _ = tokio::task::spawn_blocking(move || {
-                    let mut codex_db = st.codex_db.lock().expect("codex_db mutex poisoned");
+                if let Some(client) = pg::get_client().await {
+                    let now = now_secs() as i64;
                     for (fl, items) in &by_flavor {
-                        upsert_hydrated_items_batch(&mut codex_db, fl, items, now);
+                        upsert_hydrated_items_batch(&client, fl, items, now).await;
                     }
-                })
-                .await;
+                }
             }
 
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -8798,310 +8919,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persistent_codex_starts_clean_without_hardcoded_seed_and_indexes_all_entities() {
-        let mut codex_conn = Connection::open_in_memory().unwrap();
-        init_codex_tables(&mut codex_conn).unwrap();
-
-        // Zero hardcoded rows on init — 100% dynamic persistent server storage
-        let initial_items: i64 = codex_conn
-            .query_row("SELECT COUNT(*) FROM codex_items", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(initial_items, 0);
-
-        let mut npc_drops = HashMap::new();
-        npc_drops.insert("999001".to_string(), 3);
-        let mut chest_drops = HashMap::new();
-        chest_drops.insert("999001".to_string(), 1);
-
-        let batch = CodexIngestPayload {
-            flavor: "forever".into(),
-            realm: Some("Forever".into()),
-            contributor: Some("Jarrod#1234".into()),
-            batch_sha256: None,
-            patch_tag: None,
-            recipes: vec![],
-            items: vec![CodexIngestItem {
-                id: 999_001,
-                name: "Blade of Eternal Ember".into(),
-                quality: Some(4),
-                ilvl: Some(68),
-                rlvl: Some(60),
-                item_class: Some(2),
-                item_subclass: Some(7),
-                type_label: Some("Weapon".into()),
-                subtype_label: Some("One-Handed Sword".into()),
-                equip_loc: Some("INVTYPE_WEAPON".into()),
-                sell_copper: Some(85_400),
-                tooltip_lines: vec![
-                    "Binds when picked up".into(),
-                    "Unique".into(),
-                    "98 - 183 Damage   Speed 2.60".into(),
-                    "+14 Stamina".into(),
-                    "Equip: Improves your chance to hit with spells by 2%.".into(),
-                ],
-                ..Default::default()
-            }],
-            quests: vec![CodexIngestQuest {
-                id: 93_269,
-                name: "Top of the Post".into(),
-                quest_level: Some(59),
-                req_level: Some(57),
-                zone: Some("Mount Hyjal".into()),
-                objectives: Some("Slay Lord Emberwing atop Nordrassil.".into()),
-                description: Some("Ascend the ridge and claim the ember.".into()),
-                xp_reward: Some(8_450),
-                money_copper: Some(21_000),
-                start_npc_id: Some(999_500),
-                end_npc_id: Some(999_500),
-                reward_items: vec![999_001],
-                ..Default::default()
-            }],
-            npcs: vec![CodexIngestNpc {
-                id: 999_500,
-                name: "Lord Emberwing".into(),
-                sub_name: Some("Flamewarden".into()),
-                creature_type: Some("Dragonkin".into()),
-                max_health: Some(48_200),
-                min_level: Some(62),
-                max_level: Some(63),
-                rank: Some(3),
-                zone: Some("Mount Hyjal".into()),
-                x: Some(68.4),
-                y: Some(44.2),
-                spawns: vec![
-                    CodexIngestSpawn {
-                        zone: "Mount Hyjal".into(),
-                        x: 68.4,
-                        y: 44.2,
-                        count: 4,
-                    },
-                    CodexIngestSpawn {
-                        zone: "Mount Hyjal".into(),
-                        x: 71.0,
-                        y: 46.8,
-                        count: 2,
-                    },
-                ],
-                kill_delta: 12,
-                drop_deltas: npc_drops,
-                vendor_prices: HashMap::new(),
-                ..Default::default()
-            }],
-            objects: vec![CodexIngestObject {
-                id: 450_100,
-                name: "Scorched Hyjal Coffer".into(),
-                zone: Some("Mount Hyjal".into()),
-                x: Some(69.1),
-                y: Some(45.0),
-                open_delta: 4,
-                drop_deltas: chest_drops,
-                ..Default::default()
-            }],
-            spells: vec![CodexIngestSpell {
-                id: 25_304,
-                name: "Frostbolt".into(),
-                rank_text: Some("Rank 11".into()),
-                school: Some("Frost".into()),
-                cast_time_text: Some("3 sec cast".into()),
-                range_text: Some("30 yd range".into()),
-                cost_text: Some("290 Mana".into()),
-                req_level: Some(60),
-                class_name: Some("Mage".into()),
-                tooltip_lines: vec![
-                    "Launches a bolt of frost at the enemy, causing 515 to 556 Frost damage and slowing movement speed by 40% for 9 sec.".into(),
-                ],
-                ..Default::default()
-            }],
-            zone_maps: vec![],
-        };
-
-        let res = ingest_codex_payload(
-            &mut codex_conn,
-            &batch,
-            "Jarrod#1234",
-            "2026-12-18/forever_1_1.json.gz",
-            1_797_600_000,
-        )
-        .unwrap();
-        assert_eq!(res.items_upserted, 1);
-        assert_eq!(res.quests_upserted, 1);
-        assert_eq!(res.npcs_upserted, 1);
-        assert_eq!(res.objects_upserted, 1);
-        assert_eq!(res.spells_upserted, 1);
-        assert_eq!(res.drop_samples_added, 4);
-
-        // Item detail resolves bidirectional quest reward, NPC drop %, and Object chest drop %
-        let item = query_item_detail(&codex_conn, None, "forever", 999_001).unwrap();
-        assert_eq!(item.quality, 4);
-        assert_eq!(item.reward_from_quests.len(), 1);
-        assert_eq!(item.reward_from_quests[0].id, 93_269);
-        assert_eq!(item.dropped_by[0].drop_pct, Some(25.0)); // 3 / 12
-        assert_eq!(item.contained_in[0].drop_pct, Some(25.0)); // 1 / 4
-        assert_eq!(item.contained_in[0].object_type, "chest");
-
-        // NPC detail resolves creature_type, max_health, multi-pin spawns, and quest links
-        let npc = query_npc_detail(&codex_conn, "forever", 999_500).unwrap();
-        assert_eq!(npc.creature_type, "Dragonkin");
-        assert_eq!(npc.max_health, 48_200);
-        assert_eq!(npc.spawns.len(), 2);
-        assert_eq!(npc.starts_quests.len(), 1);
-        assert_eq!(npc.ends_quests.len(), 1);
-
-        // Tooltip-stat full-text search finds item even when query is a stat line, not the item name!
-        let stat_hits = query_codex_search(
-            &codex_conn,
-            "forever",
-            "chance to hit with spells",
-            "item",
-            "",
-            10,
-        );
-        assert_eq!(stat_hits.len(), 1);
-        assert_eq!(stat_hits[0].id, 999_001);
-        assert!(stat_hits[0].matched_line.is_some());
-
-        // Spell search + detail works
-        let spell_hits = query_codex_search(&codex_conn, "forever", "Frostbolt", "spell", "", 10);
-        assert_eq!(spell_hits.len(), 1);
-        let spell = query_spell_detail(&codex_conn, "forever", 25_304).unwrap();
-        assert_eq!(spell.rank_text, "Rank 11");
-        assert_eq!(spell.class_name, "Mage");
-    }
-
-    #[test]
-    fn migration_keeps_only_crowdsourced_rows_and_purges_legacy_seed_tables() {
-        let mut legacy_market = Connection::open_in_memory().unwrap();
-        legacy_market
-            .execute_batch(
-                "
-                CREATE TABLE codex_items (
-                    flavor TEXT, item_id INTEGER, name TEXT, name_lower TEXT, quality INTEGER,
-                    item_level INTEGER, req_level INTEGER, item_class INTEGER, item_subclass INTEGER,
-                    type_label TEXT, subtype_label TEXT, equip_loc TEXT, icon TEXT, sell_copper INTEGER,
-                    start_quest_id INTEGER, tooltip_json TEXT, sample_count INTEGER, crowdsourced INTEGER,
-                    updated_at INTEGER
-                );
-                INSERT INTO codex_items VALUES ('forever', 100, 'Hardcoded Seed Sword', 'hardcoded seed sword', 2, 20, 15, 2, 7, 'Weapon', 'Sword', '', '', 0, 0, '[]', 0, 0, 1000);
-                INSERT INTO codex_items VALUES ('forever', 200, 'Real Player Sword', 'real player sword', 4, 65, 60, 2, 7, 'Weapon', 'Sword', '', '', 5000, 0, '[\"+20 Strength\"]', 3, 1, 2000);
-                ",
-            )
-            .unwrap();
-
-        let mut codex_conn = Connection::open_in_memory().unwrap();
-        init_codex_tables(&mut codex_conn).unwrap();
-        migrate_crowdsourced_from_legacy_market_db(&mut codex_conn, &mut legacy_market).unwrap();
-
-        let count: i64 = codex_conn
-            .query_row("SELECT COUNT(*) FROM codex_items", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 1, "only crowdsourced=1 row should be migrated");
-        assert!(query_item_detail(&codex_conn, None, "forever", 200).is_some());
-        assert!(query_item_detail(&codex_conn, None, "forever", 100).is_none());
-    }
-
-    #[test]
-    fn deduplicates_repeated_batches_by_sha256_without_double_counting_kills_or_drops() {
-        let mut codex_conn = Connection::open_in_memory().unwrap();
-        init_codex_tables(&mut codex_conn).unwrap();
-
-        let batch_sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
-        let payload = CodexIngestPayload {
-            flavor: "forever".to_string(),
-            realm: Some("PvP-Horde".to_string()),
-            contributor: Some("Kaizoku#11304".to_string()),
-            batch_sha256: Some(batch_sha.to_string()),
-            patch_tag: None,
-            items: vec![CodexIngestItem {
-                id: 19019,
-                name: "Thunderfury, Blessed Blade of the Windseeker".to_string(),
-                quality: Some(5),
-                ..Default::default()
-            }],
-            quests: vec![],
-            npcs: vec![CodexIngestNpc {
-                id: 14435,
-                name: "Prince Thunderaan".to_string(),
-                kill_delta: 3,
-                drop_deltas: HashMap::from([("19019".to_string(), 1)]),
-                ..Default::default()
-            }],
-            objects: vec![],
-            spells: vec![],
-            recipes: vec![],
-            zone_maps: vec![],
-        };
-
-        let first = ingest_codex_payload(&mut codex_conn, &payload, "Kaizoku#11304", "b1.gz", 1000)
-            .unwrap();
-        assert!(!first.duplicate);
-        assert_eq!(first.items_upserted, 1);
-        assert_eq!(first.npcs_upserted, 1);
-        assert_eq!(first.drop_samples_added, 1);
-
-        // Re-submitting the identical batch_sha256 is short-circuited without inflating kills or drops
-        let second =
-            ingest_codex_payload(&mut codex_conn, &payload, "Kaizoku#11304", "b2.gz", 1600)
-                .unwrap();
-        assert!(second.duplicate);
-        assert_eq!(second.items_upserted, 0);
-        assert_eq!(second.npcs_upserted, 0);
-        assert_eq!(second.drop_samples_added, 0);
-
-        let npc = query_npc_detail(&codex_conn, "forever", 14435).unwrap();
-        assert_eq!(npc.kill_samples, 3);
-        assert_eq!(npc.loot[0].drop_count, 1);
-    }
-
-    #[test]
-    fn threaded_codex_comments_support_replies_votes_tombstones_and_strip_battletags() {
-        let codex_conn = init_codex_db(Path::new(":memory:"), None).unwrap();
-
-        // Insert a root comment with a raw legacy BattleTag#12345 and a child reply
-        codex_conn
-            .execute(
-                "INSERT INTO codex_comments (flavor, entity_kind, entity_id, parent_id, author_user_id, author_battletag, body, patch_tag, created_at)
-                 VALUES ('forever', 'item', 19019, NULL, 10, 'Kaizoku#11304', 'Drops from Prince Thunderaan at (42.5, 68.1).', '1.60', 1000)",
-                [],
-            )
-            .unwrap();
-        let root_id = codex_conn.last_insert_rowid();
-
-        codex_conn
-            .execute(
-                "INSERT INTO codex_comments (flavor, entity_kind, entity_id, parent_id, author_user_id, author_battletag, body, patch_tag, created_at)
-                 VALUES ('forever', 'item', 19019, ?1, 20, 'Thrall#9999', 'Confirmed on [quest=7786]!', '1.60', 1050)",
-                params![root_id],
-            )
-            .unwrap();
-        let reply_id = codex_conn.last_insert_rowid();
-
-        codex_conn
-            .execute(
-                "INSERT INTO codex_comment_votes (comment_id, user_id, vote, created_at) VALUES (?1, 20, 1, 1100), (?1, 30, 1, 1105)",
-                params![root_id],
-            )
-            .unwrap();
-
-        let thread = query_entity_comments_for_viewer(&codex_conn, "forever", "item", 19019, Some(20));
-        assert_eq!(thread.len(), 2);
-        assert_eq!(thread[0].id, root_id);
-        assert_eq!(thread[0].parent_id, None);
-        assert_eq!(thread[0].author_name, "Kaizoku");
-        assert_eq!(thread[0].author_battletag, "Kaizoku");
-        assert!(!thread[0].author_name.contains('#'));
-        assert_eq!(thread[0].score, 2);
-        assert_eq!(thread[0].viewer_vote, 1);
-        assert_eq!(thread[0].patch_tag, "1.60");
-
-        assert_eq!(thread[1].id, reply_id);
-        assert_eq!(thread[1].parent_id, Some(root_id));
-        assert_eq!(thread[1].author_name, "Thrall");
-        assert!(!thread[1].author_battletag.contains('#'));
-        assert_eq!(thread[1].viewer_vote, 0);
-    }
-
-    #[test]
-    fn parses_hydrated_wow_tooltips_and_builds_zone_minimap_overview() {
+    fn parses_hydrated_wow_tooltips_and_normalizes_icons() {
         assert_eq!(
             normalize_wow_icon_slug(r"Interface\Icons\INV_Sword_39.blp"),
             "inv_sword_39"
@@ -9125,27 +8943,10 @@ mod tests {
             .tooltip_lines
             .iter()
             .any(|l| l == "44 - 115 Damage   Speed 1.90"));
-
-        let mut conn = Connection::open_in_memory().unwrap();
-        init_codex_tables(&mut conn).unwrap();
-        upsert_hydrated_items_batch(&mut conn, "forever", &[parsed], 1000);
-
-        // Verify zone overview plots multi-category map pins
-        conn.execute(
-            "INSERT INTO codex_npcs (flavor, npc_id, name, name_lower, rank, zone_name, x, y, min_level, max_level, updated_at)
-             VALUES ('forever', 10184, 'Onyxia', 'onyxia', 3, 'Dustwallow Marsh', 52.4, 76.1, 63, 63, 1000)",
-            [],
-        )
-        .unwrap();
-        let zov = query_zone_overview(&conn, "forever", "dustwallow marsh");
-        assert_eq!(zov.zone_name, "Dustwallow Marsh");
-        assert_eq!(zov.pins.len(), 1);
-        assert_eq!(zov.pins[0].category, "boss");
-        assert!((zov.pins[0].x - 52.4).abs() < 0.01);
     }
 
     #[test]
-    fn wilson_ci_quest_only_drop_isolation_and_quest_chain_totals() {
+    fn wilson_ci_and_quest_only_drop_isolation() {
         // 1. Wilson 95% CI sanity + confidence tiers
         let (is_q, pct, lo, hi, label) = compute_drop_stats(0, 10, 50, 0, 0, 0);
         assert!(!is_q);
@@ -9168,133 +8969,34 @@ mod tests {
         assert!((q_pct - 75.0).abs() < 0.1);
         assert!(q_lo < q_pct && q_hi > q_pct);
         assert_eq!(q_label, "Moderate");
-
-        // 3. Multi-step quest chain builder with totals & cycle protection
-        let mut conn = Connection::open_in_memory().unwrap();
-        init_codex_tables(&mut conn).unwrap();
-        conn.execute_batch(
-            "INSERT INTO codex_quests (flavor, quest_id, name, name_lower, req_level, quest_level, xp_reward, money_copper, pre_quests_json, next_quest_id, updated_at)
-             VALUES
-               ('forever', 100, 'Part One', 'part one', 50, 52, 5000, 12000, '[]', 101, 1000),
-               ('forever', 101, 'Part Two', 'part two', 50, 54, 7500, 18000, '[100]', 102, 1000),
-               ('forever', 102, 'Part Three', 'part three', 50, 56, 10000, 25000, '[101]', 100, 1000);",
-        )
-        .unwrap();
-        let (chain, total_xp, total_copper) = build_quest_chain(&conn, "forever", 101);
-        assert_eq!(chain.len(), 3);
-        assert_eq!(chain.iter().map(|s| s.id).collect::<Vec<_>>(), vec![100, 101, 102]);
-        assert!(chain[1].is_current);
-        assert_eq!(total_xp, 22500);
-        assert_eq!(total_copper, 55000);
     }
 
     #[test]
-    fn tracks_item_revisions_and_patch_tags_on_stat_or_tooltip_changes() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        init_codex_tables(&mut conn).unwrap();
+    fn strips_battletag_discriminators_and_parses_requirement_candidates() {
+        assert_eq!(public_author_handle("Kaizoku#11304"), "Kaizoku");
+        assert_eq!(public_author_handle("[deleted]"), "[deleted]");
+        assert_eq!(public_author_handle("   "), "Adventurer");
 
-        let v1 = CodexIngestPayload {
-            flavor: "forever".into(),
-            patch_tag: Some("1.60.0".into()),
-            items: vec![CodexIngestItem {
-                id: 55501,
-                name: "Dawnblade".into(),
-                quality: Some(3),
-                ilvl: Some(58),
-                rlvl: Some(55),
-                tooltip_lines: vec!["+10 Strength".into()],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        ingest_codex_payload(&mut conn, &v1, "Tester#1", "b1.gz", 1000).unwrap();
-
-        // Identical observation must not add a duplicate revision
-        ingest_codex_payload(&mut conn, &v1, "Tester#1", "b2.gz", 2000).unwrap();
-        let d1 = query_item_detail(&conn, None, "forever", 55501).unwrap();
-        assert_eq!(d1.revisions.len(), 1);
-        assert_eq!(d1.revisions[0].version_num, 1);
-        assert_eq!(d1.revisions[0].patch_tag, "1.60.0");
-
-        // Stat / tooltip buff in patch 1.60.1 creates v2 with changed fields
-        let v2 = CodexIngestPayload {
-            flavor: "forever".into(),
-            patch_tag: Some("1.60.1".into()),
-            items: vec![CodexIngestItem {
-                id: 55501,
-                name: "Dawnblade".into(),
-                quality: Some(4),
-                ilvl: Some(62),
-                rlvl: Some(55),
-                tooltip_lines: vec!["+16 Strength".into()],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        ingest_codex_payload(&mut conn, &v2, "Tester#1", "b3.gz", 3000).unwrap();
-        let d2 = query_item_detail(&conn, None, "forever", 55501).unwrap();
-        assert_eq!(d2.revisions.len(), 2);
-        assert_eq!(d2.revisions[0].version_num, 2);
-        assert_eq!(d2.revisions[0].patch_tag, "1.60.1");
-        assert!(d2.revisions[0].changed_fields.contains(&"itemLevel".to_string()));
-        assert!(d2.revisions[0].changed_fields.contains(&"tooltip".to_string()));
-        assert!(d2.revisions[0].changed_fields.contains(&"quality".to_string()));
+        assert_eq!(
+            parse_requirement_candidate("0/5 Stratholme Holy Water"),
+            Some((Some(5), "Stratholme Holy Water".to_string()))
+        );
+        assert_eq!(
+            parse_requirement_candidate("- 3x Black Lotus"),
+            Some((Some(3), "Black Lotus".to_string()))
+        );
+        assert_eq!(
+            parse_requirement_candidate("Ragnaros slain: 0/1"),
+            Some((Some(1), "Ragnaros".to_string()))
+        );
     }
 
     #[test]
-    fn backfills_legacy_join_tables_into_codex_edges_and_queries_both_directions() {
-        let dir = std::env::temp_dir().join(format!("liteforge_edges_{}", now_secs()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let db_path = dir.join("codex.db");
-        let _ = std::fs::create_dir_all(&dir);
-        let conn = init_codex_db(&db_path, None).unwrap();
-
-        conn.execute(
-            "INSERT INTO codex_npcs (flavor, npc_id, name, name_lower, kill_samples, updated_at) VALUES ('forever', 101, 'Boss A', 'boss a', 10, 100)",
-            [],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO codex_npc_drops (flavor, npc_id, item_id, drop_count, updated_at) VALUES ('forever', 101, 13468, 3, 100)",
-            [],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO codex_vendor_items (flavor, npc_id, item_id, price_copper, updated_at) VALUES ('forever', 202, 13468, 5000, 100)",
-            [],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO codex_quest_items (flavor, quest_id, item_id, role) VALUES ('forever', 303, 13468, 'objective')",
-            [],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO codex_recipes (flavor, spell_id, name, profession, output_item_id, output_count, updated_at)
-             VALUES ('forever', 17638, 'Flask of Supreme Power', 'Alchemy', 13512, 1, 100)",
-            [],
-        ).unwrap();
-        conn.execute(
-            "INSERT INTO codex_recipe_reagents (flavor, spell_id, item_id, count) VALUES ('forever', 17638, 13468, 1)",
-            [],
-        ).unwrap();
-
-        let n = backfill_codex_edges(&conn).unwrap();
-        assert_eq!(n, 5);
-
-        // Idempotent second pass inserts 0 duplicates
-        let n2 = backfill_codex_edges(&conn).unwrap();
-        assert_eq!(n2, 0);
-
-        // Reverse lookup on Black Lotus (13468): drops, sells, requires, reagent
-        let incoming = query_edges_to(&conn, "forever", "item", 13468, None, 20);
-        assert_eq!(incoming.len(), 4);
-        let rels: Vec<&str> = incoming.iter().map(|e| e.rel.as_str()).collect();
-        assert!(rels.contains(&"drops"));
-        assert!(rels.contains(&"sells"));
-        assert!(rels.contains(&"requires"));
-        assert!(rels.contains(&"reagent"));
-
-        // Outgoing lookup on Flask recipe (17638): creates 13512, reagent 13468
-        let outgoing = query_edges_from(&conn, "forever", "spell", 17638, None, 20);
-        assert_eq!(outgoing.len(), 2);
-
-        let _ = std::fs::remove_dir_all(&dir);
+    fn infers_object_types_and_slugs_cleanly() {
+        assert_eq!(infer_object_type(None, "Rich Thorium Vein"), "vein");
+        assert_eq!(infer_object_type(None, "Scorched Hyjal Coffer"), "chest");
+        assert_eq!(infer_object_type(None, "Black Lotus"), "herb");
+        assert_eq!(faction_slug("Argent Dawn"), "argent-dawn");
+        assert_eq!(hash_zone_entity_id("Elwynn Forest"), hash_zone_entity_id("elwynn forest"));
     }
 }

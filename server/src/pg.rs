@@ -12,7 +12,7 @@ use tokio_postgres::NoTls;
 
 use crate::AppState;
 
-const DEFAULT_PG_POOL_SIZE: usize = 3;
+const DEFAULT_PG_POOL_SIZE: usize = 10;
 
 static PG_POOL: OnceCell<Pool> = OnceCell::const_new();
 
@@ -106,29 +106,39 @@ pub fn spawn_pg_connector(_state: Arc<AppState>) {
     let Some(url) = database_url() else {
         return;
     };
-    tokio::spawn(async move {
-        let pool = match build_pool(&url) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("[pg] WARN: {e}");
-                return;
-            }
-        };
-        let mut client = match pool.get().await {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("[pg] WARN: initial Postgres checkout failed: {e}");
-                return;
-            }
-        };
-        let _ = PG_POOL.set(pool);
-        eprintln!(
-            "[pg] Connected to Managed Postgres via deadpool-postgres (max_size: {})",
-            pool_status().map(|(_, m)| m).unwrap_or(DEFAULT_PG_POOL_SIZE)
-        );
-
-        if let Err(e) = run_migrations(&mut client).await {
+    let pool = match build_pool(&url) {
+        Ok(p) => p,
+        Err(e) => {
             eprintln!("[pg] WARN: {e}");
+            return;
+        }
+    };
+    let max_size = pool.status().max_size;
+    let _ = PG_POOL.set(pool.clone());
+    eprintln!(
+        "[pg] Initialized Managed Postgres deadpool-postgres pool (max_size: {max_size})"
+    );
+    tokio::spawn(async move {
+        let mut backoff_secs: u64 = 1;
+        loop {
+            match pool.get().await {
+                Ok(mut client) => {
+                    eprintln!("[pg] Verified Managed Postgres connection; running refinery migrations");
+                    match run_migrations(&mut client).await {
+                        Ok(()) => return,
+                        Err(e) => {
+                            eprintln!("[pg] WARN: {e} (retrying in {backoff_secs}s)");
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[pg] WARN: initial Postgres checkout failed: {e} (retrying in {backoff_secs}s)"
+                    );
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+            backoff_secs = (backoff_secs * 2).min(30);
         }
     });
 }

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::db::character_hub_repo;
-use crate::{now_secs, packs_auth, AppState};
+use crate::{now_secs, AppState};
 
 #[derive(Debug, Deserialize)]
 pub struct CharHubQuery {
@@ -78,7 +78,7 @@ pub fn format_loot_awards_csv(awards: &[character_hub_repo::CharacterLootAwardRo
 
 /// Idea 1: Per-boss best parse %, kills, fastest kill, and PB report/replay link.
 pub async fn get_character_parses(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath((_realm, raw_name)): AxumPath<(String, String)>,
     Query(q): Query<CharHubQuery>,
 ) -> impl IntoResponse {
@@ -88,10 +88,11 @@ pub async fn get_character_parses(
         crate::game_scope::normalize_flavor(&q.flavor).to_string()
     };
     let char_name = raw_name.replace('-', " ");
-    let parses = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        character_hub_repo::load_character_boss_parses(&db, &flavor, &char_name)
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
     };
+    let parses = character_hub_repo::load_character_boss_parses(&client, &flavor, &char_name).await;
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -100,23 +101,24 @@ pub async fn get_character_parses(
             "parses": parses,
         })),
     )
+        .into_response()
 }
 
 /// Idea 2: Character received loot history + active Soft Reserves (JSON or CSV export).
 pub async fn get_character_loot_and_reserves(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath((_realm, raw_name)): AxumPath<(String, String)>,
     Query(q): Query<CharHubQuery>,
 ) -> Response {
     let char_name = raw_name.replace('-', " ");
     let now = now_secs() as i64;
-    let (awards, active_reserves) = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        (
-            character_hub_repo::load_character_loot_awards(&db, &char_name),
-            character_hub_repo::load_character_active_reserves(&db, &char_name, now - 3600),
-        )
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
     };
+    let awards = character_hub_repo::load_character_loot_awards(&client, &char_name).await;
+    let active_reserves =
+        character_hub_repo::load_character_active_reserves(&client, &char_name, now - 3600).await;
     if q.format.trim().eq_ignore_ascii_case("csv") {
         let csv = format_loot_awards_csv(&awards);
         let safe_name: String = char_name
@@ -149,24 +151,30 @@ pub async fn get_character_loot_and_reserves(
 
 /// Idea 3: Class/Spec UI, Macro, WeakAura, Plater, ElvUI, and MRT string hub.
 pub async fn list_ui_strings(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<ListStringsQuery>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let viewer = packs_auth::authenticate_headers(&db, &headers).map(|u| u.id);
+    let viewer = crate::pg_auth::authenticate_headers_pg(&headers)
+        .await
+        .map(|u| u.id);
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     let strings = character_hub_repo::list_ui_strings(
-        &db,
+        &client,
         &q.flavor,
         &q.class_name,
         &q.kind,
         viewer,
-    );
-    (StatusCode::OK, Json(serde_json::json!({ "strings": strings })))
+    )
+    .await;
+    (StatusCode::OK, Json(serde_json::json!({ "strings": strings }))).into_response()
 }
 
 pub async fn create_ui_string(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<CreateUiStringRequest>,
 ) -> impl IntoResponse {
@@ -205,8 +213,7 @@ pub async fn create_ui_string(
     let spec_name: String = req.spec_name.trim().chars().take(32).collect();
     let now = now_secs() as i64;
 
-    let db = state.db.lock().expect("db mutex poisoned");
-    let Some(user) = packs_auth::authenticate_headers(&db, &headers) else {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Sign in with Battle.net required." })),
@@ -221,7 +228,10 @@ pub async fn create_ui_string(
             )
                 .into_response();
         };
-        if !packs_auth::is_guild_member(&db, gid, user.id) {
+        if crate::pg_auth::guild_member_role_pg(gid, user.id)
+            .await
+            .is_none()
+        {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({ "error": "You must belong to that Group to publish to it." })),
@@ -229,9 +239,13 @@ pub async fn create_ui_string(
                 .into_response();
         }
     }
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     let author_name = strip_bt(&user.battletag);
     match character_hub_repo::insert_ui_string(
-        &db,
+        &client,
         &character_hub_repo::NewUiString {
             author_user_id: user.id,
             author_name: &author_name,
@@ -243,10 +257,16 @@ pub async fn create_ui_string(
             version: &version,
             body_text: &body_text,
             visibility,
-            group_id: if visibility == "public" { None } else { req.group_id },
+            group_id: if visibility == "public" {
+                None
+            } else {
+                req.group_id
+            },
             now,
         },
-    ) {
+    )
+    .await
+    {
         Ok(id) => (
             StatusCode::CREATED,
             Json(serde_json::json!({ "ok": true, "id": id })),
@@ -261,19 +281,18 @@ pub async fn create_ui_string(
 }
 
 pub async fn record_ui_string_copy(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> impl IntoResponse {
-    let db = state.db.lock().expect("db mutex poisoned");
-    let _ = character_hub_repo::increment_ui_string_downloads(&db, id);
+    if let Some(client) = crate::pg::get_client().await {
+        let _ = character_hub_repo::increment_ui_string_downloads(&client, id).await;
+    }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::migrations::run_migrations;
-    use rusqlite::Connection;
 
     #[test]
     fn formats_loot_awards_csv_safely() {
@@ -287,61 +306,8 @@ mod tests {
             awarded_at: 1765000000,
         }];
         let csv = format_loot_awards_csv(&rows);
-        assert!(csv.contains(r#"19019,"Thunderfury, ""Blessed"" Blade",Garr,[BIS] Main tank,Leader,1765000000"#));
-    }
-
-    #[test]
-    fn gates_private_ui_strings_to_group_members() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE guilds (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-             CREATE TABLE guild_members (guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL);
-             CREATE TABLE guild_raid_signups (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL);
-             CREATE TABLE guild_loot_awards (id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, item_id INTEGER NOT NULL, item_name TEXT NOT NULL, awarded_to TEXT NOT NULL, awarded_at INTEGER NOT NULL);
-             INSERT INTO guild_members (guild_id, user_id) VALUES (10, 2);",
-        )
-        .unwrap();
-        run_migrations(&mut conn).unwrap();
-
-        character_hub_repo::insert_ui_string(
-            &conn,
-            &character_hub_repo::NewUiString {
-                author_user_id: 1,
-                author_name: "Author",
-                flavor: "forever",
-                class_name: "Warrior",
-                spec_name: "Arms",
-                kind: "macro",
-                title: "Public Charge Macro",
-                version: "1.0.0",
-                body_text: "/cast Charge",
-                visibility: "public",
-                group_id: None,
-                now: 100,
-            },
-        )
-        .unwrap();
-        character_hub_repo::insert_ui_string(
-            &conn,
-            &character_hub_repo::NewUiString {
-                author_user_id: 1,
-                author_name: "Creator",
-                flavor: "forever",
-                class_name: "Warrior",
-                spec_name: "Fury",
-                kind: "weakaura",
-                title: "VIP Fury Pack",
-                version: "2.0.0",
-                body_text: "!WA:2!secret",
-                visibility: "paid",
-                group_id: Some(10),
-                now: 101,
-            },
-        )
-        .unwrap();
-
-        assert_eq!(character_hub_repo::list_ui_strings(&conn, "forever", "warrior", "", None).len(), 1);
-        assert_eq!(character_hub_repo::list_ui_strings(&conn, "forever", "warrior", "", Some(99)).len(), 1);
-        assert_eq!(character_hub_repo::list_ui_strings(&conn, "forever", "warrior", "", Some(2)).len(), 2);
+        assert!(csv.contains(
+            r#"19019,"Thunderfury, ""Blessed"" Blade",Garr,[BIS] Main tank,Leader,1765000000"#
+        ));
     }
 }
