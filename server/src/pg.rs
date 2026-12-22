@@ -132,10 +132,11 @@ pub fn spawn_pg_connector(_state: Arc<AppState>) {
 }
 
 /// Resumable, checkpointed keyset backfill from `codex_spells` into `codex_entries`.
-/// Guarded by `data_backfill_state` so completed jobs never re-run.
+/// Uses tiny 100-row chunks with zero `COUNT(*)` scans and persists progress in
+/// `data_backfill_state` so completed jobs never re-run.
 async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(), String> {
     const JOB: &str = "codex_entries_spells_v1";
-    const CHUNK: i64 = 1_000;
+    const CHUNK: i64 = 100;
 
     let _ = client.execute("SET lock_timeout = '5s'", &[]).await;
     let _ = client.execute("SET statement_timeout = '30s'", &[]).await;
@@ -227,7 +228,7 @@ async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(
         last_flavor = next_flavor;
         last_id = next_id;
         loops += 1;
-        if loops == 1 || loops % 10 == 0 {
+        if loops == 1 || loops % 50 == 0 {
             let _ = client
                 .execute(
                     "UPDATE data_backfill_state
@@ -239,7 +240,7 @@ async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(
                 .await;
             eprintln!("[pg] backfill {JOB}: processed={total_processed} cursor=({last_flavor},{last_id})");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 
     let _ = client
