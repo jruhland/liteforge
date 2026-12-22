@@ -1,7 +1,7 @@
 {
   "name": "@liteforge/desktop",
   "private": true,
-  "version": "0.107.1",
+  "version": "0.107.2",
   "type": "module",
   "scripts": {
     "dev": "vite",

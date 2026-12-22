@@ -11,7 +11,7 @@ A tiny (~6 MB), ad-free, cross-platform **World of Warcraft** addon manager, web
 - `packages/combat-log/` — Shared Rust combat log parser & Raid Coach crate (`liteforge-combat-log`)
 - `packages/ui/` — Shared TypeScript/React component & library workspace package (`@liteforge/ui`)
 - `dist/` — Build outputs (`dist/web`, `dist/desktop`, `dist/ota`, `dist/addon`)
-- `docs/` — GitHub Pages site
+- `product/` — Product strategy, decisions, shipped log, and competitive matrix
 - `scripts/` — Build & SSR runtime scripts
 
 ## Features

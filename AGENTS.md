@@ -15,8 +15,7 @@ packages/
   combat-log/    Shared Rust crate (liteforge-combat-log)
   ui/            Shared TS/React package (@liteforge/ui: components/, contexts/, hooks/, lib/, styles/)
 dist/          Gitignored build outputs (dist/desktop, dist/ota, dist/web, dist/addon)
-docs/          GitHub Pages site
-product/       Internal product strategy docs (not published to docs/)
+product/       Product strategy, decisions, shipped log, ideas, and competitive teardowns
 scripts/       Build & runtime scripts (package-ota-ui.mjs, ssr-server.mjs)
 ```
 
@@ -111,4 +110,4 @@ Every release bump **must** update all version locations together:
    gh run list --limit 3
    ```
 
-*(Optional hot-patch note: `.github/workflows/ota-ui.yml` also listens for `ui-v*` tags to overwrite OTA UI assets on the existing latest release in ~30s, but standard changes should always publish a full `vX.Y.Z` release unless explicitly requested otherwise. Changes under `apps/server/**`, `apps/web/**`, `packages/**`, and `docs/**` auto-deploy via `.github/workflows/deploy-server.yml` and `.github/workflows/docs.yml` on push to `main`.)*
+*(Optional hot-patch note: `.github/workflows/ota-ui.yml` also listens for `ui-v*` tags to overwrite OTA UI assets on the existing latest release in ~30s, but standard changes should always publish a full `vX.Y.Z` release unless explicitly requested otherwise. Changes under `apps/server/**`, `apps/web/**`, and `packages/**` auto-deploy via `.github/workflows/deploy-server.yml` on push to `main`.)*
