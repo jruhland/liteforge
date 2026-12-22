@@ -2356,6 +2356,21 @@ refreshGuideHUD = function()
   local route = ready and getApplicableSteps(settings) or {}
   local progress = rec.guide.progress
 
+  -- Automatically infer follow-up quest chain prerequisites from consecutive `turn-in Q_prev -> accept Q_next`
+  -- steps within the same section (fixes Sleeping Bag 79007->79192->79980->79974->79975->79976 and every other chain!).
+  local prereqQuestFor = {}
+  for i = 2, #route do
+    local prev = route[i - 1]
+    local cur = route[i]
+    if prev.cat == "turn-in" and cur.cat == "accept" and prev.sec == cur.sec then
+      local pReqs = getStepRequiredQuests(prev, settings)
+      local cReqs = getStepRequiredQuests(cur, settings)
+      if #pReqs == 1 and #cReqs == 1 and pReqs[1] ~= cReqs[1] then
+        prereqQuestFor[cReqs[1]] = pReqs[1]
+      end
+    end
+  end
+
   local recLvlCheck = tonumber(rec.level) or 0
   -- Auto-heal any previously mis-skipped steps that are at or above the player's current level
   -- (recovers characters stranded on "Level to 34" by the old unbounded frontier sweep bug).
@@ -2640,6 +2655,13 @@ refreshGuideHUD = function()
     local function scoreStep(st, idx)
       local score = -(idx * 0.05)
       local reqs = getStepRequiredQuests(st, settings)
+      -- Never jump ahead to a follow-up `accept` step whose prerequisite quest hasn't been turned in yet!
+      if st.cat == "accept" and #reqs == 1 then
+        local pq = prereqQuestFor[reqs[1]]
+        if pq and not liveCompletedQuests[pq] and not liveActiveQuests[reqs[1]] then
+          return -9999
+        end
+      end
       local hasReadyTurnIn = false
       local hasActiveInLog = false
       for qi = 1, #reqs do

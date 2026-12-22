@@ -5075,8 +5075,8 @@ LiteForgeCompanionDB = {
 
         for st in &druid_route {
             let lvl = st.target_level.unwrap_or(0);
-            if st.quest_id == Some(79974) {
-                assert!(lvl >= 30, "Wet Job (79974) must have target_level >= 30, got {lvl}");
+            if matches!(st.quest_id, Some(79974) | Some(79975) | Some(79976)) {
+                assert!(lvl >= 30, "Sleeping Bag Lv 30+ quest {:?} must have target_level >= 30, got {lvl}", st.quest_id);
             }
             if st.id == "s1-3108" {
                 assert!(lvl >= 34, "SM travel step s1-3108 must have target_level >= 34, got {lvl}");

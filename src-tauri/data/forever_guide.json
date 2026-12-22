@@ -67501,7 +67501,8 @@
           ]
         }
       ],
-      "chapter": "level-30"
+      "chapter": "level-30",
+      "targetLevel": 30
     },
     {
       "id": "s1-2237",
@@ -67554,7 +67555,8 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=79975/eagles-fist",
           "questId": 79975
         }
-      ]
+      ],
+      "targetLevel": 30
     },
     {
       "id": "s1-2240",
@@ -67575,7 +67577,8 @@
           "note": "Camp high on Thoradin's Wall; approach from the broken cart on the Hillsbrad side, near 87.3, 49.6."
         }
       ],
-      "chapter": "level-30"
+      "chapter": "level-30",
+      "targetLevel": 30
     },
     {
       "id": "s1-2241",
@@ -67607,7 +67610,8 @@
           "sourceUrl": "https://www.wowhead.com/forever/quest=79976/this-must-be-the-place",
           "questId": 79976
         }
-      ]
+      ],
+      "targetLevel": 30
     },
     {
       "id": "s1-2242",
