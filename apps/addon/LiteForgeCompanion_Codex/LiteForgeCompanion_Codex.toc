@@ -2,7 +2,7 @@
 ## Title: |cFFD4A853LiteForge|r Companion [|cFFC084FCCodex Collector|r]
 ## Notes: Passively collects item tooltips, AH catalogs, completed quests, spells, NPC spawns, zone maps, vendors & loot drops out of combat.
 ## Author: LiteForge
-## Version: 0.108.1
+## Version: 0.109.0
 ## Dependencies: LiteForgeCompanion
 ## Group: LiteForgeCompanion
 ## X-Part-Of: LiteForgeCompanion

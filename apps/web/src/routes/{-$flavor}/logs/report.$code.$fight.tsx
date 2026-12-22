@@ -1,11 +1,45 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "@liteforge/ui/lib/client";
 import { flavorToSlug, resolveRouteFlavor } from "@liteforge/ui/lib/flavors";
-import { LogsView } from "@liteforge/ui/components/logs-view";
+import { sanitizeSearchText } from "@liteforge/ui/lib/safe-url";
+import {
+  LogsView,
+  type FightAnalysisTab,
+} from "@liteforge/ui/components/logs-view";
 import { buildLogsPathFromState } from "../../../lib/logs-nav-helper";
 import { useWebShell } from "../../../contexts/shell-context";
 
+const VALID_TABS = new Set<string>([
+  "summary",
+  "damage",
+  "healing",
+  "taken",
+  "deaths",
+  "replay",
+  "compare",
+  "buffs",
+  "casts",
+  "events",
+  "coach",
+]);
+
 export const Route = createFileRoute("/{-$flavor}/logs/report/$code/$fight")({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { player?: string; tab?: FightAnalysisTab } => {
+    const rawPlayer =
+      typeof search.player === "string"
+        ? sanitizeSearchText(search.player, 64)
+        : undefined;
+    const rawTab =
+      typeof search.tab === "string" && VALID_TABS.has(search.tab)
+        ? (search.tab as FightAnalysisTab)
+        : undefined;
+    const out: { player?: string; tab?: FightAnalysisTab } = {};
+    if (rawPlayer) out.player = rawPlayer;
+    if (rawTab) out.tab = rawTab;
+    return out;
+  },
   loader: async ({ params }) => {
     const code = params.code.trim().toUpperCase();
     const fightId = Number(params.fight) || 1;
@@ -17,13 +51,14 @@ export const Route = createFileRoute("/{-$flavor}/logs/report/$code/$fight")({
   head: ({ loaderData }) => {
     const ov = loaderData?.overview;
     const fight = ov?.fights.find((f) => f.fightId === loaderData?.fightId);
+    const zoneLabel = fight?.zoneName || ov?.zoneName || "";
     const title =
       ov && fight
-        ? `${fight.name} (${fight.kill ? "Kill" : "Wipe"}) — ${ov.title} — LiteForge Logs`
-        : `Raid Report ${loaderData?.code ?? ""} — LiteForge Logs`;
+        ? `${fight.name} (${fight.kill ? "Kill" : "Wipe"}) — ${zoneLabel || ov.title} — LiteForge Logs`
+        : "Combat Log Report — LiteForge Logs";
     const desc =
       ov && fight
-        ? `${fight.name} encounter breakdown in ${ov.zoneName} (${ov.realm}) — damage, healing, deaths, auras & Raid Coach.`
+        ? `${fight.name} encounter breakdown in ${zoneLabel} (${ov.realm}) — gear, casts, damage, healing, deaths & Raid Coach.`
         : "Combat log encounter breakdown on LiteForge Logs.";
     return {
       meta: [
@@ -40,6 +75,7 @@ export const Route = createFileRoute("/{-$flavor}/logs/report/$code/$fight")({
 function LogsReportFightRoute() {
   const { code, fightId, overview } = Route.useLoaderData();
   const params = Route.useParams();
+  const search = Route.useSearch();
   const navigate = useNavigate();
   const { activeFlavor, webSession, showToast } = useWebShell();
   const effectiveFlavor =
@@ -58,6 +94,8 @@ function LogsReportFightRoute() {
         mode: "reports",
         reportCode: code,
         fightId,
+        player: search.player ?? null,
+        tab: search.tab ?? null,
       }}
       onRouteChange={(next) => {
         void navigate({ to: buildLogsPathFromState(next, effectiveFlavor) });

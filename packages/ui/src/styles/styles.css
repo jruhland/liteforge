@@ -5327,45 +5327,673 @@ textarea:focus {
   cursor: pointer;
 }
 
-.lf-fight-pills-row {
+/* ============================================================================
+   Combat Logs — Seamless Pivot Bar, Instance/Encounter Menu & Player Drilldown
+   ============================================================================ */
+
+.lf-logs-shell .lf-logs-body {
+  padding-top: 0;
+}
+
+.lf-log-pivot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #0d1018;
+  border: 1px solid var(--border);
+}
+
+.lf-log-pivot-left {
   display: flex;
   align-items: center;
   gap: 8px;
-  overflow-x: auto;
-  padding: 14px 0 4px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
-.lf-fight-pill {
+.lf-log-pivot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.lf-log-visibility-select {
+  padding: 6px 28px 6px 10px;
+  font-size: 12.5px;
+  min-width: 112px;
+}
+
+.lf-share-public-btn {
+  border-color: rgba(52, 211, 153, 0.38);
+  color: #6ee7b7;
+}
+
+.lf-share-public-btn:hover {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.lf-log-selector-wrap {
+  position: relative;
+}
+
+.lf-log-stepper-group,
+.lf-log-player-trigger-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  padding: 6px 11px;
-  border-radius: 8px;
-  background: #12151f;
+  border-radius: 9px;
+  background: #131724;
   border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.lf-log-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 34px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.lf-log-step-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+
+.lf-log-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.lf-player-clear-btn {
+  border-left: 1px solid var(--border);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.lf-log-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 11px;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.06);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.lf-player-menu-trigger {
+  border-left: none;
+  border-right: none;
+}
+
+.lf-log-menu-trigger:hover,
+.lf-log-menu-trigger.open {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.lf-log-trigger-instance {
+  color: var(--lf-gold-bright, #f5d78e);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.lf-log-trigger-sep {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+.lf-log-trigger-boss {
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.lf-log-trigger-dur {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-log-pull-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lf-log-pull-tag.kill {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.14);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+}
+
+.lf-log-pull-tag.wipe {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+}
+
+.lf-log-pull-tag.trash {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+}
+
+.lf-log-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 360px;
+  max-width: min(480px, calc(100vw - 32px));
+  border-radius: 12px;
+  background: #101420;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.lf-player-popover {
+  min-width: 300px;
+  max-width: min(360px, calc(100vw - 32px));
+}
+
+.lf-encounter-inst-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.lf-encounter-inst-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #141928;
   color: var(--text-secondary);
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.lf-fight-pill.kill .status-dot {
+.lf-encounter-inst-tabs button.active {
+  background: rgba(212, 168, 83, 0.16);
+  border-color: rgba(212, 168, 83, 0.55);
+  color: #fef3c7;
+}
+
+.lf-inst-tab-count {
+  font-size: 10.5px;
+  opacity: 0.8;
+}
+
+.lf-encounter-popover-scroll {
+  max-height: 390px;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lf-encounter-inst-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lf-encounter-inst-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.lf-encounter-inst-link {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--lf-gold-bright, #f5d78e);
+  text-decoration: none;
+}
+
+.lf-encounter-inst-link:hover {
+  text-decoration: underline;
+}
+
+.lf-encounter-boss-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lf-encounter-boss-subhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 8px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.lf-encounter-pull-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.lf-encounter-pull-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.lf-encounter-pull-row.active {
+  background: rgba(212, 168, 83, 0.14);
+  border-color: rgba(212, 168, 83, 0.5);
+}
+
+.lf-encounter-pull-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lf-encounter-pull-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-encounter-pull-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-pull-deaths {
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.lf-pull-dur {
+  color: var(--text-primary);
+  font-weight: 600;
+  min-width: 34px;
+  text-align: right;
+}
+
+.lf-encounter-popover-foot {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.lf-encounter-trash-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.lf-player-popover-search {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lf-player-popover-search .lf-input {
+  width: 100%;
+  font-size: 12.5px;
+  padding: 6px 10px;
+}
+
+.lf-player-role-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lf-player-role-head {
+  padding: 4px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.lf-player-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.lf-player-pick-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.lf-player-pick-row.active {
+  background: rgba(129, 140, 248, 0.16);
+  border-color: rgba(129, 140, 248, 0.45);
+}
+
+.lf-player-pick-left,
+.lf-player-pick-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lf-log-ilvl-mini {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(212, 168, 83, 0.14);
+  border: 1px solid rgba(212, 168, 83, 0.3);
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-encounter-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 2px 2px;
+}
+
+.lf-encounter-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.lf-encounter-boss-title {
+  font-size: 20px;
+  font-weight: 800;
+  color: #f8fafc;
+  text-decoration: none;
+  letter-spacing: -0.01em;
+}
+
+.lf-encounter-boss-title:hover {
+  color: var(--lf-gold-bright, #f5d78e);
+  text-decoration: underline;
+}
+
+.lf-log-codex-chip-link {
+  text-decoration: none;
+}
+
+.lf-log-codex-chip-link:hover {
+  filter: brightness(1.15);
+}
+
+.lf-log-row-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.lf-log-row-link:hover {
+  color: var(--lf-gold-bright, #f5d78e);
+  text-decoration: underline;
+}
+
+.lf-player-name-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+
+.lf-player-name-btn:hover {
+  text-decoration: underline;
+}
+
+.lf-log-codex-link {
+  color: inherit;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lf-log-codex-link:hover .lf-log-codex-spell-name {
+  text-decoration: underline;
+  color: #93c5fd;
+}
+
+.lf-log-codex-spell-name {
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+/* Player Drilldown Panel */
+.lf-player-drilldown {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lf-player-hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lf-player-hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.lf-player-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lf-armory-cta {
+  border-color: rgba(212, 168, 83, 0.45);
+  color: var(--lf-gold-bright, #f5d78e);
+  text-decoration: none;
+}
+
+.lf-armory-cta:hover {
+  background: rgba(212, 168, 83, 0.14);
+  border-color: rgba(212, 168, 83, 0.7);
+}
+
+.lf-player-stats-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-player-stats-strip em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  margin-right: 4px;
+}
+
+.lf-player-summary-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lf-section-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.lf-log-gear-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+  gap: 8px;
+}
+
+.lf-log-gear-slot {
+  display: flex;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #121622;
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.lf-log-gear-slot:hover {
+  border-color: rgba(212, 168, 83, 0.45);
+  background: #161b2a;
+}
+
+.lf-log-gear-slot .lf-wow-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lf-log-gear-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lf-log-gear-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lf-log-gear-slot-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.lf-log-gear-ilvl {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+
+.lf-log-gear-name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lf-log-gear-enchant {
+  font-size: 11px;
   color: #4ade80;
 }
 
-.lf-fight-pill.wipe .status-dot {
-  color: #f87171;
-}
+@media (max-width: 720px) {
+  .lf-log-pivot-bar {
+    padding: 8px 10px;
+  }
 
-.lf-fight-pill .dur {
-  font-size: 11px;
-  opacity: 0.7;
-}
+  .lf-log-menu-trigger {
+    max-width: calc(100vw - 90px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
-.lf-fight-pill.active {
-  border-color: rgba(212, 168, 83, 0.7);
-  background: rgba(212, 168, 83, 0.14);
-  color: #fff;
+  .lf-log-popover {
+    left: 0;
+    right: 0;
+    min-width: 280px;
+  }
 }
 
 .lf-timeline-card {
