@@ -486,8 +486,9 @@ cdFrame:SetScript("OnEvent", function(_, event, arg1, _, arg3)
       end)
     end
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    if LFC.isSafeString and not LFC.isSafeString(arg1) then return end
     if arg1 ~= "player" then return end
-    if type(arg3) == "number" and KNOWN_SPELLS_BY_ID[arg3] then
+    if (not LFC.isSafeNumber or LFC.isSafeNumber(arg3)) and type(arg3) == "number" and KNOWN_SPELLS_BY_ID[arg3] then
       sessionCastSpells[arg3] = true
     end
     if InCombatLockdown and InCombatLockdown() then return end

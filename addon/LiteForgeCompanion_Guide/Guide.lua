@@ -1627,11 +1627,13 @@ local function setInGameWaypoint(loc)
     end)
   end
 
-  -- 2. Native Blizzard Map Pin & SuperTrack if available
-  if C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates then
+  -- 2. Native Blizzard Map Pin & SuperTrack if available (never inside dungeons/raids on Forever 1.60 / Midnight)
+  if not (LFC.isInRestrictedInstance and LFC.isInRestrictedInstance())
+    and C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates
+  then
     pcall(function()
       local mapId = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
-      if mapId then
+      if mapId and (not LFC.isSafeNumber or LFC.isSafeNumber(mapId)) then
         local pt = UiMapPoint.CreateFromCoordinates(mapId, loc.x / 100, loc.y / 100)
         C_Map.SetUserWaypoint(pt)
         if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then

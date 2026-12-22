@@ -78,6 +78,48 @@ function Core.isForeverClient()
   return false
 end
 
+-- WoW Forever (1.60.x) and Retail Midnight (12.0+) enforce strict Blizzard API
+-- restrictions (forbidden CLEU, restricted nameplates/supertrack, and Secret Values).
+function Core.isRestrictedApiClient()
+  if Core.isForeverClient() then return true end
+  local toc = Core.getClientTocVersion()
+  if toc >= 120000 then return true end
+  if _G.issecretvalue ~= nil or _G.C_Secrets ~= nil then return true end
+  return false
+end
+
+function Core.isInRestrictedInstance()
+  if not IsInInstance then return false end
+  local ok, inInst, instType = pcall(IsInInstance)
+  if not ok or not inInst then return false end
+  return instType == "party" or instType == "raid" or instType == "arena" or instType == "pvp" or instType == "scenario"
+end
+
+function Core.isSecretValue(v)
+  if v == nil then return false end
+  if _G.issecretvalue then
+    local ok, sec = pcall(_G.issecretvalue, v)
+    if ok and sec then return true end
+  end
+  if _G.canaccessvalue then
+    local ok, can = pcall(_G.canaccessvalue, v)
+    if ok and not can then return true end
+  end
+  if type(v) == "table" and _G.issecrettable then
+    local ok, secT = pcall(_G.issecrettable, v)
+    if ok and secT then return true end
+  end
+  return false
+end
+
+function Core.isSafeString(v)
+  return (not Core.isSecretValue(v)) and type(v) == "string"
+end
+
+function Core.isSafeNumber(v)
+  return (not Core.isSecretValue(v)) and type(v) == "number"
+end
+
 function Core.normalizeRaceKey(raceFile, raceName)
   local raw = string.lower(string.gsub(tostring(raceFile or raceName or ""), "%s+", ""))
   if raw == "tauren" then return "tauren" end
@@ -107,14 +149,19 @@ end
 function Core.getPlayerMapCoords()
   local curZone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
   local curSubZone = (GetSubZoneText and GetSubZoneText()) or ""
+  if not Core.isSafeString(curZone) then curZone = "" end
+  if not Core.isSafeString(curSubZone) then curSubZone = "" end
   local px, py = nil, nil
+  if Core.isRestrictedApiClient() and Core.isInRestrictedInstance() then
+    return curZone, curSubZone, nil, nil
+  end
   if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
     local okM, mapId = pcall(C_Map.GetBestMapForUnit, "player")
-    if okM and mapId then
+    if okM and Core.isSafeNumber(mapId) and mapId > 0 then
       local okP, pos = pcall(C_Map.GetPlayerMapPosition, mapId, "player")
-      if okP and pos and pos.GetXY then
-        local x, y = pos:GetXY()
-        if type(x) == "number" and type(y) == "number" and (x > 0 or y > 0) then
+      if okP and pos and not Core.isSecretValue(pos) and pos.GetXY then
+        local okXY, x, y = pcall(pos.GetXY, pos)
+        if okXY and Core.isSafeNumber(x) and Core.isSafeNumber(y) and (x > 0 or y > 0) then
           px, py = x * 100, y * 100
         end
       end
@@ -246,6 +293,9 @@ local armoryScanTip = nil
 local lastArmorySnapshotAt = 0
 
 local function getArmoryScanTooltip()
+  if Core.isRestrictedApiClient() and C_TooltipInfo and C_TooltipInfo.GetInventoryItem then
+    return nil
+  end
   if armoryScanTip then return armoryScanTip end
   if not CreateFrame or not WorldFrame then return nil end
   local ok, tip = pcall(function()
@@ -389,7 +439,52 @@ function Core.captureArmorySnapshot(force)
 
       local lines = {}
       local enchantText = ""
-      if tip and tip.SetInventoryItem and tip.NumLines then
+      if C_TooltipInfo and C_TooltipInfo.GetInventoryItem then
+        local okTt, ttData = pcall(C_TooltipInfo.GetInventoryItem, "player", slot)
+        if okTt and not Core.isSecretValue(ttData) and type(ttData) == "table" and type(ttData.lines) == "table" then
+          if (not iName or iName == "") and type(ttData.lines[1]) == "table" and Core.isSafeString(ttData.lines[1].leftText) then
+            local rawTitle = stripArmoryColors(ttData.lines[1].leftText)
+            if rawTitle ~= "" and rawTitle ~= "Retrieving item information" then
+              iName = rawTitle
+            end
+          end
+          for li = 2, math.min(28, #ttData.lines) do
+            local entry = ttData.lines[li]
+            if not Core.isSecretValue(entry) and type(entry) == "table" then
+              local cleanL = Core.isSafeString(entry.leftText) and stripArmoryColors(entry.leftText) or ""
+              local cleanR = Core.isSafeString(entry.rightText) and stripArmoryColors(entry.rightText) or ""
+              if cleanL ~= "" and cleanL ~= "Retrieving item information" then
+                local explicitEnch = string.match(cleanL, "^Enchanted:%s*(.+)$")
+                if explicitEnch and explicitEnch ~= "" then
+                  enchantText = explicitEnch
+                elseif enchantId > 0 and enchantText == "" and type(entry.leftColor) == "table" then
+                  local r = tonumber(entry.leftColor.r) or 1
+                  local g = tonumber(entry.leftColor.g) or 1
+                  local b = tonumber(entry.leftColor.b) or 1
+                  if r < 0.25 and g > 0.80 and b < 0.25 then
+                    local low = string.lower(cleanL)
+                    if not string.match(low, "^equip:")
+                      and not string.match(low, "^use:")
+                      and not string.match(low, "^chance on hit:")
+                      and not string.match(low, "^socket bonus:")
+                      and not string.match(low, "^%(%d+%)%s*set:")
+                      and not string.match(low, "^set:")
+                      and not string.match(low, "^<")
+                    then
+                      enchantText = cleanL
+                    end
+                  end
+                end
+                if cleanR ~= "" then
+                  lines[#lines + 1] = cleanL .. "   " .. cleanR
+                else
+                  lines[#lines + 1] = cleanL
+                end
+              end
+            end
+          end
+        end
+      elseif tip and tip.SetInventoryItem and tip.NumLines then
         pcall(function()
           tip:SetOwner(WorldFrame, "ANCHOR_NONE")
           tip:ClearLines()
@@ -679,7 +774,8 @@ function Core.captureArmorySnapshot(force)
     end
   end
 
-  local maxHp = (UnitHealthMax and UnitHealthMax("player")) or 0
+  local rawMaxHp = (UnitHealthMax and UnitHealthMax("player")) or 0
+  local maxHp = Core.isSafeNumber(rawMaxHp) and rawMaxHp or 0
   local maxPow = (UnitPowerMax and UnitPowerMax("player")) or (UnitManaMax and UnitManaMax("player")) or 0
 
   local stats = {

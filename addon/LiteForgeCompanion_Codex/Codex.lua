@@ -6,6 +6,14 @@ if not LFC then return end
 local getClientTocVersion = LFC.getClientTocVersion
 local isForeverClient = LFC.isForeverClient
 local getPlayerMapCoords = LFC.getPlayerMapCoords
+local isRestrictedApiClient = LFC.isRestrictedApiClient or isForeverClient
+local isInRestrictedInstance = LFC.isInRestrictedInstance or function() return false end
+local isSecretValue = LFC.isSecretValue or function() return false end
+local isSafeString = LFC.isSafeString or function(v) return type(v) == "string" end
+local isSafeNumber = LFC.isSafeNumber or function(v) return type(v) == "number" end
+
+-- Forward declarations for functions referenced across handlers
+local recordCodexSpellById
 
 -- ============================================================================
 -- Passive & Back-Scanned Global Codex Collector
@@ -162,7 +170,7 @@ local function trimCodexMap(tbl, maxEntries, wasNew)
 end
 
 local function stripColorCodes(s)
-  if type(s) ~= "string" or s == "" then return "" end
+  if not isSafeString(s) or s == "" then return "" end
   local clean = string.gsub(s, "|c%x%x%x%x%x%x%x%x", "")
   clean = string.gsub(clean, "|r", "")
   clean = string.gsub(clean, "^%s*(.-)%s*$", "%1")
@@ -170,7 +178,7 @@ local function stripColorCodes(s)
 end
 
 local function parseNpcIdFromGuid(guid)
-  if type(guid) ~= "string" or guid == "" then return nil end
+  if not isSafeString(guid) or guid == "" then return nil end
   local nid = string.match(guid, "^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
     or string.match(guid, "^Vehicle%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
   local num = nid and tonumber(nid)
@@ -179,7 +187,7 @@ local function parseNpcIdFromGuid(guid)
 end
 
 local function parseObjectIdFromGuid(guid)
-  if type(guid) ~= "string" or guid == "" then return nil end
+  if not isSafeString(guid) or guid == "" then return nil end
   local oid = string.match(guid, "^GameObject%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
   local num = oid and tonumber(oid)
   if num and num > 0 then return num end
@@ -211,8 +219,8 @@ local function recordSpawnPin(entry, zone, px, py)
 end
 
 local function parseItemIdFromLink(link)
-  if type(link) == "number" and link > 0 then return math.floor(link) end
-  if type(link) ~= "string" then return nil end
+  if isSafeNumber(link) and link > 0 then return math.floor(link) end
+  if not isSafeString(link) then return nil end
   local iid = string.match(link, "item:(%d+)")
     or string.match(link, "^(%d+)$")
     or string.match(link, "^g:(%d+)")
@@ -223,6 +231,7 @@ local function parseItemIdFromLink(link)
 end
 
 local function getCodexScanTooltip()
+  if isRestrictedApiClient() then return nil end
   if codexScanTip then return codexScanTip end
   if not CreateFrame or not WorldFrame then return nil end
   local ok, tip = pcall(function()
@@ -239,7 +248,39 @@ local function getCodexScanTooltip()
   return nil
 end
 
+local function extractTooltipInfoLines(ttData, startIdx, maxLines)
+  if isSecretValue(ttData) or type(ttData) ~= "table" or type(ttData.lines) ~= "table" then
+    return nil
+  end
+  local lines = {}
+  local limit = math.min(maxLines or 24, #ttData.lines)
+  for i = (startIdx or 2), limit do
+    local entry = ttData.lines[i]
+    if not isSecretValue(entry) and type(entry) == "table" then
+      local cleanL = stripColorCodes(entry.leftText)
+      local cleanR = stripColorCodes(entry.rightText)
+      if cleanL ~= "" and cleanL ~= RETRIEVING_ITEM_INFO and cleanL ~= "Retrieving item information" and cleanL ~= RETRIEVING_DATA then
+        if cleanR ~= "" then
+          lines[#lines + 1] = cleanL .. "   " .. cleanR
+        else
+          lines[#lines + 1] = cleanL
+        end
+      end
+    end
+  end
+  return (#lines > 0) and lines or nil
+end
+
 local function scanItemTooltipLines(itemId)
+  if isPlayerInCombat() then return nil end
+  -- Prefer modern zero-taint C_TooltipInfo API on WoW Forever (1.60.x) & Retail (10.0+/12.0+)
+  if C_TooltipInfo and C_TooltipInfo.GetItemByID then
+    local ok, ttData = pcall(C_TooltipInfo.GetItemByID, itemId)
+    if ok and ttData then
+      return extractTooltipInfoLines(ttData, 2, 24)
+    end
+    return nil
+  end
   local tip = getCodexScanTooltip()
   if not tip or not tip.SetHyperlink or not tip.NumLines then return nil end
   local lines = {}
@@ -474,6 +515,18 @@ end
 
 local function scanQuestHyperlinkTooltip(qid)
   if isPlayerInCombat() then return nil, nil end
+  -- Prefer modern zero-taint C_TooltipInfo API on WoW Forever (1.60.x) & Retail
+  if C_TooltipInfo and C_TooltipInfo.GetHyperlink then
+    local ok, ttData = pcall(C_TooltipInfo.GetHyperlink, "quest:" .. tostring(qid))
+    if ok and not isSecretValue(ttData) and type(ttData) == "table" and type(ttData.lines) == "table" and #ttData.lines >= 1 then
+      local first = ttData.lines[1]
+      local t1 = (not isSecretValue(first) and type(first) == "table") and stripColorCodes(first.leftText) or ""
+      local title = (t1 ~= "" and t1 ~= RETRIEVING_DATA and not string.find(string.lower(t1), "^retrieving")) and t1 or nil
+      local body = extractTooltipInfoLines(ttData, 2, 18)
+      return title, (body and table.concat(body, "\n") or nil)
+    end
+    return nil, nil
+  end
   local tip = getCodexScanTooltip()
   if not tip or not tip.SetHyperlink or not tip.NumLines then return nil, nil end
   local title = nil
@@ -575,8 +628,8 @@ local function requestItemLoadFromServer(itemId)
   if C_Item and C_Item.RequestLoadItemDataByID then
     pcall(C_Item.RequestLoadItemDataByID, itemId)
   end
-  -- Hidden SetHyperlink also triggers SMSG_ITEM_QUERY_SINGLE_RESPONSE in Classic/Forever
-  if not isPlayerInCombat() then
+  -- Hidden SetHyperlink fallback only on legacy Classic clients without C_TooltipInfo
+  if not isRestrictedApiClient() and not isPlayerInCombat() then
     local tip = getCodexScanTooltip()
     if tip and tip.SetHyperlink then
       pcall(function()
@@ -592,8 +645,8 @@ local function requestQuestLoadFromServer(qid)
   if C_QuestLog and C_QuestLog.RequestLoadQuestByID then
     pcall(C_QuestLog.RequestLoadQuestByID, qid)
   end
-  -- Hidden SetHyperlink("quest:<id>") triggers QuestCache fetch in Classic/Forever
-  if not isPlayerInCombat() then
+  -- Hidden SetHyperlink fallback only on legacy Classic clients
+  if not isRestrictedApiClient() and not isPlayerInCombat() then
     local tip = getCodexScanTooltip()
     if tip and tip.SetHyperlink then
       pcall(function()
@@ -896,23 +949,31 @@ end
 
 local function recordCodexNpcUnit(unit)
   if not UnitGUID or not UnitName or not UnitExists then return nil end
+  -- On WoW Forever (1.60.x) & Midnight (12.0+), never read live unit metadata in combat or instances
+  if isRestrictedApiClient() and (isPlayerInCombat() or isInRestrictedInstance()) then
+    return nil
+  end
   local okE, exists = pcall(UnitExists, unit)
-  if not okE or not exists then return nil end
-  if UnitIsPlayer and UnitIsPlayer(unit) then return nil end
-  local guid = UnitGUID(unit)
+  if not okE or isSecretValue(exists) or not exists then return nil end
+  if UnitIsPlayer then
+    local okP, isPl = pcall(UnitIsPlayer, unit)
+    if not okP or isSecretValue(isPl) or isPl then return nil end
+  end
+  local okG, guid = pcall(UnitGUID, unit)
+  if not okG or not isSafeString(guid) then return nil end
   local npcId = parseNpcIdFromGuid(guid)
   if not npcId then return nil end
 
   -- Skip redundant NPC metadata/map/trim work for recently scanned GUIDs
   local now = (GetTime and GetTime()) or 0
-  if guid and seenNpcGuidAt[guid] and (now - seenNpcGuidAt[guid]) < NPC_GUID_COOLDOWN_SEC then
+  if seenNpcGuidAt[guid] and (now - seenNpcGuidAt[guid]) < NPC_GUID_COOLDOWN_SEC then
     local cxQuick = ensureCodexStore()
     return npcId, guid, cxQuick.npcs[tostring(npcId)]
   end
 
-  local name = UnitName(unit)
-  if type(name) ~= "string" or name == "" or name == "Unknown" then return nil end
-  if guid then seenNpcGuidAt[guid] = now end
+  local okN, name = pcall(UnitName, unit)
+  if not okN or not isSafeString(name) or name == "" or name == "Unknown" then return nil end
+  seenNpcGuidAt[guid] = now
 
   local cx = ensureCodexStore()
   local key = tostring(npcId)
@@ -920,15 +981,17 @@ local function recordCodexNpcUnit(unit)
   local entry = cx.npcs[key] or { id = npcId, kills = 0, drops = {}, vendor = {} }
   entry.name = name
 
-  local lvl = (UnitLevel and tonumber(UnitLevel(unit))) or 0
-  if lvl and lvl > 0 then
+  local okLv, rawLvl = UnitLevel and pcall(UnitLevel, unit) or false, nil
+  local lvl = (okLv and isSafeNumber(rawLvl)) and rawLvl or 0
+  if lvl > 0 then
     entry.minL = (entry.minL and entry.minL > 0) and math.min(entry.minL, lvl) or lvl
     entry.maxL = (entry.maxL and entry.maxL > 0) and math.max(entry.maxL, lvl) or lvl
   elseif lvl == -1 then
     entry.maxL = math.max(entry.maxL or 0, 63)
   end
 
-  local cls = (UnitClassification and UnitClassification(unit)) or "normal"
+  local okCl, rawCls = UnitClassification and pcall(UnitClassification, unit) or false, nil
+  local cls = (okCl and isSafeString(rawCls)) and rawCls or "normal"
   if cls == "worldboss" or cls == "Boss" then entry.rank = 3
   elseif cls == "rareelite" then entry.rank = 2
   elseif cls == "rare" then entry.rank = 4
@@ -937,31 +1000,31 @@ local function recordCodexNpcUnit(unit)
 
   if UnitCreatureType then
     local okC, ct = pcall(UnitCreatureType, unit)
-    if okC and type(ct) == "string" and ct ~= "" and ct ~= "Not specified" then
+    if okC and isSafeString(ct) and ct ~= "" and ct ~= "Not specified" then
       entry.ctype = ct
     end
   end
-  if UnitHealthMax then
+  if UnitHealthMax and not isRestrictedApiClient() then
     local okH, hp = pcall(UnitHealthMax, unit)
-    if okH and type(hp) == "number" and hp > 100 then
+    if okH and isSafeNumber(hp) and hp > 100 then
       entry.maxHp = math.max(tonumber(entry.maxHp) or 0, math.floor(hp))
     end
   end
   if UnitFactionGroup then
     local okF, fg = pcall(UnitFactionGroup, unit)
-    if okF and (fg == "Alliance" or fg == "Horde") then
+    if okF and isSafeString(fg) and (fg == "Alliance" or fg == "Horde") then
       entry.fac = fg
     elseif UnitReaction then
       local okR, react = pcall(UnitReaction, "player", unit)
-      if okR and type(react) == "number" then
+      if okR and isSafeNumber(react) then
         entry.fac = (react >= 4) and "Neutral" or "Hostile"
       end
     end
   end
-  if (not entry.sub or entry.sub == "") and unit == "mouseover" then
+  if (not entry.sub or entry.sub == "") and unit == "mouseover" and not isRestrictedApiClient() then
     local l2 = _G["GameTooltipTextLeft2"]
     local txt2 = l2 and l2.GetText and l2:GetText()
-    if type(txt2) == "string" and txt2 ~= "" and not string.find(txt2, "^Level ") then
+    if isSafeString(txt2) and txt2 ~= "" and not string.find(txt2, "^Level ") then
       local cleanSub = stripColorCodes(txt2)
       if #cleanSub > 1 and #cleanSub <= 48 then
         entry.sub = cleanSub
@@ -1036,11 +1099,16 @@ local function scanCodexLoot()
   local countedQuestNpcGuids = {}
   local countedQuestObjGuids = {}
   local fallbackNpcId, fallbackGuid = nil, nil
-  if UnitGUID and UnitExists and UnitExists("target") and UnitIsDead and UnitIsDead("target") then
-    fallbackGuid = UnitGUID("target")
-    fallbackNpcId = parseNpcIdFromGuid(fallbackGuid)
-    if fallbackNpcId then
-      recordCodexNpcUnit("target")
+  if not (isRestrictedApiClient() and (isPlayerInCombat() or isInRestrictedInstance())) then
+    if UnitGUID and UnitExists and UnitExists("target") and UnitIsDead and UnitIsDead("target") then
+      local okG, g = pcall(UnitGUID, "target")
+      if okG and isSafeString(g) then
+        fallbackGuid = g
+        fallbackNpcId = parseNpcIdFromGuid(fallbackGuid)
+        if fallbackNpcId then
+          recordCodexNpcUnit("target")
+        end
+      end
     end
   end
 
@@ -1055,10 +1123,10 @@ local function scanCodexLoot()
     local slotHandled = false
     if GetLootSourceInfo then
       local okS, s1, s2, s3, s4 = pcall(GetLootSourceInfo, slot)
-      if okS and type(s1) == "string" then
+      if okS and isSafeString(s1) then
         local sources = { { s1, s2 }, { s3, s4 } }
         for _, pair in ipairs(sources) do
-          local sGuid = pair[1]
+          local sGuid = isSafeString(pair[1]) and pair[1] or nil
           local nid = parseNpcIdFromGuid(sGuid)
           local oid = (not nid) and parseObjectIdFromGuid(sGuid) or nil
           if nid then
@@ -1465,7 +1533,7 @@ local function harvestChatHyperlinks(msg)
 end
 
 local function scanCombatLogKnowledgeGraph()
-  if not CombatLogGetCurrentEventInfo then return end
+  if isRestrictedApiClient() or not CombatLogGetCurrentEventInfo then return end
   local _, subevent, _, srcGuid, srcName, _, _, dstGuid, dstName, _, _, spellId = CombatLogGetCurrentEventInfo()
   if subevent == "SPELL_CAST_SUCCESS" or subevent == "SPELL_AURA_APPLIED" or subevent == "SPELL_DAMAGE" then
     local npcId = parseNpcIdFromGuid(srcGuid)
@@ -1512,17 +1580,19 @@ end
 
 local function recordCodexWorldObjectUnit(unit)
   if not UnitGUID or not UnitExists then return nil end
+  if isRestrictedApiClient() and (isPlayerInCombat() or isInRestrictedInstance()) then return nil end
   local okE, exists = pcall(UnitExists, unit)
-  if not okE or not exists then return nil end
-  local guid = UnitGUID(unit)
+  if not okE or isSecretValue(exists) or not exists then return nil end
+  local okG, guid = pcall(UnitGUID, unit)
+  if not okG or not isSafeString(guid) then return nil end
   local oid = parseObjectIdFromGuid(guid)
   if not oid then return nil end
   local cx = ensureCodexStore()
   local oKey = tostring(oid)
   local oWasNew = (cx.objects[oKey] == nil)
   local oEntry = cx.objects[oKey] or { id = oid, name = "", opens = 0, drops = {}, ts = (time and time()) or 0 }
-  local uName = UnitName and UnitName(unit)
-  if type(uName) == "string" and uName ~= "" and uName ~= "Unknown" then
+  local okN, uName = UnitName and pcall(UnitName, unit) or false, nil
+  if okN and isSafeString(uName) and uName ~= "" and uName ~= "Unknown" then
     oEntry.name = uName
   elseif (not oEntry.name or oEntry.name == "") and lastHoveredWorldObjectName then
     oEntry.name = lastHoveredWorldObjectName
@@ -1641,8 +1711,8 @@ local function scanCodexOpenQuest(isCompleteStage)
   trimCodexMap(cx.quests, MAX_CODEX_QUESTS, qWasNew)
 end
 
-local function recordCodexSpellById(spellId, className, rankHint)
-  if type(spellId) ~= "number" or spellId <= 0 then return end
+recordCodexSpellById = function(spellId, className, rankHint)
+  if not isSafeNumber(spellId) or spellId <= 0 then return end
   local cx = ensureCodexStore()
   local key = tostring(spellId)
   local existing = cx.spells[key]
@@ -1651,46 +1721,74 @@ local function recordCodexSpellById(spellId, className, rankHint)
   end
 
   local name, rank, icon = nil, nil, nil
-  if GetSpellInfo then
-    local okS, n, r, ic = pcall(GetSpellInfo, spellId)
-    if okS then name, rank, icon = n, r, ic end
-  elseif C_Spell and C_Spell.GetSpellInfo then
+  if C_Spell and C_Spell.GetSpellInfo then
     local okS, info = pcall(C_Spell.GetSpellInfo, spellId)
-    if okS and type(info) == "table" then
-      name = info.name
-      icon = info.iconID
+    if okS and not isSecretValue(info) and type(info) == "table" then
+      name = isSafeString(info.name) and info.name or nil
+      icon = (isSafeNumber(info.iconID) or isSafeString(info.iconID)) and info.iconID or nil
+    end
+  elseif GetSpellInfo then
+    local okS, n, r, ic = pcall(GetSpellInfo, spellId)
+    if okS then
+      name = isSafeString(n) and n or nil
+      rank = isSafeString(r) and r or nil
+      icon = (isSafeNumber(ic) or isSafeString(ic)) and ic or nil
     end
   end
   if (not icon or tostring(icon) == "") and GetSpellTexture then
     local okT, tex = pcall(GetSpellTexture, spellId)
-    if okT and tex then icon = tex end
+    if okT and (isSafeNumber(tex) or isSafeString(tex)) then icon = tex end
   end
-  if type(name) ~= "string" or name == "" then return end
+  if not isSafeString(name) or name == "" then return end
 
   local lines, costTxt, rangeTxt, castTxt, cdTxt = {}, "", "", "", ""
-  local tip = getCodexScanTooltip()
-  if tip and tip.SetSpellByID and not isPlayerInCombat() then
-    pcall(function()
-      tip:SetOwner(WorldFrame, "ANCHOR_NONE")
-      tip:ClearLines()
-      tip:SetSpellByID(spellId)
-      local num = math.min(14, tonumber(tip:NumLines()) or 0)
-      for i = 2, num do
-        local lf = _G["LiteForgeCodexScanTipTextLeft" .. tostring(i)]
-        local rf = _G["LiteForgeCodexScanTipTextRight" .. tostring(i)]
-        local cl = stripColorCodes(lf and lf.GetText and lf:GetText())
-        local cr = stripColorCodes(rf and rf.IsShown and rf:IsShown() and rf.GetText and rf:GetText())
-        if i <= 4 then
-          if string.find(cl, "Mana") or string.find(cl, "Rage") or string.find(cl, "Energy") then costTxt = cl end
-          if string.find(cr, "yd") or string.find(cl, "yd range") then rangeTxt = (cr ~= "" and cr or cl) end
-          if string.find(cl, "cast") or cl == "Instant" or cl == "Instant cast" or cl == "Channeled" then castTxt = cl end
-          if string.find(cr, "cooldown") or string.find(cl, "cooldown") then cdTxt = (cr ~= "" and cr or cl) end
-        end
-        if cl ~= "" then
-          lines[#lines + 1] = (cr ~= "") and (cl .. "   " .. cr) or cl
+  if not isPlayerInCombat() then
+    if C_TooltipInfo and C_TooltipInfo.GetSpellByID then
+      local okTt, ttData = pcall(C_TooltipInfo.GetSpellByID, spellId)
+      if okTt and not isSecretValue(ttData) and type(ttData) == "table" and type(ttData.lines) == "table" then
+        for i = 2, math.min(14, #ttData.lines) do
+          local entry = ttData.lines[i]
+          if not isSecretValue(entry) and type(entry) == "table" then
+            local cl = stripColorCodes(entry.leftText)
+            local cr = stripColorCodes(entry.rightText)
+            if i <= 4 then
+              if string.find(cl, "Mana") or string.find(cl, "Rage") or string.find(cl, "Energy") then costTxt = cl end
+              if string.find(cr, "yd") or string.find(cl, "yd range") then rangeTxt = (cr ~= "" and cr or cl) end
+              if string.find(cl, "cast") or cl == "Instant" or cl == "Instant cast" or cl == "Channeled" then castTxt = cl end
+              if string.find(cr, "cooldown") or string.find(cl, "cooldown") then cdTxt = (cr ~= "" and cr or cl) end
+            end
+            if cl ~= "" then
+              lines[#lines + 1] = (cr ~= "") and (cl .. "   " .. cr) or cl
+            end
+          end
         end
       end
-    end)
+    else
+      local tip = getCodexScanTooltip()
+      if tip and tip.SetSpellByID then
+        pcall(function()
+          tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+          tip:ClearLines()
+          tip:SetSpellByID(spellId)
+          local num = math.min(14, tonumber(tip:NumLines()) or 0)
+          for i = 2, num do
+            local lf = _G["LiteForgeCodexScanTipTextLeft" .. tostring(i)]
+            local rf = _G["LiteForgeCodexScanTipTextRight" .. tostring(i)]
+            local cl = stripColorCodes(lf and lf.GetText and lf:GetText())
+            local cr = stripColorCodes(rf and rf.IsShown and rf:IsShown() and rf.GetText and rf:GetText())
+            if i <= 4 then
+              if string.find(cl, "Mana") or string.find(cl, "Rage") or string.find(cl, "Energy") then costTxt = cl end
+              if string.find(cr, "yd") or string.find(cl, "yd range") then rangeTxt = (cr ~= "" and cr or cl) end
+              if string.find(cl, "cast") or cl == "Instant" or cl == "Instant cast" or cl == "Channeled" then castTxt = cl end
+              if string.find(cr, "cooldown") or string.find(cl, "cooldown") then cdTxt = (cr ~= "" and cr or cl) end
+            end
+            if cl ~= "" then
+              lines[#lines + 1] = (cr ~= "") and (cl .. "   " .. cr) or cl
+            end
+          end
+        end)
+      end
+    end
   end
 
   local sWasNew = (existing == nil)
@@ -1719,8 +1817,8 @@ local function scanCodexPassivePlayerState()
 
   pcall(scanCurrentZoneMapArt)
 
-  -- 0. Sweep all currently visible nameplates so towns/dungeons index every NPC in view immediately
-  if C_NamePlate and C_NamePlate.GetNamePlates then
+  -- 0. Sweep visible nameplates only on legacy Classic clients (restricted frame API on Forever/Midnight)
+  if not isRestrictedApiClient() and C_NamePlate and C_NamePlate.GetNamePlates then
     local okNp, plates = pcall(C_NamePlate.GetNamePlates)
     if okNp and type(plates) == "table" then
       for i = 1, math.min(#plates, 80) do
@@ -1948,14 +2046,27 @@ local function triggerManualBackscanAndReport()
   end
 end
 
--- Hook GameTooltip item & world-object hover passively out-of-combat when available
-if GameTooltip and GameTooltip.HookScript then
+-- Hook item tooltip hover passively using Blizzard's modern non-tainting TooltipDataProcessor
+-- on WoW Forever (1.60.x) & Retail (10.0+/12.0+), falling back to GameTooltip:HookScript only on legacy clients.
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+  pcall(function()
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(_, data)
+      if not LFC.isModuleActive("codex") or isPlayerInCombat() then return end
+      if isSecretValue(data) or type(data) ~= "table" then return end
+      local iid = data.id
+      if isSafeNumber(iid) and iid > 0 and iid ~= lastHoveredItemLink then
+        lastHoveredItemLink = iid
+        pcall(recordCodexItem, iid)
+      end
+    end)
+  end)
+elseif not isRestrictedApiClient() and GameTooltip and GameTooltip.HookScript then
   if GameTooltip.GetItem then
     pcall(function()
       GameTooltip:HookScript("OnTooltipSetItem", function(tip)
         if not LFC.isModuleActive("codex") or isPlayerInCombat() then return end
         local _, link = tip:GetItem()
-        if link and link ~= lastHoveredItemLink then
+        if isSafeString(link) and link ~= lastHoveredItemLink then
           lastHoveredItemLink = link
           pcall(recordCodexItem, link)
         end
@@ -1983,7 +2094,7 @@ LFC.registerModule("codex", {
 })
 
 local codexFrame = CreateFrame("Frame")
-for _, ev in ipairs({
+local safeEvents = {
   "PLAYER_LOGIN",
   "PLAYER_ENTERING_WORLD",
   "ZONE_CHANGED_NEW_AREA",
@@ -2001,11 +2112,13 @@ for _, ev in ipairs({
   "QUEST_GREETING",
   "GOSSIP_SHOW",
   "TRAINER_SHOW",
+  "TRAINER_UPDATE",
   "TAXIMAP_OPENED",
   "MAIL_SHOW",
+  "MAIL_INBOX_UPDATE",
+  "GUILDBANKBAGSLOTS_CHANGED",
   "PLAYER_TARGET_CHANGED",
   "UPDATE_MOUSEOVER_UNIT",
-  "NAME_PLATE_UNIT_ADDED",
   "AUCTION_HOUSE_SHOW",
   "AUCTION_HOUSE_CLOSED",
   "AUCTION_ITEM_LIST_UPDATE",
@@ -2018,28 +2131,36 @@ for _, ev in ipairs({
   "TRADE_SKILL_UPDATE",
   "CRAFT_SHOW",
   "CRAFT_UPDATE",
-  "TRAINER_UPDATE",
   "UNIT_SPELLCAST_SENT",
   "QUEST_LOG_UPDATE",
   "INSPECT_READY",
   "START_LOOT_ROLL",
-  "ENCOUNTER_LOOT_RECEIVED",
-  "COMBAT_LOG_EVENT_UNFILTERED",
-  "GUILDBANKBAGSLOTS_CHANGED",
-  "MAIL_INBOX_UPDATE",
-  "CHAT_MSG_LOOT",
-  "CHAT_MSG_SYSTEM",
-  "CHAT_MSG_PARTY",
-  "CHAT_MSG_PARTY_LEADER",
-  "CHAT_MSG_RAID",
-  "CHAT_MSG_RAID_LEADER",
-  "CHAT_MSG_GUILD",
-  "CHAT_MSG_CHANNEL",
-  "CHAT_MSG_SAY",
-  "CHAT_MSG_YELL",
-  "CHAT_MSG_WHISPER",
-}) do
+}
+for _, ev in ipairs(safeEvents) do
   pcall(function() codexFrame:RegisterEvent(ev) end)
+end
+
+-- Legacy Classic Era / TBC / MoP only: WoW Forever (1.60.x) & Retail Midnight (12.0+)
+-- explicitly forbid COMBAT_LOG_EVENT_UNFILTERED and restrict nameplate/chat/encounter payloads.
+if not isRestrictedApiClient() then
+  for _, ev in ipairs({
+    "NAME_PLATE_UNIT_ADDED",
+    "ENCOUNTER_LOOT_RECEIVED",
+    "COMBAT_LOG_EVENT_UNFILTERED",
+    "CHAT_MSG_LOOT",
+    "CHAT_MSG_SYSTEM",
+    "CHAT_MSG_PARTY",
+    "CHAT_MSG_PARTY_LEADER",
+    "CHAT_MSG_RAID",
+    "CHAT_MSG_RAID_LEADER",
+    "CHAT_MSG_GUILD",
+    "CHAT_MSG_CHANNEL",
+    "CHAT_MSG_SAY",
+    "CHAT_MSG_YELL",
+    "CHAT_MSG_WHISPER",
+  }) do
+    pcall(function() codexFrame:RegisterEvent(ev) end)
+  end
 end
 
 codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
@@ -2049,20 +2170,18 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     scheduleCodexPassiveSweep(3.5)
   elseif event == "ZONE_CHANGED_NEW_AREA" then
     pcall(scanCurrentZoneMapArt)
-
-  -- 0. Sweep all currently visible nameplates so towns/dungeons index every NPC in view immediately
-  if C_NamePlate and C_NamePlate.GetNamePlates then
-    local okNp, plates = pcall(C_NamePlate.GetNamePlates)
-    if okNp and type(plates) == "table" then
-      for i = 1, math.min(#plates, 80) do
-        local plate = plates[i]
-        local unit = plate and plate.namePlateUnitToken
-        if type(unit) == "string" and unit ~= "" then
-          pcall(recordCodexNpcUnit, unit)
+    if not isRestrictedApiClient() and C_NamePlate and C_NamePlate.GetNamePlates then
+      local okNp, plates = pcall(C_NamePlate.GetNamePlates)
+      if okNp and type(plates) == "table" then
+        for i = 1, math.min(#plates, 80) do
+          local plate = plates[i]
+          local unit = plate and plate.namePlateUnitToken
+          if type(unit) == "string" and unit ~= "" then
+            pcall(recordCodexNpcUnit, unit)
+          end
         end
       end
     end
-  end
   elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" then
     if event == "BANKFRAME_OPENED" then
       pcall(recordCodexNpcUnit, "npc")
@@ -2137,10 +2256,19 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
   elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" then
     pcall(scanCodexTradeSkill)
   elseif event == "UNIT_SPELLCAST_SENT" then
-    -- Capture exact Herb / Mining / Chest / World Object gathering target + player coordinates!
-    if arg1 == "player" and type(arg2) == "string" then
+    -- Capture exact Herb / Mining / Chest / World Object gathering target + player coordinates out of combat!
+    if isPlayerInCombat() or (isRestrictedApiClient() and isInRestrictedInstance()) then return end
+    if isSafeString(arg1) and arg1 == "player" and isSafeString(arg2) then
       local objName = stripColorCodes(arg2)
-      if #objName >= 3 and #objName <= 64 and not (UnitExists and UnitExists("target") and UnitName and UnitName("target") == objName) then
+      local sameAsTarget = false
+      if UnitExists and UnitName then
+        local okE, ex = pcall(UnitExists, "target")
+        if okE and not isSecretValue(ex) and ex then
+          local okN, tn = pcall(UnitName, "target")
+          if okN and isSafeString(tn) and tn == objName then sameAsTarget = true end
+        end
+      end
+      if #objName >= 3 and #objName <= 64 and not sameAsTarget then
         lastHoveredWorldObjectName = objName
         lastHoveredWorldObjectAt = (GetTime and GetTime()) or 0
         local curZone, _, px, py = getPlayerMapCoords()
@@ -2232,13 +2360,14 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
       end)
     end
   elseif event == "INSPECT_READY" then
-    if not isPlayerInCombat() and GetInventoryItemLink then
+    if not isPlayerInCombat() and not (isRestrictedApiClient() and isInRestrictedInstance()) and GetInventoryItemLink then
       pcall(function()
-        local unit = (UnitExists and UnitExists("target") and UnitIsPlayer and UnitIsPlayer("target")) and "target" or nil
-        if not unit then return end
+        local okE, ex = UnitExists and pcall(UnitExists, "target") or false, false
+        local okP, isPl = (okE and not isSecretValue(ex) and ex and UnitIsPlayer) and pcall(UnitIsPlayer, "target") or false, false
+        if not (okP and not isSecretValue(isPl) and isPl) then return end
         for slot = 1, 19 do
-          local link = GetInventoryItemLink(unit, slot)
-          if link then pcall(recordCodexItem, link) end
+          local okL, link = pcall(GetInventoryItemLink, "target", slot)
+          if okL and isSafeString(link) then pcall(recordCodexItem, link) end
         end
       end)
     end
