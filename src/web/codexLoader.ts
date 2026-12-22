@@ -7,7 +7,7 @@ import type {
 import type { CodexEntityKind } from "../shared/types";
 import { getFlavorInfo, resolveRouteFlavor } from "../shared/flavors";
 
-const VALID_KINDS = new Set(["item", "spell", "quest", "npc", "object"]);
+const VALID_KINDS = new Set(["item", "spell", "quest", "npc", "object", "area"]);
 
 export async function loadCodexIndexData(
   flavorParam: string | undefined,
@@ -167,6 +167,11 @@ export async function loadCodexEntityData(
       codex.objectDetail = d;
       seoTitle = `${d.name} — ${flInfo.label} Object — LiteForge Codex`;
       seoDesc = `${d.name}${d.zoneName ? ` in ${d.zoneName}` : ""} — node spawn coordinates, contents, and related quests on LiteForge Codex.`;
+    } else if (kind === "area") {
+      const d = await sharedClient.getCodexArea(numericId, matchedFlavor);
+      codex.areaDetail = d;
+      seoTitle = `${d.name} — ${flInfo.label} Zone & Map — LiteForge Codex`;
+      seoDesc = `${d.name}${d.parentName ? ` (${d.parentName})` : ""} — interactive map, NPCs, bosses, herbs, objects, and quests on LiteForge Codex.`;
     }
   } catch (err) {
     codex.detailError = String(err);

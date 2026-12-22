@@ -19,7 +19,7 @@ export interface CodexGraphEdge {
   meta: Record<string, unknown>;
 }
 
-const VALID_KINDS = new Set(["item", "spell", "quest", "npc", "object"]);
+const VALID_KINDS = new Set(["item", "spell", "quest", "npc", "object", "area"]);
 
 function edgeTabLabel(direction: "out" | "in", rel: string): string {
   const key = `${direction}:${rel}`;
@@ -48,6 +48,8 @@ function edgeTabLabel(direction: "out" | "in", rel: string): string {
     "in:currency_for": "Bought With",
     "out:teaches": "Teaches",
     "in:teaches": "Taught By",
+    "out:located_in": "Located In",
+    "in:located_in": "Found Here",
   };
   if (labels[key]) return labels[key];
   const pretty = rel.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -56,10 +58,10 @@ function edgeTabLabel(direction: "out" | "in", rel: string): string {
 
 export function CodexGraphTabs(props: {
   flavor: string;
-  kind: "item" | "spell" | "quest" | "npc" | "object";
+  kind: "item" | "spell" | "quest" | "npc" | "object" | "area";
   id: number;
   onSelectEntity: (ent: {
-    kind: "item" | "spell" | "quest" | "npc" | "object";
+    kind: "item" | "spell" | "quest" | "npc" | "object" | "area";
     id: number;
   }) => void;
 }) {
@@ -128,7 +130,7 @@ export function CodexGraphTabs(props: {
     }
     e.preventDefault();
     props.onSelectEntity({
-      kind: entityType as "item" | "spell" | "quest" | "npc" | "object",
+      kind: entityType as "item" | "spell" | "quest" | "npc" | "object" | "area",
       id: entityId,
     });
   };

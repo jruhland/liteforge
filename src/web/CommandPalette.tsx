@@ -26,7 +26,7 @@ const PALETTE_PAGES: PalettePage[] = [
   { id: "raid-planner", label: "Raid Planner", description: "Standalone comp, dual-spec & boss overlay planner", keywords: "comp roster planner groups dual spec", path: (f) => `/${f}/raid-planner` },
   { id: "planner", label: "Gear & Talent Planner", description: "Armory gear sets & talent builds", keywords: "talent gear bis planner", path: (f) => `/${f}/armory/planner` },
   { id: "guides", label: "Class & Leveling Guides", description: "Specs, rotations & dungeon/raid guides", keywords: "guides builds rotation leveling", path: (f) => `/${f}/guides` },
-  { id: "maps", label: "World & Dungeon Maps", description: "Interactive zone atlas & multi-floor maps", keywords: "atlas minimap zones dungeons", path: (f) => `/${f}/maps` },
+  { id: "maps", label: "Zones, Dungeons & Maps", description: "Codex zones, dungeon maps, NPCs, bosses & herbs", keywords: "atlas minimap zones dungeons maps", path: (f) => `/${f}/codex?kind=area` },
   { id: "addons", label: "Addon Directory", description: "Mirrored addon index & project pages", keywords: "addons curseforge plugins", path: (f) => `/${f}/addons` },
   { id: "packs", label: "Leveling & Addon Packs", description: "Community-shared routes & addon stacks", keywords: "packs stacks share", path: (f) => `/${f}/packs` },
 ];

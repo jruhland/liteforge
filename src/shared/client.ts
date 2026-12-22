@@ -279,6 +279,29 @@ export const sharedClient = {
     );
   },
 
+  listCodexAreas(opts: {
+    flavor?: string;
+    q?: string;
+    limit?: number;
+  }): Promise<{ flavor: string; areas: import("./types").CodexAreaSummary[] }> {
+    const p = new URLSearchParams();
+    p.set("flavor", opts.flavor || "forever");
+    if (opts.q && opts.q.trim()) p.set("q", opts.q.trim());
+    if (opts.limit) p.set("limit", String(opts.limit));
+    return getJson<{ flavor: string; areas: import("./types").CodexAreaSummary[] }>(
+      `/api/v1/db/areas?${p.toString()}`,
+    );
+  },
+
+  getCodexArea(
+    areaId: number,
+    flavor = "forever",
+  ): Promise<import("./types").CodexAreaDetail> {
+    return getJson<import("./types").CodexAreaDetail>(
+      `/api/v1/db/area/${areaId}?flavor=${encodeURIComponent(flavor)}`,
+    );
+  },
+
   getCodexSpell(id: number, flavor = "forever"): Promise<CodexSpellDetail> {
     return getJson<CodexSpellDetail>(
       `/api/v1/db/spell/${id}?flavor=${encodeURIComponent(flavor)}`,

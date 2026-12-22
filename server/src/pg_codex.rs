@@ -388,3 +388,566 @@ pub async fn get_codex_edges(
         })),
     )
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAreaPin {
+    pub kind: String,
+    pub id: i64,
+    pub name: String,
+    pub sub_name: String,
+    pub category: String,
+    pub rank: i64,
+    pub faction: String,
+    pub min_level: i64,
+    pub max_level: i64,
+    pub x: f64,
+    pub y: f64,
+    pub seen_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAreaSubzoneRef {
+    pub id: i64,
+    pub name: String,
+    pub exploration_level: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAreaEntityRef {
+    pub kind: String,
+    pub id: i64,
+    pub name: String,
+    pub sub_name: String,
+    pub zone_name: String,
+    pub rank: i64,
+    pub min_level: i64,
+    pub max_level: i64,
+    pub faction: String,
+    pub object_type: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAreaDetail {
+    pub flavor: String,
+    pub id: i64,
+    pub name: String,
+    pub zone_key: String,
+    pub continent_id: i64,
+    pub parent_area_id: i64,
+    pub parent_name: String,
+    pub exploration_level: i64,
+    pub sub_zones: Vec<CodexAreaSubzoneRef>,
+    pub pins: Vec<CodexAreaPin>,
+    pub npcs: Vec<CodexAreaEntityRef>,
+    pub objects: Vec<CodexAreaEntityRef>,
+    pub quests: Vec<CodexAreaEntityRef>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexZoneSpawnGroup {
+    pub zone_name: String,
+    pub area_id: Option<i64>,
+    pub pins: Vec<CodexAreaPin>,
+}
+
+fn json_i64(v: &serde_json::Value, keys: &[&str]) -> i64 {
+    for k in keys {
+        if let Some(n) = v.get(*k).and_then(|x| x.as_i64()) {
+            return n;
+        }
+        if let Some(f) = v.get(*k).and_then(|x| x.as_f64()) {
+            return f.round() as i64;
+        }
+        if let Some(s) = v.get(*k).and_then(|x| x.as_str()) {
+            if let Ok(n) = s.parse::<i64>() {
+                return n;
+            }
+        }
+    }
+    0
+}
+
+fn json_f64(v: &serde_json::Value, keys: &[&str]) -> f64 {
+    for k in keys {
+        if let Some(f) = v.get(*k).and_then(|x| x.as_f64()) {
+            return f;
+        }
+        if let Some(s) = v.get(*k).and_then(|x| x.as_str()) {
+            if let Ok(f) = s.parse::<f64>() {
+                return f;
+            }
+        }
+    }
+    0.0
+}
+
+fn json_str<'a>(v: &'a serde_json::Value, keys: &[&str]) -> &'a str {
+    for k in keys {
+        if let Some(s) = v.get(*k).and_then(|x| x.as_str()) {
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    ""
+}
+
+fn extract_spawns_from_entry(
+    entry_type: &str,
+    entry_id: i64,
+    name: &str,
+    fallback_zone: &str,
+    data: &serde_json::Value,
+) -> Vec<(String, CodexAreaPin)> {
+    let rank = json_i64(data, &["rank"]);
+    let min_level = json_i64(data, &["min_level", "minLevel"]);
+    let max_level = json_i64(data, &["max_level", "maxLevel"]);
+    let sub_name = json_str(data, &["sub_name", "subName"]).to_string();
+    let faction = json_str(data, &["faction"]).to_string();
+    let is_vendor = data.get("is_vendor").and_then(|x| x.as_bool()).unwrap_or(false)
+        || !sub_name.is_empty() && sub_name.to_ascii_lowercase().contains("vendor");
+    let category = if entry_type == "object" {
+        "object".to_string()
+    } else if rank >= 3 {
+        "boss".to_string()
+    } else if rank == 2 || rank == 4 {
+        "rare".to_string()
+    } else if is_vendor {
+        "vendor".to_string()
+    } else {
+        "npc".to_string()
+    };
+
+    let mut out = Vec::new();
+    if let Some(arr) = data.get("spawns").and_then(|x| x.as_array()) {
+        for sp in arr {
+            let x = json_f64(sp, &["x"]);
+            let y = json_f64(sp, &["y"]);
+            let z = {
+                let sz = json_str(sp, &["zone_name", "zoneName", "zone"]);
+                if !sz.is_empty() {
+                    sz.to_string()
+                } else {
+                    fallback_zone.to_string()
+                }
+            };
+            if z.is_empty() {
+                continue;
+            }
+            if x > 0.0 && y > 0.0 {
+                out.push((
+                    z,
+                    CodexAreaPin {
+                        kind: entry_type.to_string(),
+                        id: entry_id,
+                        name: name.to_string(),
+                        sub_name: sub_name.clone(),
+                        category: category.clone(),
+                        rank,
+                        faction: faction.clone(),
+                        min_level,
+                        max_level,
+                        x,
+                        y,
+                        seen_count: json_i64(sp, &["seen_count", "seenCount", "count"]).max(1),
+                    },
+                ));
+            }
+        }
+    }
+
+    if out.is_empty() && !fallback_zone.is_empty() {
+        let x = json_f64(data, &["x"]);
+        let y = json_f64(data, &["y"]);
+        if x > 0.0 && y > 0.0 {
+            out.push((
+                fallback_zone.to_string(),
+                CodexAreaPin {
+                    kind: entry_type.to_string(),
+                    id: entry_id,
+                    name: name.to_string(),
+                    sub_name,
+                    category,
+                    rank,
+                    faction,
+                    min_level,
+                    max_level,
+                    x,
+                    y,
+                    seen_count: 1,
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// Fetches a full Zone / Dungeon Codex detail directly from Postgres (`codex_entries` + `codex_edges`).
+pub async fn load_area_detail(flavor: &str, area_id: i64) -> Option<CodexAreaDetail> {
+    let client = pg::get_client().await?;
+    // Lookup the area in requested flavor, falling back to classic_era for shared DB2 AreaTable rows
+    let mut area_flavor = flavor.to_string();
+    let area_row = match client
+        .query_opt(
+            "SELECT entry_id, name, data::TEXT
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'area' AND entry_id = $2
+             LIMIT 1",
+            &[&flavor, &area_id],
+        )
+        .await
+        .ok()?
+    {
+        Some(r) => r,
+        None if flavor == "forever" => {
+            area_flavor = "classic_era".to_string();
+            client
+                .query_opt(
+                    "SELECT entry_id, name, data::TEXT
+                     FROM codex_entries
+                     WHERE flavor = 'classic_era' AND entry_type = 'area' AND entry_id = $1
+                     LIMIT 1",
+                    &[&area_id],
+                )
+                .await
+                .ok()??
+        }
+        None => return None,
+    };
+
+    let area_name: String = area_row.get(1);
+    let data_text: String = area_row.get(2);
+    let data: serde_json::Value =
+        serde_json::from_str(&data_text).unwrap_or_else(|_| serde_json::json!({}));
+    let zone_key = json_str(&data, &["zone_key", "zoneKey"]).to_string();
+    let continent_id = json_i64(&data, &["continent_id", "continentId"]);
+    let parent_area_id = json_i64(&data, &["parent_area_id", "parentAreaId"]);
+    let exploration_level = json_i64(&data, &["exploration_level", "explorationLevel"]);
+
+    let parent_name = if parent_area_id > 0 {
+        client
+            .query_opt(
+                "SELECT name FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'area' AND entry_id = $2 LIMIT 1",
+                &[&area_flavor, &parent_area_id],
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.get::<_, String>(0))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let sub_rows = client
+        .query(
+            "SELECT entry_id, name, COALESCE((data->>'exploration_level')::BIGINT, 0)
+             FROM codex_entries
+             WHERE flavor = $1 AND entry_type = 'area'
+               AND (data->>'parent_area_id')::BIGINT = $2
+             ORDER BY name ASC
+             LIMIT 60",
+            &[&area_flavor, &area_id],
+        )
+        .await
+        .unwrap_or_default();
+
+    let mut sub_zones = Vec::with_capacity(sub_rows.len());
+    let mut zone_names_lower: Vec<String> = vec![area_name.to_ascii_lowercase()];
+    for r in sub_rows {
+        let sub_name: String = r.get(1);
+        let sub_low = sub_name.to_ascii_lowercase();
+        if !zone_names_lower.contains(&sub_low) {
+            zone_names_lower.push(sub_low);
+        }
+        sub_zones.push(CodexAreaSubzoneRef {
+            id: r.get(0),
+            name: sub_name,
+            exploration_level: r.get(2),
+        });
+    }
+
+    // Fetch all NPCs, Objects/Herbs, and Quests located in this zone or any of its sub-zones
+    // (matching both zone_name on codex_entries AND explicit codex_edges pointing to ('area', area_id)).
+    let entity_rows = client
+        .query(
+            "SELECT DISTINCT ON (e.entry_type, e.entry_id)
+                    e.entry_type, e.entry_id, e.name, e.zone_name, e.data::TEXT
+             FROM codex_entries e
+             WHERE e.flavor = $1
+               AND e.entry_type IN ('npc', 'object', 'quest')
+               AND (
+                   LOWER(e.zone_name) = ANY($2)
+                   OR EXISTS (
+                       SELECT 1 FROM codex_edges ed
+                       WHERE ed.flavor = e.flavor
+                         AND ed.from_type = e.entry_type
+                         AND ed.from_id = e.entry_id
+                         AND ed.to_type = 'area'
+                         AND ed.to_id = $3
+                   )
+               )
+             ORDER BY e.entry_type, e.entry_id
+             LIMIT 400",
+            &[&flavor, &zone_names_lower, &area_id],
+        )
+        .await
+        .unwrap_or_default();
+
+    let mut npcs = Vec::new();
+    let mut objects = Vec::new();
+    let mut quests = Vec::new();
+    let mut pins = Vec::new();
+
+    for r in entity_rows {
+        let etype: String = r.get(0);
+        let eid: i64 = r.get(1);
+        let ename: String = r.get(2);
+        let zname: String = r.get(3);
+        let edata_text: String = r.get(4);
+        let edata: serde_json::Value =
+            serde_json::from_str(&edata_text).unwrap_or_else(|_| serde_json::json!({}));
+
+        let rank = json_i64(&edata, &["rank"]);
+        let min_level = json_i64(&edata, &["min_level", "minLevel", "req_level", "reqLevel"]);
+        let max_level = json_i64(&edata, &["max_level", "maxLevel", "quest_level", "questLevel"]);
+        let sub_name = json_str(&edata, &["sub_name", "subName"]).to_string();
+        let faction = json_str(&edata, &["faction"]).to_string();
+        let object_type = json_str(&edata, &["object_type", "objectType"]).to_string();
+        let x = json_f64(&edata, &["x"]);
+        let y = json_f64(&edata, &["y"]);
+
+        if etype == "npc" || etype == "object" {
+            for (_pin_zone, pin) in extract_spawns_from_entry(&etype, eid, &ename, &zname, &edata) {
+                if pins.len() < 350 {
+                    pins.push(pin);
+                }
+            }
+        }
+
+        let item_ref = CodexAreaEntityRef {
+            kind: etype.clone(),
+            id: eid,
+            name: ename,
+            sub_name,
+            zone_name: zname,
+            rank,
+            min_level,
+            max_level,
+            faction,
+            object_type,
+            x,
+            y,
+        };
+        match etype.as_str() {
+            "npc" => npcs.push(item_ref),
+            "object" => objects.push(item_ref),
+            "quest" => quests.push(item_ref),
+            _ => {}
+        }
+    }
+
+    // Sort bosses & rares first for NPCs, alphabetical within rank
+    npcs.sort_by(|a, b| b.rank.cmp(&a.rank).then_with(|| a.name.cmp(&b.name)));
+    objects.sort_by(|a, b| a.name.cmp(&b.name));
+    quests.sort_by(|a, b| a.max_level.cmp(&b.max_level).then_with(|| a.name.cmp(&b.name)));
+
+    Some(CodexAreaDetail {
+        flavor: flavor.to_string(),
+        id: area_id,
+        name: area_name,
+        zone_key,
+        continent_id,
+        parent_area_id,
+        parent_name,
+        exploration_level,
+        sub_zones,
+        pins,
+        npcs,
+        objects,
+        quests,
+    })
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CodexFlavorQuery {
+    pub flavor: Option<String>,
+}
+
+/// `GET /api/v1/db/area/{area_id}?flavor=forever`
+pub async fn get_codex_area_detail(
+    axum::extract::Path(area_id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<CodexFlavorQuery>,
+) -> impl axum::response::IntoResponse {
+    let flavor = q.flavor.unwrap_or_else(|| "forever".to_string());
+    match load_area_detail(&flavor, area_id).await {
+        Some(detail) => (
+            axum::http::StatusCode::OK,
+            [(
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=120, stale-while-revalidate=600",
+            )],
+            axum::Json(serde_json::to_value(detail).unwrap_or_else(|_| serde_json::json!({}))),
+        ),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            axum::Json(serde_json::json!({ "error": "Area not found" })),
+        ),
+    }
+}
+
+/// `GET /api/v1/db/spawns/{kind}/{id}?flavor=forever`
+/// Returns multi-zone spawn pin groups for any Codex entity (`item`, `object`, `npc`)
+/// directly from Postgres `codex_entries` + `codex_edges`, with `areaId` links resolved.
+pub async fn get_codex_entity_spawns(
+    axum::extract::Path((kind, id)): axum::extract::Path<(String, i64)>,
+    axum::extract::Query(q): axum::extract::Query<CodexFlavorQuery>,
+) -> impl axum::response::IntoResponse {
+    let flavor = q.flavor.unwrap_or_else(|| "forever".to_string());
+    let clean_kind = kind.trim().to_ascii_lowercase();
+    let Some(client) = pg::get_client().await else {
+        return (
+            axum::http::StatusCode::OK,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            axum::Json(serde_json::json!({ "flavor": flavor, "zones": [] })),
+        );
+    };
+
+    let mut zone_map: std::collections::BTreeMap<String, Vec<CodexAreaPin>> =
+        std::collections::BTreeMap::new();
+
+    if clean_kind == "object" || clean_kind == "npc" {
+        if let Ok(Some(r)) = client
+            .query_opt(
+                "SELECT name, zone_name, data::TEXT FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = $2 AND entry_id = $3 LIMIT 1",
+                &[&flavor, &clean_kind, &id],
+            )
+            .await
+        {
+            let name: String = r.get(0);
+            let zone_name: String = r.get(1);
+            let data_text: String = r.get(2);
+            let data: serde_json::Value =
+                serde_json::from_str(&data_text).unwrap_or_else(|_| serde_json::json!({}));
+            for (z, pin) in extract_spawns_from_entry(&clean_kind, id, &name, &zone_name, &data) {
+                zone_map.entry(z).or_default().push(pin);
+            }
+        }
+    } else if clean_kind == "item" {
+        // 1) All objects/NPCs linked via codex_edges (contains, drops, sells)
+        let linked = client
+            .query(
+                "SELECT n.entry_type, n.entry_id, n.name, n.zone_name, n.data::TEXT
+                 FROM codex_edges e
+                 JOIN codex_entries n
+                   ON n.flavor = e.flavor AND n.entry_type = e.from_type AND n.entry_id = e.from_id
+                 WHERE e.flavor = $1 AND e.to_type = 'item' AND e.to_id = $2
+                   AND e.rel IN ('contains', 'drops', 'sells')
+                   AND n.entry_type IN ('object', 'npc')
+                 LIMIT 120",
+                &[&flavor, &id],
+            )
+            .await
+            .unwrap_or_default();
+        for r in linked {
+            let et: String = r.get(0);
+            let eid: i64 = r.get(1);
+            let nm: String = r.get(2);
+            let zn: String = r.get(3);
+            let dt: String = r.get(4);
+            let data: serde_json::Value =
+                serde_json::from_str(&dt).unwrap_or_else(|_| serde_json::json!({}));
+            for (z, pin) in extract_spawns_from_entry(&et, eid, &nm, &zn, &data) {
+                zone_map.entry(z).or_default().push(pin);
+            }
+        }
+
+        // 2) Same-named world objects (e.g., item "Black Lotus" -> herb node "Black Lotus")
+        let same_name_objs = client
+            .query(
+                "SELECT o.entry_id, o.name, o.zone_name, o.data::TEXT
+                 FROM codex_entries i
+                 JOIN codex_entries o
+                   ON o.flavor = i.flavor AND o.entry_type = 'object' AND o.name_lower = i.name_lower
+                 WHERE i.flavor = $1 AND i.entry_type = 'item' AND i.entry_id = $2
+                 LIMIT 40",
+                &[&flavor, &id],
+            )
+            .await
+            .unwrap_or_default();
+        for r in same_name_objs {
+            let eid: i64 = r.get(0);
+            let nm: String = r.get(1);
+            let zn: String = r.get(2);
+            let dt: String = r.get(3);
+            let data: serde_json::Value =
+                serde_json::from_str(&dt).unwrap_or_else(|_| serde_json::json!({}));
+            for (z, pin) in extract_spawns_from_entry("object", eid, &nm, &zn, &data) {
+                zone_map.entry(z).or_default().push(pin);
+            }
+        }
+    }
+
+    // Resolve each zone_name to its Postgres area_id (if present) so UI tabs link to /codex/area/{id}
+    let zone_names_low: Vec<String> = zone_map
+        .keys()
+        .map(|z| z.to_ascii_lowercase())
+        .collect();
+    let mut area_id_by_name: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::new();
+    if !zone_names_low.is_empty() {
+        let area_flavor = if flavor == "forever" { "classic_era" } else { flavor.as_str() };
+        if let Ok(rows) = client
+            .query(
+                "SELECT name_lower, entry_id FROM codex_entries
+                 WHERE flavor IN ($1, $2) AND entry_type = 'area' AND name_lower = ANY($3)
+                 ORDER BY CASE WHEN flavor = $1 THEN 0 ELSE 1 END, entry_id ASC",
+                &[&flavor, &area_flavor, &zone_names_low],
+            )
+            .await
+        {
+            for r in rows {
+                let nl: String = r.get(0);
+                let aid: i64 = r.get(1);
+                area_id_by_name.entry(nl).or_insert(aid);
+            }
+        }
+    }
+
+    let mut zones: Vec<CodexZoneSpawnGroup> = zone_map
+        .into_iter()
+        .map(|(zone_name, pins)| {
+            let area_id = area_id_by_name.get(&zone_name.to_ascii_lowercase()).copied();
+            CodexZoneSpawnGroup {
+                zone_name,
+                area_id,
+                pins,
+            }
+        })
+        .collect();
+    zones.sort_by(|a, b| b.pins.len().cmp(&a.pins.len()).then_with(|| a.zone_name.cmp(&b.zone_name)));
+
+    (
+        axum::http::StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=120, stale-while-revalidate=600",
+        )],
+        axum::Json(serde_json::json!({
+            "flavor": flavor,
+            "entityType": clean_kind,
+            "entityId": id,
+            "zones": zones,
+        })),
+    )
+}

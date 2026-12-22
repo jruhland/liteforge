@@ -26,6 +26,8 @@ import {
   normalizeGameFlavor,
 } from "./flavors";
 import type {
+  CodexAreaDetail,
+  CodexAreaSummary,
   CodexEntityKind,
   CodexFactionEntry,
   CodexItemDetail,
@@ -36,6 +38,7 @@ import type {
   CodexSpellDetail,
   CodexStats,
   CodexSyncSummary,
+  CodexZoneMapPin,
   CodexZoneOverview,
   CodexZoneSummary,
   SharedAuthUser,
@@ -54,13 +57,15 @@ import {
   WowItemTrigger,
   WowSpellTrigger,
 } from "./WowTooltip";
+import { CodexAreaDetailView } from "./CodexAreaDetailView";
 import { CodexItemSourcesCard } from "./CodexItemSourcesCard";
 import { CodexGraphTabs } from "./CodexGraphTabs";
 import { CodexUpgradeCard } from "./CodexUpgradeCard";
+import { MultiZoneSpawnMap } from "./MultiZoneSpawnMap";
 import { ZoneMinimap } from "./ZoneMinimap";
 
 export interface SelectedCodexEntity {
-  kind: "item" | "spell" | "quest" | "npc" | "object";
+  kind: "item" | "spell" | "quest" | "npc" | "object" | "area";
   id: number;
 }
 
@@ -185,6 +190,7 @@ export interface CodexSsrInitialData {
   questDetail?: CodexQuestDetail | null;
   npcDetail?: CodexNpcDetail | null;
   objectDetail?: CodexObjectDetail | null;
+  areaDetail?: CodexAreaDetail | null;
   detailError?: string | null;
 }
 
@@ -258,6 +264,29 @@ export function CodexView(props: CodexViewProps) {
   const [factionsMode, setFactionsMode] = useState(false);
   const [factions, setFactions] = useState<CodexFactionEntry[]>([]);
   const [factionsLoading, setFactionsLoading] = useState(false);
+  const [areasList, setAreasList] = useState<CodexAreaSummary[]>([]);
+  const [areasLoading, setAreasLoading] = useState(false);
+
+  useEffect(() => {
+    if (kindFilter !== "area" || factionsMode) return;
+    let cancelled = false;
+    setAreasLoading(true);
+    const targetFlavor = flavor === "all" ? "forever" : flavor;
+    sharedClient
+      .listCodexAreas({ flavor: targetFlavor, q: query, limit: 200 })
+      .then((res) => {
+        if (!cancelled) setAreasList(res.areas || []);
+      })
+      .catch(() => {
+        if (!cancelled) setAreasList([]);
+      })
+      .finally(() => {
+        if (!cancelled) setAreasLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [kindFilter, factionsMode, flavor, query]);
 
   useEffect(() => {
     if (!factionsMode) return;
@@ -347,6 +376,9 @@ export function CodexView(props: CodexViewProps) {
   );
   const [objectDetail, setObjectDetail] = useState<CodexObjectDetail | null>(
     () => props.initialData?.objectDetail ?? null,
+  );
+  const [areaDetail, setAreaDetail] = useState<CodexAreaDetail | null>(
+    () => props.initialData?.areaDetail ?? null,
   );
 
   const autoSyncedKeyRef = useRef<string>("");
@@ -478,6 +510,7 @@ export function CodexView(props: CodexViewProps) {
       setQuestDetail(null);
       setNpcDetail(null);
       setObjectDetail(null);
+      setAreaDetail(null);
       setDetailError(null);
       return;
     }
@@ -488,13 +521,15 @@ export function CodexView(props: CodexViewProps) {
         (selected.kind === "spell" && props.initialData.spellDetail?.id === selected.id) ||
         (selected.kind === "quest" && props.initialData.questDetail?.id === selected.id) ||
         (selected.kind === "npc" && props.initialData.npcDetail?.id === selected.id) ||
-        (selected.kind === "object" && props.initialData.objectDetail?.id === selected.id))
+        (selected.kind === "object" && props.initialData.objectDetail?.id === selected.id) ||
+        (selected.kind === "area" && props.initialData.areaDetail?.id === selected.id))
     ) {
       setItemDetail(selected.kind === "item" ? (props.initialData.itemDetail ?? null) : null);
       setSpellDetail(selected.kind === "spell" ? (props.initialData.spellDetail ?? null) : null);
       setQuestDetail(selected.kind === "quest" ? (props.initialData.questDetail ?? null) : null);
       setNpcDetail(selected.kind === "npc" ? (props.initialData.npcDetail ?? null) : null);
       setObjectDetail(selected.kind === "object" ? (props.initialData.objectDetail ?? null) : null);
+      setAreaDetail(selected.kind === "area" ? (props.initialData.areaDetail ?? null) : null);
       setDetailError(props.initialData.detailError ?? null);
       setLoadingDetail(false);
       return;
@@ -506,6 +541,7 @@ export function CodexView(props: CodexViewProps) {
     setQuestDetail(null);
     setNpcDetail(null);
     setObjectDetail(null);
+    setAreaDetail(null);
 
     const targetFlavor = flavor === "all" ? "forever" : flavor;
     const load = async () => {
@@ -526,6 +562,9 @@ export function CodexView(props: CodexViewProps) {
         } else if (selected.kind === "object") {
           const d = await sharedClient.getCodexObject(selected.id, targetFlavor);
           if (!cancelled) setObjectDetail(d);
+        } else if (selected.kind === "area") {
+          const d = await sharedClient.getCodexArea(selected.id, targetFlavor);
+          if (!cancelled) setAreaDetail(d);
         }
       } catch (err) {
         if (!cancelled) setDetailError(String(err));
@@ -745,6 +784,7 @@ export function CodexView(props: CodexViewProps) {
                 ["quest", "Quests"],
                 ["npc", "NPCs"],
                 ["object", "Objects"],
+                ["area", "Zones"],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -797,6 +837,48 @@ export function CodexView(props: CodexViewProps) {
                       </span>
                     </div>
                   </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {!factionsMode && kindFilter === "area" && !selected ? (
+          <div style={{ padding: "12px 0" }}>
+            {areasLoading ? (
+              <div className="lf-armory-empty">Loading zones &amp; dungeons…</div>
+            ) : areasList.length === 0 ? (
+              <div className="lf-armory-empty">
+                No zones or dungeons matched that search.
+              </div>
+            ) : (
+              <div className="lf-crafter-grid">
+                {areasList.map((a) => (
+                  <a
+                    key={a.areaId}
+                    href={buildCodexPath(flavor, { kind: "area", id: a.areaId })}
+                    className="lf-crafter-card"
+                    style={{ textDecoration: "none" }}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                        return;
+                      }
+                      e.preventDefault();
+                      selectEntity({ kind: "area", id: a.areaId });
+                    }}
+                  >
+                    <div className="lf-crafter-card-top">
+                      <strong>{a.name}</strong>
+                      {a.explorationLevel > 0 && (
+                        <span className="lf-crafter-skill">
+                          Lv {a.explorationLevel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="lf-crafter-card-sub">
+                      <span>{a.parentName || `Area #${a.areaId}`}</span>
+                    </div>
+                  </a>
                 ))}
               </div>
             )}
@@ -944,6 +1026,71 @@ export function CodexView(props: CodexViewProps) {
                     flavor={itemDetail.flavor || flavor}
                     item={itemDetail}
                     onSelectEntity={(ent) => selectEntity(ent)}
+                  />
+
+                  <MultiZoneSpawnMap
+                    flavor={itemDetail.flavor || flavor}
+                    kind="item"
+                    id={itemDetail.id}
+                    entityName={itemDetail.name}
+                    fallbackPinsByZone={(() => {
+                      const byZone: Record<string, CodexZoneMapPin[]> = {};
+                      const pushPin = (z: string, pin: CodexZoneMapPin) => {
+                        if (!z || !(pin.x > 0 && pin.y > 0)) return;
+                        (byZone[z] ??= []).push(pin);
+                      };
+                      for (const o of itemDetail.containedIn ?? []) {
+                        pushPin(o.zoneName, {
+                          kind: "object",
+                          id: o.objectId,
+                          name: o.objectName,
+                          subName: o.objectType || "Node",
+                          category: "object",
+                          rank: 0,
+                          faction: "",
+                          minLevel: 0,
+                          maxLevel: 0,
+                          x: o.x,
+                          y: o.y,
+                          seenCount: o.dropCount || 1,
+                        });
+                      }
+                      for (const d of itemDetail.droppedBy ?? []) {
+                        pushPin(d.zoneName, {
+                          kind: "npc",
+                          id: d.npcId,
+                          name: d.npcName,
+                          subName: "",
+                          category: d.rank >= 3 ? "boss" : d.rank === 2 || d.rank === 4 ? "rare" : "npc",
+                          rank: d.rank,
+                          faction: "",
+                          minLevel: d.minLevel,
+                          maxLevel: d.maxLevel,
+                          x: d.x,
+                          y: d.y,
+                          seenCount: d.dropCount || 1,
+                        });
+                      }
+                      for (const v of itemDetail.soldBy ?? []) {
+                        pushPin(v.zoneName, {
+                          kind: "npc",
+                          id: v.npcId,
+                          name: v.npcName,
+                          subName: v.subName || "Vendor",
+                          category: "vendor",
+                          rank: 0,
+                          faction: v.faction,
+                          minLevel: 0,
+                          maxLevel: 0,
+                          x: v.x,
+                          y: v.y,
+                          seenCount: 1,
+                        });
+                      }
+                      return byZone;
+                    })()}
+                    onSelectEntity={(ent) => selectEntity(ent)}
+                    onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                   />
 
                   <RelatedGuidesStrip
@@ -1991,12 +2138,40 @@ export function CodexView(props: CodexViewProps) {
                     </div>
                   </div>
 
-                  <ZoneMapPinCard
-                    zoneName={npcDetail.zoneName}
-                    x={npcDetail.x}
-                    y={npcDetail.y}
-                    spawns={npcDetail.spawns}
-                    label={npcDetail.name}
+                  <MultiZoneSpawnMap
+                    flavor={npcDetail.flavor || flavor}
+                    kind="npc"
+                    id={npcDetail.id}
+                    entityName={npcDetail.name}
+                    fallbackPinsByZone={(() => {
+                      const byZone: Record<string, CodexZoneMapPin[]> = {};
+                      const raw =
+                        npcDetail.spawns && npcDetail.spawns.length > 0
+                          ? npcDetail.spawns
+                          : npcDetail.x > 0 && npcDetail.y > 0
+                            ? [{ zoneName: npcDetail.zoneName, x: npcDetail.x, y: npcDetail.y, seenCount: 1 }]
+                            : [];
+                      for (const sp of raw) {
+                        const z = (sp.zoneName || npcDetail.zoneName || "").trim();
+                        if (!z || !(sp.x > 0 && sp.y > 0)) continue;
+                        (byZone[z] ??= []).push({
+                          kind: "npc",
+                          id: npcDetail.id,
+                          name: npcDetail.name,
+                          subName: npcDetail.subName || "",
+                          category: npcDetail.rank >= 3 ? "boss" : npcDetail.rank === 2 || npcDetail.rank === 4 ? "rare" : "npc",
+                          rank: npcDetail.rank,
+                          faction: npcDetail.faction,
+                          minLevel: npcDetail.minLevel,
+                          maxLevel: npcDetail.maxLevel,
+                          x: sp.x,
+                          y: sp.y,
+                          seenCount: sp.seenCount || 1,
+                        });
+                      }
+                      return byZone;
+                    })()}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                     onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                   />
 
@@ -2306,12 +2481,40 @@ export function CodexView(props: CodexViewProps) {
                       )}
                     </div>
                   </div>
-                  <ZoneMapPinCard
-                    zoneName={objectDetail.zoneName}
-                    x={objectDetail.x}
-                    y={objectDetail.y}
-                    spawns={objectDetail.spawns}
-                    label={objectDetail.name}
+                  <MultiZoneSpawnMap
+                    flavor={objectDetail.flavor || flavor}
+                    kind="object"
+                    id={objectDetail.id}
+                    entityName={objectDetail.name}
+                    fallbackPinsByZone={(() => {
+                      const byZone: Record<string, CodexZoneMapPin[]> = {};
+                      const raw =
+                        objectDetail.spawns && objectDetail.spawns.length > 0
+                          ? objectDetail.spawns
+                          : objectDetail.x > 0 && objectDetail.y > 0
+                            ? [{ zoneName: objectDetail.zoneName, x: objectDetail.x, y: objectDetail.y, seenCount: 1 }]
+                            : [];
+                      for (const sp of raw) {
+                        const z = (sp.zoneName || objectDetail.zoneName || "").trim();
+                        if (!z || !(sp.x > 0 && sp.y > 0)) continue;
+                        (byZone[z] ??= []).push({
+                          kind: "object",
+                          id: objectDetail.id,
+                          name: objectDetail.name,
+                          subName: objectDetail.objectType || "Node",
+                          category: "object",
+                          rank: 0,
+                          faction: "",
+                          minLevel: 0,
+                          maxLevel: 0,
+                          x: sp.x,
+                          y: sp.y,
+                          seenCount: sp.seenCount || 1,
+                        });
+                      }
+                      return byZone;
+                    })()}
+                    onSelectEntity={(ent) => selectEntity(ent)}
                     onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                   />
                   {(objectDetail.loot?.length ?? 0) > 0 && (
@@ -2452,9 +2655,17 @@ export function CodexView(props: CodexViewProps) {
                   )}
                 </div>
               </div>
+            ) : areaDetail ? (
+              <CodexAreaDetailView
+                area={areaDetail}
+                authUser={props.authUser}
+                onRequestLogin={props.onRequestLogin}
+                onSelectEntity={(ent) => selectEntity(ent)}
+                notify={notify}
+              />
             ) : null}
           </div>
-        ) : loadingList ? (
+        ) : kindFilter === "area" || factionsMode ? null : loadingList ? (
           <div className="empty-state">
             <RefreshIcon />
             <p>Searching LiteForge Codex...</p>
@@ -2502,6 +2713,7 @@ export function CodexView(props: CodexViewProps) {
                       { kind: "npc" as const, label: "NPCs", desc: "Bosses, rares, vendors & drop tables" },
                       { kind: "spell" as const, label: "Spells", desc: "Abilities, ranks & crafted recipes" },
                       { kind: "object" as const, label: "Objects", desc: "Chests, nodes & interactive spawns" },
+                      { kind: "area" as const, label: "Zones & Maps", desc: "Zones, dungeons, maps, bosses & herbs" },
                     ]
               ).map((cat) => (
                 <button

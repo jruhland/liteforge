@@ -30,11 +30,12 @@ export type CodexEntityKind =
   | "spell"
   | "quest"
   | "npc"
-  | "object";
+  | "object"
+  | "area";
 
 export interface CodexSearchHit {
   flavor?: string;
-  kind: "item" | "spell" | "quest" | "npc" | "object";
+  kind: "item" | "spell" | "quest" | "npc" | "object" | "area";
   id: number;
   name: string;
   subtitle: string;
@@ -252,6 +253,47 @@ export interface CodexZoneMapPin {
   x: number;
   y: number;
   seenCount: number;
+}
+
+export interface CodexAreaSummary {
+  areaId: number;
+  zoneKey: string;
+  name: string;
+  continentId: number;
+  parentAreaId: number;
+  parentName: string;
+  explorationLevel: number;
+}
+
+export interface CodexAreaEntityRef {
+  kind: "npc" | "object" | "quest" | string;
+  id: number;
+  name: string;
+  subName: string;
+  zoneName: string;
+  rank: number;
+  minLevel: number;
+  maxLevel: number;
+  faction: string;
+  objectType: string;
+  x: number;
+  y: number;
+}
+
+export interface CodexAreaDetail {
+  flavor: string;
+  id: number;
+  name: string;
+  zoneKey: string;
+  continentId: number;
+  parentAreaId: number;
+  parentName: string;
+  explorationLevel: number;
+  subZones: Array<{ id: number; name: string; explorationLevel: number }>;
+  pins: CodexZoneMapPin[];
+  npcs: CodexAreaEntityRef[];
+  objects: CodexAreaEntityRef[];
+  quests: CodexAreaEntityRef[];
 }
 
 export interface CodexZoneOverview {

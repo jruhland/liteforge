@@ -1870,6 +1870,8 @@ async fn main() {
         .route("/api/v1/db/npc/{npc_id}", get(codex_db::get_codex_npc))
         .route("/api/v1/db/object/{object_id}", get(codex_db::get_codex_object))
         .route("/api/v1/db/spell/{spell_id}", get(codex_db::get_codex_spell))
+        .route("/api/v1/db/area/{area_id}", get(pg_codex::get_codex_area_detail))
+        .route("/api/v1/db/spawns/{kind}/{id}", get(pg_codex::get_codex_entity_spawns))
         .route("/api/v1/db/edges/{kind}/{id}", get(pg_codex::get_codex_edges))
         .route(
             "/api/v1/db/comments",
