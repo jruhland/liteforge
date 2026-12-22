@@ -11,7 +11,6 @@ import type {
   NewsPostSummary,
   SharedAuthUser,
   WebCommunityPackSummary,
-  WebRealmMarketItem,
 } from "./types";
 import { qualityHex } from "./ui";
 import { WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
@@ -23,16 +22,6 @@ export interface WebNewsHomeInitialData {
   codexHighlights: CodexSearchHit[];
   recentReports: LogReportListItem[];
   topPacks: WebCommunityPackSummary[];
-}
-
-interface MarketMoverItem {
-  id: number;
-  name: string;
-  icon: string;
-  quality: number;
-  priceCopper: number;
-  deltaPct: number;
-  typeLabel?: string;
 }
 
 const UNIFIED_FILTERS: ReadonlyArray<{
@@ -74,38 +63,6 @@ function badgeClassName(badge: string): string {
   return "blue";
 }
 
-function computeTopMarketMovers(
-  items: WebRealmMarketItem[],
-  limit = 6,
-): MarketMoverItem[] {
-  const scored: MarketMoverItem[] = [];
-  for (const it of items) {
-    if (!it.name || it.name.startsWith("Item #") || !it.c || it.c <= 0) {
-      continue;
-    }
-    const candles = it.candles ?? [];
-    if (candles.length < 2) continue;
-    const prev = candles[candles.length - 2]?.[3] || candles[0]?.[3] || 0;
-    const curr = it.c;
-    if (prev <= 0 || curr === prev) continue;
-    const pct = ((curr - prev) / prev) * 100;
-    if (!Number.isFinite(pct) || Math.abs(pct) < 2 || Math.abs(pct) > 600) {
-      continue;
-    }
-    scored.push({
-      id: it.id,
-      name: it.name,
-      icon: it.icon || "",
-      quality: it.quality ?? 1,
-      priceCopper: curr,
-      deltaPct: pct,
-      typeLabel: it.typeLabel,
-    });
-  }
-  scored.sort((a, b) => Math.abs(b.deltaPct) - Math.abs(a.deltaPct));
-  return scored.slice(0, limit);
-}
-
 export function WebNewsHomeView(props: {
   activeFlavor: string;
   activeRegion?: string;
@@ -135,7 +92,6 @@ export function WebNewsHomeView(props: {
   const [topPacks, setTopPacks] = useState<WebCommunityPackSummary[]>(
     () => props.initialData.topPacks,
   );
-  const [marketMovers, setMarketMovers] = useState<MarketMoverItem[]>([]);
   const [activeFilter, setActiveFilter] = useState<string>("all");
   const [newsFilter, setNewsFilter] = useState<string>("");
   const [loadingFlavor, setLoadingFlavor] = useState(false);
@@ -314,42 +270,6 @@ export function WebNewsHomeView(props: {
     };
   }, [flavor, region, props.initialData]);
 
-  // Client-side lightweight Market Movers fetch (keeps SSR TTFB ultra fast)
-  useEffect(() => {
-    let cancelled = false;
-    setMarketMovers([]);
-    void sharedClient
-      .listRealms()
-      .then((realms) => {
-        if (cancelled || realms.length === 0) return null;
-        const prefRegion = (props.activeRegion || "us").toLowerCase();
-        const target =
-          realms.find(
-            (r) =>
-              r.flavor === flavor &&
-              (r.region || "us").toLowerCase() === prefRegion,
-          ) ??
-          realms.find((r) => r.flavor === flavor) ??
-          realms[0];
-        if (!target) return null;
-        return sharedClient.getRealmMarket({
-          flavor: target.flavor,
-          region: target.region,
-          ruleset: target.ruleset,
-          realm: target.realm,
-          days: 7,
-        });
-      })
-      .then((snap) => {
-        if (cancelled || !snap?.items) return;
-        setMarketMovers(computeTopMarketMovers(snap.items, 6));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [flavor, props.activeRegion]);
-
   const filteredPosts = useMemo(() => {
     const q = newsFilter.trim().toLowerCase();
     const spec = UNIFIED_FILTERS.find((f) => f.id === activeFilter);
@@ -466,50 +386,6 @@ export function WebNewsHomeView(props: {
           </button>
         ))}
       </div>
-
-      {/* Live Market Movers Pulse Strip */}
-      {marketMovers.length > 0 && (
-        <div className="lf-pulse-strip" aria-label="Live market movers">
-          <span className="lf-pulse-label">
-            <span className="lf-pulse-dot" aria-hidden="true" />
-            AH Movers
-          </span>
-          {marketMovers.map((mv) => {
-            const up = mv.deltaPct >= 0;
-            return (
-              <Link
-                key={mv.id}
-                to="/{-$flavor}/codex/$kind/$id"
-                params={{ flavor: flInfo.slug, kind: "item", id: String(mv.id) }}
-                preload="intent"
-                className="lf-pulse-chip"
-              >
-                <WowItemTrigger
-                  itemId={mv.id}
-                  flavor={flavor}
-                  showIcon
-                  iconSize={20}
-                  seed={{
-                    name: mv.name,
-                    quality: mv.quality,
-                    icon: mv.icon,
-                    typeLabel: mv.typeLabel,
-                    marketCopper: mv.priceCopper,
-                  }}
-                >
-                  <span style={{ color: qualityHex(mv.quality) }}>
-                    {mv.name}
-                  </span>
-                </WowItemTrigger>
-                <span className={`lf-mover-delta ${up ? "up" : "down"}`}>
-                  {up ? "+" : ""}
-                  {mv.deltaPct.toFixed(0)}%
-                </span>
-              </Link>
-            );
-          })}
-        </div>
-      )}
 
       {/* Asymmetric 2-Column Consumer News & Reference Grid */}
       <div className="lf-news-layout">

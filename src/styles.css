@@ -6380,68 +6380,6 @@ body.lf-web-body button.primary:hover:not(:disabled) {
   box-shadow: none;
 }
 
-/* Live Market Movers Pulse Strip */
-.lf-pulse-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  margin-bottom: 20px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid var(--web-border);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.lf-pulse-strip::-webkit-scrollbar {
-  display: none;
-}
-
-.lf-pulse-label {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--web-edition-accent);
-  padding-right: 6px;
-  border-right: 1px solid var(--web-border);
-}
-
-.lf-pulse-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
-}
-
-.lf-pulse-chip {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 9px 3px 4px;
-  border-radius: 999px;
-  background: var(--web-surface);
-  border: 1px solid var(--web-border);
-  color: var(--web-ink);
-  font-size: 12px;
-  font-weight: 500;
-  text-decoration: none;
-  transition: border-color 0.12s ease, transform 0.12s ease, background 0.12s ease;
-}
-
-.lf-pulse-chip:hover {
-  border-color: var(--web-border-strong);
-  background: var(--web-surface-2);
-  transform: translateY(-1px);
-}
-
 .lf-mover-delta {
   font-size: 11px;
   font-weight: 700;
