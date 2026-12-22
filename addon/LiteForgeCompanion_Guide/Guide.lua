@@ -2685,12 +2685,27 @@ refreshGuideHUD = function()
     f.secFs:SetText("")
     f.mainFs:SetPoint("TOPLEFT", 8, -12)
     if lockedCount > 0 and nextLockedLvl then
+      local xpTip = ""
+      if isViewingPlayer and UnitXP and UnitXPMax then
+        local okX, curXp = pcall(UnitXP, "player")
+        local okM, maxXp = pcall(UnitXPMax, "player")
+        if okX and okM and type(curXp) == "number" and type(maxXp) == "number" and maxXp > 0 then
+          local rem = math.max(0, maxXp - curXp)
+          local pctLeft = math.floor((rem / maxXp) * 100 + 0.5)
+          if nextLockedLvl == recLvlCheck + 1 then
+            xpTip = string.format("\n|cFF94A3BCStay & grind ~%d XP (%d%% left) in your current zone to limit travel time.|r", rem, pctLeft)
+          else
+            xpTip = string.format("\n|cFF94A3BC~%d XP (%d%%) remaining to Lv %d.|r", rem, pctLeft, recLvlCheck + 1)
+          end
+        end
+      end
       f.mainFs:SetText(string.format(
-        "|cFFD4A853Level to %d|r — next %d guide step%s unlock at Lv %d (run a dungeon, grind mobs, or check Later queue).",
+        "|cFFD4A853Level to %d|r — next %d guide step%s unlock at Lv %d (grind locally, run a dungeon, or check Later queue).%s",
         nextLockedLvl,
         lockedCount,
         lockedCount == 1 and "" or "s",
-        nextLockedLvl
+        nextLockedLvl,
+        xpTip
       ))
     else
       f.mainFs:SetText(#deferredList > 0
@@ -2812,6 +2827,24 @@ refreshGuideHUD = function()
   end
   if activeStep.pnote and activeStep.pnote ~= "" then
     extraLines[#extraLines + 1] = "|cFFD4A853Tip: " .. activeStep.pnote .. "|r"
+  end
+
+  -- Class travel/teleport shortcuts & Hearthstone bind context on train/travel steps
+  if isViewingPlayer and (activeStep.cat == "train" or activeStep.cat == "travel") then
+    local clsLow = string.lower(tostring(activeCls or ""))
+    if activeStep.cat == "train" and clsLow == "druid" and recLvlCheck >= 10 then
+      extraLines[#extraLines + 1] = "|cFF42C77AShortcut: Cast Teleport: Moonglade for your Druid trainer & flight path.|r"
+    elseif activeStep.cat == "travel" and clsLow == "mage" and recLvlCheck >= 20 then
+      extraLines[#extraLines + 1] = "|cFF42C77AShortcut: Use Teleport to reach your capital trainer faster.|r"
+    elseif activeStep.cat == "travel" and clsLow == "shaman" and recLvlCheck >= 30 then
+      extraLines[#extraLines + 1] = "|cFF42C77AShortcut: Astral Recall returns you to your Hearth inn.|r"
+    end
+    if activeStep.cat == "train" and GetBindLocation then
+      local okB, bind = pcall(GetBindLocation)
+      if okB and type(bind) == "string" and bind ~= "" then
+        extraLines[#extraLines + 1] = "|cFF94A3BCHearthstone set to: " .. bind .. "|r"
+      end
+    end
   end
 
   if #extraLines > 0 then
