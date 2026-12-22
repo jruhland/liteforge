@@ -6222,38 +6222,46 @@ pub async fn search_codex(
         );
     }
 
-    let results = if let Some(client) = pg::get_client().await {
-        let mut results = query_codex_search_with_slot(
-            &client,
-            &flavor,
-            &q.q,
-            &kind,
-            &q.zone,
-            q.slot,
-            limit,
-            q.include_unverified,
-        )
-        .await;
-        // Skip extra market price query for tiny autocomplete dropdowns (Omnibar `limit <= 10`).
-        if limit > 10 {
-            let item_ids: Vec<i64> = results
-                .iter()
-                .filter(|h| h.kind == "item")
-                .map(|h| h.id)
-                .collect();
-            if !item_ids.is_empty() {
-                let price_map = lookup_latest_market_prices(&client, &flavor, &item_ids).await;
-                for h in results.iter_mut() {
-                    if h.kind == "item" {
-                        h.market_copper = price_map.get(&h.id).copied();
-                    }
+    let Some(client) = pg::get_client().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(CodexSearchResponse {
+                flavor,
+                query: q.q,
+                kind,
+                results: Vec::new(),
+            }),
+        );
+    };
+
+    let mut results = query_codex_search_with_slot(
+        &client,
+        &flavor,
+        &q.q,
+        &kind,
+        &q.zone,
+        q.slot,
+        limit,
+        q.include_unverified,
+    )
+    .await;
+    // Skip extra market price query for tiny autocomplete dropdowns (Omnibar `limit <= 10`).
+    if limit > 10 {
+        let item_ids: Vec<i64> = results
+            .iter()
+            .filter(|h| h.kind == "item")
+            .map(|h| h.id)
+            .collect();
+        if !item_ids.is_empty() {
+            let price_map = lookup_latest_market_prices(&client, &flavor, &item_ids).await;
+            for h in results.iter_mut() {
+                if h.kind == "item" {
+                    h.market_copper = price_map.get(&h.id).copied();
                 }
             }
         }
-        results
-    } else {
-        Vec::new()
-    };
+    }
 
     let resp = CodexSearchResponse {
         flavor,
