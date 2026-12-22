@@ -16,11 +16,28 @@ local function captureReputationsAndPvp()
   if not rec then return end
   if type(rec.armory) ~= "table" then rec.armory = {} end
 
-  -- 1. Reputations (skip header rows)
-  if GetNumFactions and GetFactionInfo then
+  -- 1. Reputations (supports both Classic GetFactionInfo and modern C_Reputation.GetFactionDataByIndex)
+  local reputations = {}
+  if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
+    local okF, numFactions = pcall(C_Reputation.GetNumFactions)
+    if okF and type(numFactions) == "number" and numFactions > 0 then
+      for fi = 1, math.min(numFactions, 150) do
+        local okFd, fd = pcall(C_Reputation.GetFactionDataByIndex, fi)
+        if okFd and type(fd) == "table" and not fd.isHeader and type(fd.name) == "string" and fd.name ~= "" then
+          reputations[#reputations + 1] = {
+            name = fd.name,
+            standingId = math.floor(tonumber(fd.reaction) or 4),
+            barMin = math.floor(tonumber(fd.currentReactionThreshold) or 0),
+            barMax = math.floor(tonumber(fd.nextReactionThreshold) or 0),
+            barValue = math.floor(tonumber(fd.currentStanding) or 0),
+          }
+        end
+      end
+    end
+  end
+  if #reputations == 0 and GetNumFactions and GetFactionInfo then
     local okF, numFactions = pcall(GetNumFactions)
     if okF and type(numFactions) == "number" and numFactions > 0 then
-      local reputations = {}
       for fi = 1, math.min(numFactions, 150) do
         local okFi, fName, _, standingId, barMin, barMax, barValue, _, _, isHeader = pcall(GetFactionInfo, fi)
         if okFi and not isHeader and type(fName) == "string" and fName ~= "" then
@@ -33,10 +50,10 @@ local function captureReputationsAndPvp()
           }
         end
       end
-      if #reputations > 0 then
-        rec.armory.reputations = reputations
-      end
     end
+  end
+  if #reputations > 0 then
+    rec.armory.reputations = reputations
   end
 
   -- 2. PvP Rank & Honor Summary

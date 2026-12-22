@@ -4804,7 +4804,21 @@ function ArmoryReputationsAndPvpPanel({
     );
   }, [reps, repQuery]);
 
-  if (!hasPvp && reps.length === 0) return null;
+  if (!hasPvp && reps.length === 0) {
+    return (
+      <div className="lf-armory-rep-pvp-wrap">
+        <section className="lf-armory-rep-card">
+          <div className="lf-armory-panel-head">
+            <h3>Reputations &amp; PvP Standing</h3>
+          </div>
+          <p className="meta" style={{ margin: "6px 0 0", lineHeight: 1.5 }}>
+            Not synced yet. Battle.net doesn&apos;t expose Forever reputations or PvP standing — enable{" "}
+            <strong>LiteForgeCompanion_Armory</strong> in-game and keep LiteForge Desktop running to sync automatically.
+          </p>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="lf-armory-rep-pvp-wrap">
