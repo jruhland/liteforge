@@ -22,7 +22,7 @@ const POLL_INTERVAL_SECS: u64 = 6 * 60 * 60; // 6 hours
 const INITIAL_DELAY_SECS: u64 = 60;
 const CHUNK_SIZE: usize = 500;
 /// Bump when adding new DB2 tables so existing builds re-enrich automatically.
-const WAGO_SCHEMA_VERSION: i64 = 3;
+const WAGO_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -709,8 +709,30 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
             )
             .await;
         }
+        let mut recipes_synced = 0i64;
+        if let Some(csv) = fetch_db2_csv(&state.http, "SpellEffect", &product, &latest_build).await {
+            let fl = flavor.clone();
+            recipes_synced = run_chunked_csv(
+                state,
+                csv,
+                &["spellid", "effect", "effectitemtype"],
+                move |db, idx, chunk| reconcile_spell_effect_recipes_chunk(db, &fl, idx, chunk, now),
+            )
+            .await;
+        }
+        let mut reagents_synced = 0i64;
+        if let Some(csv) = fetch_db2_csv(&state.http, "SpellReagents", &product, &latest_build).await {
+            let fl = flavor.clone();
+            reagents_synced = run_chunked_csv(
+                state,
+                csv,
+                &["spellid", "reagent_0"],
+                move |db, idx, chunk| reconcile_spell_reagents_chunk(db, &fl, idx, chunk),
+            )
+            .await;
+        }
 
-        if items_synced > 0 || spells_synced > 0 || areas_synced > 0 {
+        if items_synced > 0 || spells_synced > 0 || areas_synced > 0 || recipes_synced > 0 || reagents_synced > 0 {
             let db = state.codex_db.lock().expect("codex_db mutex poisoned");
             let _ = db.execute(
                 "INSERT INTO wago_sync_state (product, flavor, last_build, items_synced, spells_synced, synced_at, schema_version)
@@ -736,7 +758,7 @@ pub async fn sync_all_wago_products(state: &Arc<AppState>) {
                 "[wago-sync] {product} ({flavor}) build {latest_build} (v{WAGO_SCHEMA_VERSION}): \
                  {items_synced} items (+{item_meta_updated} meta), \
                  {spells_synced} spells (+{spell_icons_updated} icons, +{spell_levels_updated} levels), \
-                 {areas_synced} areas"
+                 {areas_synced} areas, {recipes_synced} recipes, {reagents_synced} reagents"
             );
         }
     }
@@ -815,6 +837,130 @@ pub async fn get_wago_sync_status(State(state): State<Arc<AppState>>) -> impl In
             "products": rows,
         })),
     )
+}
+
+/// Reconciles `SpellEffect` DB2 CSV (`Effect == 24` CREATE_ITEM) into `codex_recipes`.
+pub fn reconcile_spell_effect_recipes_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    lines: &[&str],
+    now: i64,
+) -> rusqlite::Result<i64> {
+    let i_spell = match idx.get("spellid") {
+        Some(&i) => i,
+        None => return Ok(0),
+    };
+    let i_eff = match idx.get("effect") {
+        Some(&i) => i,
+        None => return Ok(0),
+    };
+    let i_item = match idx.get("effectitemtype") {
+        Some(&i) => i,
+        None => return Ok(0),
+    };
+    let i_bp = idx
+        .get("effectbasepointsf")
+        .or_else(|| idx.get("effectbasepoints"))
+        .copied();
+
+    let tx = conn.transaction()?;
+    let mut synced = 0i64;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO codex_recipes (flavor, spell_id, name, profession, output_item_id, output_count, updated_at)
+             VALUES (
+                ?1, ?2,
+                COALESCE((SELECT name FROM codex_spells WHERE flavor = ?1 AND spell_id = ?2 LIMIT 1), 'Recipe #' || ?2),
+                '',
+                ?3,
+                ?4,
+                ?5
+             )
+             ON CONFLICT(flavor, spell_id) DO UPDATE SET
+                output_item_id = CASE WHEN excluded.output_item_id > 0 THEN excluded.output_item_id ELSE codex_recipes.output_item_id END,
+                output_count = CASE WHEN excluded.output_count > 0 THEN excluded.output_count ELSE codex_recipes.output_count END,
+                updated_at = excluded.updated_at",
+        )?;
+        for line in lines {
+            let cols = parse_csv_line(line);
+            let eff: i64 = cols.get(i_eff).and_then(|s| s.parse().ok()).unwrap_or(0);
+            if eff != 24 {
+                continue;
+            }
+            let spell_id: i64 = cols.get(i_spell).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let item_id: i64 = cols.get(i_item).and_then(|s| s.parse().ok()).unwrap_or(0);
+            if spell_id <= 0 || item_id <= 0 {
+                continue;
+            }
+            let raw_bp: i64 = i_bp
+                .and_then(|c| cols.get(c))
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|v| v.round() as i64)
+                .unwrap_or(0);
+            let output_count = (raw_bp + 1).max(1);
+            stmt.execute(params![flavor, spell_id, item_id, output_count, now])?;
+            synced += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(synced)
+}
+
+/// Reconciles `SpellReagents` DB2 CSV into `codex_recipe_reagents`.
+pub fn reconcile_spell_reagents_chunk(
+    conn: &mut Connection,
+    flavor: &str,
+    idx: &HashMap<String, usize>,
+    lines: &[&str],
+) -> rusqlite::Result<i64> {
+    let i_spell = match idx.get("spellid") {
+        Some(&i) => i,
+        None => return Ok(0),
+    };
+    let mut pairs: Vec<(usize, Option<usize>)> = Vec::new();
+    for slot in 0..8 {
+        if let Some(&ri) = idx.get(&format!("reagent_{slot}")) {
+            let ci = idx.get(&format!("reagentcount_{slot}")).copied();
+            pairs.push((ri, ci));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(0);
+    }
+
+    let tx = conn.transaction()?;
+    let mut synced = 0i64;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO codex_recipe_reagents (flavor, spell_id, item_id, count)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(flavor, spell_id, item_id) DO UPDATE SET
+                count = excluded.count",
+        )?;
+        for line in lines {
+            let cols = parse_csv_line(line);
+            let spell_id: i64 = cols.get(i_spell).and_then(|s| s.parse().ok()).unwrap_or(0);
+            if spell_id <= 0 {
+                continue;
+            }
+            for &(ri, ci) in &pairs {
+                let item_id: i64 = cols.get(ri).and_then(|s| s.parse().ok()).unwrap_or(0);
+                if item_id <= 0 {
+                    continue;
+                }
+                let count: i64 = ci
+                    .and_then(|c| cols.get(c))
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                stmt.execute(params![flavor, spell_id, item_id, count])?;
+                synced += 1;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(synced)
 }
 
 #[cfg(test)]

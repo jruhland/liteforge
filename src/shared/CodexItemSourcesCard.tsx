@@ -8,6 +8,7 @@ import { WowItemTrigger } from "./WowTooltip";
 type SourceTab =
   | "dropped"
   | "quest"
+  | "objective"
   | "vendor"
   | "container"
   | "crafted"
@@ -42,6 +43,7 @@ export function CodexItemSourcesCard({
     () => ({
       dropped: item.droppedBy?.length ?? 0,
       quest: item.rewardFromQuests?.length ?? 0,
+      objective: item.objectiveOfQuests?.length ?? 0,
       vendor: item.soldBy?.length ?? 0,
       container: item.containedIn?.length ?? 0,
       crafted: item.craftedBy?.length ?? 0,
@@ -54,6 +56,7 @@ export function CodexItemSourcesCard({
     const all: Array<{ id: SourceTab; label: string; count: number }> = [
       { id: "dropped", label: "Dropped By", count: counts.dropped },
       { id: "quest", label: "Quest Reward", count: counts.quest },
+      { id: "objective", label: "Objective Of", count: counts.objective },
       { id: "vendor", label: "Sold By", count: counts.vendor },
       { id: "container", label: "Contained In", count: counts.container },
       { id: "crafted", label: "Crafted By", count: counts.crafted },
@@ -111,7 +114,7 @@ export function CodexItemSourcesCard({
           observed for this item yet. Play with{" "}
           <strong>LiteForge Companion</strong> to populate sources automatically.
         </p>
-      ) : currentTab === "quest" ? (
+      ) : currentTab === "quest" || currentTab === "objective" ? (
         <table className="lf-data-table">
           <thead>
             <tr>
@@ -121,7 +124,10 @@ export function CodexItemSourcesCard({
             </tr>
           </thead>
           <tbody>
-            {item.rewardFromQuests.map((rq) => {
+            {(currentTab === "quest"
+              ? item.rewardFromQuests
+              : (item.objectiveOfQuests ?? [])
+            ).map((rq) => {
               const href = buildCodexPath(flavor, { kind: "quest", id: rq.id });
               return (
                 <tr key={rq.id}>

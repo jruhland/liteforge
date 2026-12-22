@@ -329,6 +329,7 @@ export interface CodexItemDetail {
   market: CodexMarketPriceSummary | null;
   startsQuest: CodexQuestRef | null;
   rewardFromQuests: CodexQuestRef[];
+  objectiveOfQuests?: CodexQuestRef[];
   droppedBy: CodexDropSource[];
   containedIn?: CodexObjectDropSource[];
   soldBy: CodexVendorSource[];

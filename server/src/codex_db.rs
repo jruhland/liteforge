@@ -490,6 +490,8 @@ pub struct CodexItemDetail {
     pub market: Option<CodexMarketPriceSummary>,
     pub starts_quest: Option<CodexQuestRef>,
     pub reward_from_quests: Vec<CodexQuestRef>,
+    #[serde(default)]
+    pub objective_of_quests: Vec<CodexQuestRef>,
     pub dropped_by: Vec<CodexDropSource>,
     pub contained_in: Vec<CodexObjectDropSource>,
     pub sold_by: Vec<CodexVendorSource>,
@@ -4060,6 +4062,28 @@ fn query_item_recipes(
     flavor: &str,
     item_id: i64,
 ) -> (Vec<CodexRecipeSummary>, Vec<CodexRecipeSummary>) {
+    let (mut crafted_by, mut reagent_for) = query_item_recipes_for_flavor(codex_conn, market_conn, flavor, item_id);
+    // Fallback: for non-custom WoW Forever items (< 50,000), inherit Classic Era DB2 recipes
+    // when Forever-specific crowdsourced recipe observations haven't been logged yet.
+    if flavor == "forever" && item_id < 50_000 && (crafted_by.is_empty() || reagent_for.is_empty()) {
+        let (era_crafted, era_reagent) =
+            query_item_recipes_for_flavor(codex_conn, market_conn, "classic_era", item_id);
+        if crafted_by.is_empty() && !era_crafted.is_empty() {
+            crafted_by = era_crafted;
+        }
+        if reagent_for.is_empty() && !era_reagent.is_empty() {
+            reagent_for = era_reagent;
+        }
+    }
+    (crafted_by, reagent_for)
+}
+
+fn query_item_recipes_for_flavor(
+    codex_conn: &Connection,
+    market_conn: Option<&Connection>,
+    flavor: &str,
+    item_id: i64,
+) -> (Vec<CodexRecipeSummary>, Vec<CodexRecipeSummary>) {
     let mut crafted_by = Vec::new();
     if let Ok(mut stmt) = codex_conn.prepare(
         "SELECT spell_id, name, profession, output_item_id, output_count
@@ -4344,6 +4368,42 @@ pub fn query_item_detail(
         .filter_map(|qid| load_quest_ref(conn, flavor, qid))
         .collect();
 
+    // Normalized bidirectional lookup: quests where this item is an objective / required item
+    let mut obj_qids: Vec<i64> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT quest_id FROM codex_quest_items
+         WHERE flavor = ?1 AND item_id = ?2 AND role = 'objective'
+         LIMIT 25",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![flavor, item_id], |r| r.get::<_, i64>(0)) {
+            obj_qids = rows.flatten().collect();
+        }
+    }
+    let item_name_trimmed = row.0.trim();
+    if obj_qids.len() < 25 && item_name_trimmed.len() >= 5 {
+        let like_pat = format!("%{}%", item_name_trimmed.replace('%', "\\%").replace('_', "\\_"));
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT quest_id FROM codex_quests
+             WHERE flavor = ?1 AND objectives LIKE ?2 ESCAPE '\\'
+             LIMIT 25",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![flavor, like_pat], |r| r.get::<_, i64>(0)) {
+                for qid in rows.flatten() {
+                    if !obj_qids.contains(&qid) {
+                        obj_qids.push(qid);
+                        if obj_qids.len() >= 25 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let objective_of_quests: Vec<CodexQuestRef> = obj_qids
+        .into_iter()
+        .filter_map(|qid| load_quest_ref(conn, flavor, qid))
+        .collect();
+
     // Join latest Market AH candles & multi-realm prices from persistent market.db if available
     let market = market_conn.and_then(|mconn| query_codex_item_market_summary(mconn, flavor, item_id));
 
@@ -4503,6 +4563,7 @@ pub fn query_item_detail(
         market,
         starts_quest,
         reward_from_quests,
+        objective_of_quests,
         dropped_by,
         contained_in,
         sold_by,
