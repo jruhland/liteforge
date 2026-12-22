@@ -314,27 +314,45 @@ async fn reconcile_item_sparse_csv_pg(
                     'start_quest_id', CASE WHEN COALESCE((EXCLUDED.data->>'start_quest_id')::bigint, 0) > 0 THEN EXCLUDED.data->'start_quest_id' ELSE NULL END,
                     'description',    CASE WHEN COALESCE(EXCLUDED.data->>'description', '') <> '' THEN EXCLUDED.data->'description' ELSE NULL END
                 )),
-                updated_at = EXCLUDED.updated_at",
+                updated_at = EXCLUDED.updated_at
+            WHERE codex_entries.name IS DISTINCT FROM EXCLUDED.name
+               OR codex_entries.name_lower IS DISTINCT FROM EXCLUDED.name_lower
+               OR codex_entries.data IS DISTINCT FROM (
+                   codex_entries.data || jsonb_strip_nulls(jsonb_build_object(
+                       'quality',        CASE WHEN COALESCE((EXCLUDED.data->>'quality')::bigint, 0) > 0 THEN EXCLUDED.data->'quality' ELSE NULL END,
+                       'item_level',     CASE WHEN COALESCE((EXCLUDED.data->>'item_level')::bigint, 0) > 0 THEN EXCLUDED.data->'item_level' ELSE NULL END,
+                       'req_level',      CASE WHEN COALESCE((EXCLUDED.data->>'req_level')::bigint, 0) > 0 THEN EXCLUDED.data->'req_level' ELSE NULL END,
+                       'sell_copper',    CASE WHEN COALESCE((EXCLUDED.data->>'sell_copper')::bigint, 0) > 0 THEN EXCLUDED.data->'sell_copper' ELSE NULL END,
+                       'buy_copper',     CASE WHEN COALESCE((EXCLUDED.data->>'buy_copper')::bigint, 0) > 0 THEN EXCLUDED.data->'buy_copper' ELSE NULL END,
+                       'bonding',        CASE WHEN COALESCE((EXCLUDED.data->>'bonding')::bigint, 0) > 0 THEN EXCLUDED.data->'bonding' ELSE NULL END,
+                       'stackable',      CASE WHEN COALESCE((EXCLUDED.data->>'stackable')::bigint, 0) > 1 THEN EXCLUDED.data->'stackable' ELSE NULL END,
+                       'inventory_type', CASE WHEN COALESCE((EXCLUDED.data->>'inventory_type')::bigint, 0) > 0 THEN EXCLUDED.data->'inventory_type' ELSE NULL END,
+                       'item_set_id',    CASE WHEN COALESCE((EXCLUDED.data->>'item_set_id')::bigint, 0) > 0 THEN EXCLUDED.data->'item_set_id' ELSE NULL END,
+                       'start_quest_id', CASE WHEN COALESCE((EXCLUDED.data->>'start_quest_id')::bigint, 0) > 0 THEN EXCLUDED.data->'start_quest_id' ELSE NULL END,
+                       'description',    CASE WHEN COALESCE(EXCLUDED.data->>'description', '') <> '' THEN EXCLUDED.data->'description' ELSE NULL END
+                   ))
+               )",
         );
 
         match client.execute(sql.as_str(), &params).await {
-            Ok(_) => {
-                let ids: Vec<i64> = rows.iter().map(|(id, ..)| *id).collect();
-                codex_db::record_item_revisions_batch(&client, flavor, &ids, Some(build_tag), now)
-                    .await;
-                // Record item --starts--> quest edges directly into codex_edges
-                let _ = client
-                    .execute(
-                        "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-                         SELECT flavor, 'item', entry_id, 'starts', 'quest', (data->>'start_quest_id')::bigint, 1, 0, '{}'::jsonb, $3
-                         FROM codex_entries
-                         WHERE flavor = $1 AND entry_type = 'item' AND entry_id = ANY($2)
-                           AND COALESCE((data->>'start_quest_id')::bigint, 0) > 0
-                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
-                            updated_at = EXCLUDED.updated_at",
-                        &[&flavor, &ids, &now],
-                    )
-                    .await;
+            Ok(affected) => {
+                if affected > 0 {
+                    let ids: Vec<i64> = rows.iter().map(|(id, ..)| *id).collect();
+                    codex_db::record_item_revisions_batch(&client, flavor, &ids, Some(build_tag), now)
+                        .await;
+                    // Record item --starts--> quest edges directly into codex_edges
+                    let _ = client
+                        .execute(
+                            "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+                             SELECT flavor, 'item', entry_id, 'starts', 'quest', (data->>'start_quest_id')::bigint, 1, 0, '{}'::jsonb, $3
+                             FROM codex_entries
+                             WHERE flavor = $1 AND entry_type = 'item' AND entry_id = ANY($2)
+                               AND COALESCE((data->>'start_quest_id')::bigint, 0) > 0
+                             ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO NOTHING",
+                            &[&flavor, &ids, &now],
+                        )
+                        .await;
+                }
                 total += rows.len() as i64;
             }
             Err(e) => {
@@ -512,37 +530,13 @@ async fn reconcile_spell_name_csv_pg(flavor: &str, csv: &str, now: i64) -> i64 {
             " ON CONFLICT (flavor, entry_type, entry_id) DO UPDATE SET
                 name       = EXCLUDED.name,
                 name_lower = EXCLUDED.name_lower,
-                updated_at = EXCLUDED.updated_at",
+                updated_at = EXCLUDED.updated_at
+            WHERE codex_entries.name IS DISTINCT FROM EXCLUDED.name
+               OR codex_entries.name_lower IS DISTINCT FROM EXCLUDED.name_lower",
         );
 
         match client.execute(sql.as_str(), &params).await {
             Ok(_) => {
-                let ids: Vec<i64> = rows.iter().map(|(id, ..)| *id).collect();
-                // Write area --child_of--> area and area --in_map--> map graph edges
-                let _ = client
-                    .execute(
-                        "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-                         SELECT flavor, 'area', entry_id, 'child_of', 'area', (data->>'parent_area_id')::bigint, 1, 0, '{}'::jsonb, $3
-                         FROM codex_entries
-                         WHERE flavor = $1 AND entry_type = 'area' AND entry_id = ANY($2)
-                           AND COALESCE((data->>'parent_area_id')::bigint, 0) > 0
-                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
-                            updated_at = EXCLUDED.updated_at",
-                        &[&flavor, &ids, &now],
-                    )
-                    .await;
-                let _ = client
-                    .execute(
-                        "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-                         SELECT flavor, 'area', entry_id, 'in_map', 'map', (data->>'continent_id')::bigint, 1, 0, '{}'::jsonb, $3
-                         FROM codex_entries
-                         WHERE flavor = $1 AND entry_type = 'area' AND entry_id = ANY($2)
-                           AND (data->>'continent_id') IS NOT NULL
-                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
-                            updated_at = EXCLUDED.updated_at",
-                        &[&flavor, &ids, &now],
-                    )
-                    .await;
                 total += rows.len() as i64;
             }
             Err(e) => {
@@ -820,37 +814,40 @@ async fn reconcile_area_table_csv_pg(flavor: &str, csv: &str, now: i64) -> i64 {
                 name_lower = EXCLUDED.name_lower,
                 zone_name  = EXCLUDED.zone_name,
                 data       = codex_entries.data || EXCLUDED.data,
-                updated_at = EXCLUDED.updated_at",
+                updated_at = EXCLUDED.updated_at
+            WHERE codex_entries.name IS DISTINCT FROM EXCLUDED.name
+               OR codex_entries.zone_name IS DISTINCT FROM EXCLUDED.zone_name
+               OR codex_entries.data IS DISTINCT FROM (codex_entries.data || EXCLUDED.data)",
         );
 
         match client.execute(sql.as_str(), &params).await {
-            Ok(_) => {
-                let ids: Vec<i64> = rows.iter().map(|(id, ..)| *id).collect();
-                // Write area --child_of--> area and area --in_map--> map graph edges
-                let _ = client
-                    .execute(
-                        "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-                         SELECT flavor, 'area', entry_id, 'child_of', 'area', (data->>'parent_area_id')::bigint, 1, 0, '{}'::jsonb, $3
-                         FROM codex_entries
-                         WHERE flavor = $1 AND entry_type = 'area' AND entry_id = ANY($2)
-                           AND COALESCE((data->>'parent_area_id')::bigint, 0) > 0
-                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
-                            updated_at = EXCLUDED.updated_at",
-                        &[&flavor, &ids, &now],
-                    )
-                    .await;
-                let _ = client
-                    .execute(
-                        "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
-                         SELECT flavor, 'area', entry_id, 'in_map', 'map', (data->>'continent_id')::bigint, 1, 0, '{}'::jsonb, $3
-                         FROM codex_entries
-                         WHERE flavor = $1 AND entry_type = 'area' AND entry_id = ANY($2)
-                           AND (data->>'continent_id') IS NOT NULL
-                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
-                            updated_at = EXCLUDED.updated_at",
-                        &[&flavor, &ids, &now],
-                    )
-                    .await;
+            Ok(affected) => {
+                if affected > 0 {
+                    let ids: Vec<i64> = rows.iter().map(|(id, ..)| *id).collect();
+                    // Write area --child_of--> area and area --in_map--> map graph edges
+                    let _ = client
+                        .execute(
+                            "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+                             SELECT flavor, 'area', entry_id, 'child_of', 'area', (data->>'parent_area_id')::bigint, 1, 0, '{}'::jsonb, $3
+                             FROM codex_entries
+                             WHERE flavor = $1 AND entry_type = 'area' AND entry_id = ANY($2)
+                               AND COALESCE((data->>'parent_area_id')::bigint, 0) > 0
+                             ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO NOTHING",
+                            &[&flavor, &ids, &now],
+                        )
+                        .await;
+                    let _ = client
+                        .execute(
+                            "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+                             SELECT flavor, 'area', entry_id, 'in_map', 'map', (data->>'continent_id')::bigint, 1, 0, '{}'::jsonb, $3
+                             FROM codex_entries
+                             WHERE flavor = $1 AND entry_type = 'area' AND entry_id = ANY($2)
+                               AND (data->>'continent_id') IS NOT NULL
+                             ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO NOTHING",
+                            &[&flavor, &ids, &now],
+                        )
+                        .await;
+                }
                 total += rows.len() as i64;
             }
             Err(e) => {
