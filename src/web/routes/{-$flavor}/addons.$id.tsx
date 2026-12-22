@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { DownloadIcon, PackageIcon } from "../../../icons";
 import { resolveApiBase } from "../../../shared/client";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
+import { safeExternalHref, sanitizeClientHtml } from "../../../shared/safeUrl";
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
@@ -174,22 +175,27 @@ function AddonDetailRouteComponent() {
 
               {detail.screenshots && detail.screenshots.length > 0 && (
                 <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 4 }}>
-                  {detail.screenshots.map((sc, i) => (
-                    <a
-                      key={`${sc.url}:${i}`}
-                      href={sc.url || sc.thumbnailUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ flexShrink: 0 }}
-                    >
-                      <img
-                        src={sc.thumbnailUrl || sc.url}
-                        alt={sc.title || detail.name}
-                        loading="lazy"
-                        style={{ height: 120, borderRadius: 8, border: "1px solid var(--border)" }}
-                      />
-                    </a>
-                  ))}
+                  {detail.screenshots.map((sc, i) => {
+                    const href = safeExternalHref(sc.url || sc.thumbnailUrl);
+                    const imgSrc = safeExternalHref(sc.thumbnailUrl || sc.url);
+                    if (!href || !imgSrc) return null;
+                    return (
+                      <a
+                        key={`${sc.url}:${i}`}
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ flexShrink: 0 }}
+                      >
+                        <img
+                          src={imgSrc}
+                          alt={sc.title || detail.name}
+                          loading="lazy"
+                          style={{ height: 120, borderRadius: 8, border: "1px solid var(--border)" }}
+                        />
+                      </a>
+                    );
+                  })}
                 </div>
               )}
 
@@ -204,7 +210,9 @@ function AddonDetailRouteComponent() {
                     lineHeight: 1.62,
                     overflowX: "auto",
                   }}
-                  dangerouslySetInnerHTML={{ __html: detail.descriptionHtml }}
+                  dangerouslySetInnerHTML={{
+                    __html: sanitizeClientHtml(detail.descriptionHtml),
+                  }}
                 />
               )}
 

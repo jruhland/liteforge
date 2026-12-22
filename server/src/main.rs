@@ -1052,10 +1052,19 @@ async fn proxy_tanstack_ssr(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|c| c.contains("lf_session="));
 
-    let pq = uri
+    let raw_pq = uri
         .path_and_query()
         .map(|v| v.as_str())
         .unwrap_or_else(|| uri.path());
+    let pq = if raw_pq.starts_with('/')
+        && !raw_pq.starts_with("//")
+        && !raw_pq.contains('\\')
+        && !raw_pq.chars().any(|c| c.is_control())
+    {
+        raw_pq
+    } else {
+        "/"
+    };
     let target_url = format!("{}{}", state.ssr_origin, pq);
     let nonce = packs_auth::random_hex(16);
     let is_https = security::is_https_or_production(&headers);
@@ -1147,9 +1156,13 @@ async fn proxy_tanstack_ssr(
         {
             "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
         } else {
-            "no-cache"
+            "private, no-cache, no-store"
         };
         out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
+        out_headers.insert(
+            header::VARY,
+            HeaderValue::from_static("Cookie, Accept-Encoding"),
+        );
     }
 
     let stream_body = Body::from_stream(ssr_resp.bytes_stream());

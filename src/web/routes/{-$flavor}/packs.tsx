@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
+import { sanitizeSearchText } from "../../../shared/safeUrl";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
 import { WebPacksView } from "../../../shared/WebPacksView";
 import { useWebShell } from "../../shellContext";
@@ -11,17 +12,17 @@ interface PacksSearchParams {
 }
 
 export const Route = createFileRoute("/{-$flavor}/packs")({
-  validateSearch: (search: Record<string, unknown>): PacksSearchParams => ({
-    ...(typeof search.q === "string" && search.q.trim()
-      ? { q: search.q.trim() }
-      : {}),
-    ...(typeof search.kind === "string" && search.kind.trim()
-      ? { kind: search.kind.trim() }
-      : {}),
-    ...(search.scope === "guild" || search.scope === "mine"
-      ? { scope: search.scope }
-      : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): PacksSearchParams => {
+    const q = sanitizeSearchText(search.q, 120);
+    const kind = sanitizeSearchText(search.kind, 32);
+    return {
+      ...(q ? { q } : {}),
+      ...(kind ? { kind } : {}),
+      ...(search.scope === "guild" || search.scope === "mine"
+        ? { scope: search.scope }
+        : {}),
+    };
+  },
   loaderDeps: ({ search }) => ({
     q: search.q ?? "",
     kind: search.kind ?? "all",

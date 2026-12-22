@@ -1,5 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { AccountProvider } from "../../shared/AccountContext";
+import {
+  safeInternalPath,
+  safeJsonLd,
+  sanitizeSearchText,
+} from "../../shared/safeUrl";
 import { LiteForgeErrorBoundary, LiteForgeNotFound } from "../routerError";
 import {
   createRootRouteWithContext,
@@ -241,7 +246,7 @@ function RootComponent() {
 }
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
-  const jsonLd = JSON.stringify({
+  const jsonLd = safeJsonLd({
     "@context": "https://schema.org",
     "@graph": [
       {
@@ -432,9 +437,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     kind: "all" | "item" | "spell" | "quest" | "npc" | "object" | "guide";
     term: string;
   } {
-    const m = raw.trim().match(/^(item|quest|spell|npc|object|guide):\s*(.*)$/i);
+    const clean = sanitizeSearchText(raw, 120);
+    const m = clean.match(/^(item|quest|spell|npc|object|guide):\s*(.*)$/i);
     if (!m) {
-      return { kind: "all", term: raw.trim() };
+      return { kind: "all", term: clean };
     }
     return {
       kind: m[1].toLowerCase() as
@@ -444,7 +450,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         | "npc"
         | "object"
         | "guide",
-      term: m[2].trim(),
+      term: sanitizeSearchText(m[2], 120),
     };
   }
 
@@ -453,10 +459,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     const parts = stripFlavorSubParts(location.pathname);
     if ((parts[0] || "").toLowerCase() === "codex" && parts.length === 1) {
       const sp = new URLSearchParams(location.searchStr || "");
-      const urlQ = sp.get("q") || "";
-      const urlKind = (sp.get("kind") || "").toLowerCase();
+      const urlQ = sanitizeSearchText(sp.get("q") || "", 120);
+      const urlKind = sanitizeSearchText(sp.get("kind") || "", 24).toLowerCase();
       const formatted =
-        urlQ && urlKind && urlKind !== "all" && urlKind !== "area"
+        urlQ && ["item", "quest", "spell", "npc", "object"].includes(urlKind)
           ? `${urlKind}: ${urlQ}`
           : urlQ;
       setOmniQuery(formatted);
@@ -609,10 +615,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     topSection === "npc" ||
     topSection === "object";
 
-  const returnToPath =
-    location.href && location.href.startsWith("/")
-      ? location.href
-      : location.pathname || "/";
+  const returnToPath = safeInternalPath(
+    location.href || location.pathname,
+    "/",
+  );
   const loginUrl = sharedClient.getWebServerLoginUrl(returnToPath);
   const bnetAuthorizeUrl = sharedClient.getWebBnetAuthorizeUrl(returnToPath);
 

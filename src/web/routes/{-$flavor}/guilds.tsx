@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { resolveApiBase } from "../../../shared/client";
+import { sanitizeSearchText } from "../../../shared/safeUrl";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
 import {
   WebGuildRankingsView,
@@ -28,21 +29,21 @@ async function fetchGuildRankings(flavor: string): Promise<GuildKillRankingRow[]
 }
 
 export const Route = createFileRoute("/{-$flavor}/guilds")({
-  validateSearch: (search: Record<string, unknown>): GuildsSearchParams => ({
-    ...(search.tab === "lfg" ? { tab: "lfg" } : {}),
-    ...(typeof search.q === "string" && search.q.trim()
-      ? { q: search.q.trim() }
-      : {}),
-    ...(search.faction === "alliance" || search.faction === "horde"
-      ? { faction: search.faction }
-      : {}),
-    ...(typeof search.realm === "string" && search.realm.trim()
-      ? { realm: search.realm.trim() }
-      : {}),
-    ...(search.role === "tank" || search.role === "healer" || search.role === "dps"
-      ? { role: search.role }
-      : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): GuildsSearchParams => {
+    const q = sanitizeSearchText(search.q, 100);
+    const realm = sanitizeSearchText(search.realm, 64);
+    return {
+      ...(search.tab === "lfg" ? { tab: "lfg" } : {}),
+      ...(q ? { q } : {}),
+      ...(search.faction === "alliance" || search.faction === "horde"
+        ? { faction: search.faction }
+        : {}),
+      ...(realm ? { realm } : {}),
+      ...(search.role === "tank" || search.role === "healer" || search.role === "dps"
+        ? { role: search.role }
+        : {}),
+    };
+  },
   head: ({ params }) => {
     const flLabel = getFlavorInfo(resolveRouteFlavor(params.flavor) ?? "forever").label;
     return buildOgMeta({

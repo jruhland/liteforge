@@ -33,9 +33,9 @@ pub const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 pub const PERMISSIONS_POLICY_VALUE: &str =
     "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
 
-const SPA_CSP_HTTPS: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*; upgrade-insecure-requests";
+const SPA_CSP_HTTPS: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev https://liteforge-market.fly.dev https://liteforge.gg https://www.liteforge.gg; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com; upgrade-insecure-requests";
 
-const SPA_CSP_DEV_HTTP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*";
+const SPA_CSP_DEV_HTTP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev https://liteforge-market.fly.dev https://liteforge.gg https://www.liteforge.gg http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*";
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -174,11 +174,11 @@ pub fn build_spa_csp(is_https: bool) -> &'static str {
 pub fn build_spa_csp_with_nonce(is_https: bool, nonce: &str) -> String {
     if is_https {
         format!(
-            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*; upgrade-insecure-requests"
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev https://liteforge-market.fly.dev https://liteforge.gg https://www.liteforge.gg; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com; upgrade-insecure-requests"
         )
     } else {
         format!(
-            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*"
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https://lite-forge.app https://liteforge.fly.dev https://liteforge-market.fly.dev https://liteforge.gg https://www.liteforge.gg http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://oauth.battle.net https://*.battle.net https://battle.net https://*.blizzard.com http://127.0.0.1:* http://localhost:*"
         )
     }
 }
@@ -200,7 +200,10 @@ pub fn is_allowed_origin(origin: &str) -> bool {
         o,
         "https://lite-forge.app"
             | "https://www.lite-forge.app"
+            | "https://liteforge.gg"
+            | "https://www.liteforge.gg"
             | "https://liteforge.fly.dev"
+            | "https://liteforge-market.fly.dev"
             | "tauri://localhost"
             | "http://tauri.localhost"
             | "https://tauri.localhost"
@@ -292,9 +295,14 @@ pub fn verify_csrf_for_cookie_mutation(
         return Ok(());
     }
 
+    let mut verified_same_origin = false;
     if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        if sfs.trim().eq_ignore_ascii_case("cross-site") {
+        let sfs_clean = sfs.trim();
+        if sfs_clean.eq_ignore_ascii_case("cross-site") {
             return Err("Cross-site cookie request blocked by CSRF policy");
+        }
+        if sfs_clean.eq_ignore_ascii_case("same-origin") {
+            verified_same_origin = true;
         }
     }
 
@@ -311,10 +319,370 @@ pub fn verify_csrf_for_cookie_mutation(
             if !origin_matches_request(&ref_origin, headers) {
                 return Err("Cross-origin Referer cookie request blocked by CSRF policy");
             }
+            return Ok(());
         }
     }
 
-    Ok(())
+    if verified_same_origin {
+        return Ok(());
+    }
+
+    Err("Missing same-origin Origin/Referer header on cookie-authenticated mutation")
+}
+
+// ============================================================================
+// URL, Redirect, Script-JSON & Allowlist HTML Sanitization
+// ============================================================================
+
+/// Strictly validates a relative in-app `return_to` path against open redirects
+/// (`//evil.com`, `/\evil.com`), header injection, and HTML/script breakout.
+pub fn validate_relative_return_to(raw: Option<&str>, fallback: &str) -> String {
+    let Some(s) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return fallback.to_string();
+    };
+    if s.len() > 200
+        || !s.starts_with('/')
+        || s.starts_with("//")
+        || s.contains('\\')
+        || s.chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '\''))
+    {
+        return fallback.to_string();
+    }
+    s.to_string()
+}
+
+/// Escapes serialized JSON so embedding it inside an HTML `<script>` tag cannot
+/// break out via `</script>`, `<!--`, or JS line separators (`U+2028`/`U+2029`).
+pub fn escape_json_for_script_tag(json: &str) -> String {
+    json.replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Validates an external `http://` or `https://` URL (rejecting `javascript:`, `data:`,
+/// `vbscript:`, control chars, and protocol-relative URLs).
+pub fn sanitize_external_http_url(raw: &str) -> Option<String> {
+    let decoded = decode_basic_html_entities(raw);
+    let cleaned: String = decoded
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{FEFF}'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !trimmed.contains(char::is_whitespace)
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn decode_basic_html_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(semi_rel) = input[i..].find(';') {
+                if semi_rel <= 10 {
+                    let ent = &input[i + 1..i + semi_rel];
+                    let decoded_ch = if let Some(hex) =
+                        ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X"))
+                    {
+                        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                    } else if let Some(dec) = ent.strip_prefix('#') {
+                        dec.parse::<u32>().ok().and_then(char::from_u32)
+                    } else {
+                        match ent.to_ascii_lowercase().as_str() {
+                            "amp" => Some('&'),
+                            "lt" => Some('<'),
+                            "gt" => Some('>'),
+                            "quot" => Some('"'),
+                            "apos" => Some('\''),
+                            "colon" => Some(':'),
+                            "tab" => Some('\t'),
+                            "newline" => Some('\n'),
+                            _ => None,
+                        }
+                    };
+                    if let Some(ch) = decoded_ch {
+                        out.push(ch);
+                        i += semi_rel + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn escape_html_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&#39;")
+}
+
+/// Strict allowlist HTML sanitizer for untrusted third-party HTML (CurseForge addon
+/// descriptions, Blizzard forum blue posts).
+///
+/// - Drops dangerous subtrees entirely (`script`, `style`, `svg`, `math`, `iframe`,
+///   `object`, `embed`, `form`, `meta`, `base`, `link`, `input`, `button`, `template`, etc.).
+/// - Permits only safe semantic HTML tags.
+/// - Strips ALL attributes except validated `href` (`https://`/`http://`) on `<a>`,
+///   validated `src` + escaped `alt` on `<img>`, and numeric `colspan`/`rowspan` on `<th>`/`<td>`.
+/// - Forces `rel="noopener noreferrer" target="_blank"` on links and `loading="lazy"` on images.
+pub fn sanitize_untrusted_html(raw: &str) -> String {
+    const DROP_SUBTREE: &[&str] = &[
+        "script", "style", "iframe", "object", "embed", "form", "svg", "math", "template",
+        "noscript", "head", "title", "meta", "base", "link", "textarea", "select", "option",
+        "input", "button", "audio", "video", "source", "canvas", "applet", "frameset", "frame",
+    ];
+    const ALLOWED_TAGS: &[&str] = &[
+        "p", "br", "hr", "div", "span", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em",
+        "i", "u", "s", "del", "ins", "code", "pre", "blockquote", "ul", "ol", "li", "table",
+        "thead", "tbody", "tfoot", "tr", "th", "td", "a", "img", "details", "summary", "figure",
+        "figcaption", "dl", "dt", "dd", "sup", "sub", "small", "mark",
+    ];
+    const VOID_TAGS: &[&str] = &["br", "hr", "img"];
+
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut drop_stack: Vec<String> = Vec::new();
+
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            let next_lt = raw[i..].find('<').map(|rel| i + rel).unwrap_or(bytes.len());
+            if drop_stack.is_empty() {
+                out.push_str(&raw[i..next_lt]);
+            }
+            i = next_lt;
+            continue;
+        }
+
+        // HTML comments `<!-- ... -->` -> strip completely
+        if raw[i..].starts_with("<!--") {
+            if let Some(end_rel) = raw[i + 4..].find("-->") {
+                i = i + 4 + end_rel + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+
+        // Find end of tag (respecting single/double quotes so `>` inside attributes doesn't split)
+        let mut j = i + 1;
+        let mut quote: Option<u8> = None;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'>' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            // Unclosed tag at EOF — drop safely instead of emitting raw `<...`
+            break;
+        }
+
+        let inner = raw[i + 1..j].trim();
+        i = j + 1;
+
+        if inner.is_empty() || inner.starts_with('!') || inner.starts_with('?') {
+            continue;
+        }
+
+        let is_closing = inner.starts_with('/');
+        let rest = if is_closing { inner[1..].trim_start() } else { inner };
+        let name_end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != ':')
+            .unwrap_or(rest.len());
+        let tag = rest[..name_end].to_ascii_lowercase();
+        if tag.is_empty() {
+            continue;
+        }
+        let attr_str = rest[name_end..].trim();
+        let is_self_closing = attr_str.ends_with('/');
+
+        if is_closing {
+            if let Some(top) = drop_stack.last() {
+                if top == &tag {
+                    drop_stack.pop();
+                }
+                continue;
+            }
+            if ALLOWED_TAGS.contains(&tag.as_str()) && !VOID_TAGS.contains(&tag.as_str()) {
+                out.push_str("</");
+                out.push_str(&tag);
+                out.push('>');
+            }
+            continue;
+        }
+
+        if !drop_stack.is_empty() {
+            if DROP_SUBTREE.contains(&tag.as_str()) && !is_self_closing {
+                drop_stack.push(tag);
+            }
+            continue;
+        }
+
+        if DROP_SUBTREE.contains(&tag.as_str()) {
+            if !is_self_closing
+                && !matches!(
+                    tag.as_str(),
+                    "meta" | "base" | "link" | "input" | "embed" | "source" | "frame"
+                )
+            {
+                drop_stack.push(tag);
+            }
+            continue;
+        }
+
+        if !ALLOWED_TAGS.contains(&tag.as_str()) {
+            // Unwrap unknown benign tags while keeping their inner text/children
+            continue;
+        }
+
+        let attrs = parse_html_tag_attrs(attr_str.trim_end_matches('/'));
+
+        match tag.as_str() {
+            "a" => {
+                if let Some(raw_href) = attrs.get("href") {
+                    if let Some(safe_href) = sanitize_external_http_url(raw_href) {
+                        out.push_str("<a href=\"");
+                        out.push_str(&escape_html_attr(&safe_href));
+                        out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
+                    } else {
+                        out.push_str("<a>");
+                    }
+                } else {
+                    out.push_str("<a>");
+                }
+            }
+            "img" => {
+                if let Some(raw_src) = attrs.get("src") {
+                    if let Some(safe_src) = sanitize_external_http_url(raw_src) {
+                        out.push_str("<img src=\"");
+                        out.push_str(&escape_html_attr(&safe_src));
+                        out.push_str("\" loading=\"lazy\"");
+                        if let Some(alt) = attrs.get("alt") {
+                            let clean_alt = decode_basic_html_entities(alt);
+                            let capped: String = clean_alt.chars().take(200).collect();
+                            out.push_str(" alt=\"");
+                            out.push_str(&escape_html_attr(&capped));
+                            out.push('"');
+                        }
+                        out.push_str(" />");
+                    }
+                }
+            }
+            "th" | "td" => {
+                out.push('<');
+                out.push_str(&tag);
+                for key in ["colspan", "rowspan"] {
+                    if let Some(v) = attrs.get(key) {
+                        if let Ok(n) = v.trim().parse::<u16>() {
+                            if (1..=32).contains(&n) {
+                                out.push(' ');
+                                out.push_str(key);
+                                out.push_str("=\"");
+                                out.push_str(&n.to_string());
+                                out.push('"');
+                            }
+                        }
+                    }
+                }
+                out.push('>');
+            }
+            "br" | "hr" => {
+                out.push('<');
+                out.push_str(&tag);
+                out.push_str(" />");
+            }
+            _ => {
+                out.push('<');
+                out.push_str(&tag);
+                out.push('>');
+            }
+        }
+    }
+
+    out
+}
+
+fn parse_html_tag_attrs(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let name = raw[name_start..i].to_ascii_lowercase();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut val = String::new();
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let v_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                val = raw[v_start..i].to_string();
+                if i < bytes.len() {
+                    i += 1;
+                }
+            } else {
+                let v_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                val = raw[v_start..i].to_string();
+            }
+        }
+        if !name.is_empty() {
+            map.entry(name).or_insert(val);
+        }
+    }
+    map
 }
 
 // ============================================================================
@@ -873,7 +1241,24 @@ mod tests {
             .unwrap();
         assert_eq!(ok_cookie_resp.status(), StatusCode::OK);
 
-        // 4. Desktop Authorization: Bearer POST -> 200 OK
+        // 4. Missing Origin/Referer/Sec-Fetch-Site on Cookie POST -> 403 Forbidden
+        let bare_cookie_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/db/comments")
+                    .header("host", "liteforge-market.fly.dev")
+                    .header("x-forwarded-proto", "https")
+                    .header("cookie", "lf_session=lf_secret123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bare_cookie_resp.status(), StatusCode::FORBIDDEN);
+
+        // 5. Desktop Authorization: Bearer POST -> 200 OK
         let ok_bearer_resp = app
             .oneshot(
                 Request::builder()
@@ -888,6 +1273,53 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok_bearer_resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn sanitize_untrusted_html_blocks_xss_vectors_and_preserves_safe_markup() {
+        let dirty = concat!(
+            r#"<p>Hello <strong>World</strong></p>"#,
+            r#"<script>alert(1)</script>"#,
+            r#"<svg onload=alert(2)><circle/></svg>"#,
+            r#"<img src="x" onError = "alert(3)" />"#,
+            r#"<img src="https://cdn.example.com/a.png" alt="Icon" onclick="evil()" />"#,
+            r#"<a href="java&#x09;script:alert(4)" onmouseover="evil()">Bad Link</a>"#,
+            r#"<a href="data:text/html,<script>alert(5)</script>">Data Link</a>"#,
+            r#"<a href="https://liteforge.gg/forever">Good Link</a>"#,
+            r#"<details open ontoggle=alert(6)><summary>More</summary>Text</details>"#,
+            r#"<base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example">"#,
+        );
+        let clean = sanitize_untrusted_html(dirty);
+        assert!(clean.contains("<p>Hello <strong>World</strong></p>"));
+        assert!(clean.contains(r#"<img src="https://cdn.example.com/a.png" loading="lazy" alt="Icon" />"#));
+        assert!(clean.contains(r#"<a href="https://liteforge.gg/forever" target="_blank" rel="noopener noreferrer">Good Link</a>"#));
+        assert!(clean.contains("<details><summary>More</summary>Text</details>"));
+        let low = clean.to_ascii_lowercase();
+        assert!(!low.contains("script"));
+        assert!(!low.contains("alert("));
+        assert!(!low.contains("onerror"));
+        assert!(!low.contains("onload"));
+        assert!(!low.contains("onclick"));
+        assert!(!low.contains("onmouseover"));
+        assert!(!low.contains("ontoggle"));
+        assert!(!low.contains("<svg"));
+        assert!(!low.contains("<base"));
+        assert!(!low.contains("<meta"));
+        assert!(!low.contains("data:text/html"));
+    }
+
+    #[test]
+    fn validates_return_to_and_escapes_script_json() {
+        assert_eq!(validate_relative_return_to(Some("/forever/codex?q=lotus"), "/"), "/forever/codex?q=lotus");
+        assert_eq!(validate_relative_return_to(Some("//evil.com/phish"), "/"), "/");
+        assert_eq!(validate_relative_return_to(Some("/\\evil.com"), "/"), "/");
+        assert_eq!(validate_relative_return_to(Some("https://evil.com"), "/"), "/");
+        assert_eq!(validate_relative_return_to(Some("/?x=</script><script>"), "/"), "/");
+        assert_eq!(validate_relative_return_to(Some("/a\r\nSet-Cookie: x=1"), "/"), "/");
+
+        let escaped = escape_json_for_script_tag(r#""</script><script>alert(1)</script>""#);
+        assert!(!escaped.contains("</script>"));
+        assert!(escaped.contains("\\u003c/script\\u003e"));
     }
 
     #[test]

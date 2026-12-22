@@ -4,6 +4,7 @@ import {
   getFlavorInfo,
   resolveRouteFlavor,
 } from "../../../shared/flavors";
+import { sanitizeSearchText } from "../../../shared/safeUrl";
 import { WebMarketView } from "../../../shared/WebMarketView";
 import { loadMarketSsrData } from "../../marketLoader";
 import { useWebShell } from "../../shellContext";
@@ -13,13 +14,11 @@ export const Route = createFileRoute("/{-$flavor}/market")({
     search: Record<string, unknown>,
   ): { q?: string; realm?: string; item?: number } => {
     const rawItem = Number(search.item);
+    const q = sanitizeSearchText(search.q, 120);
+    const realm = sanitizeSearchText(search.realm, 64);
     return {
-      ...(typeof search.q === "string" && search.q.trim()
-        ? { q: search.q.trim() }
-        : {}),
-      ...(typeof search.realm === "string" && search.realm.trim()
-        ? { realm: search.realm.trim() }
-        : {}),
+      ...(q ? { q } : {}),
+      ...(realm ? { realm } : {}),
       ...(!Number.isNaN(rawItem) && rawItem > 0
         ? { item: Math.floor(rawItem) }
         : {}),

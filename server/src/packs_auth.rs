@@ -388,14 +388,7 @@ pub fn validate_app_callback_url(raw: &str) -> Option<String> {
 }
 
 fn validate_web_return_to(raw: Option<&str>) -> String {
-    let Some(s) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
-        return "/".to_string();
-    };
-    if s.starts_with('/') && !s.starts_with("//") && !s.contains('\\') && s.len() <= 200 {
-        s.to_string()
-    } else {
-        "/".to_string()
-    }
+    crate::security::validate_relative_return_to(raw, "/")
 }
 
 fn append_query_params(base_url: &str, pairs: &[(&str, &str)]) -> String {
@@ -1063,7 +1056,8 @@ fn render_oauth_result_html(
     };
     let deep_link_block = if let Some(dl) = deep_link_url {
         let escaped_dl = esc(dl);
-        let js_dl = serde_json::to_string(dl).unwrap_or_else(|_| "\"/\"".to_string());
+        let raw_js_dl = serde_json::to_string(dl).unwrap_or_else(|_| "\"/\"".to_string());
+        let js_dl = crate::security::escape_json_for_script_tag(&raw_js_dl);
         let btn_label = if dl.starts_with('/') {
             "Continue to LiteForge"
         } else {

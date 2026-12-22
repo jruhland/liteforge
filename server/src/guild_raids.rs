@@ -155,12 +155,9 @@ pub async fn start_discord_link(
             .into_response();
     };
     let now = now_secs() as i64;
-    let rand_state = format!("dl_{}_{:x}", now, now.wrapping_mul(2654435761) & 0xFFFF_FFFF);
-    let safe_return = if q.return_to.starts_with('/') {
-        q.return_to
-    } else {
-        "/forever/guilds".to_string()
-    };
+    let rand_state = format!("dl_{}", crate::packs_auth::random_hex(24));
+    let safe_return =
+        crate::security::validate_relative_return_to(Some(&q.return_to), "/forever/guilds");
     let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -209,11 +206,14 @@ pub async fn discord_link_callback(
     } else {
         None
     };
-    let Some((user_id, return_to, exp)) = row else {
+    let Some((user_id, raw_return_to, exp)) = row else {
         return Redirect::to("/forever/guilds?discord=invalid_state").into_response();
     };
+    let return_to =
+        crate::security::validate_relative_return_to(Some(&raw_return_to), "/forever/guilds");
+    let ret_sep = if return_to.contains('?') { '&' } else { '?' };
     if now > exp {
-        return Redirect::to("/forever/guilds?discord=expired").into_response();
+        return Redirect::to(&format!("{return_to}{ret_sep}discord=expired")).into_response();
     }
 
     let token_resp = state
@@ -230,13 +230,13 @@ pub async fn discord_link_callback(
         .send()
         .await;
     let Ok(tr) = token_resp else {
-        return Redirect::to(&format!("{return_to}?discord=error")).into_response();
+        return Redirect::to(&format!("{return_to}{ret_sep}discord=error")).into_response();
     };
     let Ok(tok_json) = tr.json::<serde_json::Value>().await else {
-        return Redirect::to(&format!("{return_to}?discord=error")).into_response();
+        return Redirect::to(&format!("{return_to}{ret_sep}discord=error")).into_response();
     };
     let Some(access_token) = tok_json.get("access_token").and_then(|v| v.as_str()) else {
-        return Redirect::to(&format!("{return_to}?discord=error")).into_response();
+        return Redirect::to(&format!("{return_to}{ret_sep}discord=error")).into_response();
     };
 
     let me_resp = state
@@ -247,13 +247,13 @@ pub async fn discord_link_callback(
         .send()
         .await;
     let Ok(mr) = me_resp else {
-        return Redirect::to(&format!("{return_to}?discord=error")).into_response();
+        return Redirect::to(&format!("{return_to}{ret_sep}discord=error")).into_response();
     };
     let Ok(me) = mr.json::<serde_json::Value>().await else {
-        return Redirect::to(&format!("{return_to}?discord=error")).into_response();
+        return Redirect::to(&format!("{return_to}{ret_sep}discord=error")).into_response();
     };
     let Some(did) = me.get("id").and_then(|v| v.as_str()) else {
-        return Redirect::to(&format!("{return_to}?discord=error")).into_response();
+        return Redirect::to(&format!("{return_to}{ret_sep}discord=error")).into_response();
     };
     let dname = me
         .get("global_name")
@@ -267,7 +267,7 @@ pub async fn discord_link_callback(
             .await;
     }
 
-    Redirect::to(&format!("{return_to}?discord=linked")).into_response()
+    Redirect::to(&format!("{return_to}{ret_sep}discord=linked")).into_response()
 }
 
 pub async fn unlink_discord(

@@ -9,6 +9,7 @@ import {
 } from "../icons";
 import { resolveApiBase, sharedClient } from "./client";
 import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
+import { safeExternalHref, sanitizeClientHtml } from "./safeUrl";
 import type { WebCatalogAddon } from "./types";
 
 interface MirroredProjectPayload {
@@ -440,22 +441,27 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
               <>
                 {projectData?.screenshots && projectData.screenshots.length > 0 && (
                   <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4 }}>
-                    {projectData.screenshots.map((sc, i) => (
-                      <a
-                        key={`${sc.url}:${i}`}
-                        href={sc.url || sc.thumbnailUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{ flexShrink: 0 }}
-                      >
-                        <img
-                          src={sc.thumbnailUrl || sc.url}
-                          alt={sc.title || selectedAddon.name}
-                          loading="lazy"
-                          style={{ height: 110, borderRadius: 8, border: "1px solid var(--border)" }}
-                        />
-                      </a>
-                    ))}
+                    {projectData.screenshots.map((sc, i) => {
+                      const href = safeExternalHref(sc.url || sc.thumbnailUrl);
+                      const imgSrc = safeExternalHref(sc.thumbnailUrl || sc.url);
+                      if (!href || !imgSrc) return null;
+                      return (
+                        <a
+                          key={`${sc.url}:${i}`}
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ flexShrink: 0 }}
+                        >
+                          <img
+                            src={imgSrc}
+                            alt={sc.title || selectedAddon.name}
+                            loading="lazy"
+                            style={{ height: 110, borderRadius: 8, border: "1px solid var(--border)" }}
+                          />
+                        </a>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -470,7 +476,9 @@ export function WebAddonCatalogView(props: WebAddonCatalogViewProps) {
                       lineHeight: 1.6,
                       overflowX: "auto",
                     }}
-                    dangerouslySetInnerHTML={{ __html: projectData.descriptionHtml }}
+                    dangerouslySetInnerHTML={{
+                      __html: sanitizeClientHtml(projectData.descriptionHtml),
+                    }}
                   />
                 ) : null}
 

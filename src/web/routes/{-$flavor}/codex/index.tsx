@@ -5,6 +5,7 @@ import {
   getFlavorInfo,
   resolveRouteFlavor,
 } from "../../../../shared/flavors";
+import { sanitizeSearchText } from "../../../../shared/safeUrl";
 import { loadCodexIndexData } from "../../../codexLoader";
 import { useWebShell } from "../../../shellContext";
 
@@ -26,31 +27,23 @@ export const Route = createFileRoute("/{-$flavor}/codex/")({
       const n = Number(v);
       return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
     };
+    const q = sanitizeSearchText(search.q, 120);
+    const kind = sanitizeSearchText(search.kind, 16).toLowerCase();
+    const quality = sanitizeSearchText(search.quality, 24);
+    const slot = sanitizeSearchText(search.slot, 32).toUpperCase();
+    const zone = sanitizeSearchText(search.zone, 80);
+    const sort = sanitizeSearchText(search.sort, 16).toLowerCase();
     return {
-      ...(typeof search.q === "string" && search.q.trim()
-        ? { q: search.q.trim() }
+      ...(q ? { q } : {}),
+      ...(["item", "quest", "npc", "spell", "object", "area", "all"].includes(kind)
+        ? { kind }
         : {}),
-      ...(typeof search.kind === "string" &&
-      ["item", "quest", "npc", "spell", "object", "area", "all"].includes(
-        search.kind.trim().toLowerCase(),
-      )
-        ? { kind: search.kind.trim().toLowerCase() }
-        : {}),
-      ...(typeof search.quality === "string" && search.quality.trim()
-        ? { quality: search.quality.trim() }
-        : {}),
-      ...(typeof search.slot === "string" && search.slot.trim()
-        ? { slot: search.slot.trim().toUpperCase() }
-        : {}),
+      ...(quality ? { quality } : {}),
+      ...(slot ? { slot } : {}),
       ...(num(search.minLvl) ? { minLvl: num(search.minLvl) } : {}),
       ...(num(search.maxLvl) ? { maxLvl: num(search.maxLvl) } : {}),
-      ...(typeof search.zone === "string" && search.zone.trim()
-        ? { zone: search.zone.trim() }
-        : {}),
-      ...(typeof search.sort === "string" &&
-      ["name", "ilvl", "lvl"].includes(search.sort.trim().toLowerCase())
-        ? { sort: search.sort.trim().toLowerCase() }
-        : {}),
+      ...(zone ? { zone } : {}),
+      ...(["name", "ilvl", "lvl"].includes(sort) ? { sort } : {}),
       ...(search.unverified === true ||
       search.unverified === "1" ||
       search.unverified === "true" ||

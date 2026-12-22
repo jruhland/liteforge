@@ -131,30 +131,7 @@ async fn query_local_cf_mod(client: &Client, mod_id: i64) -> Option<CfCompatMod>
 
 /// Strip dangerous tags, inline event handlers, and javascript: URIs from upstream HTML descriptions.
 pub fn sanitize_project_html(raw: &str) -> String {
-    let mut s = raw.to_string();
-    for tag in ["script", "iframe", "object", "embed", "style", "form"] {
-        loop {
-            let low = s.to_ascii_lowercase();
-            let open = format!("<{tag}");
-            let close = format!("</{tag}>");
-            let Some(start) = low.find(&open) else {
-                break;
-            };
-            if let Some(end_rel) = low[start..].find(&close) {
-                s.replace_range(start..start + end_rel + close.len(), "");
-            } else if let Some(gt_rel) = low[start..].find('>') {
-                s.replace_range(start..start + gt_rel + 1, "");
-            } else {
-                s.truncate(start);
-                break;
-            }
-        }
-    }
-    s.replace("javascript:", "")
-        .replace("JAVASCRIPT:", "")
-        .replace("onerror=", "data-blocked-onerror=")
-        .replace("onload=", "data-blocked-onload=")
-        .replace("onclick=", "data-blocked-onclick=")
+    crate::security::sanitize_untrusted_html(raw)
 }
 
 fn fnv1a_32(bytes: &[u8]) -> u32 {
@@ -861,6 +838,10 @@ pub async fn cf_compat_get_project_page(
         Vec::new()
     };
 
+    // Always pass stored HTML through the allowlist sanitizer on read as well so
+    // any previously cached upstream description is guaranteed safe.
+    let safe_desc_html = sanitize_project_html(&desc_html);
+
     let screenshots: serde_json::Value =
         serde_json::from_str(&shots_json).unwrap_or_else(|_| serde_json::json!([]));
 
@@ -868,7 +849,7 @@ pub async fn cf_compat_get_project_page(
         StatusCode::OK,
         Json(serde_json::json!({
             "mod": m,
-            "descriptionHtml": desc_html,
+            "descriptionHtml": safe_desc_html,
             "screenshots": screenshots,
             "files": files,
         })),

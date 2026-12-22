@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
+import { sanitizeSearchText } from "../../../shared/safeUrl";
 import { PublicRaidFinderView } from "../../../shared/PublicRaidFinderView";
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
@@ -11,17 +12,17 @@ interface RaidsSearchParams {
 }
 
 export const Route = createFileRoute("/{-$flavor}/raids")({
-  validateSearch: (search: Record<string, unknown>): RaidsSearchParams => ({
-    ...(typeof search.instance === "string" && search.instance.trim()
-      ? { instance: search.instance.trim() }
-      : {}),
-    ...(typeof search.loot === "string" && search.loot.trim()
-      ? { loot: search.loot.trim() }
-      : {}),
-    ...(search.role === "tank" || search.role === "healer" || search.role === "dps"
-      ? { role: search.role }
-      : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): RaidsSearchParams => {
+    const instance = sanitizeSearchText(search.instance, 80);
+    const loot = sanitizeSearchText(search.loot, 32);
+    return {
+      ...(instance ? { instance } : {}),
+      ...(loot ? { loot } : {}),
+      ...(search.role === "tank" || search.role === "healer" || search.role === "dps"
+        ? { role: search.role }
+        : {}),
+    };
+  },
   loader: async ({ params }) => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     return { flavor: fl };

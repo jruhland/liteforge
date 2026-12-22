@@ -39,6 +39,10 @@ Always import form controls and domain pickers from `src/shared/components` inst
 - Never fetch unbounded multi-megabyte JSON dumps on initial mount (always pass `limit=` and debounced `q=` for Market / Codex lists).
 - Keep the `Cmd+K` / `Ctrl+K` palette (`src/web/CommandPalette.tsx`, powered by `cmdk`) updated when adding major top-level routes.
 - **Single global search bar on Web:** Use the top-bar Omnibar (`__root.tsx`, synced with URL `?q=`) for Codex search — never render a duplicate page-level search bar on Web Codex index or entity detail pages. Pass `useGlobalSearchBar` + `onFocusGlobalSearch` from `useWebShell()` (keeping the inline search box only for Tauri desktop where no web Omnibar exists).
+- **URL, Redirect, & HTML Security (`src/shared/safeUrl.ts`):**
+  - Always sanitize URL search params in TanStack Router `validateSearch` with `sanitizeSearchText(raw, maxLen)` to strip control/bidi characters and cap length.
+  - Validate every dynamic external `href` with `safeExternalHref()` / `safeLinkHref()` (never bare `href.startsWith("/")`, which allows `//evil.com`).
+  - Wrap any `dangerouslySetInnerHTML` with `sanitizeClientHtml()` (backed by server-side `security::sanitize_untrusted_html()` allowlist sanitization), and serialize JSON-LD via `safeJsonLd()`.
 
 ## 5. Verification Before Release
 Run all three builds before committing:

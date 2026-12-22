@@ -263,40 +263,8 @@ fn clean_excerpt_text(raw: &str) -> String {
 /// - Strips `<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<input>`, `<button>` blocks and all `on*=` attributes / `javascript:` URIs.
 /// - Rewrites protocol-relative `//...` and forum-relative `/...` URLs to `https://...` so CSP & HTTPS-only succeed cleanly.
 pub fn sanitize_blue_post_html(raw: &str) -> String {
-    let mut cleaned = raw.to_string();
-
-    // Remove dangerous container blocks case-insensitively
-    for tag in ["script", "style", "iframe", "object", "embed", "form"] {
-        let open_pat = format!("<{}", tag);
-        let close_pat = format!("</{}>", tag);
-        let mut search_from = 0usize;
-        loop {
-            let low = cleaned.to_ascii_lowercase();
-            let Some(rel_start) = low[search_from..].find(&open_pat) else {
-                break;
-            };
-            let start = search_from + rel_start;
-            let after_tag = start + open_pat.len();
-            if after_tag < low.len() && low.as_bytes()[after_tag].is_ascii_alphanumeric() {
-                // Not an exact tag match (e.g., `<format>` vs `<form>`)
-                search_from = after_tag;
-                continue;
-            }
-            if let Some(rel_end) = low[start..].find(&close_pat) {
-                cleaned.replace_range(start..(start + rel_end + close_pat.len()), "");
-                search_from = start;
-            } else if let Some(gt) = low[start..].find('>') {
-                cleaned.replace_range(start..(start + gt + 1), "");
-                search_from = start;
-            } else {
-                cleaned.truncate(start);
-                break;
-            }
-        }
-    }
-
-    // Normalize protocol-relative & forum-relative links/images
-    cleaned = cleaned
+    // Normalize protocol-relative & Blizzard forum-relative links/images before allowlist sanitization
+    let normalized = raw
         .replace("src=\"//", "src=\"https://")
         .replace("href=\"//", "href=\"https://")
         .replace("src=\"/en/wow/", "src=\"https://us.forums.blizzard.com/en/wow/")
@@ -304,62 +272,7 @@ pub fn sanitize_blue_post_html(raw: &str) -> String {
         .replace("href=\"/t/", "href=\"https://us.forums.blizzard.com/en/wow/t/")
         .replace("href=\"/u/", "href=\"https://us.forums.blizzard.com/en/wow/u/");
 
-    // Strip any inline event handlers (`onload=`, `onclick=`, `onerror=`) or `javascript:` schemes
-    // using UTF-8-safe byte slice comparisons so multi-byte characters (`’`, `—`, emojis) never panic.
-    let mut out = String::with_capacity(cleaned.len());
-    let bytes = cleaned.as_bytes();
-    let mut i = 0;
-    let mut in_tag = false;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            in_tag = true;
-        } else if bytes[i] == b'>' {
-            in_tag = false;
-        }
-        if in_tag && i + 11 <= bytes.len() && bytes[i..i + 11].eq_ignore_ascii_case(b"javascript:") {
-            out.push_str("#blocked:");
-            i += 11;
-            continue;
-        }
-        if in_tag
-            && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n' || bytes[i] == b'\r')
-            && i + 4 < bytes.len()
-            && bytes[i + 1..i + 3].eq_ignore_ascii_case(b"on")
-        {
-            // Check if followed by ascii letters + '='
-            let mut k = i + 3;
-            while k < bytes.len() && bytes[k].is_ascii_alphabetic() {
-                k += 1;
-            }
-            if k > i + 3 && k < bytes.len() && bytes[k] == b'=' {
-                // Skip attribute value
-                k += 1;
-                if k < bytes.len() && (bytes[k] == b'"' || bytes[k] == b'\'') {
-                    let quote = bytes[k];
-                    k += 1;
-                    while k < bytes.len() && bytes[k] != quote {
-                        k += 1;
-                    }
-                    if k < bytes.len() {
-                        k += 1;
-                    }
-                } else {
-                    while k < bytes.len()
-                        && !matches!(bytes[k], b' ' | b'>' | b'\t' | b'\n' | b'\r')
-                    {
-                        k += 1;
-                    }
-                }
-                i = k;
-                continue;
-            }
-        }
-        let ch = cleaned[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-
-    out
+    crate::security::sanitize_untrusted_html(&normalized)
 }
 
 #[derive(Deserialize)]
@@ -832,6 +745,7 @@ pub async fn get_news_post_detail(
             }
         });
     }
+    body_html = sanitize_blue_post_html(&body_html);
 
     (
         StatusCode::OK,

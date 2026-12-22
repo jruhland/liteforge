@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
+import { sanitizeSearchText } from "../../../shared/safeUrl";
 import {
   flavorToSlug,
   getFlavorInfo,
@@ -16,20 +17,19 @@ interface AddonsSearchParams {
 }
 
 export const Route = createFileRoute("/{-$flavor}/addons")({
-  validateSearch: (search: Record<string, unknown>): AddonsSearchParams => ({
-    ...(typeof search.q === "string" && search.q.trim()
-      ? { q: search.q.trim() }
-      : {}),
-    ...(typeof search.category === "string" && search.category.trim()
-      ? { category: search.category.trim() }
-      : {}),
-    ...(typeof search.sort === "string" && search.sort.trim()
-      ? { sort: search.sort.trim() }
-      : {}),
-    ...(search.view === "list" || search.view === "grid"
-      ? { view: search.view }
-      : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): AddonsSearchParams => {
+    const q = sanitizeSearchText(search.q, 120);
+    const category = sanitizeSearchText(search.category, 48);
+    const sort = sanitizeSearchText(search.sort, 24);
+    return {
+      ...(q ? { q } : {}),
+      ...(category ? { category } : {}),
+      ...(sort ? { sort } : {}),
+      ...(search.view === "list" || search.view === "grid"
+        ? { view: search.view }
+        : {}),
+    };
+  },
   loaderDeps: ({ search }) => ({
     q: search.q ?? "",
     category: search.category ?? "all",

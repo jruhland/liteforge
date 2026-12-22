@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
 import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
+import { sanitizeSearchText } from "../../../shared/safeUrl";
 import { WebGuidesView } from "../../../shared/WebGuidesView";
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
@@ -14,25 +15,24 @@ interface GuidesSearchParams {
 }
 
 export const Route = createFileRoute("/{-$flavor}/guides")({
-  validateSearch: (search: Record<string, unknown>): GuidesSearchParams => ({
-    ...(search.tab === "encounters" ||
-    search.tab === "raid-planner" ||
-    search.tab === "community"
-      ? { tab: search.tab }
-      : {}),
-    ...(typeof search.class === "string" && search.class.trim()
-      ? { class: search.class.trim().toLowerCase() }
-      : {}),
-    ...(typeof search.spec === "string" && search.spec.trim()
-      ? { spec: search.spec.trim().toLowerCase() }
-      : {}),
-    ...(typeof search.instance === "string" && search.instance.trim()
-      ? { instance: search.instance.trim().toLowerCase() }
-      : {}),
-    ...(search.filter === "dungeon" || search.filter === "raid"
-      ? { filter: search.filter }
-      : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): GuidesSearchParams => {
+    const cls = sanitizeSearchText(search.class, 32).toLowerCase();
+    const spec = sanitizeSearchText(search.spec, 32).toLowerCase();
+    const instance = sanitizeSearchText(search.instance, 80).toLowerCase();
+    return {
+      ...(search.tab === "encounters" ||
+      search.tab === "raid-planner" ||
+      search.tab === "community"
+        ? { tab: search.tab }
+        : {}),
+      ...(cls ? { class: cls } : {}),
+      ...(spec ? { spec } : {}),
+      ...(instance ? { instance } : {}),
+      ...(search.filter === "dungeon" || search.filter === "raid"
+        ? { filter: search.filter }
+        : {}),
+    };
+  },
   loader: async ({ params }) => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
     const res = await sharedClient

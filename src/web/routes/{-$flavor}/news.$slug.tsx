@@ -6,6 +6,7 @@ import {
   getFlavorInfo,
   resolveRouteFlavor,
 } from "../../../shared/flavors";
+import { safeExternalHref, sanitizeClientHtml } from "../../../shared/safeUrl";
 
 export const Route = createFileRoute("/{-$flavor}/news/$slug")({
   loader: async ({ params }) => {
@@ -93,20 +94,22 @@ function NewsArticleRouteComponent() {
                 </div>
               </div>
 
-              <a
-                href={post.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="lf-blue-read-btn"
-              >
-                <span>Original Blizzard Forum Post</span>
-                <ExternalLinkIcon />
-              </a>
+              {safeExternalHref(post.sourceUrl) && (
+                <a
+                  href={safeExternalHref(post.sourceUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="lf-blue-read-btn"
+                >
+                  <span>Original Blizzard Forum Post</span>
+                  <ExternalLinkIcon />
+                </a>
+              )}
             </div>
 
             <div
               className="lf-blue-prose"
-              dangerouslySetInnerHTML={{ __html: bodyHtml }}
+              dangerouslySetInnerHTML={{ __html: sanitizeClientHtml(bodyHtml) }}
             />
           </div>
         </article>

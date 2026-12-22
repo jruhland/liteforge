@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { sharedClient } from "./client";
+import { safeLinkHref } from "./safeUrl";
 import type {
   CommunityGuideDetail,
   CommunityGuideSummary,
@@ -49,10 +50,17 @@ function renderSimpleMarkdown(md: string) {
     const rendered = parts.map((p, pi) => {
       const m = p.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       if (m) {
-        const href = m[2];
-        const safe = href.startsWith("/") || href.startsWith("https://") || href.startsWith("http://");
-        return safe ? (
-          <a key={pi} href={href} style={{ color: "#60a5fa", textDecoration: "underline" }}>
+        const safeHref = safeLinkHref(m[2]);
+        const isExternal = Boolean(safeHref && !safeHref.startsWith("/"));
+        return safeHref ? (
+          <a
+            key={pi}
+            href={safeHref}
+            {...(isExternal
+              ? { target: "_blank", rel: "noopener noreferrer" }
+              : {})}
+            style={{ color: "#60a5fa", textDecoration: "underline" }}
+          >
             {m[1]}
           </a>
         ) : (

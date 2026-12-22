@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ExternalLinkIcon, SearchIcon } from "../icons";
 import { sharedClient } from "./client";
 import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
+import { safeExternalHref } from "./safeUrl";
 import type {
   CodexSearchHit,
   LogReportListItem,
@@ -452,16 +453,18 @@ export function WebNewsHomeView(props: {
                     >
                       Read post →
                     </Link>
-                    <a
-                      href={leadPost.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="lf-blue-src-link"
-                      title="Original Blizzard Forum Post"
-                    >
-                      <span>Source</span>
-                      <ExternalLinkIcon />
-                    </a>
+                    {safeExternalHref(leadPost.sourceUrl) && (
+                      <a
+                        href={safeExternalHref(leadPost.sourceUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="lf-blue-src-link"
+                        title="Original Blizzard Forum Post"
+                      >
+                        <span>Source</span>
+                        <ExternalLinkIcon />
+                      </a>
+                    )}
                   </div>
                 </div>
               </article>
