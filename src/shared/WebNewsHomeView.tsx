@@ -105,6 +105,7 @@ function computeTopMarketMovers(
 
 export function WebNewsHomeView(props: {
   activeFlavor: string;
+  activeRegion?: string;
   initialData: WebNewsHomeInitialData;
 }) {
   const flavor = normalizeGameFlavor(
@@ -183,7 +184,15 @@ export function WebNewsHomeView(props: {
       .listRealms()
       .then((realms) => {
         if (cancelled || realms.length === 0) return null;
-        const target = realms.find((r) => r.flavor === flavor) ?? realms[0];
+        const prefRegion = (props.activeRegion || "us").toLowerCase();
+        const target =
+          realms.find(
+            (r) =>
+              r.flavor === flavor &&
+              (r.region || "us").toLowerCase() === prefRegion,
+          ) ??
+          realms.find((r) => r.flavor === flavor) ??
+          realms[0];
         if (!target) return null;
         return sharedClient.getRealmMarket({
           flavor: target.flavor,
@@ -201,7 +210,7 @@ export function WebNewsHomeView(props: {
     return () => {
       cancelled = true;
     };
-  }, [flavor]);
+  }, [flavor, props.activeRegion]);
 
   const filteredPosts = useMemo(() => {
     const q = newsFilter.trim().toLowerCase();

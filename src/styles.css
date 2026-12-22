@@ -5845,6 +5845,45 @@ body.lf-web-body #app {
   background: var(--web-surface-2);
 }
 
+.lf-region-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 2px;
+  border-radius: 4px;
+  border: 1px solid var(--web-border);
+  background: var(--web-surface);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.lf-region-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--web-ink-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.lf-region-toggle-btn:hover {
+  color: var(--web-ink);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.lf-region-toggle-btn.active {
+  background: rgba(212, 168, 83, 0.16);
+  color: var(--lf-gold-bright, #e4bf6b);
+}
+
 .lf-edition-patch {
   font-size: 11px;
   font-weight: 600;

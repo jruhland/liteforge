@@ -1,6 +1,12 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { AccountProvider } from "../../shared/AccountContext";
 import {
+  GAME_REGIONS,
+  getClientRegion,
+  setClientRegion,
+  type GameRegion,
+} from "../../shared/preferences";
+import {
   safeInternalPath,
   safeJsonLd,
   sanitizeSearchText,
@@ -58,7 +64,11 @@ import { qualityHex, wowClassColor } from "../../shared/ui";
 import { WowIcon } from "../../shared/WowTooltip";
 import appCss from "../../styles.css?url";
 import { buildGenericOgCardUrl } from "../og";
-import { getServerSessionUser, WebShellContext } from "../shellContext";
+import {
+  getServerSessionUser,
+  getServerUserPrefs,
+  WebShellContext,
+} from "../shellContext";
 
 const WEB_FLAVOR_STORAGE_KEY = "liteforge_web_flavor_v1";
 
@@ -167,13 +177,17 @@ export const Route = createRootRouteWithContext<{
 }>()({
   loader: async () => {
     if (typeof window === "undefined") {
-      const ssrUser = await getServerSessionUser();
-      return { ssrUser };
+      const [ssrUser, prefs] = await Promise.all([
+        getServerSessionUser(),
+        getServerUserPrefs(),
+      ]);
+      return { ssrUser, ssrRegion: prefs.region };
     }
+    const localRegion = getClientRegion();
     const local = loadWebAuthSession();
-    if (local?.user) return { ssrUser: local.user };
+    if (local?.user) return { ssrUser: local.user, ssrRegion: localRegion };
     const verified = await sharedClient.verifyWebAuthSession().catch(() => null);
-    return { ssrUser: verified?.user ?? null };
+    return { ssrUser: verified?.user ?? null, ssrRegion: localRegion };
   },
   head: () => {
     const title = "LiteForge — World of Warcraft Blue Tracker, Codex & Raid Logs";
@@ -287,7 +301,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
 }
 
 function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
-  const { ssrUser } = Route.useLoaderData();
+  const { ssrUser, ssrRegion } = Route.useLoaderData();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -295,6 +309,9 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
   const [activeFlavor, setActiveFlavorState] = useState<string>(
     () => urlFlavor || "forever",
+  );
+  const [activeRegion, setActiveRegionState] = useState<GameRegion>(
+    () => ssrRegion || "us",
   );
   const [openFlavorMenu, setOpenFlavorMenu] = useState(false);
   const [openUserMenu, setOpenUserMenu] = useState(false);
@@ -560,6 +577,28 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  function handleSelectRegion(nextRegion: GameRegion) {
+    if (nextRegion === activeRegion) return;
+    setActiveRegionState(nextRegion);
+    setClientRegion(nextRegion);
+    const parts = stripFlavorSubParts(location.pathname);
+    if ((parts[0] || "").toLowerCase() === "market") {
+      const sp = new URLSearchParams(location.searchStr || "");
+      sp.set("region", nextRegion);
+      sp.delete("realm");
+      const nextSearch: Record<string, unknown> = {};
+      for (const [k, v] of sp.entries()) {
+        nextSearch[k] = k === "item" || k === "days" ? Number(v) : v;
+      }
+      void navigate({
+        to: "/{-$flavor}/market",
+        params: { flavor: flavorToSlug(activeFlavor) },
+        search: nextSearch as never,
+        replace: true,
+      });
+    }
+  }
+
   function handleSelectFlavor(nextFlavor: string) {
     const norm = normalizeGameFlavor(nextFlavor);
     const nextSlug = flavorToSlug(norm);
@@ -725,6 +764,11 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         setActiveFlavorState(norm);
         saveFlavorPreference(norm);
       },
+      activeRegion,
+      setActiveRegion: (r: GameRegion) => {
+        setActiveRegionState(r);
+        setClientRegion(r);
+      },
       webSession,
       setWebSession,
       hasBnetProfileScope,
@@ -755,6 +799,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     }),
     [
       activeFlavor,
+      activeRegion,
       webSession,
       hasBnetProfileScope,
       bnetAuthorizeUrl,
@@ -819,6 +864,25 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                     ))}
                   </div>
                 )}
+              </div>
+
+              <div
+                className="lf-region-toggle"
+                role="group"
+                aria-label="Game region"
+                title="Switch region (US / EU)"
+              >
+                {GAME_REGIONS.map((reg) => (
+                  <button
+                    key={reg}
+                    type="button"
+                    aria-pressed={activeRegion === reg}
+                    className={`lf-region-toggle-btn ${activeRegion === reg ? "active" : ""}`}
+                    onClick={() => handleSelectRegion(reg)}
+                  >
+                    {reg.toUpperCase()}
+                  </button>
+                ))}
               </div>
 
               <span className="lf-topbar-sep lf-desktop-only" aria-hidden="true" />
@@ -1440,6 +1504,33 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 </button>
               </div>
               <div className="lf-mobile-sheet-list">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "6px 10px 10px",
+                    borderBottom: "1px solid var(--web-border)",
+                    marginBottom: 6,
+                  }}
+                >
+                  <span className="meta" style={{ fontWeight: 600 }}>
+                    Region
+                  </span>
+                  <div className="lf-region-toggle" role="group" aria-label="Mobile game region">
+                    {GAME_REGIONS.map((reg) => (
+                      <button
+                        key={reg}
+                        type="button"
+                        aria-pressed={activeRegion === reg}
+                        className={`lf-region-toggle-btn ${activeRegion === reg ? "active" : ""}`}
+                        onClick={() => handleSelectRegion(reg)}
+                      >
+                        {reg.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 {GAME_FLAVORS.map((f) => (
                   <button
                     key={f.id}

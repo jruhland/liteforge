@@ -782,7 +782,7 @@ async fn get_realm_market(
     let region = sanitize_part(&q.region, 16);
     let ruleset = sanitize_part(&q.ruleset, 24);
     let realm = q.realm.trim().to_string();
-    let days = q.days.unwrap_or(30).clamp(7, 180);
+    let days = q.days.unwrap_or(7).clamp(7, 180);
     let limit = q.limit.filter(|&l| l > 0).map(|l| l.min(2000));
     let search = q
         .q

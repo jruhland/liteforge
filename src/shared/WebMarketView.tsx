@@ -12,6 +12,14 @@ import type { OhlcCandle } from "../types";
 import { sharedClient } from "./client";
 import { buildCodexPath, getFlavorInfo } from "./flavors";
 import { ItemPicker } from "./ItemPicker";
+import {
+  DEFAULT_GAME_REGION,
+  DEFAULT_MARKET_DAYS,
+  MARKET_DAYS_OPTIONS,
+  setClientMarketDays,
+  type GameRegion,
+  type MarketDays,
+} from "./preferences";
 import type {
   CodexItemDetail,
   WebRealmMarketItem,
@@ -29,14 +37,20 @@ export interface WebMarketInitialData {
   selectedIdx?: number;
   items?: WebRealmMarketItem[];
   totalItemCount?: number;
+  days?: MarketDays;
+  region?: GameRegion;
 }
 
 export interface WebMarketViewProps {
   activeFlavor?: string;
+  activeRegion?: GameRegion;
+  days?: MarketDays;
   initialQuery?: string;
   initialRealm?: string;
   initialItemId?: number;
   initialData?: WebMarketInitialData;
+  onChangeDays?: (days: MarketDays) => void;
+  onChangeRegion?: (region: GameRegion) => void;
   onOpenCodexItem?: (itemId: number, flavor: string) => void;
   onOpenCodexEntity?: (
     kind: "item" | "quest" | "npc" | "object" | "spell",
@@ -117,6 +131,22 @@ function makeListId(): string {
 export function WebMarketView(props: WebMarketViewProps) {
   const targetFlavor = props.activeFlavor || "forever";
   const activeFlavor = targetFlavor;
+  const activeRegion: GameRegion =
+    props.activeRegion ?? props.initialData?.region ?? DEFAULT_GAME_REGION;
+  const [internalDays, setInternalDays] = useState<MarketDays>(
+    () => props.days ?? props.initialData?.days ?? DEFAULT_MARKET_DAYS,
+  );
+  const days: MarketDays = props.days ?? internalDays;
+
+  useEffect(() => {
+    if (props.days) setInternalDays(props.days);
+  }, [props.days]);
+
+  function handleSelectDays(next: MarketDays) {
+    setInternalDays(next);
+    setClientMarketDays(next);
+    props.onChangeDays?.(next);
+  }
 
   const [realms, setRealms] = useState<WebRealmSummary[]>(
     () => props.initialData?.realms ?? [],
@@ -176,10 +206,29 @@ export function WebMarketView(props: WebMarketViewProps) {
     }
   }, [props.initialItemId]);
 
-  const scopedRealms = useMemo(
+  const flavorRealms = useMemo(
     () => realms.filter((r) => r.flavor === targetFlavor),
     [realms, targetFlavor],
   );
+  const scopedRealms = useMemo(
+    () =>
+      flavorRealms.filter(
+        (r) => (r.region || "us").toLowerCase() === activeRegion,
+      ),
+    [flavorRealms, activeRegion],
+  );
+  const fallbackOtherRegion: GameRegion | null = useMemo(() => {
+    if (scopedRealms.length > 0 || flavorRealms.length === 0) return null;
+    const other: GameRegion = activeRegion === "us" ? "eu" : "us";
+    return flavorRealms.some((r) => (r.region || "us").toLowerCase() === other)
+      ? other
+      : null;
+  }, [scopedRealms.length, flavorRealms, activeRegion]);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+    setItems([]);
+  }, [activeRegion]);
 
   useEffect(() => {
     if (props.initialData) {
@@ -205,7 +254,11 @@ export function WebMarketView(props: WebMarketViewProps) {
       .listRealms()
       .then((rs) => {
         setRealms(rs);
-        const filtered = rs.filter((r) => r.flavor === targetFlavor);
+        const filtered = rs.filter(
+          (r) =>
+            r.flavor === targetFlavor &&
+            (r.region || "us").toLowerCase() === activeRegion,
+        );
         if (props.initialRealm) {
           const matchIdx = filtered.findIndex(
             (r) => r.realm.toLowerCase() === props.initialRealm!.toLowerCase(),
@@ -237,7 +290,7 @@ export function WebMarketView(props: WebMarketViewProps) {
             region: activeRealm.region,
             ruleset: activeRealm.ruleset,
             realm: activeRealm.realm,
-            days: 30,
+            days,
             limit: trimmed ? SEARCH_LIMIT : POPULAR_LIMIT,
             q: trimmed || undefined,
           })
@@ -266,6 +319,7 @@ export function WebMarketView(props: WebMarketViewProps) {
     activeRealm?.region,
     activeRealm?.ruleset,
     activeRealm?.realm,
+    days,
     query,
   ]);
 
@@ -290,7 +344,7 @@ export function WebMarketView(props: WebMarketViewProps) {
             region: activeRealm.region,
             ruleset: activeRealm.ruleset,
             realm: activeRealm.realm,
-            days: 30,
+            days,
             limit: 1,
             q: `#${id}`,
           })
@@ -315,6 +369,7 @@ export function WebMarketView(props: WebMarketViewProps) {
     activeRealm?.region,
     activeRealm?.ruleset,
     activeRealm?.realm,
+    days,
     activeList?.id,
     activeList?.itemIds.join(","),
     items,
@@ -354,7 +409,7 @@ export function WebMarketView(props: WebMarketViewProps) {
     };
   }, [activeList?.id, activeList?.itemIds.join(","), activeFlavor]);
 
-  // Clear per-realm cached list items when realm changes
+  // Clear per-realm cached list items when realm or timeframe changes
   useEffect(() => {
     setListItemsMap({});
   }, [
@@ -362,6 +417,7 @@ export function WebMarketView(props: WebMarketViewProps) {
     activeRealm?.region,
     activeRealm?.ruleset,
     activeRealm?.realm,
+    days,
   ]);
 
   function getItemMeta(it: WebRealmMarketItem): ResolvedItemMeta {
@@ -559,55 +615,83 @@ export function WebMarketView(props: WebMarketViewProps) {
               <span>Auction House Market</span>
             </h2>
             <p className="stage-sub">
-              Your saved watchlists and popular items with 30-day OHLC buyout
-              candles.
+              Your saved watchlists and popular items with {days}-day OHLC buyout
+              candles ({activeRegion.toUpperCase()}).
             </p>
           </div>
-          {scopedRealms.length > 1 ? (
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "8px",
-                minWidth: 0,
-                maxWidth: "100%",
-              }}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div
+              className="lf-region-toggle"
+              role="group"
+              aria-label="Market history timeframe"
+              title="Select candle history window"
             >
-              <span className="meta" style={{ fontWeight: 600, flexShrink: 0 }}>
-                {activeFlavor === "forever" ? "Ruleset:" : "Realm:"}
-              </span>
-              <select
-                className="lf-select"
-                style={{ minWidth: 0, maxWidth: "100%" }}
-                value={String(selectedIdx < scopedRealms.length ? selectedIdx : 0)}
-                onChange={(e) => setSelectedIdx(Number(e.currentTarget.value))}
+              {MARKET_DAYS_OPTIONS.map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  aria-pressed={days === opt}
+                  className={`lf-region-toggle-btn ${days === opt ? "active" : ""}`}
+                  onClick={() => handleSelectDays(opt)}
+                >
+                  {opt}d
+                </button>
+              ))}
+            </div>
+            {scopedRealms.length > 1 ? (
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  minWidth: 0,
+                  maxWidth: "100%",
+                }}
               >
-                {scopedRealms.map((r, idx) => {
-                  const showRuleset =
-                    r.ruleset &&
-                    r.ruleset !== "default" &&
-                    r.ruleset.toLowerCase() !== r.realm.toLowerCase();
-                  return (
-                    <option
-                      key={`${r.ruleset}:${r.realm}:${idx}`}
-                      value={String(idx)}
-                    >
-                      {r.realm}
-                      {showRuleset ? ` · ${r.ruleset}` : ""}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-          ) : scopedRealms.length === 1 ? (
-            <span className="meta" style={{ fontWeight: 600 }}>
-              {scopedRealms[0].realm}
-            </span>
-          ) : !loading ? (
-            <span className="meta">
-              No {getFlavorInfo(activeFlavor).label} snapshots yet
-            </span>
-          ) : null}
+                <span className="meta" style={{ fontWeight: 600, flexShrink: 0 }}>
+                  {activeFlavor === "forever" ? "Ruleset:" : "Realm:"}
+                </span>
+                <select
+                  className="lf-select"
+                  style={{ minWidth: 0, maxWidth: "100%" }}
+                  value={String(selectedIdx < scopedRealms.length ? selectedIdx : 0)}
+                  onChange={(e) => setSelectedIdx(Number(e.currentTarget.value))}
+                >
+                  {scopedRealms.map((r, idx) => {
+                    const showRuleset =
+                      r.ruleset &&
+                      r.ruleset !== "default" &&
+                      r.ruleset.toLowerCase() !== r.realm.toLowerCase();
+                    return (
+                      <option
+                        key={`${r.region}:${r.ruleset}:${r.realm}:${idx}`}
+                        value={String(idx)}
+                      >
+                        {r.realm}
+                        {showRuleset ? ` · ${r.ruleset}` : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            ) : scopedRealms.length === 1 ? (
+              <span className="meta" style={{ fontWeight: 600 }}>
+                {scopedRealms[0].realm} ({activeRegion.toUpperCase()})
+              </span>
+            ) : !loading ? (
+              <span className="meta">
+                No {activeRegion.toUpperCase()} {getFlavorInfo(activeFlavor).label}{" "}
+                snapshots yet
+              </span>
+            ) : null}
+          </div>
         </div>
 
         {/* Lists & Popular Quick-Selection Bar + Targeted Search */}
@@ -715,10 +799,23 @@ export function WebMarketView(props: WebMarketViewProps) {
             <RefreshIcon />
             <p>Loading realm market prices...</p>
           </div>
-        ) : realms.length === 0 ? (
+        ) : scopedRealms.length === 0 ? (
           <div className="empty-state">
             <TrendingUpIcon />
-            <p>No realm market data available yet.</p>
+            <p>
+              No {activeRegion.toUpperCase()} realm market data available for{" "}
+              {getFlavorInfo(activeFlavor).label} yet.
+            </p>
+            {fallbackOtherRegion && props.onChangeRegion && (
+              <button
+                type="button"
+                className="lf-mini-btn active"
+                style={{ marginTop: 8 }}
+                onClick={() => props.onChangeRegion?.(fallbackOtherRegion)}
+              >
+                Switch to {fallbackOtherRegion.toUpperCase()} Market
+              </button>
+            )}
           </div>
         ) : (
           <div className="lf-entity-grid">
@@ -782,7 +879,7 @@ export function WebMarketView(props: WebMarketViewProps) {
                           </span>
                           {low30d > 0 && high30d > 0 && (
                             <span>
-                              30d Range: <CopperPrice copper={low30d} /> –{" "}
+                              {days}d Range: <CopperPrice copper={low30d} /> –{" "}
                               <CopperPrice copper={high30d} />
                             </span>
                           )}

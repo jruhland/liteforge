@@ -54,7 +54,7 @@ export const Route = createFileRoute("/{-$flavor}/")({
 function NewsLandingRouteComponent() {
   const loaderData = Route.useLoaderData();
   const params = Route.useParams();
-  const { activeFlavor } = useWebShell();
+  const { activeFlavor, activeRegion } = useWebShell();
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
     : activeFlavor;
@@ -62,6 +62,7 @@ function NewsLandingRouteComponent() {
   return (
     <WebNewsHomeView
       activeFlavor={effectiveFlavor}
+      activeRegion={activeRegion}
       initialData={loaderData}
     />
   );

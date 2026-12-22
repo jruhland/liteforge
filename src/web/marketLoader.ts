@@ -1,4 +1,10 @@
 import { sharedClient } from "../shared/client";
+import {
+  DEFAULT_GAME_REGION,
+  DEFAULT_MARKET_DAYS,
+  type GameRegion,
+  type MarketDays,
+} from "../shared/preferences";
 import type { WebMarketInitialData } from "../shared/WebMarketView";
 
 export async function loadMarketSsrData(
@@ -6,9 +12,14 @@ export async function loadMarketSsrData(
   preferredRealm?: string,
   initialQuery?: string,
   initialItemId?: number,
+  days: MarketDays = DEFAULT_MARKET_DAYS,
+  region: GameRegion = DEFAULT_GAME_REGION,
 ): Promise<WebMarketInitialData> {
   const allRealms = await sharedClient.listRealms().catch(() => []);
-  const realms = allRealms.filter((r) => r.flavor === flavor);
+  const flavorRealms = allRealms.filter((r) => r.flavor === flavor);
+  const realms = flavorRealms.filter(
+    (r) => (r.region || "us").toLowerCase() === region,
+  );
 
   let selectedIdx = 0;
   if (preferredRealm && realms.length > 0) {
@@ -26,7 +37,7 @@ export async function loadMarketSsrData(
           region: target.region,
           ruleset: target.ruleset,
           realm: target.realm,
-          days: 30,
+          days,
           limit: initialQuery?.trim() ? 25 : 24,
           q: initialQuery,
         })
@@ -42,8 +53,7 @@ export async function loadMarketSsrData(
 
   // During SSR (`typeof window === "undefined"`), serialize only the initial
   // visible window (+ any deep-linked `?item=` / `?q=` matches) so initial SSR
-  // HTML stays ~80 KB (<90ms TTFB) instead of 8.5 MB across 7,780 OHLC series.
-  // The client upgrades to the full realm dataset in binary gzipped JSON on mount.
+  // HTML stays ~80 KB (<90ms TTFB).
   if (typeof window === "undefined" && sorted.length > 24) {
     const qLow = (initialQuery || "").trim().toLowerCase();
     const numQ = qLow ? Number(qLow.replace(/^#/, "")) : NaN;
@@ -83,17 +93,21 @@ export async function loadMarketSsrData(
     }
 
     return {
-      realms,
+      realms: flavorRealms,
       selectedIdx,
       items: picked,
       totalItemCount: sorted.length,
+      days,
+      region,
     };
   }
 
   return {
-    realms,
+    realms: flavorRealms,
     selectedIdx,
     items: sorted,
     totalItemCount: sorted.length,
+    days,
+    region,
   };
 }
