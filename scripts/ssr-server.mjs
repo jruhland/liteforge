@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 const host = process.env.LITEFORGE_SSR_HOST || "127.0.0.1";
 const port = Number(process.env.LITEFORGE_SSR_PORT || "3001");
-const distDir = process.env.LITEFORGE_WEB_DIST || resolve(process.cwd(), "dist-web");
+const distDir = process.env.LITEFORGE_WEB_DIST || resolve(process.cwd(), "dist/web");
 const serverEntryPath = resolve(distDir, "server", "server.js");
 
 const mod = await import(pathToFileURL(serverEntryPath).href);

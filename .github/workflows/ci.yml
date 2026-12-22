@@ -34,8 +34,27 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: ". -> target"
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build:all
+      - run: cargo test --workspace
+
+  docker-build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify server + web Docker image build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

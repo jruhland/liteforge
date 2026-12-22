@@ -5,21 +5,26 @@ import { resolve } from "node:path";
 
 const root = process.cwd();
 const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-const outDir = resolve(root, "dist-ota");
+const outDir = resolve(root, "dist/ota");
 const jsPath = resolve(outDir, "ui-bundle.js");
 const cssPath = resolve(outDir, "ui-bundle.css");
 const zipPath = resolve(outDir, "ui-bundle.zip");
 const manifestPath = resolve(outDir, "ui-manifest.json");
 
 if (!existsSync(jsPath)) {
-  throw new Error("dist-ota/ui-bundle.js not found — run vite build --config vite.ota.config.ts first");
+  throw new Error(
+    "dist/ota/ui-bundle.js not found — run pnpm --filter @liteforge/desktop build:ota first",
+  );
 }
 if (!existsSync(cssPath)) {
   writeFileSync(cssPath, "");
 }
 
 // Extract BACKEND_API_VERSION from Rust source so manifest is always in lockstep
-const otaRs = readFileSync(resolve(root, "src-tauri/src/ota_ui.rs"), "utf8");
+const otaRs = readFileSync(
+  resolve(root, "apps/desktop/src-tauri/src/ota_ui.rs"),
+  "utf8",
+);
 const apiVerMatch = otaRs.match(/BACKEND_API_VERSION:\s*u32\s*=\s*(\d+)/);
 const backendApiVersion = apiVerMatch ? Number(apiVerMatch[1]) : 2;
 

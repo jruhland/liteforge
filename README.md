@@ -1,6 +1,18 @@
 # LiteForge
 
-A tiny (~6 MB), ad-free, cross-platform **World of Warcraft** addon manager built with **Tauri v2 (Rust + Preact)**.
+A tiny (~6 MB), ad-free, cross-platform **World of Warcraft** addon manager, web platform, and companion suite built with **Rust + Tauri v2 + React + TanStack Start**.
+
+## Workspace Layout
+- `apps/addon/` — World of Warcraft Companion addons (`LiteForgeCompanion*`)
+- `apps/desktop/` — Tauri desktop app (`src/` frontend + `src-tauri/` Rust shell)
+- `apps/server/` — Axum Rust API, SSR reverse proxy, Postgres migrations, `Dockerfile`, and `fly.toml`
+- `apps/web/` — TanStack Start web app
+- `packages/addon-client/` — Shared Rust addon wire/mirror crate (`liteforge-addon-client`)
+- `packages/combat-log/` — Shared Rust combat log parser & Raid Coach crate (`liteforge-combat-log`)
+- `packages/ui/` — Shared TypeScript/React component & library workspace package (`@liteforge/ui`)
+- `dist/` — Build outputs (`dist/web`, `dist/desktop`, `dist/ota`, `dist/addon`)
+- `docs/` — GitHub Pages site
+- `scripts/` — Build & SSR runtime scripts
 
 ## Features
 - **Lightweight & Self-Contained**: Native OS WebView (~5–8 MB binary), zero Overwolf bloat, zero ads, zero telemetry.
@@ -23,10 +35,12 @@ pnpm tauri dev
 CURSEFORGE_API_KEY="your-key" pnpm tauri dev
 ```
 
-Run tests:
+Run tests and builds:
 ```bash
-pnpm build
-cargo test --manifest-path src-tauri/Cargo.toml
+pnpm typecheck
+pnpm test
+pnpm build:all
+cargo test --workspace
 ```
 
 ## Downloadable Releases & APT Repository
@@ -52,7 +66,7 @@ sudo apt install ./LiteForge_*_amd64.deb
    ```bash
    pnpm tauri signer generate -w ~/.tauri/liteforge.key
    ```
-2. Paste the generated public key into `src-tauri/tauri.conf.json` under `plugins.updater.pubkey`.
+2. Paste the generated public key into `apps/desktop/src-tauri/tauri.conf.json` under `plugins.updater.pubkey`.
 3. Add GitHub Repository Secrets:
    - `TAURI_SIGNING_PRIVATE_KEY` (contents of `~/.tauri/liteforge.key`)
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (if set)

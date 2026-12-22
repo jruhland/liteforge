@@ -1,0 +1,8 @@
+[package]
+name = "liteforge-combat-log"
+version = "0.48.0"
+edition.workspace = true
+description = "Shared World of Warcraft combat log streaming parser, Raid Coach engine, and raw CLEU events explorer for LiteForge Server & Desktop"
+
+[dependencies]
+serde = { workspace = true }

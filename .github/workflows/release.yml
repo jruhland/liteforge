@@ -83,7 +83,7 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: ". -> target"
           shared-key: "release-${{ matrix.platform }}-${{ matrix.args }}"
 
       - name: Install frontend dependencies
@@ -110,6 +110,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          projectPath: apps/desktop
           tagName: v__VERSION__
           releaseName: "LiteForge v__VERSION__"
           releaseBody: |
@@ -132,7 +133,7 @@ jobs:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
-          files-folder: src-tauri/target/release/bundle
+          files-folder: target/release/bundle
           files-folder-filter: exe,msi
           files-folder-recurse: true
           file-digest: SHA256
@@ -149,7 +150,7 @@ jobs:
             $ver = (Get-Content package.json | ConvertFrom-Json).version
             "v$ver"
           }
-          $files = Get-ChildItem -Path src-tauri/target/release/bundle -Recurse -Include *.exe,*.msi
+          $files = Get-ChildItem -Path target/release/bundle -Recurse -Include *.exe,*.msi
           foreach ($f in $files) {
             gh release upload $tag $f.FullName --clobber
           }
@@ -159,7 +160,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-deb
-          path: src-tauri/target/release/bundle/deb/*.deb
+          path: target/release/bundle/deb/*.deb
 
       - name: Package and upload Hot-UI OTA bundle & Companion Addon
         if: matrix.platform == 'ubuntu-22.04'
@@ -168,15 +169,16 @@ jobs:
         run: |
           pnpm build:ota
           VER=$(node -p "require('./package.json').version")
-          for toc in addon/LiteForgeCompanion*/LiteForgeCompanion*.toc; do
+          for toc in apps/addon/LiteForgeCompanion*/LiteForgeCompanion*.toc; do
             sed -i "s/^## Version:.*/## Version: $VER/" "$toc"
           done
-          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion LiteForgeCompanion_Cooldowns LiteForgeCompanion_Guide LiteForgeCompanion_Codex LiteForgeCompanion_Armory LiteForgeCompanion_LootCouncil)
+          mkdir -p dist/addon
+          (cd apps/addon && zip -r ../../dist/addon/LiteForgeCompanion.zip LiteForgeCompanion LiteForgeCompanion_Cooldowns LiteForgeCompanion_Guide LiteForgeCompanion_Codex LiteForgeCompanion_Armory LiteForgeCompanion_LootCouncil)
           TAG="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
           if [ -z "$TAG" ]; then
             TAG="v$(node -p "require('./package.json').version")"
           fi
-          gh release upload "$TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json LiteForgeCompanion.zip --clobber
+          gh release upload "$TAG" dist/ota/ui-bundle.zip dist/ota/ui-manifest.json dist/addon/LiteForgeCompanion.zip --clobber
 
   publish-release:
     needs: publish-tauri
@@ -226,7 +228,7 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: ". -> target"
           shared-key: "release-macos-${{ matrix.args }}"
       - run: pnpm install --frozen-lockfile
       - name: Build and upload macOS binaries
@@ -236,6 +238,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          projectPath: apps/desktop
           tagName: v__VERSION__
           releaseName: "LiteForge v__VERSION__"
           releaseDraft: false

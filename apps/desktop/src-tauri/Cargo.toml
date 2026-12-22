@@ -1,0 +1,43 @@
+[package]
+name = "liteforge"
+version = "0.107.1"
+description = "Lightweight, ad-free World of Warcraft addon manager"
+authors.workspace = true
+edition.workspace = true
+
+[lib]
+name = "liteforge_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = { workspace = true }
+dirs = "5"
+flate2 = { workspace = true }
+futures-util = "0.3"
+liteforge-addon-client = { workspace = true }
+liteforge-combat-log = { workspace = true }
+regex = "1"
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+tokio = { workspace = true, features = ["full"] }
+url = "2"
+walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+
+[dev-dependencies]
+tempfile = "3"

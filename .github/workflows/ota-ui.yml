@@ -35,13 +35,14 @@ jobs:
 
       - name: Build and package OTA UI bundle & Companion Addon
         run: |
-          pnpm exec tsc --noEmit
+          pnpm typecheck
           pnpm build:ota
           VER=$(node -p "require('./package.json').version")
-          for toc in addon/LiteForgeCompanion*/LiteForgeCompanion*.toc; do
+          for toc in apps/addon/LiteForgeCompanion*/LiteForgeCompanion*.toc; do
             sed -i "s/^## Version:.*/## Version: $VER/" "$toc"
           done
-          (cd addon && zip -r ../LiteForgeCompanion.zip LiteForgeCompanion LiteForgeCompanion_Cooldowns LiteForgeCompanion_Guide LiteForgeCompanion_Codex LiteForgeCompanion_Armory LiteForgeCompanion_LootCouncil)
+          mkdir -p dist/addon
+          (cd apps/addon && zip -r ../../dist/addon/LiteForgeCompanion.zip LiteForgeCompanion LiteForgeCompanion_Cooldowns LiteForgeCompanion_Guide LiteForgeCompanion_Codex LiteForgeCompanion_Armory LiteForgeCompanion_LootCouncil)
 
       - name: Upload Hot-UI OTA assets to latest GitHub Release
         env:
@@ -49,4 +50,4 @@ jobs:
         run: |
           LATEST_TAG=$(gh release view --json tagName -q .tagName)
           echo "Uploading Hot-UI OTA bundle & Companion Addon to release $LATEST_TAG"
-          gh release upload "$LATEST_TAG" dist-ota/ui-bundle.zip dist-ota/ui-manifest.json LiteForgeCompanion.zip --clobber
+          gh release upload "$LATEST_TAG" dist/ota/ui-bundle.zip dist/ota/ui-manifest.json dist/addon/LiteForgeCompanion.zip --clobber

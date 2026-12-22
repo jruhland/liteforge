@@ -1,0 +1,9 @@
+[package]
+name = "liteforge-addon-client"
+version = "0.1.0"
+edition.workspace = true
+description = "Shared CurseForge-compatible wire types, mirror URL builders, flavor mapping, and JSON normalization for LiteForge Server & Desktop"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

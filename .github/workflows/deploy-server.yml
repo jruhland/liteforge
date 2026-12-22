@@ -5,16 +5,13 @@ on:
     branches:
       - main
     paths:
-      - "crates/**"
-      - "server/**"
-      - "src/shared/**"
-      - "src/web/**"
-      - "src/icons.tsx"
-      - "src/marketHelpers.tsx"
-      - "src/styles.css"
+      - "packages/**"
+      - "apps/server/**"
+      - "apps/web/**"
       - "scripts/ssr-server.mjs"
-      - "tsconfig.json"
-      - "vite.web.config.ts"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tsconfig.base.json"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -35,8 +32,8 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run server tests
-        run: cargo test --manifest-path server/Cargo.toml
+      - name: Run server & shared package tests
+        run: cargo test -p liteforge-server -p liteforge-addon-client -p liteforge-combat-log
 
       - name: Setup flyctl
         uses: superfly/flyctl-actions/setup-flyctl@master
@@ -44,4 +41,4 @@ jobs:
       - name: Deploy to Fly.io
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy --config server/fly.toml --dockerfile server/Dockerfile --remote-only --ha=false
+        run: flyctl deploy --config apps/server/fly.toml --dockerfile apps/server/Dockerfile --remote-only --ha=false

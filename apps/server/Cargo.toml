@@ -1,0 +1,26 @@
+[package]
+name = "liteforge-server"
+version = "0.1.0"
+edition.workspace = true
+description = "Lightweight community Auctionator OHLC market server for LiteForge"
+
+[dependencies]
+axum = "0.8"
+base64 = { workspace = true }
+deadpool-postgres = "0.14"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+flate2 = { workspace = true }
+getrandom = "0.2"
+liteforge-addon-client = { workspace = true }
+liteforge-combat-log = { workspace = true }
+refinery = { version = "0.10", default-features = false, features = ["tokio-postgres"] }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "process", "time"] }
+tokio-postgres = "0.7"
+tower-http = { version = "0.6", features = ["cors", "limit", "compression-br", "compression-gzip"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

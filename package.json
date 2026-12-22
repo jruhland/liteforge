@@ -1,43 +1,22 @@
 {
   "name": "liteforge",
   "private": true,
-  "version": "0.107.0",
+  "version": "0.107.1",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "dev:web": "vite --config vite.web.config.ts",
-    "build": "tsc && vite build",
-    "build:web": "vite build --config vite.web.config.ts && tsc --noEmit",
-    "build:ota": "vite build --config vite.ota.config.ts && node scripts/package-ota-ui.mjs",
-    "preview": "vite preview",
-    "tauri": "tauri",
-    "clean:stale": "for d in src-tauri/target server/target crates/*/target; do [ -d \"$d\" ] && find \"$d\" -path '*/incremental/*' -type d -mtime +3 -exec rm -rf {} + 2>/dev/null || true; done; rm -rf src-tauri/target/debug/incremental server/target/debug/incremental crates/*/target/debug/incremental; du -sh src-tauri/target server/target crates/*/target 2>/dev/null || true",
-    "clean:all": "cargo clean --manifest-path src-tauri/Cargo.toml && cargo clean --manifest-path server/Cargo.toml && rm -rf crates/*/target && (cargo clean gc 2>/dev/null || true)"
-  },
-  "dependencies": {
-    "@tanstack/react-query": "^5.108.8",
-    "@tanstack/react-router": "^1.171.0",
-    "@tanstack/react-start": "^1.170.1",
-    "@tanstack/redact": "^0.3.1",
-    "@tauri-apps/api": "^2.2.0",
-    "@tauri-apps/plugin-deep-link": "^2.2.0",
-    "@tauri-apps/plugin-dialog": "^2.2.0",
-    "@tauri-apps/plugin-notification": "^2.8.1",
-    "@tauri-apps/plugin-opener": "^2.2.6",
-    "@tauri-apps/plugin-process": "^2.2.0",
-    "@tauri-apps/plugin-updater": "^2.5.0",
-    "cmdk": "^1.1.1",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
-  },
-  "devDependencies": {
-    "@tanstack/router-plugin": "^1.170.1",
-    "@tauri-apps/cli": "^2.2.7",
-    "@types/node": "^26.6.12",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "typescript": "^5.7.3",
-    "vite": "^8.4.4"
+    "dev": "pnpm --filter @liteforge/desktop dev",
+    "dev:web": "pnpm --filter @liteforge/web dev",
+    "dev:desktop": "pnpm --filter @liteforge/desktop dev",
+    "build": "pnpm --filter @liteforge/desktop build",
+    "build:desktop": "pnpm --filter @liteforge/desktop build",
+    "build:web": "pnpm --filter @liteforge/web build",
+    "build:ota": "pnpm --filter @liteforge/desktop build:ota && node scripts/package-ota-ui.mjs",
+    "build:all": "pnpm build:web && pnpm build:desktop && pnpm build:ota",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "preview": "pnpm --filter @liteforge/desktop preview",
+    "tauri": "pnpm --filter @liteforge/desktop tauri",
+    "clean:stale": "find target -path '*/incremental/*' -type d -mtime +3 -exec rm -rf {} + 2>/dev/null || true; rm -rf target/debug/incremental; du -sh target 2>/dev/null || true",
+    "clean:all": "cargo clean && (cargo clean gc 2>/dev/null || true)"
   }
 }
