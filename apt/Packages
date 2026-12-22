@@ -1,14 +1,14 @@
 Package: lite-forge
-Version: 0.107.2
+Version: 0.107.5
 Architecture: amd64
 Maintainer: Jarrod Ruhland
 Installed-Size: 19580
 Depends: libappindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0
-Filename: ./LiteForge_0.107.2_amd64.deb
-Size: 6612214
-MD5sum: 96799b9ef958baa96731e0a075939dc3
-SHA1: ceec0207c6250e4ff9e8724667d73a90031e0e42
-SHA256: ebd3cd431b459f23b3340651786b25fbe7efa953762796fe6fb3e778554b0fb4
+Filename: ./LiteForge_0.107.5_amd64.deb
+Size: 6612306
+MD5sum: 41f625914cf03d4aef0a392d6d21f1c4
+SHA1: a8f4ff75af7250f432c7fdd7574c4f755b09309f
+SHA256: a8940bbc5b75053dc8848a5bb9ad6a0b1de7916b6a5ca954c02d7e7ee0e2b75e
 Priority: optional
 Description: Lightweight, ad-free World of Warcraft addon manager
  (none)
