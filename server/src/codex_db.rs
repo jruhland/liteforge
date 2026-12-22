@@ -3279,54 +3279,63 @@ pub async fn query_codex_search_with_slot(
         }
     }
 
-    // Fast path C: Prefix match using `idx_codex_entries_verified_type_name` / `idx_codex_entries_type_name` — <5ms
-    for et in &target_types {
-        let slot_cond = if *et == "item" { slot_clause } else { "" };
-        let verified_cond = if !include_unverified && (*et == "item" || *et == "spell") {
-            VERIFIED_ENTRY_SQL
+    // Fast path C: Single prefix query across target types using `idx_codex_entries_verified_type_name` / `idx_codex_entries_type_name`
+    {
+        let types_arr: Vec<String> = target_types.iter().map(|s| s.to_string()).collect();
+        let slot_cond = if target_types.len() == 1 && target_types[0] == "item" {
+            slot_clause
         } else {
             ""
         };
+        let verified_cond = if include_unverified {
+            ""
+        } else if target_types.iter().all(|t| *t == "item" || *t == "spell") {
+            VERIFIED_ENTRY_SQL
+        } else {
+            VERIFIED_FTS_SQL
+        };
+        let pref_lim = (lim as i64).max(24);
         let rows = if all_flavors {
             let sql = format!(
-                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                  FROM codex_entries
-                 WHERE entry_type = $1 AND name_lower LIKE $2{slot_cond}{verified_cond}
+                 WHERE entry_type = ANY($1) AND name_lower LIKE $2{slot_cond}{verified_cond}
                  LIMIT $3"
             );
             client
-                .query(sql.as_str(), &[et, &prefix_pat, &per_kind_lim])
+                .query(sql.as_str(), &[&types_arr, &prefix_pat, &pref_lim])
                 .await
                 .ok()
         } else if clean_zone.is_empty() {
             let sql = format!(
-                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                  FROM codex_entries
-                 WHERE flavor = $1 AND entry_type = $2 AND name_lower LIKE $3{slot_cond}{verified_cond}
+                 WHERE flavor = $1 AND entry_type = ANY($2) AND name_lower LIKE $3{slot_cond}{verified_cond}
                  LIMIT $4"
             );
             client
-                .query(sql.as_str(), &[&flavor, et, &prefix_pat, &per_kind_lim])
+                .query(sql.as_str(), &[&flavor, &types_arr, &prefix_pat, &pref_lim])
                 .await
                 .ok()
         } else {
             let sql = format!(
-                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                  FROM codex_entries
-                 WHERE flavor = $1 AND entry_type = $2 AND zone_name = $3 AND name_lower LIKE $4{slot_cond}{verified_cond}
+                 WHERE flavor = $1 AND entry_type = ANY($2) AND zone_name = $3 AND name_lower LIKE $4{slot_cond}{verified_cond}
                  LIMIT $5"
             );
             client
                 .query(
                     sql.as_str(),
-                    &[&flavor, et, &clean_zone, &prefix_pat, &per_kind_lim],
+                    &[&flavor, &types_arr, &clean_zone, &prefix_pat, &pref_lim],
                 )
                 .await
                 .ok()
         };
         if let Some(rows) = rows {
             for r in rows {
-                let h = map_codex_entry_search_row(&r, et, &q_lower, include_item_tooltips);
+                let et: String = r.get(6);
+                let h = map_codex_entry_search_row(&r, &et, &q_lower, include_item_tooltips);
                 if seen.insert((h.flavor.clone(), h.kind.clone(), h.id)) {
                     let score = compute_hit_rank(&h, &q_lower, exact_id);
                     hits.push((score, h));
@@ -6225,16 +6234,19 @@ pub async fn search_codex(
             q.include_unverified,
         )
         .await;
-        let item_ids: Vec<i64> = results
-            .iter()
-            .filter(|h| h.kind == "item")
-            .map(|h| h.id)
-            .collect();
-        if !item_ids.is_empty() {
-            let price_map = lookup_latest_market_prices(&client, &flavor, &item_ids).await;
-            for h in results.iter_mut() {
-                if h.kind == "item" {
-                    h.market_copper = price_map.get(&h.id).copied();
+        // Skip extra market price query for tiny autocomplete dropdowns (Omnibar `limit <= 10`).
+        if limit > 10 {
+            let item_ids: Vec<i64> = results
+                .iter()
+                .filter(|h| h.kind == "item")
+                .map(|h| h.id)
+                .collect();
+            if !item_ids.is_empty() {
+                let price_map = lookup_latest_market_prices(&client, &flavor, &item_ids).await;
+                for h in results.iter_mut() {
+                    if h.kind == "item" {
+                        h.market_copper = price_map.get(&h.id).copied();
+                    }
                 }
             }
         }
@@ -7436,40 +7448,38 @@ pub fn hash_zone_entity_id(zone_name: &str) -> i64 {
     (if shifted == 0 { 1 } else { shifted }) as i64
 }
 
-/// Batch O(N) lookup of Codex item metadata for `/api/v1/market` enrichment.
-/// Prefers exact `flavor` rows, falling back to any other flavor in `codex_entries`
-/// when an item ID shares classic/cross-flavor item identity.
+/// Batch PK-indexed lookup of Codex item metadata for `/api/v1/market` enrichment.
+/// Queries ONLY the requested `item_ids` in `flavor` (with `classic_era` fallback
+/// solely for missing Forever IDs < 50_000) instead of scanning all 313k items.
 pub async fn lookup_codex_market_metas(
     client: &Client,
     flavor: &str,
+    item_ids: &[i64],
 ) -> HashMap<u32, CodexMarketItemMeta> {
     let mut out: HashMap<u32, CodexMarketItemMeta> = HashMap::new();
+    if item_ids.is_empty() {
+        return out;
+    }
     if let Ok(rows) = client
         .query(
-            "SELECT flavor, entry_id, name, icon, data::TEXT
+            "SELECT entry_id, name, icon, data::TEXT
              FROM codex_entries
-             WHERE entry_type = 'item' AND entry_id > 0
-             ORDER BY CASE WHEN flavor = $1 THEN 0 ELSE 1 END DESC",
-            &[&flavor],
+             WHERE flavor = $1 AND entry_type = 'item' AND entry_id = ANY($2)",
+            &[&flavor, &item_ids],
         )
         .await
     {
         for r in rows {
-            let fl: String = r.get(0);
-            let iid: i64 = r.get(1);
+            let iid: i64 = r.get(0);
             let Ok(id_u32) = u32::try_from(iid) else {
                 continue;
             };
-            // Prevent custom Forever IDs (>= 50_000) from leaking into non-forever flavors
-            if fl == "forever" && flavor != "forever" && id_u32 >= 50_000 {
-                continue;
-            }
-            let raw_icon: String = r.get(3);
-            let data = parse_data_json(&r.get::<_, String>(4));
+            let raw_icon: String = r.get(2);
+            let data = parse_data_json(&r.get::<_, String>(3));
             out.insert(
                 id_u32,
                 CodexMarketItemMeta {
-                    name: r.get(2),
+                    name: r.get(1),
                     quality: j_i64_or(&data, "quality", 1),
                     icon: normalize_wow_icon_slug(&raw_icon),
                     item_level: j_i64(&data, "item_level"),
@@ -7480,6 +7490,45 @@ pub async fn lookup_codex_market_metas(
                     sell_copper: j_i64(&data, "sell_copper"),
                 },
             );
+        }
+    }
+    // For Forever realms, fill any missing pre-50k vanilla item metadata from classic_era.
+    if flavor == "forever" {
+        let missing: Vec<i64> = item_ids
+            .iter()
+            .copied()
+            .filter(|&id| id > 0 && id < 50_000 && !out.contains_key(&(id as u32)))
+            .collect();
+        if !missing.is_empty() {
+            if let Ok(rows) = client
+                .query(
+                    "SELECT entry_id, name, icon, data::TEXT
+                     FROM codex_entries
+                     WHERE flavor = 'classic_era' AND entry_type = 'item' AND entry_id = ANY($1)",
+                    &[&missing],
+                )
+                .await
+            {
+                for r in rows {
+                    let iid: i64 = r.get(0);
+                    let Ok(id_u32) = u32::try_from(iid) else {
+                        continue;
+                    };
+                    let raw_icon: String = r.get(2);
+                    let data = parse_data_json(&r.get::<_, String>(3));
+                    out.entry(id_u32).or_insert_with(|| CodexMarketItemMeta {
+                        name: r.get(1),
+                        quality: j_i64_or(&data, "quality", 1),
+                        icon: normalize_wow_icon_slug(&raw_icon),
+                        item_level: j_i64(&data, "item_level"),
+                        req_level: j_i64(&data, "req_level"),
+                        type_label: j_str(&data, "type_label"),
+                        subtype_label: j_str(&data, "subtype_label"),
+                        equip_loc: j_str(&data, "equip_loc"),
+                        sell_copper: j_i64(&data, "sell_copper"),
+                    });
+                }
+            }
         }
     }
     out

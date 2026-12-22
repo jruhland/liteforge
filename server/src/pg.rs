@@ -5,16 +5,23 @@
 //! All one-time SQLite -> Postgres backfills completed (`1,081,142` rows across
 //! `V001`-`V004`) and legacy typed Codex tables were dropped in `V005`.
 
-use deadpool_postgres::{Config, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use deadpool_postgres::{Config, ManagerConfig, Pool, PoolConfig, RecyclingMethod, Runtime, Timeouts};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::OnceCell;
 use tokio_postgres::NoTls;
 
 use crate::AppState;
 
-const DEFAULT_PG_POOL_SIZE: usize = 10;
+const DEFAULT_PG_POOL_SIZE: usize = 4;
 
 static PG_POOL: OnceCell<Pool> = OnceCell::const_new();
+static PG_MIGRATIONS_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn migrations_ready() -> bool {
+    PG_MIGRATIONS_READY.load(Ordering::Acquire)
+}
 
 mod embedded {
     use refinery::embed_migrations;
@@ -51,7 +58,16 @@ fn build_pool(url: &str) -> Result<Pool, String> {
         .unwrap_or(DEFAULT_PG_POOL_SIZE);
     let mut cfg = Config::new();
     cfg.url = Some(url.to_string());
-    cfg.pool = Some(deadpool_postgres::PoolConfig::new(max_size));
+    cfg.connect_timeout = Some(Duration::from_secs(6));
+    cfg.pool = Some(PoolConfig {
+        max_size,
+        timeouts: Timeouts {
+            wait: Some(Duration::from_secs(6)),
+            create: Some(Duration::from_secs(6)),
+            recycle: Some(Duration::from_secs(4)),
+        },
+        ..Default::default()
+    });
     cfg.manager = Some(ManagerConfig {
         recycling_method: RecyclingMethod::Fast,
     });
@@ -125,7 +141,10 @@ pub fn spawn_pg_connector(_state: Arc<AppState>) {
                 Ok(mut client) => {
                     eprintln!("[pg] Verified Managed Postgres connection; running refinery migrations");
                     match run_migrations(&mut client).await {
-                        Ok(()) => return,
+                        Ok(()) => {
+                            PG_MIGRATIONS_READY.store(true, Ordering::Release);
+                            return;
+                        }
                         Err(e) => {
                             eprintln!("[pg] WARN: {e} (retrying in {backoff_secs}s)");
                         }

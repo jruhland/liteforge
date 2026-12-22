@@ -1947,6 +1947,10 @@ pub fn spawn_background_wago_poller(state: Arc<AppState>) {
     }
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(INITIAL_DELAY_SECS)).await;
+        // Never compete with startup refinery schema migrations for locks on `codex_entries`.
+        while !pg::migrations_ready() {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
         loop {
             sync_all_wago_products(&state).await;
             tokio::time::sleep(std::time::Duration::from_secs(POLL_INTERVAL_SECS)).await;

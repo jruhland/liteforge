@@ -808,7 +808,11 @@ async fn get_realm_market(
             let built = if let Some(client) = pg::get_client().await {
                 let mut resp = query_realm_market(&client, &flavor, &region, &ruleset, &realm, days).await;
                 if !resp.items.is_empty() {
-                    let codex_metas = codex_db::lookup_codex_market_metas(&client, &flavor).await;
+                    let market_item_ids: Vec<i64> =
+                        resp.items.iter().map(|it| it.id as i64).collect();
+                    let codex_metas =
+                        codex_db::lookup_codex_market_metas(&client, &flavor, &market_item_ids)
+                            .await;
                     for it in resp.items.iter_mut() {
                         if let Some(m) = codex_metas.get(&it.id) {
                             it.name = m.name.clone();
