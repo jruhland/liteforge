@@ -54,6 +54,7 @@ const PALETTE_PAGES: PalettePage[] = [
   { id: "maps", label: "Zones, Dungeons & Maps", description: "Codex zones, dungeon maps, NPCs, bosses & herbs", keywords: "atlas minimap zones dungeons maps", path: (f) => `/${f}/codex?kind=area` },
   { id: "addons", label: "Addon Directory", description: "Mirrored addon index & project pages", keywords: "addons curseforge plugins", path: (f) => `/${f}/addons` },
   { id: "packs", label: "Leveling & Addon Packs", description: "Community-shared routes & addon stacks", keywords: "packs stacks share", path: (f) => `/${f}/packs` },
+  { id: "downloads", label: "Downloads (LiteForge Desktop)", description: "Install LiteForge Desktop for Windows, macOS & Linux", keywords: "download desktop app client installer windows macos linux companion", path: () => `/downloads` },
 ];
 
 export function CommandPalette(props: {

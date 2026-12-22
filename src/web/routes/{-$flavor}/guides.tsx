@@ -1,20 +1,16 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
-import {
-  codexKindToUrlSegment,
-  flavorToSlug,
-  getFlavorInfo,
-  resolveRouteFlavor,
-} from "../../../shared/flavors";
+import { flavorToSlug, getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
 import { sanitizeSearchText } from "../../../shared/safeUrl";
-import { WebGuidesView } from "../../../shared/WebGuidesView";
+import { WebGuidesView, type GuidesTabId } from "../../../shared/WebGuidesView";
 import { buildOgMeta } from "../../og";
 import { useWebShell } from "../../shellContext";
 
 interface GuidesSearchParams {
-  tab?: "encounters" | "raid-planner" | "community";
+  tab?: Exclude<GuidesTabId, "bis">;
   class?: string;
   spec?: string;
+  phase?: "preraid" | "p1";
   instance?: string;
   filter?: "dungeon" | "raid";
 }
@@ -24,14 +20,19 @@ export const Route = createFileRoute("/{-$flavor}/guides")({
     const cls = sanitizeSearchText(search.class, 32).toLowerCase();
     const spec = sanitizeSearchText(search.spec, 32).toLowerCase();
     const instance = sanitizeSearchText(search.instance, 80).toLowerCase();
+    const rawPhase = sanitizeSearchText(search.phase, 16).toLowerCase();
     return {
-      ...(search.tab === "encounters" ||
+      ...(search.tab === "leveling" ||
+      search.tab === "encounters" ||
       search.tab === "raid-planner" ||
       search.tab === "community"
         ? { tab: search.tab }
         : {}),
       ...(cls ? { class: cls } : {}),
       ...(spec ? { spec } : {}),
+      ...(rawPhase === "preraid" || rawPhase === "p1"
+        ? { phase: rawPhase as "preraid" | "p1" }
+        : {}),
       ...(instance ? { instance } : {}),
       ...(search.filter === "dungeon" || search.filter === "raid"
         ? { filter: search.filter }
@@ -55,16 +56,16 @@ export const Route = createFileRoute("/{-$flavor}/guides")({
   head: ({ loaderData }) => {
     const flLabel = getFlavorInfo(loaderData?.flavor || "forever").label;
     return buildOgMeta({
-      title: `Leveling & Class Guides (${flLabel}) — LiteForge`,
+      title: `BiS Builds & 1–60 Leveling Guides (${flLabel}) — LiteForge`,
       description:
-        "Opinionated 1–60 WoW class leveling specs, train-vs-skip gold-saving skill lists, dungeon & raid encounter guides, and community leveling routes.",
+        "Best-in-Slot gear lists with live Codex tooltips, interactive 1–60 talent trees with point-by-point leveling order, and installable LiteForge Companion guide packs.",
       siteName: "LiteForge Guides",
       badge: `${flLabel} GUIDES`,
-      subtitle: "1-60 Leveling Specs & Boss Encounters",
+      subtitle: "BiS Gear Lists & 1–60 Talent Trees",
       lines: [
-        "All 9 classes with Train vs Skip gold tips",
-        "Early Mount Hyjal (57-60) route milestones",
-        "Dungeon & Raid Tank / Healer / DPS callouts",
+        "Pre-Raid & Phase 1 BiS gear tables with enchants",
+        "Client-verified 1–60 leveling talent trees & order",
+        "1-click installable LiteForge Companion guide packs",
       ],
     });
   },
@@ -76,7 +77,7 @@ function GuidesRouteComponent() {
   const params = Route.useParams();
   const search = Route.useSearch();
   const navigate = useNavigate();
-  const { activeFlavor } = useWebShell();
+  const { activeFlavor, setPlannerSeed, showToast } = useWebShell();
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
@@ -86,9 +87,10 @@ function GuidesRouteComponent() {
     <WebGuidesView
       activeFlavor={effectiveFlavor}
       initialPacks={packs}
-      initialTab={search.tab}
+      initialTab={search.tab || "bis"}
       initialClass={search.class}
       initialSpec={search.spec}
+      initialPhase={search.phase}
       initialInstance={search.instance}
       initialInstanceFilter={search.filter}
       onStateChange={(next) => {
@@ -109,14 +111,21 @@ function GuidesRouteComponent() {
           } as never,
         });
       }}
-      onOpenCodexEntity={(kind, id) => {
+      onOpenCodexItem={(itemId) => {
         void navigate({
           to: "/{-$flavor}/codex/$kind/$id",
           params: {
             flavor: flSlug,
-            kind: codexKindToUrlSegment(kind),
-            id: String(id),
+            kind: "item",
+            id: String(itemId),
           },
+        });
+      }}
+      onOpenCodexList={(listId) => {
+        void navigate({
+          to: "/{-$flavor}/codex",
+          params: { flavor: flSlug },
+          search: { list: listId },
         });
       }}
       onOpenLogs={() => {
@@ -125,11 +134,16 @@ function GuidesRouteComponent() {
           params: { flavor: flSlug },
         });
       }}
-      onOpenPlanner={(classId) => {
+      onOpenPlanner={(classId, opts) => {
+        setPlannerSeed(opts?.seed ?? null);
         void navigate({
           to: "/{-$flavor}/armory/planner",
           params: { flavor: flSlug },
-          search: { class: classId },
+          search: {
+            class: classId,
+            ...(opts?.tab && opts.tab !== "equipment" ? { tab: opts.tab } : {}),
+            ...(opts?.presetKey ? { preset: opts.presetKey } : {}),
+          },
         });
       }}
       onOpenPacks={() => {
@@ -144,6 +158,7 @@ function GuidesRouteComponent() {
           params: { flavor: flSlug },
         });
       }}
+      showToast={showToast}
     />
   );
 }

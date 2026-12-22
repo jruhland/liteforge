@@ -9947,6 +9947,16 @@ body.lf-web-body .lf-blue-prose table {
   background: var(--gold-soft);
 }
 
+.lf-top-dropdown-item.sync {
+  color: var(--gold-bright);
+  font-weight: 600;
+}
+
+.lf-top-dropdown-item.sync:hover {
+  background: var(--gold-soft);
+  color: var(--gold-bright);
+}
+
 .lf-dropdown-char-list {
   display: flex;
   flex-direction: column;

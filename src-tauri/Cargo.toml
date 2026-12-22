@@ -1,6 +1,6 @@
 [package]
 name = "liteforge"
-version = "0.106.7"
+version = "0.107.0"
 description = "Lightweight, ad-free World of Warcraft addon manager"
 authors = ["Jarrod Ruhland"]
 edition = "2021"

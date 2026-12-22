@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/app'
+import { Route as DownloadsRouteImport } from './routes/downloads'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as Char123FlavorChar125RouteRouteImport } from './routes/{-$flavor}/route'
@@ -45,6 +46,11 @@ import { Route as Char123FlavorChar125LogsReportCodeFightIdRouteImport } from '.
 const AppRoute = AppRouteImport.update({
   id: '/app',
   path: '/app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DownloadsRoute = DownloadsRouteImport.update({
+  id: '/downloads',
+  path: '/downloads',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PrivacyRoute = PrivacyRouteImport.update({
@@ -235,6 +241,7 @@ const Char123FlavorChar125LogsReportCodeFightIdRoute =
 export interface FileRoutesByFullPath {
   '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
+  '/downloads': typeof DownloadsRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRouteWithChildren
@@ -268,6 +275,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/app': typeof AppRoute
+  '/downloads': typeof DownloadsRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRouteWithChildren
@@ -303,6 +311,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/{-$flavor}': typeof Char123FlavorChar125RouteRouteWithChildren
   '/app': typeof AppRoute
+  '/downloads': typeof DownloadsRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/{-$flavor}/addons': typeof Char123FlavorChar125AddonsRouteWithChildren
@@ -339,6 +348,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/{-$flavor}'
     | '/app'
+    | '/downloads'
     | '/privacy'
     | '/terms'
     | '/{-$flavor}/addons'
@@ -372,6 +382,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/app'
+    | '/downloads'
     | '/privacy'
     | '/terms'
     | '/{-$flavor}/addons'
@@ -406,6 +417,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/{-$flavor}'
     | '/app'
+    | '/downloads'
     | '/privacy'
     | '/terms'
     | '/{-$flavor}/addons'
@@ -441,6 +453,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   Char123FlavorChar125RouteRoute: typeof Char123FlavorChar125RouteRouteWithChildren
   AppRoute: typeof AppRoute
+  DownloadsRoute: typeof DownloadsRoute
   PrivacyRoute: typeof PrivacyRoute
   TermsRoute: typeof TermsRoute
 }
@@ -452,6 +465,13 @@ declare module '@tanstack/react-router' {
       path: '/app'
       fullPath: '/app'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/downloads': {
+      id: '/downloads'
+      path: '/downloads'
+      fullPath: '/downloads'
+      preLoaderRoute: typeof DownloadsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/privacy': {
@@ -765,6 +785,7 @@ const Char123FlavorChar125RouteRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   Char123FlavorChar125RouteRoute: Char123FlavorChar125RouteRouteWithChildren,
   AppRoute: AppRoute,
+  DownloadsRoute: DownloadsRoute,
   PrivacyRoute: PrivacyRoute,
   TermsRoute: TermsRoute,
 }

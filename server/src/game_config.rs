@@ -560,10 +560,10 @@ pub fn default_guides_config(flavor: &str) -> GuidesConfig {
         },
         _ => GuidesConfig {
             flavor: fl,
-            version: 1,
-            headline: "Class Builds & Rotations".into(),
-            tagline: "Opinionated specs, openers, core rotations, and train-vs-skip lists for WoW Forever. For step-by-step questing, follow our in-game path inside LiteForge Companion Guide.".into(),
-            in_game_callout: "Class guides cover build & rotation only — install LiteForge Companion Guide in LiteForge Desktop for live auto-advancing quest steps (Riverglades at 40, Blasted Lands AH turn-ins at 45, Mount Hyjal at 57).".into(),
+            version: 2,
+            headline: "BiS Builds & 1–60 Leveling Guides".into(),
+            tagline: "Best-in-Slot gear lists with live Codex tooltips, interactive 1–60 talent trees & point-by-point order, and installable LiteForge Companion leveling packs.".into(),
+            in_game_callout: "Install a leveling pack directly into LiteForge Companion Guide for live auto-advancing 1–60 steps (Riverglades at 40, Blasted Lands AH turn-ins at 45, Mount Hyjal at 57).".into(),
             milestones_title: "In-Game Path Highlights (WoW Forever)".into(),
             route_milestones: vec![
                 GuideMilestone { range: "1–12".into(), zones: "Starting Zones".into(), note: "Fast class quests & weapon upgrades first.".into() },

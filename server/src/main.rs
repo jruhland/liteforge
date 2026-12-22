@@ -26,6 +26,7 @@ mod codex_areas;
 mod codex_db;
 mod db;
 mod discord_app;
+mod downloads;
 mod etag;
 mod guides;
 mod guild_ops;
@@ -1014,7 +1015,12 @@ fn render_fallback_html() -> Response {
 }
 
 fn is_public_cacheable_ssr_path(path: &str) -> bool {
-    if path == "/" || path == "/privacy" || path == "/terms" || path == "/addons" {
+    if path == "/"
+        || path == "/privacy"
+        || path == "/terms"
+        || path == "/addons"
+        || path == "/downloads"
+    {
         return true;
     }
     let rest = path
@@ -1535,6 +1541,9 @@ async fn main() {
         .route("/maps/{*path}", get(proxy_tanstack_ssr))
         .route("/packs", get(proxy_tanstack_ssr))
         .route("/packs/{*path}", get(proxy_tanstack_ssr))
+        .route("/downloads", get(proxy_tanstack_ssr))
+        .route("/downloads/latest/{platform}", get(downloads::redirect_latest_download))
+        .route("/api/v1/downloads/latest", get(downloads::get_latest_downloads))
         .route("/health", get(health))
         .route("/api/v1/og/card.png", get(og_card::get_generic_og_card))
         .route(

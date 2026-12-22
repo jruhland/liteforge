@@ -32,7 +32,6 @@ import {
   BrandMark,
   CloudIcon,
   DownloadIcon,
-  ExternalLinkIcon,
   SearchIcon,
   ShieldIcon,
   UserIcon,
@@ -59,8 +58,6 @@ import type {
   ArmoryCharacterSummary,
   SharedAuthSession,
 } from "../../shared/types";
-import { wowClassColor } from "../../shared/ui";
-import { WowIcon } from "../../shared/WowTooltip";
 import appCss from "../../styles.css?url";
 import { buildGenericOgCardUrl } from "../og";
 import {
@@ -669,16 +666,6 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
     }
   }
 
-  const sortedDropdownChars = useMemo(() => {
-    return [...myArmoryChars].sort(
-      (a, b) =>
-        Number(b.flavor === activeFlavor) - Number(a.flavor === activeFlavor) ||
-        b.level - a.level ||
-        b.avgItemLevel - a.avgItemLevel ||
-        a.name.localeCompare(b.name),
-    );
-  }, [myArmoryChars, activeFlavor]);
-
   const ctxValue = useMemo(
     () => ({
       activeFlavor,
@@ -927,91 +914,10 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   </button>
 
                   {openUserMenu && (
-                    <div className="lf-top-dropdown right lf-desktop-dropdown" style={{ minWidth: 276 }}>
+                    <div className="lf-top-dropdown right lf-desktop-dropdown" style={{ minWidth: 230 }}>
                       <div className="lf-top-dropdown-label">
                         {formatPublicHandle(webSession.user.battletag)}
                       </div>
-
-                      <div className="lf-dropdown-armory-head">
-                        <span>My Characters ({myArmoryChars.length})</span>
-                        {hasBnetProfileScope ? (
-                          <button
-                            type="button"
-                            className="lf-dropdown-sync-btn"
-                            disabled={syncingDropdownChars}
-                            onClick={() => void handleDropdownSyncCharacters()}
-                          >
-                            {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
-                          </button>
-                        ) : (
-                          <a
-                            href={bnetSignInUrl}
-                            className="lf-dropdown-sync-btn"
-                          >
-                            Authorize BNet →
-                          </a>
-                        )}
-                      </div>
-
-                      {sortedDropdownChars.length > 0 ? (
-                        <div className="lf-dropdown-char-list">
-                          {sortedDropdownChars.slice(0, 8).map((ch) => {
-                            const col = wowClassColor(ch.className);
-                            const edShort = getFlavorInfo(ch.flavor).shortLabel;
-                            return (
-                              <Link
-                                key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
-                                to="/{-$flavor}/armory/character/$realm/$name"
-                                params={{
-                                  flavor: flavorToSlug(ch.flavor),
-                                  realm: ch.realmSlug,
-                                  name:
-                                    ch.flavor === "forever"
-                                      ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
-                                      : ch.name,
-                                }}
-                                preload="intent"
-                                className="lf-dropdown-char-item"
-                                onClick={() => setOpenUserMenu(false)}
-                              >
-                                <div className="lf-dropdown-char-left">
-                                  <WowIcon
-                                    icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
-                                    size={22}
-                                    alt={ch.className}
-                                  />
-                                  <div className="lf-dropdown-char-text">
-                                    <strong style={{ color: col }}>
-                                      {ch.name}
-                                    </strong>
-                                    <span>
-                                      Lv {ch.level} {ch.className} · {ch.realm} ·{" "}
-                                      {edShort}
-                                    </span>
-                                  </div>
-                                </div>
-                                {ch.avgItemLevel > 0 ? (
-                                  <span className="lf-armory-ilvl-chip">
-                                    {ch.avgItemLevel}
-                                  </span>
-                                ) : null}
-                              </Link>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div
-                          style={{
-                            padding: "4px 10px 8px",
-                            fontSize: 11.5,
-                            color: "var(--muted)",
-                          }}
-                        >
-                          Click <strong>Sync BNet</strong> or run{" "}
-                          <strong>LiteForgeCompanion</strong> to list your
-                          characters here.
-                        </div>
-                      )}
 
                       <Link
                         to="/{-$flavor}/lists"
@@ -1083,17 +989,35 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                         <CloudIcon />
                         <span>Cloud WTF Backups</span>
                       </button>
-                      <a
-                        href="https://github.com/jruhland/liteforge/releases/latest"
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      {hasBnetProfileScope ? (
+                        <button
+                          type="button"
+                          className="lf-top-dropdown-item sync"
+                          disabled={syncingDropdownChars}
+                          onClick={() => void handleDropdownSyncCharacters()}
+                        >
+                          <span>
+                            {syncingDropdownChars ? "Syncing BNet…" : "↻ Sync BNet"}
+                          </span>
+                        </button>
+                      ) : (
+                        <a
+                          href={bnetSignInUrl}
+                          className="lf-top-dropdown-item sync"
+                          onClick={() => setOpenUserMenu(false)}
+                        >
+                          <span>↻ Authorize BNet</span>
+                        </a>
+                      )}
+                      <Link
+                        to="/downloads"
+                        preload="intent"
                         className="lf-top-dropdown-item"
                         onClick={() => setOpenUserMenu(false)}
                       >
                         <DownloadIcon />
-                        <span>Desktop Client</span>
-                        <ExternalLinkIcon />
-                      </a>
+                        <span>Downloads</span>
+                      </Link>
                       <button
                         type="button"
                         className="lf-top-dropdown-item danger"
@@ -1320,73 +1244,6 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 </button>
               </div>
               <div className="lf-mobile-sheet-list">
-                <div className="lf-dropdown-armory-head">
-                  <span>My Characters ({myArmoryChars.length})</span>
-                  {hasBnetProfileScope ? (
-                    <button
-                      type="button"
-                      className="lf-dropdown-sync-btn"
-                      disabled={syncingDropdownChars}
-                      onClick={() => void handleDropdownSyncCharacters()}
-                    >
-                      {syncingDropdownChars ? "Syncing…" : "↻ Sync BNet"}
-                    </button>
-                  ) : (
-                    <a
-                      href={bnetSignInUrl}
-                      className="lf-dropdown-sync-btn"
-                    >
-                      Authorize BNet →
-                    </a>
-                  )}
-                </div>
-
-                {sortedDropdownChars.length > 0 ? (
-                  <div className="lf-dropdown-char-list">
-                    {sortedDropdownChars.slice(0, 8).map((ch) => {
-                      const col = wowClassColor(ch.className);
-                      const edShort = getFlavorInfo(ch.flavor).shortLabel;
-                      return (
-                        <Link
-                          key={`${ch.flavor}:${ch.realmSlug}:${ch.name}`}
-                          to="/{-$flavor}/armory/character/$realm/$name"
-                          params={{
-                            flavor: flavorToSlug(ch.flavor),
-                            realm: ch.realmSlug,
-                            name:
-                              ch.flavor === "forever"
-                                ? ch.name.trim().toLowerCase().replace(/\s+/g, "-")
-                                : ch.name,
-                          }}
-                          preload="intent"
-                          className="lf-dropdown-char-item"
-                          onClick={() => setOpenUserMenu(false)}
-                        >
-                          <div className="lf-dropdown-char-left">
-                            <WowIcon
-                              icon={`classicon_${ch.className.toLowerCase().replace(/\s+/g, "")}`}
-                              size={22}
-                              alt={ch.className}
-                            />
-                            <div className="lf-dropdown-char-text">
-                              <strong style={{ color: col }}>{ch.name}</strong>
-                              <span>
-                                Lv {ch.level} {ch.className} · {ch.realm} ·{" "}
-                                {edShort}
-                              </span>
-                            </div>
-                          </div>
-                          {ch.avgItemLevel > 0 ? (
-                            <span className="lf-armory-ilvl-chip">
-                              {ch.avgItemLevel}
-                            </span>
-                          ) : null}
-                        </Link>
-                      );
-                    })}
-                  </div>
-                ) : null}
-
                 <Link
                   to="/{-$flavor}/lists"
                   params={{ flavor: currentFlavorInfo.slug }}
@@ -1457,17 +1314,35 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   <CloudIcon />
                   <span>Cloud WTF Backups</span>
                 </button>
-                <a
-                  href="https://github.com/jruhland/liteforge/releases/latest"
-                  target="_blank"
-                  rel="noopener noreferrer"
+                {hasBnetProfileScope ? (
+                  <button
+                    type="button"
+                    className="lf-top-dropdown-item sync"
+                    disabled={syncingDropdownChars}
+                    onClick={() => void handleDropdownSyncCharacters()}
+                  >
+                    <span>
+                      {syncingDropdownChars ? "Syncing BNet…" : "↻ Sync BNet"}
+                    </span>
+                  </button>
+                ) : (
+                  <a
+                    href={bnetSignInUrl}
+                    className="lf-top-dropdown-item sync"
+                    onClick={() => setOpenUserMenu(false)}
+                  >
+                    <span>↻ Authorize BNet</span>
+                  </a>
+                )}
+                <Link
+                  to="/downloads"
+                  preload="intent"
                   className="lf-top-dropdown-item"
                   onClick={() => setOpenUserMenu(false)}
                 >
                   <DownloadIcon />
-                  <span>Desktop Client</span>
-                  <ExternalLinkIcon />
-                </a>
+                  <span>Downloads</span>
+                </Link>
                 <button
                   type="button"
                   className="lf-top-dropdown-item danger"
@@ -1582,19 +1457,16 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
 
             <div className="lf-footer-col">
               <div className="lf-footer-heading">Tools &amp; Addons</div>
-              <a
-                href="https://github.com/jruhland/liteforge/releases/latest"
-                target="_blank"
-                rel="noopener noreferrer"
+              <Link
+                to="/downloads"
+                preload="intent"
                 className="lf-footer-link"
               >
-                <span>LiteForge Desktop</span>
+                <span>Downloads</span>
                 <span className="lf-footer-meta">Win · Mac · Linux</span>
-              </a>
+              </Link>
               <a
-                href="https://github.com/jruhland/liteforge/releases/latest/download/LiteForgeCompanion.zip"
-                target="_blank"
-                rel="noopener noreferrer"
+                href="/downloads/latest/companion"
                 className="lf-footer-link"
               >
                 <span>LiteForge Companion</span>

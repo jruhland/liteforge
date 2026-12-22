@@ -637,7 +637,7 @@ function WowSheetTabBar({
   );
 }
 
-function WowTabbedTalentFrame({
+export function WowTabbedTalentFrame({
   system,
   frameTitle,
   frameSubtitle,

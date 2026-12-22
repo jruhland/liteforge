@@ -1,9 +1,10 @@
 // Metadata-driven Codex ↔ Guides linking system.
-// Derives links directly from CLASS_GUIDES and INSTANCE_GUIDES (single source of truth)
-// so any Codex item, spell, quest, NPC, object, or faction can surface relevant guides.
+// Derives links directly from BIS_BUILD_GUIDES, LEVELING_BUILD_GUIDES, and INSTANCE_GUIDES
+// so any Codex item, spell, quest, NPC, object, or zone surfaces relevant BiS & leveling guides.
 import { flavorToSlug } from "./flavors";
+import { BIS_BUILD_GUIDES, LEVELING_BUILD_GUIDES } from "./guideBuilds";
 import type { CodexEntityKind } from "./types";
-import { CLASS_GUIDES, INSTANCE_GUIDES } from "./WebGuidesView";
+import { INSTANCE_GUIDES } from "./WebGuidesView";
 
 export interface RelatedGuideLink {
   id: string;
@@ -58,6 +59,7 @@ interface IndexedGuideBacklink {
   subtitle: string;
   category: "class" | "dungeon" | "raid";
   pathSuffix: string;
+  reason: string;
 }
 
 const GUIDE_BACKLINK_INDEX: Map<string, IndexedGuideBacklink[]> = (() => {
@@ -71,6 +73,44 @@ const GUIDE_BACKLINK_INDEX: Map<string, IndexedGuideBacklink[]> = (() => {
     }
   };
 
+  // Index every BiS gear slot item directly back to its BiS Build Guide!
+  for (const bis of BIS_BUILD_GUIDES) {
+    const addBisSlots = (
+      slots: typeof bis.preRaidBis,
+      phase: "preraid" | "p1",
+      phaseLabel: string,
+    ) => {
+      for (const row of slots) {
+        addRef(
+          { kind: "item", id: row.itemId },
+          {
+            id: `bis:${bis.classId}:${bis.id}`,
+            title: `${bis.className} · ${bis.specName} BiS`,
+            subtitle: `${phaseLabel} BiS (${row.slotLabel})`,
+            category: "class",
+            pathSuffix: `?class=${encodeURIComponent(bis.classId)}&spec=${encodeURIComponent(bis.id)}${phase === "preraid" ? "&phase=preraid" : ""}`,
+            reason: `${phaseLabel} Best-in-Slot ${row.slotLabel} for ${bis.className} ${bis.specName}`,
+          },
+        );
+        if (row.alt) {
+          addRef(
+            { kind: "item", id: row.alt.itemId },
+            {
+              id: `bis:${bis.classId}:${bis.id}`,
+              title: `${bis.className} · ${bis.specName} BiS`,
+              subtitle: `${phaseLabel} Alt (${row.slotLabel})`,
+              category: "class",
+              pathSuffix: `?class=${encodeURIComponent(bis.classId)}&spec=${encodeURIComponent(bis.id)}${phase === "preraid" ? "&phase=preraid" : ""}`,
+              reason: `${phaseLabel} Alternative ${row.slotLabel} for ${bis.className} ${bis.specName}`,
+            },
+          );
+        }
+      }
+    };
+    addBisSlots(bis.phase1Bis, "p1", "Phase 1");
+    addBisSlots(bis.preRaidBis, "preraid", "Pre-Raid");
+  }
+
   for (const inst of INSTANCE_GUIDES) {
     const text = [
       inst.summary,
@@ -82,6 +122,7 @@ const GUIDE_BACKLINK_INDEX: Map<string, IndexedGuideBacklink[]> = (() => {
       subtitle: `${inst.levelRange} · ${inst.zone}`,
       category: inst.type,
       pathSuffix: `?tab=encounters&instance=${encodeURIComponent(inst.id)}`,
+      reason: "Linked directly from encounter guide",
     };
     if (inst.codexAreaId && inst.codexAreaId > 0) {
       addRef({ kind: "area", id: inst.codexAreaId }, meta);
@@ -91,24 +132,22 @@ const GUIDE_BACKLINK_INDEX: Map<string, IndexedGuideBacklink[]> = (() => {
     }
   }
 
-  for (const cg of CLASS_GUIDES) {
-    for (const sp of cg.specs) {
-      const text = [
-        sp.summary,
-        sp.talentTip,
-        ...sp.trainAlways,
-        ...sp.skipToSaveGold,
-      ].join("\n");
-      const meta: IndexedGuideBacklink = {
-        id: `cls:${cg.id}:${sp.key}`,
-        title: `${cg.name} · ${sp.specName}`,
-        subtitle: sp.role,
-        category: "class",
-        pathSuffix: `?class=${encodeURIComponent(cg.id)}&spec=${encodeURIComponent(sp.key)}`,
-      };
-      for (const ref of extractCodexBacklinksFromText(text)) {
-        addRef(ref, meta);
-      }
+  for (const lvl of LEVELING_BUILD_GUIDES) {
+    const text = [
+      lvl.summary,
+      ...lvl.trainAlways,
+      ...lvl.skipToSaveGold,
+    ].join("\n");
+    const meta: IndexedGuideBacklink = {
+      id: `lvl:${lvl.classId}:${lvl.id}`,
+      title: `${lvl.className} · ${lvl.specName}`,
+      subtitle: lvl.role,
+      category: "class",
+      pathSuffix: `?tab=leveling&class=${encodeURIComponent(lvl.classId)}&spec=${encodeURIComponent(lvl.id)}`,
+      reason: "Linked directly from leveling guide",
+    };
+    for (const ref of extractCodexBacklinksFromText(text)) {
+      addRef(ref, meta);
     }
   }
   return idx;
@@ -139,7 +178,7 @@ export function resolveRelatedGuides(input: CodexGuideMatchInput): RelatedGuideL
     out.push(link);
   };
 
-  // 0. Exact back-links extracted from guide text (highest priority)
+  // 0. Exact back-links (BiS items + explicit guide text references)
   if (input.id && input.id > 0 && input.kind !== "all") {
     const hits = GUIDE_BACKLINK_INDEX.get(`${input.kind}:${input.id}`);
     if (hits) {
@@ -150,22 +189,24 @@ export function resolveRelatedGuides(input: CodexGuideMatchInput): RelatedGuideL
           subtitle: h.subtitle,
           category: h.category,
           href: `${baseHref}${h.pathSuffix}`,
-          reason: "Linked directly from guide text",
+          reason: h.reason,
         });
       }
     }
   }
 
-  // 1. Instance & Raid Encounter Guides (match by boss name, instance name, or zone)
+  // 1. Instance & Raid Encounter Guides
   for (const inst of INSTANCE_GUIDES) {
     const instNameLow = norm(inst.name);
     const instZoneLow = norm(inst.zone);
 
-    // Direct boss match (NPC page or Item drop source)
     const matchedBoss = inst.bosses.find((b) => {
       const bLow = norm(b.name);
       return (
-        (entityName && (bLow === entityName || bLow.includes(entityName) || entityName.includes(bLow))) ||
+        (entityName &&
+          (bLow === entityName ||
+            bLow.includes(entityName) ||
+            entityName.includes(bLow))) ||
         npcs.has(bLow)
       );
     });
@@ -181,9 +222,9 @@ export function resolveRelatedGuides(input: CodexGuideMatchInput): RelatedGuideL
       continue;
     }
 
-    // Instance name or zone match
     const zoneMatch =
-      (entityName && (entityName.includes(instNameLow) || instNameLow.includes(entityName))) ||
+      (entityName &&
+        (entityName.includes(instNameLow) || instNameLow.includes(entityName))) ||
       zones.has(instNameLow) ||
       zones.has(instZoneLow);
     if (zoneMatch && input.kind !== "spell") {
@@ -198,35 +239,49 @@ export function resolveRelatedGuides(input: CodexGuideMatchInput): RelatedGuideL
     }
   }
 
-  // 2. Class & Spec Leveling Guides (match by spell/ability mention or class restriction)
-  for (const cg of CLASS_GUIDES) {
-    const clsLow = norm(cg.name);
-    for (const sp of cg.specs) {
-      if (classHint && classHint.includes(clsLow)) {
-        push({
-          id: `cls:${cg.id}:${sp.key}`,
-          title: `${cg.name} · ${sp.specName}`,
-          subtitle: sp.role,
-          category: "class",
-          href: `${baseHref}?class=${encodeURIComponent(cg.id)}&spec=${encodeURIComponent(sp.key)}`,
-          reason: `Class guide for ${cg.name}`,
-        });
-        continue;
-      }
+  // 2. Class BiS & Leveling Build Guides
+  for (const bis of BIS_BUILD_GUIDES) {
+    const clsLow = norm(bis.className);
+    if (classHint && classHint.includes(clsLow)) {
+      push({
+        id: `bis:${bis.classId}:${bis.id}`,
+        title: `${bis.className} · ${bis.specName} BiS`,
+        subtitle: bis.role,
+        category: "class",
+        href: `${baseHref}?class=${encodeURIComponent(bis.classId)}&spec=${encodeURIComponent(bis.id)}`,
+        reason: `BiS guide for ${bis.className}`,
+      });
+    }
+  }
 
-      if (input.kind === "spell" && entityName.length >= 4) {
-        const inTrain = sp.trainAlways.some((s) => norm(s).includes(entityName));
-        const inSkip = sp.skipToSaveGold.some((s) => norm(s).includes(entityName));
-        if (inTrain || inSkip) {
-          push({
-            id: `cls:${cg.id}:${sp.key}`,
-            title: `${cg.name} · ${sp.specName}`,
-            subtitle: inTrain ? "Core ability — Train" : "Situational — Skip to save gold",
-            category: "class",
-            href: `${baseHref}?class=${encodeURIComponent(cg.id)}&spec=${encodeURIComponent(sp.key)}`,
-            reason: inTrain ? "Listed in Train Always" : "Listed in Skip to Save Gold",
-          });
-        }
+  for (const lvl of LEVELING_BUILD_GUIDES) {
+    const clsLow = norm(lvl.className);
+    if (classHint && classHint.includes(clsLow)) {
+      push({
+        id: `lvl:${lvl.classId}:${lvl.id}`,
+        title: `${lvl.className} · ${lvl.specName}`,
+        subtitle: lvl.role,
+        category: "class",
+        href: `${baseHref}?tab=leveling&class=${encodeURIComponent(lvl.classId)}&spec=${encodeURIComponent(lvl.id)}`,
+        reason: `1–60 Leveling build for ${lvl.className}`,
+      });
+      continue;
+    }
+
+    if (input.kind === "spell" && entityName.length >= 4) {
+      const inTrain = lvl.trainAlways.some((s) => norm(s).includes(entityName));
+      const inSkip = lvl.skipToSaveGold.some((s) => norm(s).includes(entityName));
+      if (inTrain || inSkip) {
+        push({
+          id: `lvl:${lvl.classId}:${lvl.id}`,
+          title: `${lvl.className} · ${lvl.specName}`,
+          subtitle: inTrain
+            ? "Core ability — Train"
+            : "Situational — Skip to save gold",
+          category: "class",
+          href: `${baseHref}?tab=leveling&class=${encodeURIComponent(lvl.classId)}&spec=${encodeURIComponent(lvl.id)}`,
+          reason: inTrain ? "Listed in Train Always" : "Listed in Skip to Save Gold",
+        });
       }
     }
   }

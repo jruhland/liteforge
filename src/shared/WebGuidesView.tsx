@@ -1,411 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
+import { DownloadIcon, FolderPlusIcon, PackageIcon } from "../icons";
+import {
+  CLASS_TALENT_PRESETS,
+  CLASS_TALENT_TREES,
+  FOREVER_LEGACY_MAX_POINTS,
+  FOREVER_LEGACY_PRESETS,
+  FOREVER_LEGACY_TREES,
+  maxTalentPointsForLevel,
+  normalizeLegacyTrees,
+} from "./armoryTalents";
+import {
+  WowTabbedTalentFrame,
+  type PlannerDraftSeed,
+} from "./ArmoryView";
+import { resolveApiBase, sharedClient } from "./client";
+import { createCodexList } from "./codexLists";
 import { CommunityGuidesPanel } from "./CommunityGuidesPanel";
-import { resolveApiBase } from "./client";
-import { buildCodexPath, getFlavorInfo } from "./flavors";
+import { buildCodexPath, flavorToSlug, getFlavorInfo } from "./flavors";
+import {
+  BIS_BUILD_GUIDES,
+  buildEquipmentSeedFromBis,
+  buildTalentsFromSegments,
+  GUIDE_CLASSES,
+  LEVELING_BUILD_GUIDES,
+} from "./guideBuilds";
 import type { WebCommunityPackSummary } from "./types";
+import { FactionBadge } from "./ui";
 import { WebRaidPlannerView } from "./WebRaidPlannerView";
-
-export interface ClassGuideSpec {
-  key: string;
-  specName: string;
-  role: string;
-  summary: string;
-  statPriority: string;
-  rotation: string[];
-  trainAlways: string[];
-  skipToSaveGold: string[];
-  talentTip: string;
-}
-
-export interface ClassGuideEntry {
-  id: string;
-  name: string;
-  color: string;
-  specs: ClassGuideSpec[];
-}
-
-export const CLASS_GUIDES: ClassGuideEntry[] = [
-  {
-    id: "hunter",
-    name: "Hunter",
-    color: "#aad372",
-    specs: [
-      {
-        key: "bm",
-        specName: "Beast Mastery",
-        role: "Ranged DPS / Pet Build",
-        summary:
-          "Pet-driven single-target and multi-pull build with minimal downtime. Keep your pet holding threat while weaving Auto Shot timers cleanly.",
-        statPriority: "Agility > Stamina > Attack Power > Intellect",
-        rotation: [
-          "Open with Hunter's Mark and send your pet in to establish threat.",
-          "Apply Serpent Sting immediately, then weave Auto Shot between movement.",
-          "Use Bestial Wrath + Intimidation on elites or double-pulls.",
-          "Clip Mend Pet only when needed; Feign Death to reset bad threat or drop combat.",
-        ],
-        trainAlways: [
-          "Auto Shot / Arcane Shot (early ranks)",
-          "Serpent Sting (top rank)",
-          "Mend Pet & Revive Pet",
-          "Aspect of the Cheetah (20) & Hawk",
-          "Bestial Wrath (40)",
-          "Hunter's Mark & Feign Death (30)",
-        ],
-        skipToSaveGold: [
-          "Wing Clip ranks past 1",
-          "Eyes of the Beast / Beast Lore",
-          "Track Hidden / situational Track ranks",
-          "High-rank Mongoose Bite & Raptor Strike",
-        ],
-        talentTip:
-          "Go straight to Bestial Wrath & Intimidation before picking up Aimed Shot or mana efficiency.",
-      },
-    ],
-  },
-  {
-    id: "warlock",
-    name: "Warlock",
-    color: "#8788ee",
-    specs: [
-      {
-        key: "affliction",
-        specName: "Affliction (Drain Tank)",
-        role: "Ranged DPS / Sustain Build",
-        summary:
-          "Self-sustaining DoT & drain-tank build powered by Siphon Life and Life Tap. Keep rolling casts so your health and mana bars stay full.",
-        statPriority: "Spell Power > Stamina > Shadow Power > Spirit",
-        rotation: [
-          "Open with Immolate (cast time) → Corruption → Siphon Life while your pet tags.",
-          "Channel Drain Life through Fel Concentration while DoTs tick.",
-          "Weave Fear / Howl of Terror on extra adds to dot-juggle cleanly.",
-          "Life Tap between pulls to convert regenerated HP straight into mana.",
-        ],
-        trainAlways: [
-          "Corruption & Siphon Life (30)",
-          "Immolate (for openers)",
-          "Drain Life & Life Tap",
-          "Dark Pact (40)",
-          "Fear / Howl of Terror",
-          "Summon Felhunter / Voidwalker (keep key grimoires)",
-        ],
-        skipToSaveGold: [
-          "Curse of Recklessness / Tongues past 1",
-          "Drain Mana & Detect Invisibility",
-          "Searing Pain / Rain of Fire early ranks",
-          "Unnecessary Succubus/Imp damage books",
-        ],
-        talentTip:
-          "Prioritize Improved Corruption (5/5), Improved Drain Life, Fel Concentration, and Siphon Life.",
-      },
-    ],
-  },
-  {
-    id: "mage",
-    name: "Mage",
-    color: "#3fc7eb",
-    specs: [
-      {
-        key: "frost",
-        specName: "Frost",
-        role: "Ranged DPS / Control & Shatter",
-        summary:
-          "Control-focused caster build built around Shatter crits, Ice Barrier uptime, and safe AoE pulls with Blizzard and Cone of Cold.",
-        statPriority: "Intellect > Spell Power > Stamina > Spirit",
-        rotation: [
-          "Pre-cast Ice Barrier before pulling; open with Frostbolt at max range.",
-          "Follow with Frostbolt spam; use Rank 1 Frostbolt to refresh slows cheaply.",
-          "When targets close in: Frost Nova (Rank 1) → step back → Shatter Frostbolt + Cone of Cold.",
-          "Pop Cold Snap / Ice Block on emergencies; Evocation on cooldown to reset mana.",
-        ],
-        trainAlways: [
-          "Frostbolt (every rank)",
-          "Frost Nova (Rank 1 stays cheap!)",
-          "Blink (20) & Evocation (20)",
-          "Cone of Cold & Blizzard (AoE)",
-          "Conjure Water / Food (latest rank)",
-          "Ice Barrier (40) & Cold Snap",
-        ],
-        skipToSaveGold: [
-          "Fireball / Arcane Missiles after 14",
-          "Dampen Magic / Amplify Magic",
-          "Mana Shield early ranks",
-          "Frost Nova ranks past 1 (only root matters)",
-        ],
-        talentTip:
-          "Rush Shatter + Ice Block + Ice Barrier. Keep Rank 1 Frostbolt handy for fast kiting slows.",
-      },
-    ],
-  },
-  {
-    id: "warrior",
-    name: "Warrior",
-    color: "#c69b6d",
-    specs: [
-      {
-        key: "arms",
-        specName: "Arms",
-        role: "Melee DPS (2H Cleave Build)",
-        summary:
-          "Slow two-handed cleave build built around Overpower procs, Sweeping Strikes, and Mortal Strike. Always prioritize your highest top-end weapon.",
-        statPriority: "Weapon DPS > Strength > Stamina > Agility",
-        rotation: [
-          "Keep Battle Shout active; open with Charge into target.",
-          "Press Mortal Strike on cooldown and dump rage into Whirlwind on 2+ mobs.",
-          "On dodges, immediately press Overpower; weave Sweeping Strikes on multi-pulls.",
-          "Execute below 20% HP if you have excess rage; use Hamstring (Rank 1) to kite between swings.",
-        ],
-        trainAlways: [
-          "Heroic Strike / Battle Shout",
-          "Rend (early) & Overpower",
-          "Hamstring (Rank 1 for kiting)",
-          "Sweeping Strikes (30) & Whirlwind (36)",
-          "Mortal Strike (40) & Execute",
-          "Berserker Rage & Intercept",
-        ],
-        skipToSaveGold: [
-          "Slam early ranks",
-          "Thunder Clap past 1",
-          "Mocking Blow / Challenging Shout unless tanking",
-          "High-rank Hamstring (use Rank 1)",
-        ],
-        talentTip:
-          "Improved Overpower → Deep Wounds → Sweeping Strikes → Mortal Strike.",
-      },
-      {
-        key: "prot",
-        specName: "Protection",
-        role: "Tank (Sword & Board Build)",
-        summary:
-          "High-mitigation tank build scaling off Revenge efficiency, Shield Block, and Shield Slam for multi-mob pulls and dungeon groups.",
-        statPriority: "Stamina > Strength > Block Value > Agility",
-        rotation: [
-          "Keep Battle Shout and Demoralizing Shout up before heavy swings.",
-          "Press Shield Slam on cooldown as your primary threat button.",
-          "Use Shield Block to force Revenge procs and press Revenge every time it lights up.",
-          "Fill spare GCDs with Sunder Armor; save Taunt, Shield Bash, and Concussion Blow for control.",
-        ],
-        trainAlways: [
-          "Sunder Armor & Revenge",
-          "Taunt & Shield Block",
-          "Shield Bash & Disarm",
-          "Demoralizing Shout & Battle Shout",
-          "Shield Slam (40) & Last Stand",
-          "Concussion Blow",
-        ],
-        skipToSaveGold: [
-          "Slam & high-rank Heroic Strike (Revenge/Sunder win)",
-          "Rend past 14",
-          "Hamstring past 1",
-        ],
-        talentTip:
-          "Grab Shield Specialization, Toughness, Last Stand, Defiance, and Shield Slam first.",
-      },
-    ],
-  },
-  {
-    id: "paladin",
-    name: "Paladin",
-    color: "#f48cba",
-    specs: [
-      {
-        key: "ret",
-        specName: "Retribution",
-        role: "Melee DPS (2H Auto Build)",
-        summary:
-          "Slow two-handed auto-attack build built around Seal of Command procs, Judgement timing, and zero-downtime self-healing.",
-        statPriority: "Weapon DPS > Strength > Stamina > Agility",
-        rotation: [
-          "Keep Blessing of Might (or Wisdom) and Retribution Aura active.",
-          "Activate Seal of Command before engaging; let slow 2H swings fish for procs.",
-          "Judge when Hammer of Justice is up for guaranteed burst, then immediately re-seal.",
-          "Use Flash of Light / Holy Light cleanly between pulls; save Divine Shield + Lay on Hands for emergencies.",
-        ],
-        trainAlways: [
-          "Seal of Command (20) & Seal of Righteousness",
-          "Judgement & Blessing of Might / Wisdom",
-          "Holy Light / Flash of Light (top rank)",
-          "Divine Shield & Lay on Hands",
-          "Hammer of Justice & Purify/Cleanse",
-          "Retribution Aura",
-        ],
-        skipToSaveGold: [
-          "Seal of Light / Wisdom unless AoE pulling",
-          "Turn Undead / Exorcism early niche ranks",
-          "High-rank Hammer of Justice (stun duration scales slowly)",
-        ],
-        talentTip:
-          "Benediction → Seal of Command → Pursuit of Justice → Vengeance.",
-      },
-      {
-        key: "prot",
-        specName: "Protection",
-        role: "Tank / AoE Pull Build",
-        summary:
-          "Block-and-reflective-damage tank build designed around Consecration, Holy Shield, and Retribution Aura for multi-target pulls.",
-        statPriority: "Stamina > Intellect > Strength > Spell Power",
-        rotation: [
-          "Keep Righteous Fury, Retribution Aura, and Blessing of Wisdom up before pulling.",
-          "Drop Consecration at the start of multi-mob pulls to lock AoE threat.",
-          "Keep Holy Shield active on cooldown for block mitigation and reflective damage.",
-          "Maintain Seal of Light or Wisdom and Judge only when mana permits.",
-        ],
-        trainAlways: [
-          "Consecration (keep current rank)",
-          "Retribution Aura & Devotion Aura",
-          "Blessing of Wisdom & Righteous Fury",
-          "Holy Shield (40) & Seal of Light",
-          "Hammer of Justice",
-        ],
-        skipToSaveGold: [
-          "Seal of Command (unless swapping 2H)",
-          "High-rank Judgement if mana-starved",
-        ],
-        talentTip:
-          "Take Consecration in Holy early (11 pts), then Redoubt, Precision, and Holy Shield.",
-      },
-    ],
-  },
-  {
-    id: "rogue",
-    name: "Rogue",
-    color: "#fff468",
-    specs: [
-      {
-        key: "combat",
-        specName: "Combat Swords",
-        role: "Melee DPS (Dual-Wield Build)",
-        summary:
-          "Sustained single-target and two-target cleave build centered on Slice and Dice uptime, Riposte disarms, and Blade Flurry windows.",
-        statPriority: "Weapon DPS > Agility > Strength > Stamina",
-        rotation: [
-          "Apply Instant Poison to both weapons; open with Sinister Strike.",
-          "Get Slice and Dice up early with 1–2 combo points and keep it rolling.",
-          "Press Riposte immediately whenever you parry to disarm and burst cheaply.",
-          "Finish with Eviscerate; pair Blade Flurry + Adrenaline Rush + Evasion on big pulls.",
-        ],
-        trainAlways: [
-          "Sinister Strike & Eviscerate",
-          "Slice and Dice & Riposte (20)",
-          "Evasion, Sprint & Vanish",
-          "Blade Flurry (30) & Adrenaline Rush (40)",
-          "Instant Poison (always buy latest)",
-        ],
-        skipToSaveGold: [
-          "Backstab / Ambush while Combat",
-          "Rupture & Garrote early ranks",
-          "Feint / Distract / Pick Pocket extras",
-        ],
-        talentTip:
-          "Precision + Dual Wield Spec + Riposte → Blade Flurry → Sword Spec → Adrenaline Rush.",
-      },
-    ],
-  },
-  {
-    id: "druid",
-    name: "Druid",
-    color: "#ff7c0a",
-    specs: [
-      {
-        key: "feral",
-        specName: "Feral (Cat)",
-        role: "Melee DPS / Hybrid Build",
-        summary:
-          "Fast Cat Form combo-point build with effortless sustain — shift out to top yourself while energy ticks back up in the background.",
-        statPriority: "Agility > Strength > Stamina > Intellect",
-        rotation: [
-          "Keep Mark of the Wild and Thorns active before pulling.",
-          "In Cat Form, build combo points with Claw (or Shred from behind on procs).",
-          "Use Rip on high-HP targets or Ferocious Bite to close out quick kills.",
-          "Shift out to Regrowth / Rejuvenation only when low, then return to Cat with full energy.",
-        ],
-        trainAlways: [
-          "Claw / Shred / Ferocious Bite (32)",
-          "Rake & Rip (early)",
-          "Regrowth / Rejuvenation & Healing Touch",
-          "Mark of the Wild & Thorns",
-          "Travel Form (30) & Cat Form (20)",
-        ],
-        skipToSaveGold: [
-          "Moonfire past 20 / Starfire / Wrath",
-          "Entangling Roots past 1",
-          "Soothe Animal / Hibernate extras",
-        ],
-        talentTip:
-          "Ferocity → Feral Instinct → Feline Swiftness → Omen of Clarity → Leader of the Pack.",
-      },
-    ],
-  },
-  {
-    id: "priest",
-    name: "Priest",
-    color: "#ffffff",
-    specs: [
-      {
-        key: "shadow",
-        specName: "Shadow (Wand Spec)",
-        role: "Ranged DPS / Sustain Build",
-        summary:
-          "Zero-water wand-and-DoT build powered by Power Word: Shield, Spirit Tap mana recovery, and Shadowform scaling at 40.",
-        statPriority: "Wand DPS > Spirit > Spell Power > Intellect",
-        rotation: [
-          "Pre-shield with Power Word: Shield and keep Inner Fire + Fortitude active.",
-          "Open with Mind Blast → Shadow Word: Pain (plus Mind Flay once unlocked).",
-          "Finish with your wand to stay inside the 5-second rule and trigger Spirit Tap.",
-          "Toggle Shadowform at 40 for flat damage + physical mitigation; Psychic Scream on emergencies.",
-        ],
-        trainAlways: [
-          "Power Word: Shield & Shadow Word: Pain",
-          "Mind Blast & Mind Flay (20)",
-          "Flash Heal / Renew & Lesser/Greater Heal",
-          "Inner Fire & Power Word: Fortitude",
-          "Shadowform (40) & Psychic Scream",
-        ],
-        skipToSaveGold: [
-          "Smite / Holy Fire past 20",
-          "Mind Vision / Fade high ranks",
-          "Mana Burn & Mind Soothe",
-        ],
-        talentTip:
-          "First 10 points: 5/5 Wand Specialization (Disc) + 5/5 Spirit Tap (Shadow). Nothing beats this opener.",
-      },
-    ],
-  },
-  {
-    id: "shaman",
-    name: "Shaman",
-    color: "#0070dd",
-    specs: [
-      {
-        key: "enhancement",
-        specName: "Enhancement",
-        role: "Melee DPS / Shock Hybrid Build",
-        summary:
-          "Burst melee build weaving Rockbiter/Windfury procs, front-loaded Shocks, and Lightning Shield while preserving mana for Healing Wave.",
-        statPriority: "Weapon DPS > Strength > Agility > Intellect",
-        rotation: [
-          "Keep Rockbiter (or Windfury at 30) on your weapon and Lightning Shield active.",
-          "Open with Flame Shock or a single Earth Shock to front-load threat and burst.",
-          "Press Stormstrike on cooldown (40+) and let white swings fish for Windfury/Flurry.",
-          "Stop casting shocks early so mana regenerates for instant Healing Wave resets between pulls.",
-        ],
-        trainAlways: [
-          "Rockbiter / Windfury Weapon (30)",
-          "Earth Shock / Flame Shock",
-          "Lightning Shield & Healing Wave",
-          "Ghost Wolf (20) & Water Walking",
-          "Stormstrike (40)",
-        ],
-        skipToSaveGold: [
-          "High-rank Lightning Bolt / Chain Lightning",
-          "Sentry Totem / Far Sight",
-          "Situational Resist Totems early",
-        ],
-        talentTip:
-          "Shield Spec / Ancestral Knowledge → Flurry → Stormstrike.",
-      },
-    ],
-  },
-];
+import { WowIcon, WowItemTrigger } from "./WowTooltip";
 
 export interface GuidesBackendConfig {
   flavor: string;
@@ -427,12 +49,12 @@ export interface EncounterBoss {
 export interface InstanceGuide {
   id: string;
   name: string;
-  codexAreaId?: number;
   type: "dungeon" | "raid";
   levelRange: string;
   zone: string;
   players: string;
   summary: string;
+  codexAreaId?: number;
   bosses: EncounterBoss[];
 }
 
@@ -440,156 +62,284 @@ export const INSTANCE_GUIDES: InstanceGuide[] = [
   {
     id: "deadmines",
     name: "The Deadmines",
-    codexAreaId: 1581,
     type: "dungeon",
     levelRange: "17–26",
     zone: "Westfall",
     players: "5-player",
-    summary: "Iconic early Alliance dungeon (accessible to Horde via Stranglethorn run). Strong early weapon and leather upgrades.",
+    summary:
+      "Iconic early Alliance dungeon (accessible to Horde via Stranglethorn run). Strong early weapon and leather upgrades.",
     bosses: [
-      { name: "Rhahk'Zor", tank: "Hold against the wall to limit knockback.", healer: "Steady tank healing through heavy swings.", dps: "Burn guards first, then single-target." },
-      { name: "Mr. Smite", tank: "Expect two brief stuns when he swaps weapons.", healer: "Pre-shield or HoT before the 66% / 33% stuns.", dps: "Watch threat right after Smite returns from chest." },
-      { name: "Edwin VanCleef", tank: "Pick up stealthed guards at 50% HP immediately.", healer: "Save a cooldown for the 4-mob phase.", dps: "CC or cleave the guards, then finish VanCleef." },
+      {
+        name: "Rhahk'Zor",
+        tank: "Hold against the wall to limit knockback.",
+        healer: "Steady tank healing through heavy swings.",
+        dps: "Burn guards first, then single-target.",
+      },
+      {
+        name: "Mr. Smite",
+        tank: "Expect two brief stuns when he swaps weapons.",
+        healer: "Pre-shield or HoT before the 66% / 33% stuns.",
+        dps: "Watch threat right after Smite returns from chest.",
+      },
+      {
+        name: "Edwin VanCleef",
+        tank: "Pick up stealthed guards at 50% HP immediately.",
+        healer: "Save a cooldown for the 4-mob phase.",
+        dps: "CC or cleave the guards, then finish VanCleef.",
+      },
     ],
   },
   {
     id: "sm",
     name: "Scarlet Monastery",
-    codexAreaId: 796,
     type: "dungeon",
     levelRange: "28–44",
     zone: "Tirisfal Glades",
     players: "5-player",
-    summary: "Four compact wings (GY, Library, Armory, Cathedral) — best dungeon XP/hr and classic weapon quest rewards in the 30s.",
+    summary:
+      "Four compact wings (GY, Library, Armory, Cathedral) — best dungeon XP/hr and classic weapon quest rewards in the 30s.",
     bosses: [
-      { name: "Arcanist Doan", tank: "Interrupt Arcane Explosion if able; pull back from center.", healer: "Step outside Detonation bubble.", dps: "Run behind pillars or out of room during AoE bubble." },
-      { name: "Herod", tank: "Face away from group; move out of Whirlwind.", healer: "Top off melee after Whirlwind ticks.", dps: "Wait out Whirlwind; kill weak adds cleanly." },
-      { name: "High Inquisitor Whitemane", tank: "Control Mograine, then swap onto Whitemane after Sleep.", healer: "Dispel/top group after Mass Resurrection.", dps: "Interrupt Whitemane's Heal and burn her fast." },
+      {
+        name: "Arcanist Doan",
+        tank: "Interrupt Arcane Explosion if able; pull back from center.",
+        healer: "Step outside Detonation bubble.",
+        dps: "Run behind pillars or out of room during AoE bubble.",
+      },
+      {
+        name: "Herod",
+        tank: "Face away from group; move out of Whirlwind.",
+        healer: "Top off melee after Whirlwind ticks.",
+        dps: "Wait out Whirlwind; kill weak adds cleanly.",
+      },
+      {
+        name: "High Inquisitor Whitemane",
+        tank: "Control Mograine, then swap onto Whitemane after Sleep.",
+        healer: "Dispel/top group after Mass Resurrection.",
+        dps: "Interrupt Whitemane's Heal and burn her fast.",
+      },
     ],
   },
   {
     id: "zf",
     name: "Zul'Farrak",
-    codexAreaId: 1176,
     type: "dungeon",
     levelRange: "42–50",
     zone: "Tanaris",
     players: "5-player",
-    summary: "Fast outdoor dungeon packed with high-XP quests and the iconic pyramid event. Great 44–49 dungeon bracket.",
+    summary:
+      "Fast outdoor dungeon packed with high-XP quests and the iconic pyramid event. Great 44–49 dungeon bracket.",
     bosses: [
-      { name: "Antu'sul", tank: "Keep away from hatchling eggs.", healer: "Watch spike damage during enrage.", dps: "Kill healing ward totems immediately." },
-      { name: "Witch Doctor Zum'rah", tank: "Grab freshly raised zombies cleanly.", healer: "Keep HoTs rolling during add waves.", dps: "Interrupt Healing Wave; kill wards & zombies." },
-      { name: "Chief Ukorz Sandscalp", tank: "Hold both bosses slightly separated.", healer: "Prepare for Cleave + Execute spike.", dps: "Focus Ruuzlu first, then finish Ukorz." },
+      {
+        name: "Antu'sul",
+        tank: "Keep away from hatchling eggs.",
+        healer: "Watch spike damage during enrage.",
+        dps: "Kill healing ward totems immediately.",
+      },
+      {
+        name: "Witch Doctor Zum'rah",
+        tank: "Grab freshly raised zombies cleanly.",
+        healer: "Keep HoTs rolling during add waves.",
+        dps: "Interrupt Healing Wave; kill wards & zombies.",
+      },
+      {
+        name: "Chief Ukorz Sandscalp",
+        tank: "Hold both bosses slightly separated.",
+        healer: "Prepare for Cleave + Execute spike.",
+        dps: "Focus Ruuzlu first, then finish Ukorz.",
+      },
     ],
   },
   {
     id: "brd",
     name: "Blackrock Depths",
-    codexAreaId: 1584,
     type: "dungeon",
     levelRange: "52–60",
     zone: "Blackrock Mountain",
     players: "5-player",
-    summary: "Massive pre-raid hub with key attunements, fire resist pieces, and BiS trinkets.",
+    summary:
+      "Massive pre-raid hub with key attunements, fire resist pieces, and BiS trinkets.",
     bosses: [
-      { name: "General Angerforge", tank: "Position by ramp to catch reinforcements.", healer: "Burst heal at 40% HP add call.", dps: "AoE/cleave guards quickly before finishing boss." },
-      { name: "Emperor Dagran Thaurissan", tank: "Watch Avatar of Flame immunity window.", healer: "Keep tank topped; dispellable magic if needed.", dps: "Keep Princess alive for loot/quest credit; stop DPS during immunity." },
+      {
+        name: "General Angerforge",
+        tank: "Position by ramp to catch reinforcements.",
+        healer: "Burst heal at 40% HP add call.",
+        dps: "AoE/cleave guards quickly before finishing boss.",
+      },
+      {
+        name: "Emperor Dagran Thaurissan",
+        tank: "Watch Avatar of Flame immunity window.",
+        healer: "Keep tank topped; dispellable magic if needed.",
+        dps: "Keep Princess alive for loot/quest credit; stop DPS during immunity.",
+      },
     ],
   },
   {
     id: "strat",
     name: "Stratholme",
-    codexAreaId: 2017,
     type: "dungeon",
     levelRange: "58–60",
     zone: "Eastern Plaguelands",
     players: "5-player",
-    summary: "Two wings (Live & Undead) dropping pre-raid BiS, Righteous Orbs, and the Baron mount.",
+    summary:
+      "Two wings (Live & Undead) dropping pre-raid BiS, Righteous Orbs, and the Baron mount.",
     bosses: [
-      { name: "Balnazzar", tank: "Expect Sleep/Mind Control swaps; hold aggro fast.", healer: "Position safely to avoid silence interrupts.", dps: "CC mind-controlled allies rather than killing them." },
-      { name: "Baron Rivendare", tank: "Keep near center so skeletons funnel cleanly.", healer: "Watch Unholy Aura ticking damage.", dps: "Immediately clear skeleton waves to stop boss heal." },
+      {
+        name: "Balnazzar",
+        tank: "Expect Sleep/Mind Control swaps; hold aggro fast.",
+        healer: "Position safely to avoid silence interrupts.",
+        dps: "CC mind-controlled allies rather than killing them.",
+      },
+      {
+        name: "Baron Rivendare",
+        tank: "Keep near center so skeletons funnel cleanly.",
+        healer: "Watch Unholy Aura ticking damage.",
+        dps: "Immediately clear skeleton waves to stop boss heal.",
+      },
     ],
   },
   {
     id: "onyxia",
     name: "Onyxia's Lair",
-    codexAreaId: 2159,
     type: "raid",
     levelRange: "60",
     zone: "Dustwallow Marsh",
     players: "40-player",
-    summary: "Single-boss dragon lair rewarding Tier 2 helms and strong weapons. Clean positioning trivializes the fight.",
+    summary:
+      "Single-boss dragon lair rewarding Tier 2 helms and strong weapons. Clean positioning trivializes the fight.",
     bosses: [
-      { name: "Onyxia", tank: "Phase 1: face to North wall, never stand behind tail. Phase 3: manage Fear with Fear Ward / Stance Dance.", healer: "Keep MT topped through Flame Breath; spot heal whelp tanks.", dps: "Phase 1: strict threat throttle. Phase 2: dodge Deep Breath & burst whelps. Phase 3: resume throttle after landing." },
+      {
+        name: "Onyxia",
+        tank: "Phase 1: face to North wall, never stand behind tail. Phase 3: manage Fear with Fear Ward / Stance Dance.",
+        healer: "Keep MT topped through Flame Breath; spot heal whelp tanks.",
+        dps: "Phase 1: strict threat throttle. Phase 2: dodge Deep Breath & burst whelps. Phase 3: resume throttle after landing.",
+      },
     ],
   },
   {
     id: "zg",
     name: "Zul'Gurub",
-    codexAreaId: 1977,
     type: "raid",
     levelRange: "60",
     zone: "Stranglethorn Vale",
     players: "20-player",
-    summary: "Fast 20-man catch-up raid with strong weapons, head/leg enchants, and flexible 3-day lockout.",
+    summary:
+      "Fast 20-man catch-up raid with strong weapons, head/leg enchants, and flexible 3-day lockout.",
     bosses: [
-      { name: "High Priestess Jeklik", tank: "Chain-interrupt Great Heal during bat phase.", healer: "Keep raid out of Fire Bombs.", dps: "Clear bats quickly; assign dedicated kick rotation." },
-      { name: "Hakkar the Soulflayer", tank: "Hold steady; swap cleanly on Mind Control.", healer: "Heavy raid healing during Blood Siphon.", dps: "Stand in Corrupted Blood poison just before Siphon to deny Hakkar's heal." },
+      {
+        name: "High Priestess Jeklik",
+        tank: "Chain-interrupt Great Heal during bat phase.",
+        healer: "Keep raid out of Fire Bombs.",
+        dps: "Clear bats quickly; assign dedicated kick rotation.",
+      },
+      {
+        name: "Hakkar the Soulflayer",
+        tank: "Hold steady; swap cleanly on Mind Control.",
+        healer: "Heavy raid healing during Blood Siphon.",
+        dps: "Stand in Corrupted Blood poison just before Siphon to deny Hakkar's heal.",
+      },
     ],
   },
   {
     id: "bwl",
     name: "Blackwing Lair",
-    codexAreaId: 2677,
     type: "raid",
     levelRange: "60",
     zone: "Blackrock Mountain",
     players: "40-player",
-    summary: "Tier 2 flagship raid demanding tight threat management, Onyxia Scale Cloaks, and coordinated tank swaps.",
+    summary:
+      "Tier 2 flagship raid demanding tight threat management, Onyxia Scale Cloaks, and coordinated tank swaps.",
     bosses: [
-      { name: "Razorgore the Untamed", tank: "Kite/hold dragonkin and mages smoothly around platform.", healer: "Avoid healing aggro near spawn doors.", dps: "Keep orb controller safe and peel fast." },
-      { name: "Vaelastrasz the Corrupt", tank: "High-TPS rotation; swap smoothly before Burning Adrenaline kills MT.", healer: "Pre-heal tanks & raid-wide Fire Nova ticks.", dps: "Wait 2–3s for tank threat, then go all-out; run out on Burning Adrenaline." },
-      { name: "Nefarian", tank: "Equip Onyxia Scale Cloak; kite/position during Warrior/Hunter class calls.", healer: "Keep MT up through Shadow Flame; adapt to Priest class call.", dps: "AoE bone constructs smoothly in Phase 3." },
+      {
+        name: "Razorgore the Untamed",
+        tank: "Kite/hold dragonkin and mages smoothly around platform.",
+        healer: "Avoid healing aggro near spawn doors.",
+        dps: "Keep orb controller safe and peel fast.",
+      },
+      {
+        name: "Vaelastrasz the Corrupt",
+        tank: "High-TPS rotation; swap smoothly before Burning Adrenaline kills MT.",
+        healer: "Pre-heal tanks & raid-wide Fire Nova ticks.",
+        dps: "Wait 2–3s for tank threat, then go all-out; run out on Burning Adrenaline.",
+      },
+      {
+        name: "Nefarian",
+        tank: "Equip Onyxia Scale Cloak; kite/position during Warrior/Hunter class calls.",
+        healer: "Keep MT up through Shadow Flame; adapt to Priest class call.",
+        dps: "AoE bone constructs smoothly in Phase 3.",
+      },
     ],
   },
   {
     id: "naxx",
     name: "Naxxramas",
-    codexAreaId: 3456,
     type: "raid",
     levelRange: "60",
     zone: "Eastern Plaguelands",
     players: "40-player",
-    summary: "Pinnacle Classic 40-man raid across four wings culminating in Sapphiron and Kel'Thuzad.",
+    summary:
+      "Pinnacle Classic 40-man raid across four wings culminating in Sapphiron and Kel'Thuzad.",
     bosses: [
-      { name: "Patchwerk", tank: "Main tank + 2–3 Hateful Strike soakers kept topped above 75% HP.", healer: "Pre-cast big heals nonstop on Hateful tanks.", dps: "Pure DPS race — bring full consumables." },
-      { name: "Sapphiron", tank: "Keep Frost Resist cap; position cleanly around Ice Blocks.", healer: "Heavy constant raid-wide healing through Frost Aura.", dps: "Hide behind Ice Blocks for Frost Breath; decurse immediately." },
-      { name: "Kel'Thuzad", tank: "Separate adds in Phase 1; kick Frostbolt in Phase 2.", healer: "Spread out to avoid Frost Blast chains.", dps: "Hard interrupt rotation on Frostbolt; avoid Void Zones." },
+      {
+        name: "Patchwerk",
+        tank: "Main tank + 2–3 Hateful Strike soakers kept topped above 75% HP.",
+        healer: "Pre-cast big heals nonstop on Hateful tanks.",
+        dps: "Pure DPS race — bring full consumables.",
+      },
+      {
+        name: "Sapphiron",
+        tank: "Keep Frost Resist cap; position cleanly around Ice Blocks.",
+        healer: "Heavy constant raid-wide healing through Frost Aura.",
+        dps: "Hide behind Ice Blocks for Frost Breath; decurse immediately.",
+      },
+      {
+        name: "Kel'Thuzad",
+        tank: "Separate adds in Phase 1; kick Frostbolt in Phase 2.",
+        healer: "Spread out to avoid Frost Blast chains.",
+        dps: "Hard interrupt rotation on Frostbolt; avoid Void Zones.",
+      },
     ],
   },
 ];
 
+export type GuidesTabId =
+  | "bis"
+  | "leveling"
+  | "encounters"
+  | "raid-planner"
+  | "community";
+
 export interface WebGuidesViewProps {
   activeFlavor: string;
   initialPacks: WebCommunityPackSummary[];
-  initialTab?: "leveling" | "encounters" | "raid-planner" | "community";
+  initialTab?: GuidesTabId;
   initialClass?: string;
   initialSpec?: string;
+  initialPhase?: "preraid" | "p1";
   initialInstance?: string;
   initialInstanceFilter?: "all" | "dungeon" | "raid";
   onStateChange?: (next: {
-    tab?: "encounters" | "raid-planner" | "community";
+    tab?: Exclude<GuidesTabId, "bis">;
     class?: string;
     spec?: string;
+    phase?: "preraid" | "p1";
     instance?: string;
     filter?: "dungeon" | "raid";
   }) => void;
   onOpenCodex?: (q?: string, kind?: string) => void;
-  onOpenCodexEntity?: (kind: "item" | "spell" | "quest" | "npc" | "object" | "area", id: number) => void;
-  onOpenPlanner?: (classId: string) => void;
+  onOpenCodexItem?: (itemId: number) => void;
+  onOpenCodexList?: (listId: string) => void;
+  onOpenPlanner?: (
+    classId: string,
+    opts?: {
+      presetKey?: string;
+      tab?: "equipment" | "talents" | "legacy";
+      seed?: PlannerDraftSeed | null;
+    },
+  ) => void;
   onOpenPacks?: () => void;
   onOpenMarket?: () => void;
   onOpenLogs?: () => void;
+  showToast?: (msg: string, isErr?: boolean) => void;
 }
 
 export function WebGuidesView({
@@ -598,21 +348,51 @@ export function WebGuidesView({
   initialTab,
   initialClass,
   initialSpec,
+  initialPhase,
   initialInstance,
   initialInstanceFilter,
   onStateChange,
   onOpenCodex,
-  onOpenCodexEntity,
+  onOpenCodexItem,
+  onOpenCodexList,
   onOpenPlanner,
   onOpenPacks,
-  onOpenMarket,
   onOpenLogs,
+  showToast,
 }: WebGuidesViewProps) {
   const flInfo = getFlavorInfo(activeFlavor);
+  const flSlug = flavorToSlug(activeFlavor);
+  const isForever = activeFlavor === "forever";
+
   const [guidesCfg, setGuidesCfg] = useState<GuidesBackendConfig | null>(null);
-  const [guideTab, setGuideTab] = useState<"leveling" | "encounters" | "raid-planner" | "community">(
-    initialTab || "leveling",
+  const [guideTab, setGuideTab] = useState<GuidesTabId>(initialTab || "bis");
+  const [bisPhase, setBisPhase] = useState<"preraid" | "p1">(
+    initialPhase || "p1",
   );
+  const [instanceFilter, setInstanceFilter] = useState<
+    "all" | "dungeon" | "raid"
+  >(initialInstanceFilter || "all");
+  const [selectedInstanceId, setSelectedInstanceId] = useState(
+    initialInstance || "onyxia",
+  );
+  const [selectedClassId, setSelectedClassId] = useState(
+    initialClass || "warrior",
+  );
+  const [selectedSpecKey, setSelectedSpecKey] = useState(initialSpec || "");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  useEffect(() => {
+    if (initialTab) setGuideTab(initialTab);
+  }, [initialTab]);
+  useEffect(() => {
+    if (initialClass) setSelectedClassId(initialClass);
+  }, [initialClass]);
+  useEffect(() => {
+    if (initialSpec !== undefined) setSelectedSpecKey(initialSpec);
+  }, [initialSpec]);
+  useEffect(() => {
+    if (initialPhase) setBisPhase(initialPhase);
+  }, [initialPhase]);
 
   useEffect(() => {
     let cancelled = false;
@@ -630,46 +410,119 @@ export function WebGuidesView({
       cancelled = true;
     };
   }, [activeFlavor]);
-  const [instanceFilter, setInstanceFilter] = useState<"all" | "dungeon" | "raid">(
-    initialInstanceFilter || "all",
-  );
-  const [selectedInstanceId, setSelectedInstanceId] = useState(
-    initialInstance || "onyxia",
-  );
-  const [selectedClassId, setSelectedClassId] = useState(
-    initialClass || "hunter",
-  );
-  const [selectedSpecKey, setSelectedSpecKey] = useState(
-    initialSpec || "bm",
-  );
-  const [searchQuery, setSearchQuery] = useState("");
 
-  const pushState = (patch: Partial<{
-    tab: "leveling" | "encounters" | "raid-planner" | "community";
-    class: string;
-    spec: string;
-    instance: string;
-    filter: "all" | "dungeon" | "raid";
-  }>) => {
+  const pushState = (
+    patch: Partial<{
+      tab: GuidesTabId;
+      class: string;
+      spec: string;
+      phase: "preraid" | "p1";
+      instance: string;
+      filter: "all" | "dungeon" | "raid";
+    }>,
+  ) => {
     const nextTab = patch.tab ?? guideTab;
     const nextClass = patch.class ?? selectedClassId;
     const nextSpec = patch.spec ?? selectedSpecKey;
+    const nextPhase = patch.phase ?? bisPhase;
     const nextInst = patch.instance ?? selectedInstanceId;
     const nextFilter = patch.filter ?? instanceFilter;
     onStateChange?.({
-      tab: nextTab !== "leveling" ? nextTab : undefined,
-      class: nextClass !== "hunter" ? nextClass : undefined,
-      spec: nextSpec !== "bm" ? nextSpec : undefined,
-      instance: nextInst !== "onyxia" ? nextInst : undefined,
-      filter: nextFilter !== "all" ? nextFilter : undefined,
+      tab: nextTab !== "bis" ? nextTab : undefined,
+      class: nextClass !== "warrior" ? nextClass : undefined,
+      spec: nextSpec || undefined,
+      phase: nextTab === "bis" && nextPhase !== "p1" ? nextPhase : undefined,
+      instance: nextTab === "encounters" && nextInst !== "onyxia" ? nextInst : undefined,
+      filter:
+        nextTab === "encounters" && nextFilter !== "all"
+          ? nextFilter
+          : undefined,
     });
   };
 
+  const activeClassMeta = useMemo(
+    () =>
+      GUIDE_CLASSES.find((c) => c.id === selectedClassId) ?? GUIDE_CLASSES[0],
+    [selectedClassId],
+  );
+
+  // BiS guides for selected class
+  const classBisGuides = useMemo(
+    () => BIS_BUILD_GUIDES.filter((b) => b.classId === activeClassMeta.id),
+    [activeClassMeta.id],
+  );
+  const activeBisGuide = useMemo(
+    () =>
+      classBisGuides.find((b) => b.id === selectedSpecKey) ??
+      classBisGuides[0] ??
+      BIS_BUILD_GUIDES[0],
+    [classBisGuides, selectedSpecKey],
+  );
+
+  // Leveling guides for selected class
+  const classLevelingGuides = useMemo(
+    () => LEVELING_BUILD_GUIDES.filter((l) => l.classId === activeClassMeta.id),
+    [activeClassMeta.id],
+  );
+  const activeLevelingGuide = useMemo(
+    () =>
+      classLevelingGuides.find((l) => l.id === selectedSpecKey) ??
+      classLevelingGuides[0] ??
+      LEVELING_BUILD_GUIDES[0],
+    [classLevelingGuides, selectedSpecKey],
+  );
+
+  // Build validated talent trees + click order for the active BiS & Leveling specs
+  const activeBisTalents = useMemo(
+    () =>
+      buildTalentsFromSegments(
+        activeBisGuide.className,
+        activeBisGuide.talentSegments,
+        activeBisGuide.legacyPresetIndex,
+      ),
+    [activeBisGuide],
+  );
+
+  const activeLevelingTalents = useMemo(
+    () =>
+      buildTalentsFromSegments(
+        activeLevelingGuide.className,
+        activeLevelingGuide.talentSegments,
+        activeLevelingGuide.legacyPresetIndex,
+      ),
+    [activeLevelingGuide],
+  );
+
+  const bisLegacyNorm = useMemo(
+    () =>
+      normalizeLegacyTrees(
+        activeBisTalents.legacyTrees,
+        activeBisTalents.legacyOrder,
+      ),
+    [activeBisTalents],
+  );
+
+  const levelingLegacyNorm = useMemo(
+    () =>
+      normalizeLegacyTrees(
+        activeLevelingTalents.legacyTrees,
+        activeLevelingTalents.legacyOrder,
+      ),
+    [activeLevelingTalents],
+  );
+
+  const bisGearRows =
+    bisPhase === "preraid"
+      ? activeBisGuide.preRaidBis
+      : activeBisGuide.phase1Bis;
+
+  // Instances
   const flavorInstances = useMemo(
     () =>
       activeFlavor === "forever"
         ? INSTANCE_GUIDES.filter(
-            (inst) => inst.id !== "zg" && inst.id !== "bwl" && inst.id !== "naxx",
+            (inst) =>
+              inst.id !== "zg" && inst.id !== "bwl" && inst.id !== "naxx",
           )
         : INSTANCE_GUIDES,
     [activeFlavor],
@@ -689,18 +542,43 @@ export function WebGuidesView({
     [filteredInstances, selectedInstanceId, flavorInstances],
   );
 
-  const activeClass = useMemo(
-    () => CLASS_GUIDES.find((c) => c.id === selectedClassId) ?? CLASS_GUIDES[0],
-    [selectedClassId],
-  );
-  const activeSpec = useMemo(
-    () =>
-      activeClass.specs.find((s) => s.key === selectedSpecKey) ??
-      activeClass.specs[0],
-    [activeClass, selectedSpecKey],
-  );
+  // Installable Addon Leveling Guide Packs
+  const officialCompanionPacks = useMemo(() => {
+    if (activeFlavor === "forever") {
+      return [
+        {
+          slug: "forever-1-60-official-alliance",
+          name: "LiteForge Official 1–60 WoW Forever (Alliance)",
+          faction: "Alliance",
+          tagline:
+            "Adaptive 1–60 Alliance route built for LiteForge Companion Guide: Riverglades at 40, Blasted Lands AH turn-ins at 45, Mount Hyjal at 57.",
+          stepsLabel: "1–60 Adaptive Checkpoints",
+          version: "Bundled",
+        },
+        {
+          slug: "forever-1-60-official-horde",
+          name: "LiteForge Official 1–60 WoW Forever (Horde)",
+          faction: "Horde",
+          tagline:
+            "Adaptive 1–60 Horde route built for LiteForge Companion Guide: Barrens → STV → Riverglades at 40 → Blasted Lands → Mount Hyjal at 57.",
+          stepsLabel: "1–60 Adaptive Checkpoints",
+          version: "Bundled",
+        },
+      ];
+    }
+    return [
+      {
+        slug: `${activeFlavor}-1-60-official`,
+        name: `LiteForge Official 1–60 ${flInfo.shortLabel} Route`,
+        faction: "Both",
+        tagline: `Adaptive quest-ID tracked 1–60 route for ${flInfo.shortLabel} inside LiteForge Companion Guide.`,
+        stepsLabel: "1–60 Adaptive Checkpoints",
+        version: "Bundled",
+      },
+    ];
+  }, [activeFlavor, flInfo.shortLabel]);
 
-  const levelingPacks = useMemo(() => {
+  const communityLevelingPacks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return initialPacks
       .filter((p) => p.kind === "leveling")
@@ -715,61 +593,148 @@ export function WebGuidesView({
       .slice(0, 12);
   }, [initialPacks, searchQuery]);
 
+  async function handleDownloadPackJson(p: WebCommunityPackSummary) {
+    try {
+      const detail = await sharedClient.getCommunityPackDetail(p.id);
+      const blob = new Blob([JSON.stringify(detail.payload, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${p.slug || p.id}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast?.(`Downloaded ${p.name} pack JSON.`);
+    } catch (err) {
+      showToast?.(String(err), true);
+    }
+  }
+
+  function handleSaveBisToCodexList() {
+    const tradableIds = bisGearRows
+      .filter((r) => r.tradable)
+      .map((r) => r.itemId);
+    const ids =
+      tradableIds.length > 0
+        ? tradableIds
+        : bisGearRows.map((r) => r.itemId);
+    const label = `${activeBisGuide.className} ${activeBisGuide.specName} (${bisPhase === "preraid" ? "Pre-Raid" : "P1"} BiS)`;
+    const { list } = createCodexList(activeFlavor, label, ids);
+    showToast?.(
+      `Saved ${ids.length} items to "${list.name}" — opening live AH prices in Codex.`,
+    );
+    onOpenCodexList?.(list.id);
+  }
+
+  const maxPts = maxTalentPointsForLevel(60, activeFlavor);
+
+  const bisPlannerHref = `/${flSlug}/armory/planner?class=${activeBisGuide.classId}&preset=${encodeURIComponent(activeBisGuide.presetKey)}`;
+  const bisTalentsHref = `/${flSlug}/armory/planner?class=${activeBisGuide.classId}&tab=talents&preset=${encodeURIComponent(activeBisGuide.presetKey)}`;
+  const levelingTalentsHref = `/${flSlug}/armory/planner?class=${activeLevelingGuide.classId}&tab=talents&preset=${encodeURIComponent(activeLevelingGuide.presetKey)}`;
+
   return (
     <div className="lf-guides-shell">
       <section className="lf-guides-hero">
         <div>
           <span className="lf-guides-kicker">
-            {flInfo.label} · {guidesCfg?.headline || "Class Builds & Rotations"}
+            {flInfo.label} · GUIDES &amp; BUILDS
           </span>
-          <h1>{guidesCfg?.headline || "Class Builds & Rotations"}</h1>
+          <h1>{guidesCfg?.headline || "BiS Builds & 1–60 Leveling Guides"}</h1>
           <p className="meta">
             {guidesCfg?.tagline ||
-              "Opinionated specs, openers, core rotations, and train-vs-skip lists for every class."}
+              "Best-in-Slot gear lists with live Codex tooltips, interactive 1–60 talent trees & point-by-point order, and installable Companion guide packs."}
           </p>
         </div>
         <div className="lf-guides-hero-actions">
-          {onOpenPlanner && (
-            <button
-              type="button"
-              className="lf-mini-btn active"
-              onClick={() => onOpenPlanner(activeClass.id)}
-            >
-              Open {activeClass.name} Talents →
-            </button>
-          )}
-          {onOpenCodex && (
-            <button
-              type="button"
-              className="lf-mini-btn"
-              onClick={() => onOpenCodex("")}
-            >
-              Browse Codex
-            </button>
-          )}
-          {onOpenMarket && (
-            <button
-              type="button"
-              className="lf-mini-btn"
-              onClick={onOpenMarket}
-            >
-              Check AH Prices
+          <a
+            href={guideTab === "leveling" ? levelingTalentsHref : bisPlannerHref}
+            className="lf-mini-btn active"
+            style={{ textDecoration: "none" }}
+            onClick={(e) => {
+              if (
+                !onOpenPlanner ||
+                e.metaKey ||
+                e.ctrlKey ||
+                e.shiftKey ||
+                e.altKey ||
+                e.button !== 0
+              ) {
+                return;
+              }
+              e.preventDefault();
+              if (guideTab === "leveling") {
+                onOpenPlanner(activeLevelingGuide.classId, {
+                  presetKey: activeLevelingGuide.presetKey,
+                  tab: "talents",
+                  seed: {
+                    flavor: activeFlavor,
+                    title: `${activeLevelingGuide.className} — ${activeLevelingGuide.specName}`,
+                    notes: activeLevelingGuide.summary,
+                    className: activeLevelingGuide.className,
+                    level: 60,
+                    equipment: [],
+                    talents: activeLevelingTalents,
+                  },
+                });
+              } else {
+                onOpenPlanner(activeBisGuide.classId, {
+                  presetKey: activeBisGuide.presetKey,
+                  tab: "equipment",
+                  seed: {
+                    flavor: activeFlavor,
+                    title: `${activeBisGuide.className} — ${activeBisGuide.specName} (${bisPhase === "preraid" ? "Pre-Raid" : "P1"} BiS)`,
+                    notes: activeBisGuide.summary,
+                    className: activeBisGuide.className,
+                    level: 60,
+                    equipment: buildEquipmentSeedFromBis(bisGearRows),
+                    talents: activeBisTalents,
+                  },
+                });
+              }
+            }}
+          >
+            ⚒ Open {activeClassMeta.name} Build in Planner →
+          </a>
+          {onOpenPacks && (
+            <button type="button" className="lf-mini-btn" onClick={onOpenPacks}>
+              All Addon &amp; Guide Packs
             </button>
           )}
         </div>
       </section>
 
-      {/* Section Mode Toggle */}
+      {/* Primary Section Tabs */}
       <div className="lf-guides-spec-tabs">
+        <button
+          type="button"
+          className={`lf-mini-btn ${guideTab === "bis" ? "active" : ""}`}
+          onClick={() => {
+            setGuideTab("bis");
+            pushState({ tab: "bis", spec: "" });
+          }}
+        >
+          Best in Slot (BiS) Builds
+        </button>
         <button
           type="button"
           className={`lf-mini-btn ${guideTab === "leveling" ? "active" : ""}`}
           onClick={() => {
             setGuideTab("leveling");
-            pushState({ tab: "leveling" });
+            pushState({ tab: "leveling", spec: "" });
           }}
         >
-          Class &amp; 1–60 Leveling
+          1–60 Leveling Builds &amp; Packs
+        </button>
+        <button
+          type="button"
+          className={`lf-mini-btn ${guideTab === "community" ? "active" : ""}`}
+          onClick={() => {
+            setGuideTab("community");
+            pushState({ tab: "community" });
+          }}
+        >
+          Community Guides
         </button>
         <button
           type="button"
@@ -782,23 +747,50 @@ export function WebGuidesView({
           Dungeons &amp; Raids ({flavorInstances.length})
         </button>
         <a
-          href={`/${activeFlavor}/raid-planner`}
+          href={`/${flSlug}/raid-planner`}
           className="lf-mini-btn"
-          style={{ textDecoration: "none", display: "inline-flex", alignItems: "center" }}
+          style={{
+            textDecoration: "none",
+            display: "inline-flex",
+            alignItems: "center",
+          }}
         >
           Raid Planner →
         </a>
-        <button
-          type="button"
-          className={`lf-mini-btn ${guideTab === "community" ? "active" : ""}`}
-          onClick={() => {
-            setGuideTab("community");
-            pushState({ tab: "community" });
-          }}
-        >
-          Community Guides
-        </button>
       </div>
+
+      {/* Shared Class Selector Bar for BiS & Leveling tabs */}
+      {(guideTab === "bis" || guideTab === "leveling") && (
+        <div className="lf-guides-class-bar">
+          {GUIDE_CLASSES.map((cls) => {
+            const active = cls.id === activeClassMeta.id;
+            return (
+              <button
+                key={cls.id}
+                type="button"
+                className={`lf-guides-class-pill ${active ? "active" : ""}`}
+                style={
+                  active
+                    ? {
+                        borderColor: cls.color,
+                        color: cls.color,
+                        background: `${cls.color}1a`,
+                      }
+                    : undefined
+                }
+                onClick={() => {
+                  setSelectedClassId(cls.id);
+                  setSelectedSpecKey("");
+                  pushState({ class: cls.id, spec: "" });
+                }}
+              >
+                <WowIcon icon={cls.icon} size={18} alt={cls.name} />
+                <span>{cls.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {guideTab === "community" ? (
         <CommunityGuidesPanel flavor={activeFlavor} />
@@ -818,7 +810,11 @@ export function WebGuidesView({
                     pushState({ filter: t });
                   }}
                 >
-                  {t === "all" ? "All Instances" : t === "dungeon" ? "Dungeons" : "Raids"}
+                  {t === "all"
+                    ? "All Instances"
+                    : t === "dungeon"
+                      ? "Dungeons"
+                      : "Raids"}
                 </button>
               ))}
             </div>
@@ -844,7 +840,10 @@ export function WebGuidesView({
                   pushState({ instance: inst.id });
                 }}
               >
-                <span className="lf-guides-lvl-badge" style={{ padding: "1px 6px" }}>
+                <span
+                  className="lf-guides-lvl-badge"
+                  style={{ padding: "1px 6px" }}
+                >
                   {inst.levelRange}
                 </span>
                 {inst.name}
@@ -862,40 +861,20 @@ export function WebGuidesView({
                 </span>
               </div>
               <div className="lf-guides-hero-actions">
-                {activeInstance.codexAreaId ? (
-                  <a
-                    href={buildCodexPath(activeFlavor, {
-                      kind: "area",
-                      id: activeInstance.codexAreaId,
-                    })}
-                    className="lf-mini-btn"
-                    style={{ textDecoration: "none" }}
-                    onClick={(e) => {
-                      if (
-                        !onOpenCodexEntity ||
-                        e.metaKey ||
-                        e.ctrlKey ||
-                        e.shiftKey ||
-                        e.altKey ||
-                        e.button !== 0
-                      ) {
-                        return;
-                      }
-                      e.preventDefault();
-                      onOpenCodexEntity("area", activeInstance.codexAreaId!);
-                    }}
-                  >
-                    Map &amp; Codex Entry →
-                  </a>
-                ) : onOpenCodex ? (
+                {onOpenCodex && (
                   <button
                     type="button"
                     className="lf-mini-btn"
-                    onClick={() => onOpenCodex(activeInstance.name)}
+                    onClick={() =>
+                      onOpenCodex(
+                        activeInstance.bosses[0]?.name || activeInstance.name,
+                        "npc",
+                      )
+                    }
                   >
-                    Search in Codex →
+                    Lookup Bosses in Codex →
                   </button>
-                ) : null}
+                )}
                 {onOpenLogs && (
                   <button
                     type="button"
@@ -913,26 +892,15 @@ export function WebGuidesView({
                 <div key={boss.name} className="lf-guides-boss-card">
                   <div className="lf-guides-row-head">
                     <strong>{boss.name}</strong>
-                    <a
-                      href={`/${flInfo.slug}/codex?q=${encodeURIComponent(boss.name)}`}
-                      className="lf-text-link"
-                      onClick={(e) => {
-                        if (
-                          !onOpenCodex ||
-                          e.metaKey ||
-                          e.ctrlKey ||
-                          e.shiftKey ||
-                          e.altKey ||
-                          e.button !== 0
-                        ) {
-                          return;
-                        }
-                        e.preventDefault();
-                        onOpenCodex(boss.name);
-                      }}
-                    >
-                      Loot &amp; Codex →
-                    </a>
+                    {onOpenCodex && (
+                      <button
+                        type="button"
+                        className="lf-text-link"
+                        onClick={() => onOpenCodex(boss.name, "npc")}
+                      >
+                        Loot &amp; Codex →
+                      </button>
+                    )}
                   </div>
                   <div className="lf-guides-role-grid">
                     <div>
@@ -953,216 +921,713 @@ export function WebGuidesView({
             </div>
           </div>
         </section>
-      ) : (
-      <>
-      {/* Class Selector */}
-      <section className="lf-guides-section">
-        <div className="lf-guides-class-bar">
-          {CLASS_GUIDES.map((cls) => (
-            <button
-              key={cls.id}
-              type="button"
-              className={`lf-guides-class-pill ${cls.id === activeClass.id ? "active" : ""}`}
-              style={
-                cls.id === activeClass.id
-                  ? { borderColor: cls.color, color: cls.color }
-                  : undefined
-              }
-              onClick={() => {
-                setSelectedClassId(cls.id);
-                setSelectedSpecKey(cls.specs[0].key);
-                pushState({ class: cls.id, spec: cls.specs[0].key });
-              }}
-            >
-              <span
-                className="lf-guides-class-dot"
-                style={{ backgroundColor: cls.color }}
-              />
-              {cls.name}
-            </button>
-          ))}
-        </div>
+      ) : guideTab === "bis" ? (
+        /* ====================================================================
+           PILLAR 1: BEST-IN-SLOT (BiS) BUILDS & GEAR GUIDES
+           ==================================================================== */
+        <section
+          className="lf-guides-section"
+          style={{ display: "flex", flexDirection: "column", gap: 16 }}
+        >
+          {/* Spec + Phase Controls */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            <div className="lf-guides-spec-tabs" style={{ margin: 0 }}>
+              {classBisGuides.map((sp) => (
+                <button
+                  key={sp.id}
+                  type="button"
+                  className={`lf-mini-btn ${sp.id === activeBisGuide.id ? "active" : ""}`}
+                  onClick={() => {
+                    setSelectedSpecKey(sp.id);
+                    pushState({ spec: sp.id });
+                  }}
+                >
+                  {sp.specName}
+                </button>
+              ))}
+            </div>
 
-        {activeClass.specs.length > 1 && (
-          <div className="lf-guides-spec-tabs">
-            {activeClass.specs.map((sp) => (
+            <div
+              className="lf-kind-pills"
+              role="group"
+              aria-label="BiS Gear Phase"
+            >
               <button
-                key={sp.key}
                 type="button"
-                className={`lf-mini-btn ${sp.key === activeSpec.key ? "active" : ""}`}
+                className={bisPhase === "preraid" ? "active" : ""}
                 onClick={() => {
-                  setSelectedSpecKey(sp.key);
-                  pushState({ spec: sp.key });
+                  setBisPhase("preraid");
+                  pushState({ phase: "preraid" });
                 }}
               >
-                {sp.specName}
+                Pre-Raid BiS
               </button>
-            ))}
+              <button
+                type="button"
+                className={bisPhase === "p1" ? "active" : ""}
+                onClick={() => {
+                  setBisPhase("p1");
+                  pushState({ phase: "p1" });
+                }}
+              >
+                Phase 1 Raid BiS
+              </button>
+            </div>
           </div>
-        )}
 
-        <div className="lf-guides-detail-grid">
-          <div className="lf-section-card lf-guides-overview-card">
+          {/* BiS Overview Header & Quick Actions */}
+          <div className="lf-section-card" style={{ margin: 0 }}>
             <div className="lf-guides-spec-head">
               <div>
-                <h2 style={{ color: activeClass.color, margin: 0 }}>
-                  {activeClass.name} — {activeSpec.specName}
+                <h2 style={{ color: activeClassMeta.color, margin: 0 }}>
+                  {activeBisGuide.className} — {activeBisGuide.specName} (
+                  {bisPhase === "preraid" ? "Pre-Raid" : "Phase 1"} BiS)
                 </h2>
-                <span className="meta">{activeSpec.role}</span>
+                <span className="meta">
+                  {activeBisGuide.role} · Talents:{" "}
+                  <strong>{activeBisTalents.summary}</strong>
+                </span>
               </div>
-              {onOpenPlanner && (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
                   type="button"
                   className="lf-mini-btn"
-                  onClick={() => onOpenPlanner(activeClass.id)}
+                  onClick={handleSaveBisToCodexList}
                 >
-                  Plan Talents →
+                  <FolderPlusIcon />
+                  <span>Track BoE &amp; Craftables in My Lists</span>
                 </button>
-              )}
+                <a
+                  href={bisPlannerHref}
+                  className="lf-mini-btn active"
+                  style={{ textDecoration: "none" }}
+                  onClick={(e) => {
+                    if (
+                      !onOpenPlanner ||
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.shiftKey ||
+                      e.altKey ||
+                      e.button !== 0
+                    ) {
+                      return;
+                    }
+                    e.preventDefault();
+                    onOpenPlanner(activeBisGuide.classId, {
+                      presetKey: activeBisGuide.presetKey,
+                      tab: "equipment",
+                      seed: {
+                        flavor: activeFlavor,
+                        title: `${activeBisGuide.className} — ${activeBisGuide.specName} (${bisPhase === "preraid" ? "Pre-Raid" : "P1"} BiS)`,
+                        notes: activeBisGuide.summary,
+                        className: activeBisGuide.className,
+                        level: 60,
+                        equipment: buildEquipmentSeedFromBis(bisGearRows),
+                        talents: activeBisTalents,
+                      },
+                    });
+                  }}
+                >
+                  ⚒ Load Full Set in Armory Planner →
+                </a>
+              </div>
             </div>
-            <p className="lf-guides-summary">{activeSpec.summary}</p>
+            <p className="lf-guides-summary">{activeBisGuide.summary}</p>
             <div className="lf-guides-stat-line">
               <span className="meta">Stat Priority:</span>{" "}
-              <strong>{activeSpec.statPriority}</strong>
+              <strong>{activeBisGuide.statPriority}</strong>
             </div>
-            <div className="lf-guides-stat-line">
-              <span className="meta">Talent Priority:</span>{" "}
-              <span>{activeSpec.talentTip}</span>
-            </div>
-            <div style={{ marginTop: 12 }}>
-              <span className="meta" style={{ display: "block", marginBottom: 6 }}>
-                Core Rotation &amp; Opener
+          </div>
+
+          {/* 16-Slot Codex-Linked Best-in-Slot Gear Table */}
+          <div className="lf-section-card" style={{ margin: 0 }}>
+            <div className="lf-guides-row-head" style={{ marginBottom: 10 }}>
+              <h3 style={{ margin: 0 }}>
+                {bisPhase === "preraid"
+                  ? "Pre-Raid Best-in-Slot Gear"
+                  : "Phase 1 Raid Best-in-Slot Gear"}{" "}
+                ({bisGearRows.length} Slots)
+              </h3>
+              <span className="meta" style={{ fontSize: "0.82rem" }}>
+                Hover any item for live Codex stats &amp; AH pricing
               </span>
-              <ol className="lf-guides-list" style={{ paddingLeft: 18, margin: 0 }}>
-                {activeSpec.rotation.map((step) => (
-                  <li key={step} style={{ marginBottom: 4 }}>{step}</li>
+            </div>
+
+            <div style={{ overflowX: "auto" }}>
+              <table className="lf-data-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 96 }}>Slot</th>
+                    <th>Best-in-Slot Item</th>
+                    <th>Source</th>
+                    <th>Recommended Enchant</th>
+                    <th>Alternative</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bisGearRows.map((row) => {
+                    const itemHref = buildCodexPath(activeFlavor, {
+                      kind: "item",
+                      id: row.itemId,
+                    });
+                    const altHref = row.alt
+                      ? buildCodexPath(activeFlavor, {
+                          kind: "item",
+                          id: row.alt.itemId,
+                        })
+                      : null;
+                    return (
+                      <tr key={`${row.slot}:${row.itemId}`}>
+                        <td className="meta" style={{ fontWeight: 600 }}>
+                          {row.slotLabel}
+                        </td>
+                        <td>
+                          <WowItemTrigger
+                            itemId={row.itemId}
+                            flavor={activeFlavor}
+                            showIcon
+                            iconSize={26}
+                            seed={{ name: row.name }}
+                          >
+                            <a
+                              href={itemHref}
+                              style={{
+                                fontWeight: 700,
+                                textDecoration: "none",
+                                color: "inherit",
+                              }}
+                              onClick={(e) => {
+                                if (
+                                  !onOpenCodexItem ||
+                                  e.metaKey ||
+                                  e.ctrlKey ||
+                                  e.shiftKey ||
+                                  e.altKey ||
+                                  e.button !== 0
+                                ) {
+                                  return;
+                                }
+                                e.preventDefault();
+                                onOpenCodexItem(row.itemId);
+                              }}
+                            >
+                              {row.name}
+                            </a>
+                          </WowItemTrigger>
+                          {row.tradable && (
+                            <span
+                              className="lf-codex-chip"
+                              style={{
+                                marginLeft: 8,
+                                fontSize: "0.7rem",
+                                padding: "1px 6px",
+                              }}
+                            >
+                              BoE / AH
+                            </span>
+                          )}
+                        </td>
+                        <td className="meta">{row.source}</td>
+                        <td
+                          style={{
+                            color: row.enchant ? "#4ade80" : undefined,
+                            fontSize: "0.84rem",
+                          }}
+                        >
+                          {row.enchant || <span className="meta">—</span>}
+                        </td>
+                        <td>
+                          {row.alt && altHref ? (
+                            <WowItemTrigger
+                              itemId={row.alt.itemId}
+                              flavor={activeFlavor}
+                              showIcon
+                              iconSize={22}
+                              seed={{ name: row.alt.name }}
+                            >
+                              <a
+                                href={altHref}
+                                style={{
+                                  fontSize: "0.86rem",
+                                  textDecoration: "none",
+                                  color: "inherit",
+                                }}
+                                onClick={(e) => {
+                                  if (
+                                    !onOpenCodexItem ||
+                                    e.metaKey ||
+                                    e.ctrlKey ||
+                                    e.shiftKey ||
+                                    e.altKey ||
+                                    e.button !== 0
+                                  ) {
+                                    return;
+                                  }
+                                  e.preventDefault();
+                                  onOpenCodexItem(row.alt!.itemId);
+                                }}
+                              >
+                                {row.alt.name}
+                              </a>
+                            </WowItemTrigger>
+                          ) : (
+                            <span className="meta">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Interactive Spec Talent Tree + Direct Talent Tree Link */}
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  Raid Talent Build ({activeBisTalents.summary})
+                </h3>
+                <span className="meta" style={{ fontSize: "0.84rem" }}>
+                  Inspect all 3 trees below or open the editable talent
+                  calculator link
+                </span>
+              </div>
+              <a
+                href={bisTalentsHref}
+                className="lf-mini-btn active"
+                style={{ textDecoration: "none" }}
+                onClick={(e) => {
+                  if (
+                    !onOpenPlanner ||
+                    e.metaKey ||
+                    e.ctrlKey ||
+                    e.shiftKey ||
+                    e.altKey ||
+                    e.button !== 0
+                  ) {
+                    return;
+                  }
+                  e.preventDefault();
+                  onOpenPlanner(activeBisGuide.classId, {
+                    presetKey: activeBisGuide.presetKey,
+                    tab: "talents",
+                    seed: {
+                      flavor: activeFlavor,
+                      title: `${activeBisGuide.className} — ${activeBisGuide.specName} (BiS)`,
+                      notes: activeBisGuide.summary,
+                      className: activeBisGuide.className,
+                      level: 60,
+                      equipment: buildEquipmentSeedFromBis(bisGearRows),
+                      talents: activeBisTalents,
+                    },
+                  });
+                }}
+              >
+                Open Talent Tree Link in Planner →
+              </a>
+            </div>
+
+            <WowTabbedTalentFrame
+              system="class"
+              frameTitle={`${activeBisGuide.className} — ${activeBisGuide.specName}`}
+              frameSubtitle={`Client-verified ${flInfo.shortLabel} 51-point raid build · Click any talent node to inspect ranks`}
+              accentColor={activeClassMeta.color}
+              treeDefs={
+                CLASS_TALENT_TREES[activeBisGuide.className] ||
+                CLASS_TALENT_TREES.Warrior
+              }
+              allocations={activeBisTalents.trees}
+              order={activeBisTalents.pointOrder || []}
+              maxPoints={maxPts}
+              firstPointLevel={10}
+              presets={CLASS_TALENT_PRESETS[activeBisGuide.className] || []}
+            />
+          </div>
+
+          {/* Forever Legacy Perks for Raiding */}
+          {isForever && (
+            <WowTabbedTalentFrame
+              system="legacy"
+              frameTitle="Recommended WoW Forever Legacy Perks (Raid)"
+              frameSubtitle="16-point Legacy Perk allocation for raiding & group buffs"
+              accentColor="#d4a853"
+              treeDefs={FOREVER_LEGACY_TREES}
+              allocations={bisLegacyNorm.legacyTrees}
+              order={bisLegacyNorm.legacyOrder}
+              maxPoints={FOREVER_LEGACY_MAX_POINTS}
+              firstPointLevel={1}
+              presets={FOREVER_LEGACY_PRESETS}
+            />
+          )}
+
+          {/* Rotation & Consumables */}
+          <div className="lf-guides-detail-grid">
+            <div className="lf-section-card" style={{ margin: 0 }}>
+              <h4>Core Raid Rotation &amp; Priorities</h4>
+              <ol
+                className="lf-guides-list"
+                style={{ paddingLeft: 18, margin: 0 }}
+              >
+                {activeBisGuide.rotation.map((step) => (
+                  <li key={step} style={{ marginBottom: 6 }}>
+                    {step}
+                  </li>
                 ))}
               </ol>
             </div>
-            {guidesCfg?.inGameCallout && (
-              <div
-                style={{
-                  marginTop: 14,
-                  padding: "10px 12px",
-                  borderRadius: 8,
-                  background: "rgba(99, 102, 241, 0.10)",
-                  border: "1px solid rgba(99, 102, 241, 0.28)",
-                  fontSize: "0.86rem",
-                }}
-              >
-                {guidesCfg.inGameCallout}
-              </div>
-            )}
-          </div>
 
-          <div className="lf-section-card">
-            <h4>Train Always (High Value)</h4>
-            <ul className="lf-guides-list train">
-              {activeSpec.trainAlways.map((s) => (
-                <li key={s}>{s}</li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="lf-section-card">
-            <h4>Skip While Leveling (Save Gold)</h4>
-            <ul className="lf-guides-list skip">
-              {activeSpec.skipToSaveGold.map((s) => (
-                <li key={s}>{s}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      {/* Leveling Route Milestones (strictly backend-driven per game flavor) */}
-      {(guidesCfg?.routeMilestones?.length ?? 0) > 0 && (
-      <section className="lf-section-card lf-guides-section">
-        <div className="lf-guides-row-head">
-          <h4>{guidesCfg!.milestonesTitle || `Progression (${flInfo.label})`}</h4>
-          {onOpenPacks && (
-            <button
-              type="button"
-              className="lf-text-link"
-              onClick={onOpenPacks}
-            >
-              Open In-Game Path &amp; Packs →
-            </button>
-          )}
-        </div>
-        <div className="lf-guides-milestones">
-          {guidesCfg!.routeMilestones.map((m) => (
-            <div key={m.range} className="lf-guides-milestone-card">
-              <span className="lf-guides-lvl-badge">{m.range}</span>
-              <strong>{m.zones}</strong>
-              <span className="meta">{m.note}</span>
+            <div className="lf-section-card" style={{ margin: 0 }}>
+              <h4>Raid Consumables &amp; Enchants</h4>
+              <ul className="lf-guides-list train">
+                {activeBisGuide.consumables.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
             </div>
-          ))}
-        </div>
-      </section>
-      )}
-
-      {/* Community Shared Leveling Guides */}
-      <section className="lf-section-card lf-guides-section">
-        <div className="lf-guides-row-head">
-          <h4>Community Leveling Routes ({levelingPacks.length})</h4>
-          <input
-            type="search"
-            className="lf-input"
-            style={{ maxWidth: 260 }}
-            placeholder="Filter community routes…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </div>
-        {levelingPacks.length === 0 ? (
-          <p className="meta">
-            No public leveling packs match yet. Share your own route from
-            LiteForge Desktop or browse all{" "}
-            {onOpenPacks ? (
-              <button
-                type="button"
-                className="lf-text-link"
-                onClick={onOpenPacks}
-              >
-                Community Packs
-              </button>
-            ) : (
-              "Community Packs"
-            )}
-            .
-          </p>
-        ) : (
-          <div className="lf-guides-packs-grid">
-            {levelingPacks.map((pk) => (
-              <div key={pk.id} className="lf-guides-pack-card">
-                <div className="lf-guides-pack-head">
-                  <strong>{pk.name}</strong>
-                  <span className="meta">{pk.downloads} pulls</span>
-                </div>
-                {(pk.tagline || pk.description) && (
-                  <p className="meta" style={{ margin: "4px 0 8px" }}>
-                    {pk.tagline || pk.description}
-                  </p>
-                )}
-                <div className="lf-guides-pack-foot meta">
-                  <span>{pk.itemCount} steps</span>
-                  {onOpenPacks && (
-                    <button
-                      type="button"
-                      className="lf-text-link"
-                      onClick={onOpenPacks}
-                    >
-                      Open Pack →
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
           </div>
-        )}
-      </section>
-      </>
+        </section>
+      ) : (
+        /* ====================================================================
+           PILLAR 2: 1–60 LEVELING BUILD GUIDES (TALENT TREE + ORDER + ADDON PACKS)
+           ==================================================================== */
+        <section
+          className="lf-guides-section"
+          style={{ display: "flex", flexDirection: "column", gap: 16 }}
+        >
+          {classLevelingGuides.length > 1 && (
+            <div className="lf-guides-spec-tabs" style={{ margin: 0 }}>
+              {classLevelingGuides.map((sp) => (
+                <button
+                  key={sp.id}
+                  type="button"
+                  className={`lf-mini-btn ${sp.id === activeLevelingGuide.id ? "active" : ""}`}
+                  onClick={() => {
+                    setSelectedSpecKey(sp.id);
+                    pushState({ spec: sp.id });
+                  }}
+                >
+                  {sp.specName}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Talent Tree Link Hero Card */}
+          <div className="lf-section-card" style={{ margin: 0 }}>
+            <div className="lf-guides-spec-head">
+              <div>
+                <h2 style={{ color: activeClassMeta.color, margin: 0 }}>
+                  {activeLevelingGuide.className} —{" "}
+                  {activeLevelingGuide.specName}
+                </h2>
+                <span className="meta">
+                  {activeLevelingGuide.role} · Talent Split:{" "}
+                  <strong>{activeLevelingTalents.summary}</strong>
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <a
+                  href={levelingTalentsHref}
+                  className="lf-mini-btn active"
+                  style={{ textDecoration: "none" }}
+                  onClick={(e) => {
+                    if (
+                      !onOpenPlanner ||
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.shiftKey ||
+                      e.altKey ||
+                      e.button !== 0
+                    ) {
+                      return;
+                    }
+                    e.preventDefault();
+                    onOpenPlanner(activeLevelingGuide.classId, {
+                      presetKey: activeLevelingGuide.presetKey,
+                      tab: "talents",
+                      seed: {
+                        flavor: activeFlavor,
+                        title: `${activeLevelingGuide.className} — ${activeLevelingGuide.specName}`,
+                        notes: activeLevelingGuide.summary,
+                        className: activeLevelingGuide.className,
+                        level: 60,
+                        equipment: [],
+                        talents: activeLevelingTalents,
+                      },
+                    });
+                  }}
+                >
+                  Open Interactive Talent Tree Link →
+                </a>
+                <button
+                  type="button"
+                  className="lf-mini-btn"
+                  onClick={() => {
+                    const url =
+                      typeof window !== "undefined"
+                        ? `${window.location.origin}${levelingTalentsHref}`
+                        : `https://lite-forge.app${levelingTalentsHref}`;
+                    if (typeof navigator !== "undefined" && navigator.clipboard) {
+                      void navigator.clipboard.writeText(url);
+                    }
+                    showToast?.("Copied shareable Talent Tree link!");
+                  }}
+                >
+                  Copy Talent Link
+                </button>
+              </div>
+            </div>
+            <p className="lf-guides-summary">{activeLevelingGuide.summary}</p>
+            <div className="lf-guides-stat-line">
+              <span className="meta">Leveling Stat Priority:</span>{" "}
+              <strong>{activeLevelingGuide.statPriority}</strong>
+            </div>
+          </div>
+
+          {/* Interactive 3-Tree Talent Window + Point-by-Point Level 10–60 Order Underneath */}
+          <WowTabbedTalentFrame
+            system="class"
+            frameTitle={`${activeLevelingGuide.className} 1–60 Leveling Talents`}
+            frameSubtitle="Scrub the Level 10–60 preview slider below to see your exact talent tree at any level, or switch between Grouped Milestones and Point-by-Point Order"
+            accentColor={activeClassMeta.color}
+            treeDefs={
+              CLASS_TALENT_TREES[activeLevelingGuide.className] ||
+              CLASS_TALENT_TREES.Warrior
+            }
+            allocations={activeLevelingTalents.trees}
+            order={activeLevelingTalents.pointOrder || []}
+            maxPoints={maxPts}
+            firstPointLevel={10}
+            presets={CLASS_TALENT_PRESETS[activeLevelingGuide.className] || []}
+          />
+
+          {/* WoW Forever 1–60 Legacy Perks Order */}
+          {isForever && (
+            <WowTabbedTalentFrame
+              system="legacy"
+              frameTitle="WoW Forever Legacy Perks (1–60 Leveling Order)"
+              frameSubtitle="Recommended 16-point leveling Legacy Perks order for faster XP & travel"
+              accentColor="#d4a853"
+              treeDefs={FOREVER_LEGACY_TREES}
+              allocations={levelingLegacyNorm.legacyTrees}
+              order={levelingLegacyNorm.legacyOrder}
+              maxPoints={FOREVER_LEGACY_MAX_POINTS}
+              firstPointLevel={1}
+              presets={FOREVER_LEGACY_PRESETS}
+            />
+          )}
+
+          {/* Installable Addon Leveling Guide Packs (LiteForge Companion Guide) */}
+          <section className="lf-section-card" style={{ margin: 0 }}>
+            <div
+              className="lf-guides-row-head"
+              style={{ marginBottom: 12, flexWrap: "wrap", gap: 10 }}
+            >
+              <div>
+                <h3
+                  style={{
+                    margin: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <PackageIcon />
+                  <span>
+                    Installable 1–60 Guide Packs (LiteForge Companion Addon)
+                  </span>
+                </h3>
+                <span className="meta" style={{ fontSize: "0.84rem" }}>
+                  Step-by-step questing routes run directly inside the in-game
+                  LiteForge Companion Guide HUD — install a pack into LiteForge
+                  Desktop with 1 click.
+                </span>
+              </div>
+              <input
+                type="search"
+                className="lf-input"
+                style={{ maxWidth: 250 }}
+                placeholder="Filter guide packs…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+
+            <div className="lf-guides-packs-grid">
+              {officialCompanionPacks.map((op) => (
+                <div
+                  key={op.slug}
+                  className="lf-guides-pack-card"
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    borderColor: "rgba(212, 168, 83, 0.35)",
+                  }}
+                >
+                  <div>
+                    <div
+                      className="lf-guides-pack-head"
+                      style={{ marginBottom: 4 }}
+                    >
+                      <span className="lf-codex-chip forever">
+                        Official Pack
+                      </span>
+                      <FactionBadge faction={op.faction} />
+                    </div>
+                    <strong style={{ display: "block", marginBottom: 4 }}>
+                      {op.name}
+                    </strong>
+                    <p
+                      className="meta"
+                      style={{ margin: 0, fontSize: "0.84rem" }}
+                    >
+                      {op.tagline}
+                    </p>
+                  </div>
+                  <div
+                    className="lf-guides-pack-foot"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="meta">{op.stepsLabel}</span>
+                    <a
+                      href={`liteforge://guide?pack=${encodeURIComponent(op.slug)}&flavor=${encodeURIComponent(activeFlavor)}`}
+                      className="lf-mini-btn active"
+                      style={{ textDecoration: "none" }}
+                    >
+                      Install in Companion Addon
+                    </a>
+                  </div>
+                </div>
+              ))}
+
+              {communityLevelingPacks.map((pk) => (
+                <div
+                  key={pk.id}
+                  className="lf-guides-pack-card"
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 10,
+                  }}
+                >
+                  <div>
+                    <div
+                      className="lf-guides-pack-head"
+                      style={{ marginBottom: 4 }}
+                    >
+                      <span className="lf-codex-chip">Community Pack</span>
+                      <span className="meta">{pk.downloads} installs</span>
+                    </div>
+                    <strong style={{ display: "block", marginBottom: 4 }}>
+                      {pk.name}
+                    </strong>
+                    {(pk.tagline || pk.description) && (
+                      <p
+                        className="meta"
+                        style={{ margin: 0, fontSize: "0.84rem" }}
+                      >
+                        {pk.tagline || pk.description}
+                      </p>
+                    )}
+                  </div>
+                  <div
+                    className="lf-guides-pack-foot"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="meta">
+                      {pk.itemCount} steps · v{pk.version}
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <a
+                        href={`liteforge://guide?pack=${encodeURIComponent(pk.slug || pk.id)}&flavor=${encodeURIComponent(activeFlavor)}`}
+                        className="lf-mini-btn active"
+                        style={{ textDecoration: "none" }}
+                      >
+                        Install in Addon
+                      </a>
+                      <button
+                        type="button"
+                        className="lf-mini-btn"
+                        title="Download Pack JSON"
+                        onClick={() => void handleDownloadPackJson(pk)}
+                      >
+                        <DownloadIcon />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Concise Rotation + Train Always vs Skip to Save Gold */}
+          <div className="lf-guides-detail-grid">
+            <div className="lf-section-card" style={{ margin: 0 }}>
+              <h4>Core Leveling Rotation</h4>
+              <ol
+                className="lf-guides-list"
+                style={{ paddingLeft: 18, margin: 0 }}
+              >
+                {activeLevelingGuide.rotation.map((step) => (
+                  <li key={step} style={{ marginBottom: 5 }}>
+                    {step}
+                  </li>
+                ))}
+              </ol>
+            </div>
+
+            <div className="lf-section-card" style={{ margin: 0 }}>
+              <h4>Train Always (High Value)</h4>
+              <ul className="lf-guides-list train">
+                {activeLevelingGuide.trainAlways.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="lf-section-card" style={{ margin: 0 }}>
+              <h4>Skip While Leveling (Save Gold)</h4>
+              <ul className="lf-guides-list skip">
+                {activeLevelingGuide.skipToSaveGold.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </section>
       )}
     </div>
   );

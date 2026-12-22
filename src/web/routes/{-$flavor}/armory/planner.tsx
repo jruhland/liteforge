@@ -1,15 +1,19 @@
 import { createFileRoute, notFound, useNavigate } from "@tanstack/react-router";
-import { ArmoryView, type ArmorySheetTab } from "../../../../shared/ArmoryView";
+import { useMemo } from "react";
+import { ArmoryView, type ArmorySheetTab, type PlannerDraftSeed } from "../../../../shared/ArmoryView";
 import {
   flavorToSlug,
   getFlavorInfo,
   resolveRouteFlavor,
 } from "../../../../shared/flavors";
+import { resolveGuidePresetSeed } from "../../../../shared/guideBuilds";
+import { sanitizeSearchText } from "../../../../shared/safeUrl";
 import { useWebShell } from "../../../shellContext";
 
 interface PlannerSearchParams {
   class?: string;
   tab?: ArmorySheetTab;
+  preset?: string;
 }
 
 const VALID_TABS = new Set<ArmorySheetTab>(["equipment", "talents", "legacy", "upgrades"]);
@@ -25,9 +29,11 @@ export const Route = createFileRoute("/{-$flavor}/armory/planner")({
       VALID_TABS.has(search.tab as ArmorySheetTab)
         ? (search.tab as ArmorySheetTab)
         : undefined;
+    const rawPreset = sanitizeSearchText(search.preset, 48).toLowerCase() || undefined;
     return {
       ...(rawClass ? { class: rawClass } : {}),
       ...(rawTab ? { tab: rawTab } : {}),
+      ...(rawPreset ? { preset: rawPreset } : {}),
     };
   },
   loader: ({ params }) => {
@@ -69,20 +75,38 @@ function ArmoryPlannerRouteComponent() {
     ? (resolveRouteFlavor(params.flavor) ?? flavor)
     : activeFlavor;
 
+  const effectiveSeed: PlannerDraftSeed | null = useMemo(() => {
+    if (plannerSeed) return plannerSeed;
+    if (!search.preset) return null;
+    const resolved = resolveGuidePresetSeed(search.preset);
+    if (!resolved) return null;
+    return {
+      flavor: effectiveFlavor,
+      title: resolved.title,
+      notes: resolved.notes,
+      className: resolved.className,
+      level: 60,
+      equipment: resolved.equipment,
+      talents: resolved.talents,
+    };
+  }, [plannerSeed, search.preset, effectiveFlavor]);
+
   return (
     <ArmoryView
       flavor={effectiveFlavor}
       mode="planner"
-      initialPlannerSeed={plannerSeed}
+      initialPlannerSeed={effectiveSeed}
       initialPlannerClass={search.class}
       initialSheetTab={search.tab}
       onPlannerClassChange={(nextClass) => {
+        setPlannerSeed(null);
         void navigate({
           to: "/{-$flavor}/armory/planner",
           params: { flavor: flavorToSlug(effectiveFlavor) },
           search: {
             ...search,
             class: nextClass.toLowerCase(),
+            preset: undefined,
           },
           replace: true,
         });
@@ -129,7 +153,7 @@ function ArmoryPlannerRouteComponent() {
           to: "/{-$flavor}/codex/$kind/$id",
           params: {
             flavor: flavorToSlug(fl),
-            kind: "items",
+            kind: "item",
             id: String(itemId),
           },
         });

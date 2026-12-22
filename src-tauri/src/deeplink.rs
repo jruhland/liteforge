@@ -16,6 +16,40 @@ pub struct DeepLinkAuthCallback {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepLinkGuidePack {
+    pub pack: String,
+    pub flavor: Option<String>,
+}
+
+/// Parses `liteforge://guide?pack=<slug>&flavor=<flavor>` guide-pack install deep-links.
+pub fn parse_guide_deeplink(raw: &str) -> Option<DeepLinkGuidePack> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed).ok()?;
+    if !parsed.scheme().eq_ignore_ascii_case("liteforge") {
+        return None;
+    }
+    let host = parsed.host_str().unwrap_or("");
+    if !host.eq_ignore_ascii_case("guide") && !host.eq_ignore_ascii_case("guide-pack") {
+        return None;
+    }
+    let mut pack: Option<String> = None;
+    let mut flavor: Option<String> = None;
+    for (k, v) in parsed.query_pairs() {
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match k.to_ascii_lowercase().as_str() {
+            "pack" | "slug" | "id" => pack = Some(val.to_string()),
+            "flavor" => flavor = Some(val.to_string()),
+            _ => {}
+        }
+    }
+    pack.map(|p| DeepLinkGuidePack { pack: p, flavor })
+}
+
 /// Parses `liteforge://auth/callback?code=...&state=...` OAuth callback deep-links.
 pub fn parse_auth_deeplink(raw: &str) -> Option<DeepLinkAuthCallback> {
     let trimmed = raw.trim();
@@ -66,7 +100,9 @@ pub fn parse_deeplink(raw: &str) -> Option<DeepLinkInstall> {
     if scheme != "curseforge" && scheme != "liteforge" {
         return None;
     }
-    if scheme == "liteforge" && parse_auth_deeplink(trimmed).is_some() {
+    if scheme == "liteforge"
+        && (parse_auth_deeplink(trimmed).is_some() || parse_guide_deeplink(trimmed).is_some())
+    {
         return None;
     }
 
@@ -155,6 +191,17 @@ mod tests {
         );
         assert_eq!(
             parse_deeplink("liteforge://auth/callback?code=lfc_123abc"),
+            None
+        );
+        assert_eq!(
+            parse_guide_deeplink("liteforge://guide?pack=forever-1-60-official&flavor=forever"),
+            Some(DeepLinkGuidePack {
+                pack: "forever-1-60-official".to_string(),
+                flavor: Some("forever".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_deeplink("liteforge://guide?pack=forever-1-60-official&flavor=forever"),
             None
         );
         assert_eq!(parse_deeplink("https://example.com/foo"), None);
