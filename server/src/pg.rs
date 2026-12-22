@@ -1,12 +1,12 @@
 //! Managed Postgres client, bounded `deadpool-postgres` pool, versioned
 //! `refinery` schema migrations (`server/migrations/V*.sql`), and native
-//! `TSVECTOR` GIN search over the unified `codex_entries` table.
+//! `TSVECTOR` GIN search over the unified `codex_catalog` table.
 //!
 //! - Schema DDL is managed exclusively by `refinery` (`refinery_schema_history`).
 //!   Never add ad-hoc `CREATE TABLE IF NOT EXISTS` or runtime table-swap fallbacks here.
 //! - One-time data backfills are strictly separated from schema migrations, tracked in
-//!   `data_backfill_state`, and opt-in via `LITEFORGE_PG_BACKFILL=1` so routine deploys
-//!   never saturate Managed Postgres.
+//!   `data_backfill_state`, use tiny 100-row keyset chunks with zero `COUNT(*)`, and
+//!   only run when `LITEFORGE_PG_BACKFILL=1`.
 
 use deadpool_postgres::{Config, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use tokio_postgres::NoTls;
 use crate::AppState;
 
 const DEFAULT_PG_POOL_SIZE: usize = 3;
+const BACKFILL_CHUNK: i64 = 100;
 
 static PG_POOL: OnceCell<Pool> = OnceCell::const_new();
 
@@ -122,33 +123,218 @@ pub fn spawn_pg_connector(_state: Arc<AppState>) {
             return;
         }
 
-        // Data backfills are strictly opt-in so deploys never hammer a constrained DB.
         if std::env::var("LITEFORGE_PG_BACKFILL").as_deref() == Ok("1") {
-            if let Err(e) = run_codex_entries_backfill(&client).await {
+            if let Err(e) = run_all_codex_catalog_backfills(&client).await {
                 eprintln!("[pg] WARN backfill stopped: {e}");
             }
         }
     });
 }
 
-/// Resumable, checkpointed keyset backfill from `codex_spells` into `codex_entries`.
-/// Uses tiny 100-row chunks with zero `COUNT(*)` scans and persists progress in
-/// `data_backfill_state` so completed jobs never re-run.
-async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(), String> {
-    const JOB: &str = "codex_entries_spells_v1";
-    const CHUNK: i64 = 100;
+struct BackfillSpec {
+    job_name: &'static str,
+    label: &'static str,
+    sql: &'static str,
+}
 
+const CODEX_BACKFILL_JOBS: &[BackfillSpec] = &[
+    BackfillSpec {
+        job_name: "codex_catalog_areas_v1",
+        label: "areas",
+        sql: "WITH batch AS (
+                  SELECT flavor, area_id AS entry_id, name, LOWER(name) AS name_lower,
+                         ''::text AS icon, zone_key AS zone_name, updated_at,
+                         jsonb_build_object(
+                             'continent_id', continent_id,
+                             'parent_area_id', parent_area_id,
+                             'exploration_level', exploration_level
+                         ) AS data
+                  FROM codex_areas
+                  WHERE (flavor, area_id) > ($1, $2)
+                  ORDER BY flavor, area_id
+                  LIMIT $3
+              ),
+              ins AS (
+                  INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+                  SELECT flavor, 'area', entry_id, name, name_lower, icon, zone_name, data, updated_at
+                  FROM batch
+                  ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+              )
+              SELECT
+                  COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), ''),
+                  COALESCE((SELECT entry_id FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), -1),
+                  (SELECT COUNT(*)::BIGINT FROM batch)",
+    },
+    BackfillSpec {
+        job_name: "codex_catalog_quests_v1",
+        label: "quests",
+        sql: "WITH batch AS (
+                  SELECT flavor, quest_id AS entry_id, name, name_lower,
+                         ''::text AS icon, zone_name, updated_at,
+                         jsonb_build_object(
+                             'req_level', req_level,
+                             'quest_level', quest_level,
+                             'objectives', objectives,
+                             'description', description
+                         ) AS data
+                  FROM codex_quests
+                  WHERE (flavor, quest_id) > ($1, $2)
+                  ORDER BY flavor, quest_id
+                  LIMIT $3
+              ),
+              ins AS (
+                  INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+                  SELECT flavor, 'quest', entry_id, name, name_lower, icon, zone_name, data, updated_at
+                  FROM batch
+                  ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+              )
+              SELECT
+                  COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), ''),
+                  COALESCE((SELECT entry_id FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), -1),
+                  (SELECT COUNT(*)::BIGINT FROM batch)",
+    },
+    BackfillSpec {
+        job_name: "codex_catalog_npcs_v1",
+        label: "npcs",
+        sql: "WITH batch AS (
+                  SELECT flavor, npc_id AS entry_id, name, name_lower,
+                         ''::text AS icon, zone_name, updated_at,
+                         jsonb_build_object(
+                             'min_level', min_level,
+                             'max_level', max_level,
+                             'creature_type', creature_type,
+                             'classification', classification
+                         ) AS data
+                  FROM codex_npcs
+                  WHERE (flavor, npc_id) > ($1, $2)
+                  ORDER BY flavor, npc_id
+                  LIMIT $3
+              ),
+              ins AS (
+                  INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+                  SELECT flavor, 'npc', entry_id, name, name_lower, icon, zone_name, data, updated_at
+                  FROM batch
+                  ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+              )
+              SELECT
+                  COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), ''),
+                  COALESCE((SELECT entry_id FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), -1),
+                  (SELECT COUNT(*)::BIGINT FROM batch)",
+    },
+    BackfillSpec {
+        job_name: "codex_catalog_objects_v1",
+        label: "objects",
+        sql: "WITH batch AS (
+                  SELECT flavor, object_id AS entry_id, name, name_lower,
+                         ''::text AS icon, zone_name, updated_at,
+                         jsonb_build_object('object_type', object_type) AS data
+                  FROM codex_objects
+                  WHERE (flavor, object_id) > ($1, $2)
+                  ORDER BY flavor, object_id
+                  LIMIT $3
+              ),
+              ins AS (
+                  INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+                  SELECT flavor, 'object', entry_id, name, name_lower, icon, zone_name, data, updated_at
+                  FROM batch
+                  ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+              )
+              SELECT
+                  COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), ''),
+                  COALESCE((SELECT entry_id FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), -1),
+                  (SELECT COUNT(*)::BIGINT FROM batch)",
+    },
+    BackfillSpec {
+        job_name: "codex_catalog_items_v1",
+        label: "items",
+        sql: "WITH batch AS (
+                  SELECT flavor, item_id AS entry_id, name, name_lower, icon,
+                         ''::text AS zone_name, updated_at,
+                         jsonb_build_object(
+                             'quality', quality,
+                             'item_level', item_level,
+                             'req_level', req_level,
+                             'sell_copper', sell_copper,
+                             'subtype_label', subtype_label,
+                             'tooltip_lower', tooltip_lower
+                         ) AS data
+                  FROM codex_items
+                  WHERE (flavor, item_id) > ($1, $2)
+                  ORDER BY flavor, item_id
+                  LIMIT $3
+              ),
+              ins AS (
+                  INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+                  SELECT flavor, 'item', entry_id, name, name_lower, icon, zone_name, data, updated_at
+                  FROM batch
+                  ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+              )
+              SELECT
+                  COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), ''),
+                  COALESCE((SELECT entry_id FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), -1),
+                  (SELECT COUNT(*)::BIGINT FROM batch)",
+    },
+    BackfillSpec {
+        job_name: "codex_catalog_spells_v1",
+        label: "spells",
+        sql: "WITH batch AS (
+                  SELECT flavor, spell_id AS entry_id, name, name_lower, icon,
+                         ''::text AS zone_name, updated_at,
+                         jsonb_build_object(
+                             'rank_text', rank_text,
+                             'school', school,
+                             'req_level', req_level,
+                             'class_name', class_name,
+                             'tooltip_json', tooltip_json,
+                             'tooltip_lower', tooltip_lower
+                         ) AS data
+                  FROM codex_spells
+                  WHERE (flavor, spell_id) > ($1, $2)
+                  ORDER BY flavor, spell_id
+                  LIMIT $3
+              ),
+              ins AS (
+                  INSERT INTO codex_catalog (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
+                  SELECT flavor, 'spell', entry_id, name, name_lower, icon, zone_name, data, updated_at
+                  FROM batch
+                  ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
+              )
+              SELECT
+                  COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), ''),
+                  COALESCE((SELECT entry_id FROM batch ORDER BY flavor DESC, entry_id DESC LIMIT 1), -1),
+                  (SELECT COUNT(*)::BIGINT FROM batch)",
+    },
+];
+
+async fn run_all_codex_catalog_backfills(client: &tokio_postgres::Client) -> Result<(), String> {
     let _ = client.execute("SET lock_timeout = '5s'", &[]).await;
     let _ = client.execute("SET statement_timeout = '30s'", &[]).await;
+    for spec in CODEX_BACKFILL_JOBS {
+        if let Err(e) = run_keyset_backfill(client, spec).await {
+            eprintln!("[pg] WARN backfill {} paused: {e}", spec.job_name);
+        }
+    }
+    let _ = client.execute("RESET statement_timeout", &[]).await;
+    let _ = client.execute("RESET lock_timeout", &[]).await;
+    let _ = client.execute("ANALYZE codex_catalog", &[]).await;
+    eprintln!("[pg] codex_catalog backfill pass finished + ANALYZE done");
+    Ok(())
+}
 
+/// Resumable 100-row keyset backfill with zero `COUNT(*)` scans, checkpointed in
+/// `data_backfill_state` so completed jobs never re-run.
+async fn run_keyset_backfill(
+    client: &tokio_postgres::Client,
+    spec: &BackfillSpec,
+) -> Result<(), String> {
     let state_row = client
         .query_opt(
             "SELECT status, cursor_flavor, cursor_id, rows_processed
              FROM data_backfill_state WHERE job_name = $1",
-            &[&JOB],
+            &[&spec.job_name],
         )
         .await
-        .map_err(|e| format!("read backfill state failed: {}", fmt_pg_err(&e)))?;
+        .map_err(|e| format!("read state failed: {}", fmt_pg_err(&e)))?;
 
     let (status, mut last_flavor, mut last_id, mut total_processed) = match state_row {
         Some(r) => (
@@ -162,48 +348,30 @@ async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(
                 .execute(
                     "INSERT INTO data_backfill_state (job_name, status) VALUES ($1, 'running')
                      ON CONFLICT (job_name) DO NOTHING",
-                    &[&JOB],
+                    &[&spec.job_name],
                 )
                 .await
-                .map_err(|e| format!("init backfill state failed: {}", fmt_pg_err(&e)))?;
+                .map_err(|e| format!("init state failed: {}", fmt_pg_err(&e)))?;
             ("running".to_string(), String::new(), -1i64, 0i64)
         }
     };
 
     if status == "completed" {
-        eprintln!("[pg] backfill {JOB} already completed ({total_processed} rows)");
+        eprintln!("[pg] backfill {} already completed ({total_processed} rows)", spec.label);
         return Ok(());
     }
 
-    let sql = "WITH batch AS (
-                   SELECT flavor, spell_id, name, name_lower, icon, updated_at,
-                          jsonb_build_object(
-                              'rank_text', rank_text,
-                              'school', school,
-                              'req_level', req_level,
-                              'class_name', class_name,
-                              'tooltip_json', tooltip_json,
-                              'tooltip_lower', tooltip_lower
-                          ) AS data
-                   FROM codex_spells
-                   WHERE (flavor, spell_id) > ($1, $2)
-                   ORDER BY flavor, spell_id
-                   LIMIT $3
-               ),
-               ins AS (
-                   INSERT INTO codex_entries (flavor, entry_type, entry_id, name, name_lower, icon, zone_name, data, updated_at)
-                   SELECT flavor, 'spell', spell_id, name, name_lower, icon, '', data, updated_at
-                   FROM batch
-                   ON CONFLICT (flavor, entry_type, entry_id) DO NOTHING
-               )
-               SELECT
-                   COALESCE((SELECT flavor FROM batch ORDER BY flavor DESC, spell_id DESC LIMIT 1), ''),
-                   COALESCE((SELECT spell_id FROM batch ORDER BY flavor DESC, spell_id DESC LIMIT 1), -1),
-                   (SELECT COUNT(*)::BIGINT FROM batch)";
+    eprintln!(
+        "[pg] backfill {} starting (chunk={BACKFILL_CHUNK}, cursor=({last_flavor},{last_id}), processed={total_processed})",
+        spec.label
+    );
 
     let mut loops = 0usize;
     loop {
-        let row = match client.query_one(sql, &[&last_flavor, &last_id, &CHUNK]).await {
+        let row = match client
+            .query_one(spec.sql, &[&last_flavor, &last_id, &BACKFILL_CHUNK])
+            .await
+        {
             Ok(r) => r,
             Err(e) => {
                 let err_msg = fmt_pg_err(&e);
@@ -212,10 +380,10 @@ async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(
                         "UPDATE data_backfill_state
                          SET status = 'paused', last_error = $2, updated_at = NOW()
                          WHERE job_name = $1",
-                        &[&JOB, &err_msg],
+                        &[&spec.job_name, &err_msg],
                     )
                     .await;
-                return Err(format!("backfill chunk after ({last_flavor},{last_id}): {err_msg}"));
+                return Err(format!("chunk after ({last_flavor},{last_id}): {err_msg}"));
             }
         };
         let next_flavor: String = row.get(0);
@@ -228,19 +396,22 @@ async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(
         last_flavor = next_flavor;
         last_id = next_id;
         loops += 1;
-        if loops == 1 || loops % 50 == 0 {
+        if loops == 1 || loops % 100 == 0 {
             let _ = client
                 .execute(
                     "UPDATE data_backfill_state
                      SET cursor_flavor = $2, cursor_id = $3, rows_processed = $4,
                          last_error = NULL, updated_at = NOW()
                      WHERE job_name = $1",
-                    &[&JOB, &last_flavor, &last_id, &total_processed],
+                    &[&spec.job_name, &last_flavor, &last_id, &total_processed],
                 )
                 .await;
-            eprintln!("[pg] backfill {JOB}: processed={total_processed} cursor=({last_flavor},{last_id})");
+            eprintln!(
+                "[pg] backfill {}: processed={total_processed} cursor=({last_flavor},{last_id})",
+                spec.label
+            );
         }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
     let _ = client
@@ -249,17 +420,14 @@ async fn run_codex_entries_backfill(client: &tokio_postgres::Client) -> Result<(
              SET status = 'completed', cursor_flavor = $2, cursor_id = $3,
                  rows_processed = $4, last_error = NULL, updated_at = NOW()
              WHERE job_name = $1",
-            &[&JOB, &last_flavor, &last_id, &total_processed],
+            &[&spec.job_name, &last_flavor, &last_id, &total_processed],
         )
         .await;
-    let _ = client.execute("RESET statement_timeout", &[]).await;
-    let _ = client.execute("RESET lock_timeout", &[]).await;
-    let _ = client.execute("ANALYZE codex_entries", &[]).await;
-    eprintln!("[pg] backfill {JOB} completed ({total_processed} rows)");
+    eprintln!("[pg] backfill {} completed ({total_processed} rows)", spec.label);
     Ok(())
 }
 
-/// Unified `codex_entries` search using the single `TSVECTOR` GIN index + JSONB metadata.
+/// Unified `codex_catalog` search using the single `TSVECTOR` GIN index + JSONB metadata.
 #[allow(dead_code)]
 pub async fn search_entries_unified(
     flavor: &str,
@@ -273,7 +441,7 @@ pub async fn search_entries_unified(
             client
                 .query(
                     "SELECT entry_type, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
+                     FROM codex_catalog
                      WHERE flavor = $1 AND entry_type = $2
                        AND search_tsv @@ plainto_tsquery('english', $3)
                      ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $3)) DESC, updated_at DESC
@@ -287,7 +455,7 @@ pub async fn search_entries_unified(
             client
                 .query(
                     "SELECT entry_type, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
+                     FROM codex_catalog
                      WHERE flavor = $1 AND search_tsv @@ plainto_tsquery('english', $2)
                      ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $2)) DESC, updated_at DESC
                      LIMIT $3",
