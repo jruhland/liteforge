@@ -26,8 +26,7 @@ export async function loadCodexIndexData(
   const safeKind: CodexEntityKind = VALID_KINDS.has(kind.toLowerCase())
     ? (kind.toLowerCase() as CodexEntityKind)
     : "all";
-  const [stats, zones, searchRes] = await Promise.all([
-    sharedClient.getCodexStats(matchedFlavor).catch(() => null),
+  const [zones, searchRes] = await Promise.all([
     sharedClient.listCodexZones(matchedFlavor).catch(() => []),
     sharedClient
       .searchCodex({
@@ -44,7 +43,6 @@ export async function loadCodexIndexData(
     kind: safeKind,
     codex: {
       flavor: matchedFlavor,
-      stats,
       zones,
       results: searchRes.results,
     },
@@ -106,8 +104,7 @@ export async function loadCodexEntityData(
   const kind = kindLower as SelectedCodexEntity["kind"];
   const flInfo = getFlavorInfo(matchedFlavor);
 
-  const [stats, zones, searchRes] = await Promise.all([
-    sharedClient.getCodexStats(matchedFlavor).catch(() => null),
+  const [zones, searchRes] = await Promise.all([
     sharedClient.listCodexZones(matchedFlavor).catch(() => []),
     sharedClient
       .searchCodex({ q: "", kind: "all", flavor: matchedFlavor, limit: 40 })
@@ -116,7 +113,6 @@ export async function loadCodexEntityData(
 
   const codex: CodexSsrInitialData = {
     flavor: matchedFlavor,
-    stats,
     zones,
     results: searchRes.results,
   };

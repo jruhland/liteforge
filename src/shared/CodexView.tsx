@@ -301,9 +301,6 @@ export function CodexView(props: CodexViewProps) {
   const [zoneOverview, setZoneOverview] = useState<CodexZoneOverview | null>(
     null,
   );
-  const [stats, setStats] = useState<CodexStats | null>(
-    () => props.initialData?.stats ?? null,
-  );
   const [zones, setZones] = useState<CodexZoneSummary[]>(
     () => props.initialData?.zones ?? [],
   );
@@ -372,11 +369,7 @@ export function CodexView(props: CodexViewProps) {
 
   async function refreshOverview(targetFlavor = flavor) {
     try {
-      const [st, zs] = await Promise.all([
-        sharedClient.getCodexStats(targetFlavor),
-        sharedClient.listCodexZones(targetFlavor),
-      ]);
-      setStats(st);
+      const zs = await sharedClient.listCodexZones(targetFlavor);
       setZones(zs);
     } catch {
       // Keep UI responsive offline
@@ -385,11 +378,10 @@ export function CodexView(props: CodexViewProps) {
 
   useEffect(() => {
     if (
-      props.initialData?.stats &&
+      props.initialData?.zones &&
       normalizeGameFlavor(props.initialData.flavor) === flavor
     ) {
-      setStats(props.initialData.stats);
-      if (props.initialData.zones) setZones(props.initialData.zones);
+      setZones(props.initialData.zones);
       return;
     }
     void refreshOverview(flavor);
@@ -716,44 +708,6 @@ export function CodexView(props: CodexViewProps) {
           </div>
         </div>
 
-        {/* Stats Strip */}
-        {stats && (
-          <div className="lf-codex-stats-strip">
-            <span>
-              <strong>{stats.itemCount.toLocaleString()}</strong> Items
-            </span>
-            <span>•</span>
-            <span>
-              <strong>{(stats.spellCount ?? 0).toLocaleString()}</strong> Spells
-            </span>
-            <span>•</span>
-            <span>
-              <strong>{stats.questCount.toLocaleString()}</strong> Quests
-            </span>
-            <span>•</span>
-            <span>
-              <strong>{stats.npcCount.toLocaleString()}</strong> NPCs
-            </span>
-            <span>•</span>
-            <span>
-              <strong>{stats.objectCount.toLocaleString()}</strong> Objects
-            </span>
-            <span>•</span>
-            <span className="gold-accent">
-              <strong>{stats.dropSamples.toLocaleString()}</strong> Loot Samples
-            </span>
-            {(stats.commentCount ?? 0) > 0 && (
-              <>
-                <span>•</span>
-                <span>
-                  <strong>{(stats.commentCount ?? 0).toLocaleString()}</strong>{" "}
-                  Comments
-                </span>
-              </>
-            )}
-          </div>
-        )}
-
         {/* Search & Kind Tabs */}
         <div className="lf-codex-toolbar">
           <div className="search-box" style={{ flex: "1", minWidth: "240px" }}>
@@ -972,341 +926,15 @@ export function CodexView(props: CodexViewProps) {
                     itemLevel={itemDetail.itemLevel}
                     equipLoc={itemDetail.equipLoc}
                     tooltipLines={itemDetail.tooltipLines}
+                    authUser={effectiveUser}
                     onCopyWish={(msg) => props.showToast?.(msg)}
                   />
 
                   <CodexItemSourcesCard
+                    flavor={itemDetail.flavor || flavor}
                     item={itemDetail}
                     onSelectEntity={(ent) => selectEntity(ent)}
                   />
-
-                  {/* Dropped By NPCs */}
-                  {itemDetail.droppedBy.length > 0 && (
-                    <div className="lf-section-card">
-                      <h3>
-                        Dropped By ({itemDetail.droppedBy.length})
-                      </h3>
-                      <table className="lf-data-table">
-                        <thead>
-                          <tr>
-                            <th>NPC</th>
-                            <th>Zone</th>
-                            <th>Level</th>
-                            <th style={{ textAlign: "right" }}>Drop Chance</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {itemDetail.droppedBy.map((d) => (
-                            <tr
-                              key={d.npcId}
-                              className="clickable"
-                              onClick={() =>
-                                selectEntity({ kind: "npc", id: d.npcId })
-                              }
-                            >
-                              <td>
-                                <strong>{d.npcName}</strong>
-                                {d.rank >= 3 ? (
-                                  <span className="lf-codex-chip boss">Boss</span>
-                                ) : d.rank === 1 ? (
-                                  <span className="lf-codex-chip elite">Elite</span>
-                                ) : d.rank === 2 || d.rank === 4 ? (
-                                  <span className="lf-codex-chip rare">Rare</span>
-                                ) : null}
-                              </td>
-                              <td>
-                                {d.zoneName || "—"}
-                                {d.x > 0 && d.y > 0 && (
-                                  <span className="meta">
-                                    {" "}
-                                    ({d.x.toFixed(1)}, {d.y.toFixed(1)})
-                                  </span>
-                                )}
-                              </td>
-                              <td>
-                                {d.maxLevel > 0
-                                  ? d.minLevel > 0 && d.minLevel !== d.maxLevel
-                                    ? `${d.minLevel}–${d.maxLevel}`
-                                    : d.maxLevel
-                                  : "—"}
-                              </td>
-                              <td style={{ textAlign: "right" }}>
-                                {d.dropPct != null ? (
-                                  <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: 3 }}>
-                                    <span className="gold-accent">
-                                      <strong>{d.dropPct.toFixed(1)}%</strong>{" "}
-                                      <span className="meta">
-                                        (
-                                        {d.isQuestOnly && (d.questKillSamples ?? 0) > 0
-                                          ? `${d.questDropCount ?? d.dropCount}/${d.questKillSamples}`
-                                          : `${d.dropCount}/${d.killSamples}`}
-                                        )
-                                      </span>
-                                    </span>
-                                    <span style={{ display: "inline-flex", gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                                      {d.isQuestOnly && <QuestOnlyDropBadge />}
-                                      <DropConfidenceBadge
-                                        label={d.confidenceLabel}
-                                        ciLow={d.dropPctCiLow}
-                                        ciHigh={d.dropPctCiHigh}
-                                        samples={d.isQuestOnly && (d.questKillSamples ?? 0) > 0 ? d.questKillSamples! : d.killSamples}
-                                      />
-                                    </span>
-                                  </div>
-                                ) : (
-                                  <span className="meta">
-                                    Confirmed Drop
-                                    {d.isQuestOnly && (
-                                      <>
-                                        {" "}
-                                        <QuestOnlyDropBadge />
-                                      </>
-                                    )}
-                                  </span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {/* Contained In Chests / Nodes */}
-                  {(itemDetail.containedIn?.length ?? 0) > 0 && (
-                    <div className="lf-section-card">
-                      <h3>
-                        Contained In Chests &amp; Nodes (
-                        {itemDetail.containedIn!.length})
-                      </h3>
-                      <table className="lf-data-table">
-                        <thead>
-                          <tr>
-                            <th>Object / Node</th>
-                            <th>Zone</th>
-                            <th style={{ textAlign: "right" }}>Drop Rate</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {itemDetail.containedIn!.map((o) => (
-                            <tr
-                              key={o.objectId}
-                              className="clickable"
-                              onClick={() =>
-                                selectEntity({
-                                  kind: "object",
-                                  id: o.objectId,
-                                })
-                              }
-                            >
-                              <td>
-                                <strong>{o.objectName}</strong>{" "}
-                                <span className="lf-codex-chip neutral">
-                                  {o.objectType}
-                                </span>
-                              </td>
-                              <td>
-                                {o.zoneName || "—"}
-                                {o.x > 0 && o.y > 0 && (
-                                  <span className="meta">
-                                    {" "}
-                                    ({o.x.toFixed(1)}, {o.y.toFixed(1)})
-                                  </span>
-                                )}
-                              </td>
-                              <td style={{ textAlign: "right" }}>
-                                {o.dropPct != null ? (
-                                  <span className="gold-accent">
-                                    <strong>{o.dropPct.toFixed(1)}%</strong>{" "}
-                                    <span className="meta">
-                                      ({o.dropCount}/{o.openSamples})
-                                    </span>
-                                  </span>
-                                ) : (
-                                  <span className="meta">Observed</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {/* Sold By Vendors */}
-                  {itemDetail.soldBy.length > 0 && (
-                    <div className="lf-section-card">
-                      <h3>Sold By Vendors ({itemDetail.soldBy.length})</h3>
-                      <table className="lf-data-table">
-                        <thead>
-                          <tr>
-                            <th>Vendor</th>
-                            <th>Zone</th>
-                            <th>Faction</th>
-                            <th style={{ textAlign: "right" }}>Price</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {itemDetail.soldBy.map((v) => (
-                            <tr
-                              key={v.npcId}
-                              className="clickable"
-                              onClick={() =>
-                                selectEntity({ kind: "npc", id: v.npcId })
-                              }
-                            >
-                              <td>
-                                <strong>{v.npcName}</strong>
-                                {v.subName && (
-                                  <div className="meta">&lt;{v.subName}&gt;</div>
-                                )}
-                              </td>
-                              <td>
-                                {v.zoneName || "—"}
-                                {v.x > 0 && v.y > 0 && (
-                                  <span className="meta">
-                                    {" "}
-                                    ({v.x.toFixed(1)}, {v.y.toFixed(1)})
-                                  </span>
-                                )}
-                              </td>
-                              <td>
-                                <FactionBadge faction={v.faction} />
-                              </td>
-                              <td style={{ textAlign: "right" }}>
-                                {v.priceCopper > 0 ? (
-                                  <CopperPrice copper={v.priceCopper} />
-                                ) : (
-                                  <span className="meta">Vendor</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {/* Crafted By & Used In Recipes (with live AH Cost & Profit) */}
-                  {((itemDetail.craftedBy?.length ?? 0) > 0 ||
-                    (itemDetail.reagentFor?.length ?? 0) > 0) && (
-                    <div className="lf-section-card">
-                      <h3>Crafting &amp; Reagents</h3>
-                      {(itemDetail.craftedBy?.length ?? 0) > 0 && (
-                        <div style={{ marginBottom: 14 }}>
-                          <div className="lf-rail-kicker" style={{ marginBottom: 8 }}>
-                            Crafted By ({itemDetail.craftedBy!.length})
-                          </div>
-                          <div className="lf-recipe-list">
-                            {itemDetail.craftedBy!.map((rec) => (
-                              <div key={rec.spellId} className="lf-recipe-card">
-                                <div className="lf-recipe-head">
-                                  <button
-                                    type="button"
-                                    className="lf-recipe-title-btn"
-                                    onClick={() => selectEntity({ kind: "spell", id: rec.spellId })}
-                                  >
-                                    {rec.name}
-                                  </button>
-                                  {rec.profession && (
-                                    <span className="lf-codex-chip neutral">{rec.profession}</span>
-                                  )}
-                                </div>
-                                <div className="lf-recipe-reagents">
-                                  {rec.reagents.map((rg) => (
-                                    <button
-                                      type="button"
-                                      key={rg.itemId}
-                                      className="lf-recipe-reagent-pill"
-                                      onClick={() => selectEntity({ kind: "item", id: rg.itemId })}
-                                    >
-                                      <WowItemTrigger
-                                        itemId={rg.itemId}
-                                        flavor={itemDetail.flavor}
-                                        showIcon
-                                        iconSize={18}
-                                        seed={{ name: rg.name, quality: rg.quality, icon: rg.icon, marketCopper: rg.unitCopper }}
-                                      >
-                                        <span style={{ color: qualityHex(rg.quality) }}>
-                                          {rg.count}× {rg.name}
-                                        </span>
-                                      </WowItemTrigger>
-                                    </button>
-                                  ))}
-                                </div>
-                                {(rec.craftCostCopper != null || rec.profitCopper != null) && (
-                                  <div className="lf-recipe-econ">
-                                    {rec.craftCostCopper != null && (
-                                      <span className="meta">
-                                        Craft Cost: <CopperPrice copper={rec.craftCostCopper} />
-                                      </span>
-                                    )}
-                                    {rec.profitCopper != null && (
-                                      <span className={rec.profitCopper >= 0 ? "lf-mover-delta up" : "lf-mover-delta down"}>
-                                        {rec.profitCopper >= 0 ? "+" : "−"}
-                                        <CopperPrice copper={Math.abs(rec.profitCopper)} /> profit
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {(itemDetail.reagentFor?.length ?? 0) > 0 && (
-                        <div>
-                          <div className="lf-rail-kicker" style={{ marginBottom: 8 }}>
-                            Used In Recipes ({itemDetail.reagentFor!.length})
-                          </div>
-                          <div className="lf-recipe-list">
-                            {itemDetail.reagentFor!.map((rec) => (
-                              <div key={rec.spellId} className="lf-recipe-card">
-                                <div className="lf-recipe-head">
-                                  <button
-                                    type="button"
-                                    className="lf-recipe-title-btn"
-                                    onClick={() => selectEntity({ kind: "item", id: rec.outputItemId })}
-                                  >
-                                    <WowItemTrigger
-                                      itemId={rec.outputItemId}
-                                      flavor={itemDetail.flavor}
-                                      showIcon
-                                      iconSize={20}
-                                      seed={{ name: rec.outputName, quality: rec.outputQuality, icon: rec.outputIcon, marketCopper: rec.outputMarketCopper }}
-                                    >
-                                      <span style={{ color: qualityHex(rec.outputQuality) }}>
-                                        {rec.outputCount > 1 ? `${rec.outputCount}× ` : ""}
-                                        {rec.outputName}
-                                      </span>
-                                    </WowItemTrigger>
-                                  </button>
-                                  {rec.profession && (
-                                    <span className="lf-codex-chip neutral">{rec.profession}</span>
-                                  )}
-                                </div>
-                                {(rec.craftCostCopper != null || rec.profitCopper != null) && (
-                                  <div className="lf-recipe-econ">
-                                    {rec.craftCostCopper != null && (
-                                      <span className="meta">
-                                        Reagents: <CopperPrice copper={rec.craftCostCopper} />
-                                      </span>
-                                    )}
-                                    {rec.profitCopper != null && (
-                                      <span className={rec.profitCopper >= 0 ? "lf-mover-delta up" : "lf-mover-delta down"}>
-                                        {rec.profitCopper >= 0 ? "+" : "−"}
-                                        <CopperPrice copper={Math.abs(rec.profitCopper)} />
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
 
                   <RelatedGuidesStrip
                     flavor={itemDetail.flavor}
@@ -1345,21 +973,102 @@ export function CodexView(props: CodexViewProps) {
                       </div>
                     </div>
                   )}
-                  <CodexCommentsSection
-                    flavor={itemDetail.flavor}
-                    kind="item"
-                    entityId={itemDetail.id}
-                    entityName={itemDetail.name}
-                    initialComments={itemDetail.comments}
-                    authUser={props.authUser}
-                    onRequestLogin={props.onRequestLogin}
-                    onSelectEntity={(ent) => selectEntity(ent)}
-                    notify={notify}
-                  />
+                  <div id="codex-comments">
+                    <CodexCommentsSection
+                      flavor={itemDetail.flavor}
+                      kind="item"
+                      entityId={itemDetail.id}
+                      entityName={itemDetail.name}
+                      initialComments={itemDetail.comments}
+                      authUser={props.authUser}
+                      onRequestLogin={props.onRequestLogin}
+                      onSelectEntity={(ent) => selectEntity(ent)}
+                      notify={notify}
+                    />
+                  </div>
                 </div>
 
-                {/* Right Sidebar: Market Price + Quest Links + In-Game Link */}
+                {/* Right Sidebar: Quick Facts + Market Price + Starts Quest + Links */}
                 <div className="lf-entity-side">
+                  <div className="lf-section-card">
+                    <h4>Quick Facts</h4>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        fontSize: "0.86rem",
+                      }}
+                    >
+                      {itemDetail.itemLevel > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span className="meta">Item Level</span>
+                          <strong>{itemDetail.itemLevel}</strong>
+                        </div>
+                      )}
+                      {itemDetail.reqLevel > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span className="meta">Requires Level</span>
+                          <strong>{itemDetail.reqLevel}</strong>
+                        </div>
+                      )}
+                      {(itemDetail.subtypeLabel || itemDetail.typeLabel) && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span className="meta">Type</span>
+                          <span>
+                            {[itemDetail.typeLabel, itemDetail.subtypeLabel]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </div>
+                      )}
+                      {itemDetail.equipLoc && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span className="meta">Slot</span>
+                          <span>{itemDetail.equipLoc.replace(/^INVTYPE_/, "").replace(/_/g, " ")}</span>
+                        </div>
+                      )}
+                      {itemDetail.sellCopper > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span className="meta">Sell Price</span>
+                          <CopperPrice copper={itemDetail.sellCopper} />
+                        </div>
+                      )}
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                        <span className="meta">Item ID</span>
+                        <button
+                          type="button"
+                          className="lf-text-link"
+                          style={{ fontFamily: "monospace", fontSize: "0.84rem" }}
+                          onClick={() => {
+                            if (typeof navigator !== "undefined" && navigator.clipboard) {
+                              void navigator.clipboard.writeText(String(itemDetail.id));
+                            }
+                            notify(`Copied item ID ${itemDetail.id}`);
+                          }}
+                          title="Click to copy item ID"
+                        >
+                          #{itemDetail.id}
+                        </button>
+                      </div>
+                      {itemDetail.revisions && itemDetail.revisions.length > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span className="meta">Patch</span>
+                          <span>{itemDetail.revisions[0].patchTag || "Current"}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+                      <a
+                        href="#codex-comments"
+                        className="lf-mini-btn"
+                        style={{ flex: 1, justifyContent: "center", textDecoration: "none" }}
+                      >
+                        Comments ({itemDetail.comments?.length ?? 0})
+                      </a>
+                    </div>
+                  </div>
+
                   <div className="lf-section-card">
                     <h4>Auction House Market</h4>
                     {itemDetail.market ? (
@@ -1454,47 +1163,27 @@ export function CodexView(props: CodexViewProps) {
                   {itemDetail.startsQuest && (
                     <div className="lf-section-card">
                       <h4>Starts Quest</h4>
-                      <button
-                        type="button"
+                      <a
+                        href={buildCodexPath(itemDetail.flavor || flavor, {
+                          kind: "quest",
+                          id: itemDetail.startsQuest!.id,
+                        })}
                         className="lf-link-row"
-                        onClick={() =>
+                        style={{ textDecoration: "none" }}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                          e.preventDefault();
                           selectEntity({
                             kind: "quest",
                             id: itemDetail.startsQuest!.id,
-                          })
-                        }
+                          });
+                        }}
                       >
                         <strong>{itemDetail.startsQuest.name}</strong>
                         <span className="meta">
                           Lv {itemDetail.startsQuest.questLevel}
                         </span>
-                      </button>
-                    </div>
-                  )}
-
-                  {itemDetail.rewardFromQuests.length > 0 && (
-                    <div className="lf-section-card">
-                      <h4>
-                        Reward From ({itemDetail.rewardFromQuests.length})
-                      </h4>
-                      <div className="lf-link-stack">
-                        {itemDetail.rewardFromQuests.map((rq) => (
-                          <button
-                            type="button"
-                            key={rq.id}
-                            className="lf-link-row"
-                            onClick={() =>
-                              selectEntity({ kind: "quest", id: rq.id })
-                            }
-                          >
-                            <span>{rq.name}</span>
-                            <span className="meta">
-                              {rq.zoneName ? `${rq.zoneName} · ` : ""}Lv{" "}
-                              {rq.questLevel || rq.reqLevel}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
+                      </a>
                     </div>
                   )}
 
@@ -2783,25 +2472,13 @@ export function CodexView(props: CodexViewProps) {
             >
               {(
                 codexUiConfig?.categories?.length
-                  ? codexUiConfig.categories.map((c) => ({
-                      ...c,
-                      count:
-                        c.kind === "item"
-                          ? (stats?.itemCount ?? 0)
-                          : c.kind === "quest"
-                            ? (stats?.questCount ?? 0)
-                            : c.kind === "npc"
-                              ? (stats?.npcCount ?? 0)
-                              : c.kind === "spell"
-                                ? (stats?.spellCount ?? 0)
-                                : (stats?.objectCount ?? 0),
-                    }))
+                  ? codexUiConfig.categories
                   : [
-                      { kind: "item" as const, label: "Items", desc: "Gear, weapons, drops & quest rewards", count: stats?.itemCount ?? 0 },
-                      { kind: "quest" as const, label: "Quests", desc: "Chains, XP, objectives & rewards", count: stats?.questCount ?? 0 },
-                      { kind: "npc" as const, label: "NPCs", desc: "Bosses, rares, vendors & drop tables", count: stats?.npcCount ?? 0 },
-                      { kind: "spell" as const, label: "Spells", desc: "Abilities, ranks & crafted recipes", count: stats?.spellCount ?? 0 },
-                      { kind: "object" as const, label: "Objects", desc: "Chests, nodes & interactive spawns", count: stats?.objectCount ?? 0 },
+                      { kind: "item" as const, label: "Items", desc: "Gear, weapons, drops & quest rewards" },
+                      { kind: "quest" as const, label: "Quests", desc: "Chains, XP, objectives & rewards" },
+                      { kind: "npc" as const, label: "NPCs", desc: "Bosses, rares, vendors & drop tables" },
+                      { kind: "spell" as const, label: "Spells", desc: "Abilities, ranks & crafted recipes" },
+                      { kind: "object" as const, label: "Objects", desc: "Chests, nodes & interactive spawns" },
                     ]
               ).map((cat) => (
                 <button
@@ -2821,12 +2498,7 @@ export function CodexView(props: CodexViewProps) {
                     setZoneFilter("");
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", width: "100%" }}>
-                    <strong style={{ fontSize: "1.02rem" }}>{cat.label}</strong>
-                    {cat.count > 0 && (
-                      <span className="meta">{cat.count.toLocaleString()}</span>
-                    )}
-                  </div>
+                  <strong style={{ fontSize: "1.02rem" }}>{cat.label}</strong>
                   <span className="meta" style={{ fontSize: "0.82rem" }}>{cat.desc}</span>
                 </button>
               ))}

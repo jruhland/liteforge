@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { sharedClient } from "./client";
-import type { ArmoryCharacterDetail, ArmoryEquippedItem } from "./types";
+import { loadWebAuthSession, sharedClient } from "./client";
+import type { ArmoryCharacterDetail, ArmoryEquippedItem, SharedAuthUser } from "./types";
 import { qualityHex, wowClassColor } from "./ui";
 
 const EQUIP_LOC_TO_SLOTS: Record<string, number[]> = {
@@ -51,6 +51,7 @@ export interface CodexUpgradeCardProps {
   itemLevel: number;
   equipLoc?: string;
   tooltipLines?: string[];
+  authUser?: SharedAuthUser | null;
   onCopyWish?: (msg: string) => void;
 }
 
@@ -64,7 +65,15 @@ export function CodexUpgradeCard(props: CodexUpgradeCardProps) {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    if (slots.length === 0) return;
+    const isSignedIn =
+      props.authUser !== undefined
+        ? Boolean(props.authUser)
+        : Boolean(loadWebAuthSession()?.user);
+    if (slots.length === 0 || !isSignedIn) {
+      setChars([]);
+      setLoaded(true);
+      return;
+    }
     let cancelled = false;
     void sharedClient
       .getMyArmoryCharacters()
@@ -94,7 +103,7 @@ export function CodexUpgradeCard(props: CodexUpgradeCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [props.flavor, slots.length]);
+  }, [props.flavor, slots.length, props.authUser?.id]);
 
   const candidateStats = useMemo(
     () => parseStatMap(props.tooltipLines),

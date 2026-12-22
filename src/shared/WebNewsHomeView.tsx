@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { ExternalLinkIcon, SearchIcon } from "../icons";
-import { CopperPrice } from "../marketHelpers";
 import { sharedClient } from "./client";
 import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
 import type {
@@ -12,7 +11,7 @@ import type {
   WebRealmMarketItem,
 } from "./types";
 import { qualityHex } from "./ui";
-import { WowIcon, WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
+import { WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
 
 export interface WebNewsHomeInitialData {
   flavor: string;
@@ -32,14 +31,22 @@ interface MarketMoverItem {
   typeLabel?: string;
 }
 
-const BADGE_FILTERS = [
-  ["all", "All"],
-  ["Developer Update", "Dev Updates"],
-  ["Patch Notes", "Patch Notes"],
-  ["Hotfixes", "Hotfixes"],
-  ["PTR", "PTR"],
-  ["Blue Post", "Forum Posts"],
-] as const;
+const UNIFIED_FILTERS: ReadonlyArray<{
+  id: string;
+  label: string;
+  badge?: string;
+  topicRe?: RegExp;
+}> = [
+  { id: "all", label: "All" },
+  { id: "dev", label: "Dev Updates", badge: "Developer Update" },
+  { id: "patch", label: "Patch Notes", badge: "Patch Notes" },
+  { id: "hotfix", label: "Hotfixes", badge: "Hotfixes", topicRe: /hotfix|fixed|issue|bug|resolved/i },
+  { id: "ptr", label: "PTR", badge: "PTR" },
+  { id: "class", label: "Classes", topicRe: /warrior|paladin|hunter|rogue|priest|shaman|mage|warlock|druid|talent|spell|class/i },
+  { id: "raid", label: "Raids & Dungeons", topicRe: /raid|dungeon|boss|encounter|naxx|bwl|zg|onyxia|hyjal|loot/i },
+  { id: "items", label: "Items & Tuning", topicRe: /item|drop|tuning|balance|buff|nerf|change/i },
+  { id: "pvp", label: "PvP", topicRe: /pvp|battleground|honor|arena|warsong|arathi|alterac/i },
+];
 
 function fmtWireDate(unixSec: number): string {
   if (!unixSec) return "";
@@ -117,22 +124,9 @@ export function WebNewsHomeView(props: {
     () => props.initialData.topPacks,
   );
   const [marketMovers, setMarketMovers] = useState<MarketMoverItem[]>([]);
-  const [activeBadge, setActiveBadge] = useState<string>("all");
-  const [activeTopic, setActiveTopic] = useState<string>("all");
+  const [activeFilter, setActiveFilter] = useState<string>("all");
   const [newsFilter, setNewsFilter] = useState<string>("");
   const [loadingFlavor, setLoadingFlavor] = useState(false);
-
-  const TOPIC_FILTERS: Array<[string, string, RegExp | null]> = useMemo(
-    () => [
-      ["all", "All Topics", null],
-      ["hotfix", "Hotfixes", /hotfix|fixed|issue|bug|resolved/i],
-      ["class", "Classes", /warrior|paladin|hunter|rogue|priest|shaman|mage|warlock|druid|talent|spell|class/i],
-      ["raid", "Raids & Dungeons", /raid|dungeon|boss|encounter|naxx|bwl|zg|onyxia|hyjal|loot/i],
-      ["pvp", "PvP", /pvp|battleground|honor|arena|warsong|arathi|alterac/i],
-      ["items", "Items & Tuning", /item|drop|tuning|balance|buff|nerf|change/i],
-    ],
-    [],
-  );
 
   const weeklyPostCount = useMemo(() => {
     const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400;
@@ -210,19 +204,16 @@ export function WebNewsHomeView(props: {
 
   const filteredPosts = useMemo(() => {
     const q = newsFilter.trim().toLowerCase();
-    const topicRe = TOPIC_FILTERS.find(([id]) => id === activeTopic)?.[2] ?? null;
+    const spec = UNIFIED_FILTERS.find((f) => f.id === activeFilter);
     return posts.filter((p) => {
-      if (
-        activeBadge !== "all" &&
-        p.badge.toLowerCase() !== activeBadge.toLowerCase()
-      ) {
-        return false;
-      }
-      if (
-        topicRe &&
-        !topicRe.test(`${p.title} ${p.excerpt} ${p.categoryLabel}`)
-      ) {
-        return false;
+      if (spec && spec.id !== "all") {
+        const badgeMatch = spec.badge
+          ? p.badge.toLowerCase() === spec.badge.toLowerCase()
+          : false;
+        const topicMatch = spec.topicRe
+          ? spec.topicRe.test(`${p.title} ${p.excerpt} ${p.categoryLabel}`)
+          : false;
+        if (!badgeMatch && !topicMatch) return false;
       }
       if (
         q &&
@@ -234,7 +225,7 @@ export function WebNewsHomeView(props: {
       }
       return true;
     });
-  }, [posts, activeBadge, activeTopic, newsFilter, TOPIC_FILTERS]);
+  }, [posts, activeFilter, newsFilter]);
 
   const leadPost = filteredPosts[0] ?? null;
   const spotlightPosts = filteredPosts.slice(1, 3);
@@ -245,30 +236,23 @@ export function WebNewsHomeView(props: {
       {/* Edition Context Header */}
       <div className="lf-ed-subbar">
         <div className="lf-ed-edition-title">
-          <span className="lf-ed-kicker">Blue Posts &amp; Patch Notes</span>
+          <span className="lf-ed-kicker">Edition Hub</span>
           <h1>{flInfo.label}</h1>
           <span className="lf-ed-patch-label">Patch {flInfo.patchTag}</span>
+          {weeklyPostCount > 0 && (
+            <span className="lf-news-digest-pill">
+              {weeklyPostCount} blue {weeklyPostCount === 1 ? "post" : "posts"} this week
+            </span>
+          )}
         </div>
 
         <div className="lf-ed-controls">
-          <div className="lf-ed-tabs" role="tablist">
-            {BADGE_FILTERS.map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`lf-ed-tab ${activeBadge === id ? "active" : ""}`}
-                onClick={() => setActiveBadge(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
           <div className="lf-news-mini-search">
             <SearchIcon />
             <input
               type="text"
-              placeholder="Search news…"
+              placeholder="Filter news & updates…"
+              aria-label="Filter news and updates"
               value={newsFilter}
               onChange={(e) => setNewsFilter(e.currentTarget.value)}
             />
@@ -276,25 +260,55 @@ export function WebNewsHomeView(props: {
         </div>
       </div>
 
-      {/* Topic / Class Quick-Filter Strip */}
-      <div className="lf-news-topic-strip" role="tablist" aria-label="Blue post topics">
-        {TOPIC_FILTERS.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={activeTopic === id}
-            className={`lf-guides-class-pill ${activeTopic === id ? "active" : ""}`}
-            onClick={() => setActiveTopic(id)}
+      {/* Quick-Launch Utility Bar */}
+      <nav
+        aria-label={`Quick launch ${flInfo.shortLabel} tools`}
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 8,
+          marginBottom: 12,
+        }}
+      >
+        {(
+          [
+            ["/{-$flavor}/codex", "Codex"],
+            ["/{-$flavor}/guides", "Guides"],
+            ["/{-$flavor}/armory", "Armory"],
+            ["/{-$flavor}/logs", "Raid Logs"],
+            ["/{-$flavor}/raids", "Raid Finder"],
+            ["/{-$flavor}/guilds", "Guilds"],
+            ["/{-$flavor}/addons", "Addons"],
+            ["/{-$flavor}/market", "Market"],
+          ] as const
+        ).map(([to, label]) => (
+          <Link
+            key={to}
+            to={to}
+            params={{ flavor: flInfo.slug }}
+            preload="intent"
+            className="lf-mini-btn"
+            style={{ textDecoration: "none" }}
           >
             {label}
+          </Link>
+        ))}
+      </nav>
+
+      {/* Single Unified Filter Strip */}
+      <div className="lf-news-topic-strip" role="tablist" aria-label="News filters">
+        {UNIFIED_FILTERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            role="tab"
+            aria-selected={activeFilter === f.id}
+            className={`lf-guides-class-pill ${activeFilter === f.id ? "active" : ""}`}
+            onClick={() => setActiveFilter(f.id)}
+          >
+            {f.label}
           </button>
         ))}
-        {weeklyPostCount > 0 && (
-          <span className="lf-news-digest-pill">
-            {weeklyPostCount} blue {weeklyPostCount === 1 ? "post" : "posts"} this week
-          </span>
-        )}
       </div>
 
       {/* Live Market Movers Pulse Strip */}
@@ -362,7 +376,7 @@ export function WebNewsHomeView(props: {
                 className="lf-rail-empty-cta"
                 style={{ width: "fit-content", cursor: "pointer" }}
                 onClick={() => {
-                  setActiveBadge("all");
+                  setActiveFilter("all");
                   setNewsFilter("");
                 }}
               >
@@ -582,152 +596,9 @@ export function WebNewsHomeView(props: {
           )}
         </div>
 
-        {/* Right Reference Rail (Elevated Cards, Zero Duplicate Search) */}
+        {/* Right Reference Rail: 3 High-Signal Modules (Zero Duplicates) */}
         <aside className="lf-news-rail">
-          {/* Module 1: Explore Codex Shortcuts (Working ?kind= filters!) */}
-          <div className="lf-rail-module">
-            <div className="lf-rail-header">
-              <span className="lf-rail-kicker">
-                Explore {flInfo.shortLabel}
-              </span>
-              <Link
-                to="/{-$flavor}/codex"
-                params={{ flavor: flInfo.slug }}
-                preload="intent"
-                className="lf-rail-link"
-              >
-                All →
-              </Link>
-            </div>
-
-            <div className="lf-rail-index-grid">
-              <Link
-                to="/{-$flavor}/codex"
-                params={{ flavor: flInfo.slug }}
-                search={{ kind: "item" }}
-                preload="intent"
-                className="lf-rail-index-cell"
-              >
-                <span>⚔ Items</span>
-                <span className="lf-footer-meta">→</span>
-              </Link>
-              <Link
-                to="/{-$flavor}/codex"
-                params={{ flavor: flInfo.slug }}
-                search={{ kind: "quest" }}
-                preload="intent"
-                className="lf-rail-index-cell"
-              >
-                <span>! Quests</span>
-                <span className="lf-footer-meta">→</span>
-              </Link>
-              <Link
-                to="/{-$flavor}/codex"
-                params={{ flavor: flInfo.slug }}
-                search={{ kind: "npc" }}
-                preload="intent"
-                className="lf-rail-index-cell"
-              >
-                <span>☠ NPCs</span>
-                <span className="lf-footer-meta">→</span>
-              </Link>
-              <Link
-                to="/{-$flavor}/codex"
-                params={{ flavor: flInfo.slug }}
-                search={{ kind: "spell" }}
-                preload="intent"
-                className="lf-rail-index-cell"
-              >
-                <span>✦ Spells</span>
-                <span className="lf-footer-meta">→</span>
-              </Link>
-              <Link
-                to="/{-$flavor}/market"
-                params={{ flavor: flInfo.slug }}
-                preload="intent"
-                className="lf-rail-index-cell"
-              >
-                <span>$ Market</span>
-                <span className="lf-footer-meta">→</span>
-              </Link>
-              <Link
-                to="/{-$flavor}/armory"
-                params={{ flavor: flInfo.slug }}
-                preload="intent"
-                className="lf-rail-index-cell"
-              >
-                <span>⛨ Armory</span>
-                <span className="lf-footer-meta">→</span>
-              </Link>
-            </div>
-          </div>
-
-          {/* Module 2: Top Market Movers */}
-          {marketMovers.length > 0 && (
-            <div className="lf-rail-module">
-              <div className="lf-rail-header">
-                <span className="lf-rail-kicker">Top Market Movers</span>
-                <Link
-                  to="/{-$flavor}/market"
-                  params={{ flavor: flInfo.slug }}
-                  preload="intent"
-                  className="lf-rail-link"
-                >
-                  Market →
-                </Link>
-              </div>
-              <div className="lf-rail-list">
-                {marketMovers.slice(0, 5).map((mv) => {
-                  const up = mv.deltaPct >= 0;
-                  return (
-                    <Link
-                      key={mv.id}
-                      to="/{-$flavor}/market"
-                      params={{ flavor: flInfo.slug }}
-                      search={{ q: mv.name, item: mv.id }}
-                      preload="intent"
-                      className="lf-rail-row"
-                    >
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          minWidth: 0,
-                        }}
-                      >
-                        <WowIcon
-                          icon={mv.icon}
-                          quality={mv.quality}
-                          size={26}
-                          alt={mv.name}
-                        />
-                        <div style={{ minWidth: 0 }}>
-                          <div
-                            className="lf-rail-row-title"
-                            style={{ color: qualityHex(mv.quality) }}
-                          >
-                            {mv.name}
-                          </div>
-                          <div className="lf-rail-row-meta">
-                            <CopperPrice copper={mv.priceCopper} />
-                          </div>
-                        </div>
-                      </div>
-                      <span
-                        className={`lf-mover-delta ${up ? "up" : "down"}`}
-                      >
-                        {up ? "+" : ""}
-                        {mv.deltaPct.toFixed(0)}%
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Module 3: Trending in Codex */}
+          {/* Module 1: Trending in Codex */}
           {codexHighlights.length > 0 && (
             <div className="lf-rail-module">
               <div className="lf-rail-header">
