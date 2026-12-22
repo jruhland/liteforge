@@ -1051,14 +1051,19 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
     end
   end
 
-  -- Continuous open-world quest frontier: auto-sweep non-quest utility steps behind verified quest progress
+  -- Continuous open-world quest frontier: NEVER advance frontierIdx beyond playerLevel + 1,
+  -- and NEVER wipe out current-level steps when sweeping behind a single later dungeon/shared quest!
   local frontierIdx = nil
   for i = 1, #verifiedIndices do
     local vIdx = verifiedIndices[i]
-    local prevClose = (i > 1) and ((vIdx - verifiedIndices[i - 1]) <= 40)
-    local nextClose = (i < #verifiedIndices) and ((verifiedIndices[i + 1] - vIdx) <= 40)
-    if vIdx <= 25 or prevClose or nextClose then
-      frontierIdx = vIdx
+    local vLvl = tonumber(route[vIdx].lvl) or 0
+    local withinLevel = (playerLevel <= 0) or (vLvl <= playerLevel + 1)
+    if withinLevel then
+      local prevClose = (i > 1) and ((vIdx - verifiedIndices[i - 1]) <= 40)
+      local nextClose = (i < #verifiedIndices) and ((verifiedIndices[i + 1] - vIdx) <= 40)
+      if vIdx <= 25 or prevClose or nextClose then
+        frontierIdx = vIdx
+      end
     end
   end
 
@@ -1066,7 +1071,10 @@ local function applyLiveQuestInference(rec, catchUpFrontier)
     local frontierSec = route[frontierIdx].sec
     for idx = 1, frontierIdx - 1 do
       local step = route[idx]
-      if not step.path and not getStepStatus(progress, step) then
+      local stepLvl = tonumber(step.lvl) or 0
+      -- Never auto-sweep/skip steps at or above the player's current level
+      local safeToSweep = (playerLevel <= 0) or (stepLvl < playerLevel)
+      if not step.path and safeToSweep and not getStepStatus(progress, step) then
         local reqs = getStepRequiredQuests(step, settings)
         local dist = frontierIdx - idx
         local earlierSec = (step.sec ~= frontierSec)
@@ -2349,6 +2357,20 @@ refreshGuideHUD = function()
   local progress = rec.guide.progress
 
   local recLvlCheck = tonumber(rec.level) or 0
+  -- Auto-heal any previously mis-skipped steps that are at or above the player's current level
+  -- (recovers characters stranded on "Level to 34" by the old unbounded frontier sweep bug).
+  if isViewingPlayer and recLvlCheck > 0 then
+    for i = 1, #route do
+      local st = route[i]
+      if progress[st.id] == "skipped" then
+        local stLvl = tonumber(st.lvl) or 0
+        local trLvl = (st.cat == "train") and parseTrainLevelRequirement(st) or nil
+        if stLvl >= recLvlCheck and not (trLvl and trLvl < recLvlCheck) then
+          progress[st.id] = nil
+        end
+      end
+    end
+  end
   local lockedCount, nextLockedLvl = 0, nil
   local function stepIsLevelLocked(st)
     if recLvlCheck <= 0 then return false end
