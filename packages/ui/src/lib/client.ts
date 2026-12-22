@@ -543,6 +543,11 @@ export const sharedClient = {
       totalReports: number;
       bestKillMs: number | null;
       latestKillAt: number | null;
+      source?: string;
+      raidName?: string;
+      achievementKills?: number;
+      region?: string;
+      completedAt?: number | null;
     }>
   > {
     const res = await getJson<{
@@ -560,6 +565,11 @@ export const sharedClient = {
         totalReports: number;
         bestKillMs: number | null;
         latestKillAt: number | null;
+        source?: string;
+        raidName?: string;
+        achievementKills?: number;
+        region?: string;
+        completedAt?: number | null;
       }>;
     }>(`/api/v1/guilds/rankings?flavor=${encodeURIComponent(flavor || "forever")}`);
     return Array.isArray(res?.rankings) ? res.rankings : [];

@@ -2360,6 +2360,16 @@ pub struct GuildKillRankingRow {
     pub total_reports: i64,
     pub best_kill_ms: Option<i64>,
     pub latest_kill_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raid_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub achievement_kills: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2447,38 +2457,149 @@ pub async fn get_guild_rankings(
                 .into_response()
         }
     };
-    let mut rows: Vec<GuildKillRankingRow> = pg_rows
+    let ach_counts = crate::world_first::load_guild_raid_achievement_counts(&flavor).await;
+    let (_hof_raids, active_hof_raid, hof_entries) =
+        crate::world_first::load_hall_of_fame_rows(&flavor, None, 100).await;
+
+    let mut local_rows: Vec<GuildKillRankingRow> = pg_rows
         .into_iter()
         .map(|r| {
             let raw_realm: String = r.get(3);
             let raw_ruleset: String = r.get(4);
             let fl: String = r.get(5);
+            let gslug: String = r.get(2);
+            let gname: String = r.get(1);
             let ruleset = crate::game_scope::normalize_ruleset(&fl, &raw_ruleset, &raw_realm);
+            let canonical_slug =
+                crate::world_first::canonical_world_guild_slug(&gname, &raw_realm);
+            let ach = ach_counts
+                .get(&gslug.to_ascii_lowercase())
+                .or_else(|| ach_counts.get(&canonical_slug))
+                .copied();
+            let unique_kills: i64 = r.get(8);
+            let total_kills: i64 = r.get(9);
+            let latest_log_kill: Option<i64> = r.get(12);
+            let (ach_kills, ach_latest) = ach.map(|(c, ts)| (Some(c), Some(ts))).unwrap_or((None, None));
+            let source = if unique_kills > 0 {
+                "logs".to_string()
+            } else if ach_kills.unwrap_or(0) > 0 {
+                "achievements".to_string()
+            } else {
+                "logs".to_string()
+            };
             GuildKillRankingRow {
                 rank: 0,
                 guild_id: r.get(0),
-                name: r.get(1),
-                slug: r.get(2),
+                name: gname,
+                slug: gslug,
                 realm: raw_realm,
                 ruleset,
                 flavor: fl,
                 faction: r.get(6),
                 member_count: r.get(7),
-                unique_bosses_killed: r.get(8),
-                total_boss_kills: r.get(9),
+                unique_bosses_killed: unique_kills,
+                total_boss_kills: total_kills,
                 total_reports: r.get(10),
                 best_kill_ms: r.get(11),
-                latest_kill_at: r.get(12),
+                latest_kill_at: latest_log_kill.or(ach_latest),
+                source: Some(source),
+                raid_name: None,
+                achievement_kills: ach_kills,
+                region: None,
+                completed_at: ach_latest,
             }
         })
         .collect();
+
+    // Sort local guilds by logged kills first, then Blizzard guild achievement raid kills.
+    local_rows.sort_by(|a, b| {
+        b.unique_bosses_killed
+            .cmp(&a.unique_bosses_killed)
+            .then_with(|| b.achievement_kills.unwrap_or(0).cmp(&a.achievement_kills.unwrap_or(0)))
+            .then_with(|| b.total_boss_kills.cmp(&a.total_boss_kills))
+            .then_with(|| {
+                a.best_kill_ms
+                    .unwrap_or(i64::MAX)
+                    .cmp(&b.best_kill_ms.unwrap_or(i64::MAX))
+            })
+            .then_with(|| b.member_count.cmp(&a.member_count))
+    });
+
+    let mut rows: Vec<GuildKillRankingRow> = Vec::new();
+    let mut seen_keys = std::collections::HashSet::<String>::new();
+
+    // If official Blizzard Hall of Fame standings exist for this flavor (e.g. Retail),
+    // lead the Race to World First board with them and merge any matching LiteForge guild stats.
+    for hof in hof_entries {
+        let hof_key = format!(
+            "{}:{}",
+            hof.guild_name.to_ascii_lowercase(),
+            hof.realm_slug.to_ascii_lowercase()
+        );
+        seen_keys.insert(hof_key.clone());
+        seen_keys.insert(hof.guild_slug.to_ascii_lowercase());
+
+        let matched = local_rows.iter().find(|lr| {
+            lr.slug.eq_ignore_ascii_case(&hof.guild_slug)
+                || (lr.name.eq_ignore_ascii_case(&hof.guild_name)
+                    && crate::world_first::slugify_bnet_name(&lr.realm) == hof.realm_slug)
+        });
+        let ach = ach_counts.get(&hof.guild_slug.to_ascii_lowercase()).copied();
+
+        rows.push(GuildKillRankingRow {
+            rank: hof.world_rank.max(1) as usize,
+            guild_id: matched.map(|m| m.guild_id).unwrap_or(-hof.bnet_guild_id.abs().max(hof.world_rank as i64)),
+            name: hof.guild_name,
+            slug: matched.map(|m| m.slug.clone()).unwrap_or(hof.guild_slug),
+            realm: hof.realm_name,
+            ruleset: "default".to_string(),
+            flavor: hof.flavor,
+            faction: hof.faction,
+            member_count: matched.map(|m| m.member_count).unwrap_or(0),
+            unique_bosses_killed: matched.map(|m| m.unique_bosses_killed).unwrap_or(0),
+            total_boss_kills: matched.map(|m| m.total_boss_kills).unwrap_or(0),
+            total_reports: matched.map(|m| m.total_reports).unwrap_or(0),
+            best_kill_ms: matched.and_then(|m| m.best_kill_ms),
+            latest_kill_at: Some(hof.completed_at),
+            source: Some("hall_of_fame".to_string()),
+            raid_name: Some(hof.raid_name),
+            achievement_kills: ach.map(|(c, _)| c).or_else(|| matched.and_then(|m| m.achievement_kills)),
+            region: if hof.region.is_empty() {
+                None
+            } else {
+                Some(hof.region)
+            },
+            completed_at: Some(hof.completed_at),
+        });
+    }
+
+    for lr in local_rows {
+        let k1 = lr.slug.to_ascii_lowercase();
+        let k2 = format!(
+            "{}:{}",
+            lr.name.to_ascii_lowercase(),
+            crate::world_first::slugify_bnet_name(&lr.realm)
+        );
+        if seen_keys.contains(&k1) || seen_keys.contains(&k2) {
+            continue;
+        }
+        seen_keys.insert(k1);
+        seen_keys.insert(k2);
+        rows.push(lr);
+    }
+
+    rows.truncate(100);
     for (idx, row) in rows.iter_mut().enumerate() {
         row.rank = idx + 1;
     }
     (
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "public, max-age=60, stale-while-revalidate=180")],
-        Json(serde_json::json!({ "flavor": flavor, "rankings": rows })),
+        Json(serde_json::json!({
+            "flavor": flavor,
+            "activeRaid": active_hof_raid,
+            "rankings": rows,
+        })),
     )
         .into_response()
 }
@@ -2525,6 +2646,66 @@ pub async fn get_guild_hub(
             )
         });
     let Some((gid, gname, gslug, grealm, gflavor, gfaction, gcreated, member_count)) = g_row else {
+        // Fallback: synthesize a read-only Guild Hub for official Blizzard Hall of Fame guilds
+        // so clicking any World First guild opens its Hall of Fame standing & synced achievements.
+        if let Some(hof) = crate::world_first::find_world_first_guild(&flavor, &slug_clean).await {
+            let achievements =
+                crate::world_first::load_guild_achievements(&flavor, &hof.guild_slug, false).await;
+            let ach_raid_kills = achievements.iter().filter(|a| a.is_raid_kill).count() as i64;
+            let mut roster: Vec<serde_json::Value> = Vec::new();
+            if let Ok(rows) = client
+                .query(
+                    "SELECT name, realm, realm_slug, level::BIGINT, class_name, spec_name, avg_item_level::BIGINT, COALESCE(avatar_url, '')
+                     FROM armory_characters
+                     WHERE flavor = $1 AND LOWER(guild_name) = LOWER($2) AND LOWER(realm_slug) = LOWER($3)
+                     ORDER BY level DESC, avg_item_level DESC, name ASC
+                     LIMIT 120",
+                    &[&hof.flavor, &hof.guild_name, &hof.realm_slug],
+                )
+                .await
+            {
+                for r in rows {
+                    roster.push(serde_json::json!({
+                        "name": r.get::<_, String>(0),
+                        "realm": r.get::<_, String>(1),
+                        "realmSlug": r.get::<_, String>(2),
+                        "level": r.get::<_, i64>(3),
+                        "className": r.get::<_, String>(4),
+                        "specName": r.get::<_, String>(5),
+                        "avgItemLevel": r.get::<_, i64>(6),
+                        "avatarUrl": r.get::<_, String>(7),
+                        "kills": 0,
+                        "hasArmory": true,
+                    }));
+                }
+            }
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "guild": {
+                        "id": 0,
+                        "name": hof.guild_name,
+                        "slug": hof.guild_slug,
+                        "realm": hof.realm_name,
+                        "flavor": hof.flavor,
+                        "faction": hof.faction,
+                        "memberCount": roster.len() as i64,
+                        "createdAt": hof.completed_at,
+                        "isMember": false,
+                        "uniqueBossesKilled": ach_raid_kills,
+                        "totalBossKills": ach_raid_kills,
+                    },
+                    "hallOfFame": hof,
+                    "achievements": achievements,
+                    "recruitment": serde_json::Value::Null,
+                    "roster": roster,
+                    "bosses": [],
+                    "recentReports": [],
+                    "sharedPacks": [],
+                })),
+            )
+                .into_response();
+        }
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Guild not found." })),
@@ -2736,6 +2917,21 @@ pub async fn get_guild_hub(
         }
     }
 
+    let canonical_slug = crate::world_first::canonical_world_guild_slug(&gname, &grealm);
+    let mut achievements =
+        crate::world_first::load_guild_achievements(&gflavor, &gslug.to_ascii_lowercase(), false)
+            .await;
+    if achievements.is_empty() && canonical_slug != gslug.to_ascii_lowercase() {
+        achievements =
+            crate::world_first::load_guild_achievements(&gflavor, &canonical_slug, false).await;
+    }
+    let mut hall_of_fame =
+        crate::world_first::find_world_first_guild(&gflavor, &gslug.to_ascii_lowercase()).await;
+    if hall_of_fame.is_none() && canonical_slug != gslug.to_ascii_lowercase() {
+        hall_of_fame =
+            crate::world_first::find_world_first_guild(&gflavor, &canonical_slug).await;
+    }
+
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -2752,6 +2948,8 @@ pub async fn get_guild_hub(
                 "uniqueBossesKilled": unique_bosses_killed,
                 "totalBossKills": total_boss_kills,
             },
+            "hallOfFame": hall_of_fame,
+            "achievements": achievements,
             "recruitment": recruitment,
             "roster": roster,
             "bosses": bosses,

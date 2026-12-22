@@ -579,7 +579,8 @@ export function WebNewsHomeView(props: {
           <div className="lf-rail-module">
             <div className="lf-rail-header">
               <span className="lf-rail-kicker">
-                World Rankings · {flInfo.shortLabel}
+                World Rankings ·{" "}
+                {worldRankings[0]?.raidName || flInfo.shortLabel}
               </span>
               <Link
                 to="/{-$flavor}/guilds"
@@ -616,9 +617,22 @@ export function WebNewsHomeView(props: {
                         : g.rank === 3
                           ? "#d99b66"
                           : "var(--web-ink-muted)";
+                  const statusText =
+                    g.source === "hall_of_fame"
+                      ? g.completedAt
+                        ? new Date(g.completedAt * 1000).toLocaleDateString(
+                            "en-US",
+                            { month: "short", day: "numeric" },
+                          )
+                        : "Hall of Fame"
+                      : g.uniqueBossesKilled > 0
+                        ? `${g.uniqueBossesKilled} boss${g.uniqueBossesKilled === 1 ? "" : "es"}`
+                        : (g.achievementKills ?? 0) > 0
+                          ? `${g.achievementKills} achv`
+                          : "0 bosses";
                   return (
                     <Link
-                      key={g.guildId}
+                      key={`${g.guildId}-${g.slug}`}
                       to="/{-$flavor}/guild/$slug"
                       params={{ flavor: flInfo.slug, slug: g.slug }}
                       preload="intent"
@@ -646,6 +660,7 @@ export function WebNewsHomeView(props: {
                         <div style={{ minWidth: 0 }}>
                           <div className="lf-rail-row-title">{g.name}</div>
                           <div className="lf-rail-row-meta">
+                            {g.region ? `${g.region.toUpperCase()} · ` : ""}
                             {g.realm}
                             {g.faction ? ` · ${g.faction}` : ""}
                           </div>
@@ -659,8 +674,7 @@ export function WebNewsHomeView(props: {
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {g.uniqueBossesKilled} boss
-                        {g.uniqueBossesKilled === 1 ? "" : "es"}
+                        {statusText}
                       </span>
                     </Link>
                   );

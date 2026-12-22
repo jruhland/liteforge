@@ -8553,7 +8553,7 @@ pub fn bnet_static_namespace_for_flavor(flavor: &str) -> &'static str {
     }
 }
 
-async fn get_or_refresh_bnet_data_token(http: &reqwest::Client) -> Option<String> {
+pub async fn get_or_refresh_bnet_data_token(http: &reqwest::Client) -> Option<String> {
     let (client_id, client_secret) = packs_auth::server_bnet_credentials()?;
     let now = now_secs();
     {

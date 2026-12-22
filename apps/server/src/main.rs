@@ -50,6 +50,7 @@ mod seo;
 mod ttl_cache;
 mod util;
 mod wago_sync;
+mod world_first;
 mod wtf_backups;
 
 const MAX_REASONABLE_COPPER: u64 = 10_000_000_000; // 1,000,000g sanity cap
@@ -1483,6 +1484,7 @@ async fn main() {
     news::spawn_background_news_poller(state.clone());
     wago_sync::spawn_background_wago_poller(state.clone());
     codex_db::spawn_market_codex_bridge_worker(state.clone());
+    world_first::spawn_background_world_first_poller(state.clone());
     armory::spawn_bnet_forever_backfill(state.clone());
 
     let cors = security::build_cors_layer();
@@ -1879,7 +1881,12 @@ async fn main() {
         )
         .route("/api/v1/guilds/join", post(packs_auth::join_guild))
         .route("/api/v1/guilds/rankings", get(packs_auth::get_guild_rankings))
+        .route("/api/v1/guilds/hall-of-fame", get(world_first::get_hall_of_fame))
         .route("/api/v1/guilds/{slug}/hub", get(packs_auth::get_guild_hub))
+        .route(
+            "/api/v1/guilds/{slug}/achievements",
+            get(world_first::get_guild_achievements_handler),
+        )
         .route(
             "/api/v1/guilds/{guild_id}/rotate-invite",
             post(packs_auth::rotate_guild_invite),

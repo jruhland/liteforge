@@ -31,6 +31,30 @@ export interface GuildKillRankingRow {
   totalReports: number;
   bestKillMs: number | null;
   latestKillAt: number | null;
+  source?: string;
+  raidName?: string;
+  achievementKills?: number;
+  region?: string;
+  completedAt?: number | null;
+}
+
+export interface GuildAchievementItem {
+  achievementId: number;
+  achievementName: string;
+  difficulty: string;
+  isRaidKill: boolean;
+  isMilestone: boolean;
+  completedAt: number;
+}
+
+export interface GuildHallOfFameSummary {
+  raidSlug: string;
+  raidName: string;
+  faction: string;
+  region: string;
+  factionRank: number;
+  worldRank: number;
+  completedAt: number;
 }
 
 export interface GuildHubPayload {
@@ -47,6 +71,8 @@ export interface GuildHubPayload {
     uniqueBossesKilled: number;
     totalBossKills: number;
   };
+  hallOfFame?: GuildHallOfFameSummary | null;
+  achievements?: GuildAchievementItem[];
   recruitment?: {
     title: string;
     roleTags: string;
@@ -567,6 +593,27 @@ export function WebGuildRankingsView(props: {
         </div>
       ) : (
       <div className="lf-section-card">
+        {filtered.some((g) => g.source === "hall_of_fame" && g.raidName) && (
+          <div
+            className="meta"
+            style={{
+              marginBottom: 12,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <span>
+              Official Blizzard Hall of Fame ·{" "}
+              <strong style={{ color: "var(--web-ink)" }}>
+                {filtered.find((g) => g.raidName)?.raidName}
+              </strong>
+            </span>
+            <span>Synced automatically from Battle.net</span>
+          </div>
+        )}
         {filtered.length === 0 ? (
           <p className="meta">
             No guilds ranked yet for {flInfo.label}. Create a guild and upload
@@ -580,7 +627,7 @@ export function WebGuildRankingsView(props: {
                 <th>Guild</th>
                 <th>Realm</th>
                 <th>Faction</th>
-                <th>Unique Bosses</th>
+                <th>Progress</th>
                 <th>Total Kills</th>
                 <th>Best Kill</th>
                 <th>Members</th>
@@ -588,33 +635,57 @@ export function WebGuildRankingsView(props: {
             </thead>
             <tbody>
               {filtered.map((g) => (
-                <tr key={g.guildId}>
+                <tr key={`${g.guildId}-${g.slug}`}>
                   <td>
                     <strong>#{g.rank}</strong>
                   </td>
                   <td>
-                    <a
-                      href={`/${flSlug}/guild/${encodeURIComponent(g.slug)}`}
-                      className="lf-text-link"
-                      style={{ fontWeight: 700, textDecoration: "none" }}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        props.onSelectGuild(g.slug);
-                      }}
-                    >
-                      {g.name}
-                    </a>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <a
+                        href={`/${flSlug}/guild/${encodeURIComponent(g.slug)}`}
+                        className="lf-text-link"
+                        style={{ fontWeight: 700, textDecoration: "none" }}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                          e.preventDefault();
+                          props.onSelectGuild(g.slug);
+                        }}
+                      >
+                        {g.name}
+                      </a>
+                      {g.source === "hall_of_fame" && (
+                        <span className="lf-blue-badge hotfix">Hall of Fame</span>
+                      )}
+                    </div>
                   </td>
-                  <td className="meta">{g.realm}</td>
+                  <td className="meta">
+                    {g.region ? `${g.region.toUpperCase()} · ` : ""}
+                    {g.realm}
+                  </td>
                   <td className="meta" style={{ textTransform: "capitalize" }}>
                     {g.faction}
                   </td>
                   <td>
-                    <strong>{g.uniqueBossesKilled}</strong>
+                    {g.source === "hall_of_fame" && g.completedAt ? (
+                      <strong>
+                        Cleared{" "}
+                        {new Date(g.completedAt * 1000).toLocaleDateString("en-US", {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })}
+                      </strong>
+                    ) : g.uniqueBossesKilled > 0 ? (
+                      <strong>{g.uniqueBossesKilled} bosses</strong>
+                    ) : (g.achievementKills ?? 0) > 0 ? (
+                      <strong>{g.achievementKills} raid achv</strong>
+                    ) : (
+                      <span className="meta">—</span>
+                    )}
                   </td>
-                  <td>{g.totalBossKills}</td>
+                  <td>{g.totalBossKills || g.achievementKills || "—"}</td>
                   <td className="meta">{fmtDur(g.bestKillMs)}</td>
-                  <td className="meta">{g.memberCount}</td>
+                  <td className="meta">{g.memberCount || "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -634,7 +705,16 @@ export function WebGuildHubView(props: {
   onOpenReport: (code: string, fightId?: number) => void;
   onOpenPacks: () => void;
 }) {
-  const { guild, recruitment, roster = [], bosses, recentReports, sharedPacks } = props.data;
+  const {
+    guild,
+    hallOfFame,
+    achievements = [],
+    recruitment,
+    roster = [],
+    bosses,
+    recentReports,
+    sharedPacks,
+  } = props.data;
   const flSlug = flavorToSlug(guild.flavor);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const { data: teams = [] } = useGuildTeams(guild.id);
@@ -694,6 +774,21 @@ export function WebGuildHubView(props: {
             {flInfo.label} · {guild.realm} · {guild.faction}
           </span>
           <h1>{guild.name}</h1>
+          {hallOfFame && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+              <span className="lf-blue-badge hotfix">
+                Hall of Fame · World #{hallOfFame.worldRank}
+              </span>
+              <span className="meta">
+                {hallOfFame.raidName} · Cleared{" "}
+                {new Date(hallOfFame.completedAt * 1000).toLocaleDateString("en-US", {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                })}
+              </span>
+            </div>
+          )}
           <p className="meta">
             <strong>{guild.uniqueBossesKilled}</strong> unique bosses killed ·{" "}
             <strong>{guild.totalBossKills}</strong> total kills ·{" "}
@@ -743,6 +838,62 @@ export function WebGuildHubView(props: {
           ) : null}
         </div>
       ) : null}
+
+      {achievements.length > 0 && (
+        <div className="lf-section-card" style={{ marginBottom: 12 }}>
+          <div
+            className="lf-guides-row-head"
+            style={{ flexWrap: "wrap", gap: 8, marginBottom: 10 }}
+          >
+            <h3 style={{ margin: 0 }}>
+              Blizzard Guild Raid Achievements ({achievements.length})
+            </h3>
+            <span className="meta">Synced from Battle.net</span>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+              gap: 8,
+            }}
+          >
+            {achievements.slice(0, 24).map((ach) => (
+              <div
+                key={ach.achievementId}
+                className="lf-atlas-item-card"
+                style={{ display: "flex", flexDirection: "column", gap: 4 }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <strong style={{ fontSize: "0.86rem" }}>
+                    {ach.achievementName}
+                  </strong>
+                  {ach.difficulty && (
+                    <span
+                      className={`lf-blue-badge ${ach.isMilestone ? "hotfix" : ach.difficulty === "mythic" ? "ptr" : "patch"}`}
+                    >
+                      {ach.difficulty}
+                    </span>
+                  )}
+                </div>
+                <span className="meta" style={{ fontSize: "0.76rem" }}>
+                  {new Date(ach.completedAt * 1000).toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="lf-section-card" style={{ marginBottom: 12 }}>
         <h3 style={{ marginTop: 0 }}>Public Roster ({roster.length})</h3>
@@ -985,20 +1136,24 @@ export function WebGuildHubView(props: {
         </div>
       </div>
 
-      <GuildRaidEventsPanel
-        guildId={guild.id}
-        guildName={guild.name}
-        isMember={guild.isMember}
-      />
+      {guild.id > 0 && (
+        <>
+          <GuildRaidEventsPanel
+            guildId={guild.id}
+            guildName={guild.name}
+            isMember={guild.isMember}
+          />
 
-      <GuildOpsPanel
-        guildId={guild.id}
-        guildName={guild.name}
-        realm={guild.realm}
-        flavor={guild.flavor}
-        isMember={guild.isMember}
-        latestReportCode={recentReports[0]?.code}
-      />
+          <GuildOpsPanel
+            guildId={guild.id}
+            guildName={guild.name}
+            realm={guild.realm}
+            flavor={guild.flavor}
+            isMember={guild.isMember}
+            latestReportCode={recentReports[0]?.code}
+          />
+        </>
+      )}
     </div>
   );
 }
