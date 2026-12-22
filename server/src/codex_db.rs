@@ -771,6 +771,16 @@ pub struct CodexIngestNpc {
     pub quest_drop_deltas: HashMap<String, i64>,
     #[serde(default)]
     pub vendor_prices: HashMap<String, i64>,
+    #[serde(default)]
+    pub casts: Vec<i64>,
+    #[serde(default)]
+    pub teaches: HashMap<String, i64>,
+    #[serde(default)]
+    pub starts_quests: Vec<i64>,
+    #[serde(default)]
+    pub ends_quests: Vec<i64>,
+    #[serde(default)]
+    pub currency_costs: HashMap<String, HashMap<String, i64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2106,6 +2116,105 @@ pub async fn ingest_codex_payload_with_hash(
                 )
                 .await
                 .map_err(|e| pg::fmt_pg_err(&e))?;
+            }
+        }
+
+        // NPC ability casts (npc --casts--> spell)
+        for &spell_id in npc.casts.iter().take(80) {
+            if spell_id > 0 {
+                let _ = tx
+                    .execute(
+                        "INSERT INTO codex_edges (
+                            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                         ) VALUES ($1, 'npc', $2, 'casts', 'spell', $3, 1, 0, '{}'::jsonb, $4)
+                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                            count = codex_edges.count + 1,
+                            updated_at = EXCLUDED.updated_at",
+                        &[&flavor, &npc.id, &spell_id, &now],
+                    )
+                    .await;
+            }
+        }
+
+        // Trainer taught spells (npc --teaches--> spell)
+        for (spell_key, cost) in npc.teaches.iter().take(200) {
+            let Ok(spell_id) = spell_key.parse::<i64>() else {
+                continue;
+            };
+            if spell_id > 0 {
+                let clean_cost = (*cost).clamp(0, 10_000_000_000);
+                let meta = serde_json::json!({ "price_copper": clean_cost }).to_string();
+                let _ = tx
+                    .execute(
+                        "INSERT INTO codex_edges (
+                            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                         ) VALUES ($1, 'npc', $2, 'teaches', 'spell', $3, 1, 0, $4::text::jsonb, $5)
+                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                            meta = CASE WHEN $6::bigint > 0 THEN jsonb_build_object('price_copper', $6::bigint) ELSE codex_edges.meta END,
+                            updated_at = EXCLUDED.updated_at",
+                        &[&flavor, &npc.id, &spell_id, &meta, &now, &clean_cost],
+                    )
+                    .await;
+            }
+        }
+
+        // Gossip / Quest giver links (npc --starts--> quest, npc --ends--> quest)
+        for &qid in npc.starts_quests.iter().take(60) {
+            if qid > 0 {
+                let _ = tx
+                    .execute(
+                        "INSERT INTO codex_edges (
+                            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                         ) VALUES ($1, 'npc', $2, 'starts', 'quest', $3, 1, 0, '{}'::jsonb, $4)
+                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                            updated_at = EXCLUDED.updated_at",
+                        &[&flavor, &npc.id, &qid, &now],
+                    )
+                    .await;
+            }
+        }
+        for &qid in npc.ends_quests.iter().take(60) {
+            if qid > 0 {
+                let _ = tx
+                    .execute(
+                        "INSERT INTO codex_edges (
+                            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                         ) VALUES ($1, 'npc', $2, 'ends', 'quest', $3, 1, 0, '{}'::jsonb, $4)
+                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                            updated_at = EXCLUDED.updated_at",
+                        &[&flavor, &npc.id, &qid, &now],
+                    )
+                    .await;
+            }
+        }
+
+        // Alternate vendor currency costs (currency_item --currency_for--> reward_item)
+        for (reward_key, costs_map) in npc.currency_costs.iter().take(120) {
+            let Ok(reward_id) = reward_key.parse::<i64>() else {
+                continue;
+            };
+            if reward_id <= 0 {
+                continue;
+            }
+            for (curr_key, qty) in costs_map.iter().take(5) {
+                let Ok(curr_id) = curr_key.parse::<i64>() else {
+                    continue;
+                };
+                if curr_id <= 0 {
+                    continue;
+                }
+                let clean_qty = (*qty).clamp(1, 100_000);
+                let _ = tx
+                    .execute(
+                        "INSERT INTO codex_edges (
+                            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+                         ) VALUES ($1, 'item', $2, 'currency_for', 'item', $3, $4, 0, '{}'::jsonb, $5)
+                         ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                            count = GREATEST(codex_edges.count, EXCLUDED.count),
+                            updated_at = EXCLUDED.updated_at",
+                        &[&flavor, &curr_id, &reward_id, &clean_qty, &now],
+                    )
+                    .await;
             }
         }
     }

@@ -256,6 +256,16 @@ struct OutgoingIngestNpc {
     quest_drop_deltas: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     vendor_prices: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    casts: Vec<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    teaches: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    starts_quests: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ends_quests: Vec<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    currency_costs: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1727,6 +1737,75 @@ pub async fn sync_client_codex(
                 } else {
                     BTreeMap::new()
                 };
+                let mut casts: Vec<i64> = Vec::new();
+                if meta_changed {
+                    if let Some(ct) = obj.get("casts").and_then(|v| v.as_table()) {
+                        for k in ct.keys() {
+                            if let Ok(sid) = k.parse::<i64>() {
+                                if sid > 0 {
+                                    casts.push(sid);
+                                }
+                            }
+                        }
+                        casts.sort_unstable();
+                    }
+                }
+                let mut teaches: BTreeMap<String, i64> = BTreeMap::new();
+                if meta_changed {
+                    if let Some(tt) = obj.get("teaches").and_then(|v| v.as_table()) {
+                        for (tk, tv) in tt {
+                            if let Ok(sid) = tk.parse::<i64>() {
+                                if sid > 0 {
+                                    teaches.insert(sid.to_string(), val_i64(Some(tv)).unwrap_or(0).max(0));
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut starts_quests: Vec<i64> = Vec::new();
+                let mut ends_quests: Vec<i64> = Vec::new();
+                if meta_changed {
+                    if let Some(st) = obj.get("startsQuests").and_then(|v| v.as_table()) {
+                        for k in st.keys() {
+                            if let Ok(qid) = k.parse::<i64>() {
+                                if qid > 0 {
+                                    starts_quests.push(qid);
+                                }
+                            }
+                        }
+                        starts_quests.sort_unstable();
+                    }
+                    if let Some(et) = obj.get("endsQuests").and_then(|v| v.as_table()) {
+                        for k in et.keys() {
+                            if let Ok(qid) = k.parse::<i64>() {
+                                if qid > 0 {
+                                    ends_quests.push(qid);
+                                }
+                            }
+                        }
+                        ends_quests.sort_unstable();
+                    }
+                }
+                let mut currency_costs: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+                if meta_changed {
+                    if let Some(cc) = obj.get("currencyCosts").and_then(|v| v.as_table()) {
+                        for (ik, iv) in cc {
+                            if ik.parse::<i64>().map(|n| n > 0).unwrap_or(false) {
+                                if let Some(inner) = iv.as_table() {
+                                    let mut costs = BTreeMap::new();
+                                    for (ck, cv) in inner {
+                                        if ck.parse::<i64>().map(|n| n > 0).unwrap_or(false) {
+                                            costs.insert(ck.clone(), val_i64(Some(cv)).unwrap_or(1).max(1));
+                                        }
+                                    }
+                                    if !costs.is_empty() {
+                                        currency_costs.insert(ik.clone(), costs);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 out_npcs.push(OutgoingIngestNpc {
                     id,
                     name,
@@ -1746,6 +1825,11 @@ pub async fn sync_client_codex(
                     drop_deltas,
                     quest_drop_deltas,
                     vendor_prices,
+                    casts,
+                    teaches,
+                    starts_quests,
+                    ends_quests,
+                    currency_costs,
                 });
             }
         }
@@ -1755,13 +1839,23 @@ pub async fn sync_client_codex(
             cursor.cached_local_objects = objs_obj.len();
             for (ok, ov) in objs_obj {
                 let Some(obj) = ov.as_table() else { continue };
-                let id = val_i64(obj.get("id"))
+                let name = val_str(obj.get("name")).unwrap_or_default();
+                let mut id = val_i64(obj.get("id"))
                     .or_else(|| ok.parse::<i64>().ok())
                     .unwrap_or(0);
                 if id <= 0 {
-                    continue;
+                    // Preserve named world objects (herbs/veins/chests captured via UNIT_SPELLCAST_SENT)
+                    let trimmed = name.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut h: u32 = 2166136261;
+                    for b in trimmed.to_ascii_lowercase().as_bytes() {
+                        h ^= *b as u32;
+                        h = h.wrapping_mul(16777619);
+                    }
+                    id = 900_000_000 + (h as i64 % 99_000_000);
                 }
-                let name = val_str(obj.get("name")).unwrap_or_default();
                 let ts = val_u64(obj.get("ts")).max(1);
                 let prev_ts = cursor.object_ts.get(ok).copied().unwrap_or(0);
 

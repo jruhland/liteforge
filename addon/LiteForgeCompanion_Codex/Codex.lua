@@ -27,6 +27,10 @@ local BACKSCAN_TICK_SEC = 0.5
 local BACKSCAN_ITEM_BUDGET = 20
 local BACKSCAN_QUEST_BUDGET = 10
 local lastQuestLogScanAt = 0
+local seenCombatNpcSpells = {}
+local seenChatLinks = {}
+local lastMailScanAt = 0
+local lastGuildBankScanAt = 0
 
 local seenLootGuids = {}
 local seenNpcGuidAt = {}
@@ -1247,12 +1251,262 @@ local function scanCodexMerchant()
           nEntry.vendor[key] = unitPrice
           updatedAny = true
         end
+        -- Capture alternate token/badge/mark currency costs (item --currency_for--> item)
+        if GetMerchantItemCostInfo and GetMerchantItemCostItem then
+          local okC, numCost = pcall(GetMerchantItemCostInfo, i)
+          if okC and type(numCost) == "number" and numCost > 0 then
+            for ci = 1, math.min(numCost, 5) do
+              local okCi, _, cVal, cLink = pcall(GetMerchantItemCostItem, i, ci)
+              if okCi and cLink then
+                local cItemId, cFull = recordCodexItem(cLink)
+                if cItemId and not cFull then enqueueItemForBackscan(cItemId) end
+                if cItemId and cItemId > 0 then
+                  if type(nEntry.currencyCosts) ~= "table" then nEntry.currencyCosts = {} end
+                  if type(nEntry.currencyCosts[key]) ~= "table" then nEntry.currencyCosts[key] = {} end
+                  local qty = math.max(1, math.floor(tonumber(cVal) or 1))
+                  if nEntry.currencyCosts[key][tostring(cItemId)] ~= qty then
+                    nEntry.currencyCosts[key][tostring(cItemId)] = qty
+                    updatedAny = true
+                  end
+                end
+              end
+            end
+          end
+        end
       end
     end
   end
   if updatedAny and nEntry then
     nEntry.ts = ts
     cx.updatedAt = ts
+  end
+end
+
+local function scanCodexTrainer()
+  if not GetNumTrainerServices or not GetTrainerServiceInfo then return end
+  local npcId, _, nEntry = recordCodexNpcUnit("npc")
+  if not npcId or not nEntry then
+    npcId, _, nEntry = recordCodexNpcUnit("target")
+  end
+  if not nEntry then return end
+  local cx = ensureCodexStore()
+  local ts = (time and time()) or 0
+  local num = math.min(300, tonumber(GetNumTrainerServices()) or 0)
+  local updated = false
+  for i = 1, num do
+    local okS, sName, _, sType = pcall(GetTrainerServiceInfo, i)
+    if okS and sType ~= "header" and type(sName) == "string" and sName ~= "" then
+      local cost = 0
+      if GetTrainerServiceCost then
+        local okC, cVal = pcall(GetTrainerServiceCost, i)
+        if okC and type(cVal) == "number" and cVal > 0 then cost = math.floor(cVal) end
+      end
+      local spellId = nil
+      if GetTrainerServiceItemLink then
+        local okLk, link = pcall(GetTrainerServiceItemLink, i)
+        if okLk and type(link) == "string" then
+          local sid = string.match(link, "spell:(%d+)") or string.match(link, "enchant:(%d+)")
+          if sid then spellId = tonumber(sid) end
+          local iid = parseItemIdFromLink(link)
+          if iid then
+            local _, full = recordCodexItem(iid)
+            if not full then enqueueItemForBackscan(iid) end
+          end
+        end
+      end
+      if (not spellId or spellId <= 0) and GetSpellInfo then
+        local okSp, _, _, _, _, _, _, sid = pcall(GetSpellInfo, sName)
+        if okSp and type(sid) == "number" and sid > 0 then spellId = sid end
+      end
+      if spellId and spellId > 0 then
+        pcall(recordCodexSpellById, spellId)
+        if type(nEntry.teaches) ~= "table" then nEntry.teaches = {} end
+        local sk = tostring(spellId)
+        if nEntry.teaches[sk] == nil or (cost > 0 and nEntry.teaches[sk] ~= cost) then
+          nEntry.teaches[sk] = cost
+          updated = true
+        end
+      end
+    end
+  end
+  if updated then
+    nEntry.ts = ts
+    cx.updatedAt = ts
+  end
+end
+
+local function scanCodexCraft()
+  if not GetCraftDisplaySkillLine or not GetNumCrafts or not GetCraftInfo then return end
+  local okP, profName = pcall(GetCraftDisplaySkillLine)
+  if not okP or type(profName) ~= "string" or profName == "" then return end
+  local cx = ensureCodexStore()
+  local ts = (time and time()) or 0
+  local num = math.min(400, tonumber(GetNumCrafts()) or 0)
+  local updated = false
+  for i = 1, num do
+    local okI, cName, _, cType = pcall(GetCraftInfo, i)
+    if okI and cType ~= "header" and type(cName) == "string" and cName ~= "" then
+      local spellId = nil
+      if GetCraftItemLink then
+        local okLk, link = pcall(GetCraftItemLink, i)
+        if okLk and type(link) == "string" then
+          local sid = string.match(link, "enchant:(%d+)") or string.match(link, "spell:(%d+)")
+          if sid then spellId = tonumber(sid) end
+        end
+      end
+      if (not spellId or spellId <= 0) and GetSpellInfo then
+        local okSp, _, _, _, _, _, _, sid = pcall(GetSpellInfo, cName)
+        if okSp and type(sid) == "number" and sid > 0 then spellId = sid end
+      end
+      if spellId and spellId > 0 then
+        pcall(recordCodexSpellById, spellId)
+        local reagents = {}
+        local nReag = (GetCraftNumReagents and tonumber(GetCraftNumReagents(i))) or 0
+        for ri = 1, math.min(nReag, 8) do
+          local rLink = GetCraftReagentItemLink and GetCraftReagentItemLink(i, ri)
+          local rId = rLink and parseItemIdFromLink(rLink) or nil
+          if rId and rId > 0 then
+            local _, rFull = recordCodexItem(rId)
+            if not rFull then enqueueItemForBackscan(rId) end
+            local _, _, rCount = GetCraftReagentInfo(i, ri)
+            reagents[tostring(rId)] = math.max(1, math.floor(tonumber(rCount) or 1))
+          end
+        end
+        local rk = tostring(spellId)
+        local wasNew = (cx.recipes[rk] == nil)
+        cx.recipes[rk] = {
+          spellId = spellId,
+          name = cName,
+          prof = profName,
+          outId = 0,
+          outCount = 1,
+          reagents = reagents,
+          ts = ts,
+        }
+        trimCodexMap(cx.recipes, MAX_CODEX_RECIPES, wasNew)
+        updated = true
+      end
+    end
+  end
+  if updated then cx.updatedAt = ts end
+end
+
+local function scanCodexGossipQuests()
+  local npcId, _, nEntry = recordCodexNpcUnit("npc")
+  if not npcId or not nEntry then return end
+  local cx = ensureCodexStore()
+  local ts = (time and time()) or 0
+  local updated = false
+  local function linkQuest(qid, isEnd)
+    if type(qid) ~= "number" or qid <= 0 then return end
+    enqueueQuestForBackscan(qid)
+    local field = isEnd and "endsQuests" or "startsQuests"
+    if type(nEntry[field]) ~= "table" then nEntry[field] = {} end
+    local qk = tostring(qid)
+    if not nEntry[field][qk] then
+      nEntry[field][qk] = 1
+      updated = true
+    end
+  end
+  if C_GossipInfo then
+    if C_GossipInfo.GetAvailableQuests then
+      local okA, avail = pcall(C_GossipInfo.GetAvailableQuests)
+      if okA and type(avail) == "table" then
+        for _, q in ipairs(avail) do
+          if type(q) == "table" and q.questID then linkQuest(q.questID, false) end
+        end
+      end
+    end
+    if C_GossipInfo.GetActiveQuests then
+      local okAc, act = pcall(C_GossipInfo.GetActiveQuests)
+      if okAc and type(act) == "table" then
+        for _, q in ipairs(act) do
+          if type(q) == "table" and q.questID then linkQuest(q.questID, true) end
+        end
+      end
+    end
+  end
+  if updated then
+    nEntry.ts = ts
+    cx.updatedAt = ts
+  end
+end
+
+local function harvestChatHyperlinks(msg)
+  if type(msg) ~= "string" or not string.find(msg, "|H", 1, true) then return end
+  for iidStr in string.gmatch(msg, "|Hitem:(%d+)") do
+    local iid = tonumber(iidStr)
+    if iid and iid > 0 and not seenChatLinks["i:" .. iidStr] then
+      seenChatLinks["i:" .. iidStr] = true
+      enqueueItemForBackscan(iid)
+    end
+  end
+  for sidStr in string.gmatch(msg, "|Hspell:(%d+)") do
+    local sid = tonumber(sidStr)
+    if sid and sid > 0 and not seenChatLinks["s:" .. sidStr] then
+      seenChatLinks["s:" .. sidStr] = true
+      pcall(recordCodexSpellById, sid)
+    end
+  end
+  for eidStr in string.gmatch(msg, "|Henchant:(%d+)") do
+    local eid = tonumber(eidStr)
+    if eid and eid > 0 and not seenChatLinks["s:" .. eidStr] then
+      seenChatLinks["s:" .. eidStr] = true
+      pcall(recordCodexSpellById, eid)
+    end
+  end
+  for qidStr in string.gmatch(msg, "|Hquest:(%d+)") do
+    local qid = tonumber(qidStr)
+    if qid and qid > 0 and not seenChatLinks["q:" .. qidStr] then
+      seenChatLinks["q:" .. qidStr] = true
+      enqueueQuestForBackscan(qid)
+    end
+  end
+end
+
+local function scanCombatLogKnowledgeGraph()
+  if not CombatLogGetCurrentEventInfo then return end
+  local _, subevent, _, srcGuid, srcName, _, _, dstGuid, dstName, _, _, spellId = CombatLogGetCurrentEventInfo()
+  if subevent == "SPELL_CAST_SUCCESS" or subevent == "SPELL_AURA_APPLIED" or subevent == "SPELL_DAMAGE" then
+    local npcId = parseNpcIdFromGuid(srcGuid)
+    if not npcId or type(spellId) ~= "number" or spellId <= 0 then return end
+    local cacheKey = tostring(npcId) .. ":" .. tostring(spellId)
+    if seenCombatNpcSpells[cacheKey] then return end
+    seenCombatNpcSpells[cacheKey] = true
+    local cx = ensureCodexStore()
+    local nk = tostring(npcId)
+    local nEntry = cx.npcs[nk]
+    local wasNew = (nEntry == nil)
+    if not nEntry then
+      local curZone = getPlayerMapCoords()
+      nEntry = { id = npcId, name = type(srcName) == "string" and srcName or ("NPC #" .. nk), zone = curZone or "" }
+    end
+    if type(nEntry.casts) ~= "table" then nEntry.casts = {} end
+    nEntry.casts[tostring(spellId)] = 1
+    nEntry.ts = (time and time()) or 0
+    cx.npcs[nk] = nEntry
+    trimCodexMap(cx.npcs, MAX_CODEX_NPCS, wasNew)
+    pcall(recordCodexSpellById, spellId)
+  elseif subevent == "UNIT_DIED" then
+    local npcId = parseNpcIdFromGuid(dstGuid)
+    if not npcId then return end
+    local cacheKey = "died:" .. tostring(npcId)
+    if seenCombatNpcSpells[cacheKey] then return end
+    seenCombatNpcSpells[cacheKey] = true
+    local cx = ensureCodexStore()
+    local nk = tostring(npcId)
+    local curZone, _, px, py = getPlayerMapCoords()
+    local nEntry = cx.npcs[nk]
+    local wasNew = (nEntry == nil)
+    if not nEntry then
+      nEntry = { id = npcId, name = type(dstName) == "string" and dstName or ("NPC #" .. nk), zone = curZone or "" }
+    end
+    if curZone and curZone ~= "" and px and py then
+      recordSpawnPin(nEntry, curZone, px, py)
+    end
+    nEntry.ts = (time and time()) or 0
+    cx.npcs[nk] = nEntry
+    trimCodexMap(cx.npcs, MAX_CODEX_NPCS, wasNew)
   end
 end
 
@@ -1762,9 +2016,28 @@ for _, ev in ipairs({
   "QUEST_DATA_LOAD_RESULT",
   "TRADE_SKILL_SHOW",
   "TRADE_SKILL_UPDATE",
+  "CRAFT_SHOW",
+  "CRAFT_UPDATE",
+  "TRAINER_UPDATE",
   "UNIT_SPELLCAST_SENT",
   "QUEST_LOG_UPDATE",
   "INSPECT_READY",
+  "START_LOOT_ROLL",
+  "ENCOUNTER_LOOT_RECEIVED",
+  "COMBAT_LOG_EVENT_UNFILTERED",
+  "GUILDBANKBAGSLOTS_CHANGED",
+  "MAIL_INBOX_UPDATE",
+  "CHAT_MSG_LOOT",
+  "CHAT_MSG_SYSTEM",
+  "CHAT_MSG_PARTY",
+  "CHAT_MSG_PARTY_LEADER",
+  "CHAT_MSG_RAID",
+  "CHAT_MSG_RAID_LEADER",
+  "CHAT_MSG_GUILD",
+  "CHAT_MSG_CHANNEL",
+  "CHAT_MSG_SAY",
+  "CHAT_MSG_YELL",
+  "CHAT_MSG_WHISPER",
 }) do
   pcall(function() codexFrame:RegisterEvent(ev) end)
 end
@@ -1795,13 +2068,68 @@ codexFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
       pcall(recordCodexNpcUnit, "npc")
     end
     scheduleCodexPassiveSweep(3.0)
-  elseif event == "GOSSIP_SHOW"
-    or event == "QUEST_GREETING"
-    or event == "TRAINER_SHOW"
-    or event == "TAXIMAP_OPENED"
-    or event == "MAIL_SHOW"
-  then
+  elseif event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then
+    pcall(scanCodexGossipQuests)
+  elseif event == "TRAINER_SHOW" or event == "TRAINER_UPDATE" then
+    pcall(scanCodexTrainer)
+  elseif event == "CRAFT_SHOW" or event == "CRAFT_UPDATE" then
+    pcall(scanCodexCraft)
+  elseif event == "TAXIMAP_OPENED" or event == "MAIL_SHOW" then
     pcall(recordCodexNpcUnit, "npc")
+  elseif event == "MAIL_INBOX_UPDATE" then
+    local nowT = (GetTime and GetTime()) or 0
+    if not isPlayerInCombat() and (nowT - lastMailScanAt) >= 3.0 and GetInboxNumItems and GetInboxItemLink then
+      lastMailScanAt = nowT
+      pcall(function()
+        local num = math.min(50, tonumber(GetInboxNumItems()) or 0)
+        for mi = 1, num do
+          for ai = 1, 12 do
+            local link = GetInboxItemLink(mi, ai)
+            if link then
+              local iid, full = recordCodexItem(link)
+              if iid and not full then enqueueItemForBackscan(iid) end
+            end
+          end
+        end
+      end)
+    end
+  elseif event == "GUILDBANKBAGSLOTS_CHANGED" then
+    local nowT = (GetTime and GetTime()) or 0
+    if not isPlayerInCombat() and (nowT - lastGuildBankScanAt) >= 4.0 and GetCurrentGuildBankTab and GetGuildBankItemLink then
+      lastGuildBankScanAt = nowT
+      pcall(function()
+        local tab = GetCurrentGuildBankTab()
+        if type(tab) == "number" and tab > 0 then
+          for sl = 1, 98 do
+            local link = GetGuildBankItemLink(tab, sl)
+            if link then
+              local iid, full = recordCodexItem(link)
+              if iid and not full then enqueueItemForBackscan(iid) end
+            end
+          end
+        end
+      end)
+    end
+  elseif event == "START_LOOT_ROLL" then
+    if GetLootRollItemLink and arg1 then
+      local okL, link = pcall(GetLootRollItemLink, arg1)
+      if okL and link then
+        local iid, full = recordCodexItem(link)
+        if iid and not full then enqueueItemForBackscan(iid) end
+      end
+    end
+  elseif event == "ENCOUNTER_LOOT_RECEIVED" then
+    local iid = parseItemIdFromLink(arg3) or (type(arg2) == "number" and arg2 or nil)
+    if iid and iid > 0 then
+      local _, full = recordCodexItem(iid)
+      if not full then enqueueItemForBackscan(iid) end
+    end
+  elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
+    pcall(scanCombatLogKnowledgeGraph)
+  elseif type(event) == "string" and string.sub(event, 1, 9) == "CHAT_MSG_" then
+    if type(arg1) == "string" then
+      pcall(harvestChatHyperlinks, arg1)
+    end
   elseif event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
     pcall(scanCodexMerchant)
   elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
