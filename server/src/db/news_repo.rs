@@ -2,6 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::news::{row_to_summary, NewsPostSummary};
 
+#[allow(dead_code)]
 pub fn is_empty(conn: &Connection) -> bool {
     conn.query_row("SELECT COUNT(*) = 0 FROM news_posts", [], |r| r.get(0))
         .unwrap_or(false)

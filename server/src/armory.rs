@@ -2252,7 +2252,7 @@ pub struct ListArmoryCharactersQuery {
 }
 
 pub async fn list_public_armory_characters(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(query): Query<ListArmoryCharactersQuery>,
 ) -> impl IntoResponse {
     let flavor = sanitize_part(&query.flavor, 24);
@@ -2261,7 +2261,7 @@ pub async fn list_public_armory_characters(
     let cls_lower = query.class_filter.trim().to_lowercase();
     let lim = query.limit.unwrap_or(36).clamp(1, 100) as i64;
 
-    if let Some(characters) = crate::pg_queries::list_public_armory_characters(
+    match crate::pg_queries::list_public_armory_characters(
         all_flavors,
         &flavor,
         &q_like,
@@ -2270,7 +2270,7 @@ pub async fn list_public_armory_characters(
     )
     .await
     {
-        return (
+        Some(characters) => (
             StatusCode::OK,
             [
                 (
@@ -2285,55 +2285,22 @@ pub async fn list_public_armory_characters(
             Json(serde_json::json!({
                 "characters": characters,
             })),
-        );
+        ),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+                (
+                    axum::http::header::HeaderName::from_static("x-liteforge-db"),
+                    "postgres",
+                ),
+            ],
+            Json(serde_json::json!({
+                "error": "Database unavailable",
+                "characters": [],
+            })),
+        ),
     }
-
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let characters: Vec<ArmoryCharacterSummary> = tokio::task::spawn_blocking(move || {
-        st.db_readers.with_conn_blocking(&st.db, |db| {
-            db.prepare_cached(
-                "SELECT id, flavor, region, realm, realm_slug, name, level, race, class_name,
-                        faction, guild_name, title, spec_name, talent_summary, avg_item_level,
-                        owner_battletag, avatar_url, source, synced_at
-                 FROM armory_characters
-                 WHERE (?1 = 1 OR flavor = ?2)
-                   AND (?3 = '%%' OR name_lower LIKE ?3 OR LOWER(realm) LIKE ?3 OR LOWER(guild_name) LIKE ?3)
-                   AND (?4 = '' OR LOWER(class_name) = ?4)
-                 ORDER BY avg_item_level DESC, level DESC, synced_at DESC
-                 LIMIT ?5",
-            )
-            .ok()
-            .and_then(|mut st| {
-                st.query_map(
-                    params![all_flavors as i64, fl, q_like, cls_lower, lim],
-                    row_to_char_summary,
-                )
-                .ok()
-                .map(|rows| rows.flatten().collect())
-            })
-            .unwrap_or_default()
-        })
-    })
-    .await
-    .unwrap_or_default();
-
-    (
-        StatusCode::OK,
-        [
-            (
-                axum::http::header::CACHE_CONTROL,
-                "public, max-age=60, stale-while-revalidate=120",
-            ),
-            (
-                axum::http::header::HeaderName::from_static("x-liteforge-db"),
-                "sqlite",
-            ),
-        ],
-        Json(serde_json::json!({
-            "characters": characters,
-        })),
-    )
 }
 
 #[derive(Debug, Deserialize)]

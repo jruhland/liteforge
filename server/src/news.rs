@@ -902,12 +902,7 @@ pub async fn list_news_posts(
     let limit = q.limit.unwrap_or(25).clamp(1, 80) as i64;
     let offset = q.offset.unwrap_or(0).min(1000) as i64;
 
-    let st = state.clone();
-    let flavor_owned = flavor.to_string();
-    let badge_owned = badge.clone();
-    let search_like_owned = search_like.clone();
-
-    if let Some((total, posts)) = crate::pg_queries::list_news_posts(
+    match crate::pg_queries::list_news_posts(
         all_fl == 1,
         flavor,
         &badge,
@@ -918,79 +913,39 @@ pub async fn list_news_posts(
     )
     .await
     {
-        return (
-            StatusCode::OK,
+        Some((total, posts)) => {
+            if total == 0 && badge.is_empty() && has_search == 0 {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    sync_blizzard_blue_posts(&st).await;
+                });
+            }
+            (
+                StatusCode::OK,
+                [
+                    (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
+                    (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+                ],
+                Json(NewsFeedResponse {
+                    flavor: flavor.to_string(),
+                    total,
+                    posts,
+                }),
+            )
+        }
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
             [
-                (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
                 (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
             ],
             Json(NewsFeedResponse {
                 flavor: flavor.to_string(),
-                total,
-                posts,
+                total: 0,
+                posts: Vec::new(),
             }),
-        );
+        ),
     }
-
-    let (is_empty, total, posts) = tokio::task::spawn_blocking(move || {
-        st.db_readers.with_conn_blocking(&st.db, |db| {
-            let empty = crate::db::news_repo::is_empty(db);
-            let total: i64 = db
-                .query_row(
-                    "SELECT COUNT(*) FROM news_posts
-                     WHERE (?1 = 1 OR flavor = ?2)
-                       AND (?3 = '' OR LOWER(badge) = LOWER(?3))
-                       AND (?4 = 0 OR LOWER(title) LIKE ?5 OR LOWER(excerpt) LIKE ?5 OR LOWER(author_name) LIKE ?5)",
-                    params![all_fl, flavor_owned, badge_owned, has_search, search_like_owned],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            let mut posts = Vec::new();
-            if let Ok(mut stmt) = db.prepare_cached(
-                "SELECT post_id, slug, flavor, category_id, category_label, badge,
-                        topic_id, post_number, title, excerpt, (body_html != ''),
-                        author_name, author_role, author_avatar, source_url,
-                        reply_count, is_pinned, published_at
-                 FROM news_posts
-                 WHERE (?1 = 1 OR flavor = ?2)
-                   AND (?3 = '' OR LOWER(badge) = LOWER(?3))
-                   AND (?4 = 0 OR LOWER(title) LIKE ?5 OR LOWER(excerpt) LIKE ?5 OR LOWER(author_name) LIKE ?5)
-                 ORDER BY published_at DESC
-                 LIMIT ?6 OFFSET ?7",
-            ) {
-                if let Ok(rows) = stmt.query_map(
-                    params![all_fl, flavor_owned, badge_owned, has_search, search_like_owned, limit, offset],
-                    row_to_summary,
-                ) {
-                    posts.extend(rows.flatten());
-                }
-            }
-            (empty, total, posts)
-        })
-    })
-    .await
-    .unwrap_or((false, 0, Vec::new()));
-
-    // Never block HTTP requests on Blizzard fetches — kick off background sync if empty.
-    if is_empty {
-        let st = state.clone();
-        tokio::spawn(async move {
-            sync_blizzard_blue_posts(&st).await;
-        });
-    }
-
-    (
-        StatusCode::OK,
-        [
-            (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
-            (axum::http::header::HeaderName::from_static("x-liteforge-db"), "sqlite"),
-        ],
-        Json(NewsFeedResponse {
-            flavor: flavor.to_string(),
-            total,
-            posts,
-        }),
-    )
 }
 
 pub async fn get_news_post_detail(
