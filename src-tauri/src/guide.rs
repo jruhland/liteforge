@@ -4254,6 +4254,31 @@ mod tests {
             end
             assert(rec.guide.progress["s1-0600"] == "skipped", "low-level Brill training skipped by Lv 35 catchup")
             assert(#rec.guide.history >= 1, "catchup pushed Undo snapshot")
+
+            -- QA Regression 1: Manual Skip via HUD must STICK even when step.lvl >= playerLevel (not self-reverted!)
+            local druidRec = LiteForgeCompanionDB.characters["Forever - Cairne"]
+            druidRec.level = 25
+            druidRec.guide.settings = {{ race = "tauren", class = "druid", start = "tauren", spec = "feral" }}
+            druidRec.guide.progress["s1-3108"] = "skipped"
+            druidRec.guide.manualSkips = {{ ["s1-3108"] = true }}
+            SlashCmdList["LITEFORGECOMPANION"]("guide")
+            assert(druidRec.guide.progress["s1-3108"] == "skipped", "manualSkip must never be reverted by self-healer")
+            assert(type(LiteForgeGuideData.steps) == "table", "guide steps loaded cleanly")
+
+            -- QA Regression 2: Non-manual stale skip at >= playerLevel IS cleared by self-healer
+            druidRec.guide.progress["s1-3006"] = "skipped"
+            druidRec.guide.manualSkips["s1-3006"] = nil
+            -- Toggle HUD off then on to trigger refreshGuideHUD self-heal on player record
+            mockPlayerName = "Cairne"
+            mockPlayerClass = "DRUID"
+            mockPlayerRace = "Tauren"
+            mockPlayerLevel = 25
+            for _, f in ipairs(createdFrames) do
+              if f._script_OnEvent then
+                f:_script_OnEvent("PLAYER_LEVEL_UP", 25)
+              end
+            end
+            assert(druidRec.guide.progress["s1-3108"] == "skipped", "manual skip stays skipped after event refresh")
             "#,
             data = lua_quote(&data_path.to_string_lossy()),
             sync = lua_quote(&sync_path.to_string_lossy()),

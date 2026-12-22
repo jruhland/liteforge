@@ -2326,7 +2326,7 @@ refreshGuideHUD = function()
     f.catPill:Hide(); f.secFs:SetText("")
     f.mainFs:SetPoint("TOPLEFT", 8, -10)
     f.mainFs:SetText("Open LiteForge on your desktop and click 'Install / Upgrade Companion' in the Guide tab to load the WoW Forever Leveling Guide data.")
-    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.catchUpBtn:Hide(); f.actRow:Hide()
+    f.objFs:Hide(); f.locBtn:Hide(); f.trackBtn:Hide(); f.actRow:Hide()
     local hText = math.max(54, (f.mainFs:GetStringHeight() or 40) + 22)
     f.card:SetHeight(hText)
     f.body:Show()
@@ -2402,9 +2402,8 @@ refreshGuideHUD = function()
       doneCount = doneCount + 1
     elseif status == "skipped" then
       skipCount = skipCount + 1
-    elseif status == "deferred" then
-      deferredList[#deferredList + 1] = st
     else
+      -- Treat any legacy "deferred" steps as pending now that Do Later is removed
       local isLocked, reqL = stepIsLevelLocked(st)
       if isLocked then
         lockedCount = lockedCount + 1
