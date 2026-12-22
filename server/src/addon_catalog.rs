@@ -91,16 +91,6 @@ const CURATED_ADDONS: &[CuratedEntry] = &[
     },
     CuratedEntry {
         provider: "github",
-        ext_id: "jruhland/liteforge",
-        name: "LiteForge Companion",
-        author: "LiteForge",
-        category: "Quests & Leveling",
-        flavors: &["forever", "classic_era", "classic_anniversary", "classic", "retail"],
-        summary: "In-game 1–60 Forever leveling HUD (40-quest cap aware), passive Codex collector, and tradeskill cooldown tracker.",
-        website: "https://github.com/jruhland/liteforge/releases/latest",
-    },
-    CuratedEntry {
-        provider: "github",
         ext_id: "BigWigsMods/BigWigs",
         name: "BigWigs Bossmods",
         author: "BigWigsMods",
@@ -356,6 +346,15 @@ fn norm_dedupe_name(s: &str) -> String {
         .collect()
 }
 
+/// LiteForge Companion is bundled and managed by LiteForge Desktop directly,
+/// so it should never appear in the public Addon Directory.
+fn is_builtin_companion_addon(name: &str, external_id: &str) -> bool {
+    let norm = norm_dedupe_name(name);
+    norm == "liteforgecompanion"
+        || norm.starts_with("liteforgecompanion")
+        || external_id.eq_ignore_ascii_case("jruhland/liteforge")
+}
+
 pub async fn search_addon_catalog(
     State(state): State<Arc<AppState>>,
     Query(q): Query<AddonCatalogQuery>,
@@ -446,6 +445,9 @@ pub async fn search_addon_catalog(
             if resp.status().is_success() {
                 if let Ok(env) = resp.json::<CfSearchEnvelope>().await {
                     for m in env.data {
+                        if is_builtin_companion_addon(&m.name, &m.id.to_string()) {
+                            continue;
+                        }
                         let dkey = norm_dedupe_name(&m.name);
                         if !dkey.is_empty() {
                             seen_names.insert(dkey);
@@ -489,6 +491,9 @@ pub async fn search_addon_catalog(
         )
         .await;
         for m in mirror_hits {
+            if is_builtin_companion_addon(&m.name, &m.id.to_string()) {
+                continue;
+            }
             let dkey = norm_dedupe_name(&m.name);
             if seen_names.contains(&dkey) {
                 continue;
@@ -531,8 +536,11 @@ pub async fn search_addon_catalog(
     } else {
         None
     };
-    let mut curated_scored: Vec<(f32, WebCatalogAddon, bool)> = Vec::new();
+    let mut curated_scored: Vec<(f32, WebCatalogAddon)> = Vec::new();
     for cur in CURATED_ADDONS {
+        if is_builtin_companion_addon(cur.name, cur.ext_id) {
+            continue;
+        }
         if !cur.flavors.contains(&flavor.as_str()) {
             continue;
         }
@@ -579,15 +587,11 @@ pub async fn search_addon_catalog(
             last_updated: None,
             latest_version: None,
         };
-        curated_scored.push((vec_score, item, cur.ext_id == "jruhland/liteforge"));
+        curated_scored.push((vec_score, item));
     }
     curated_scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    for (_, item, is_companion) in curated_scored {
-        if is_companion && query_trim.is_empty() {
-            combined.insert(0, item);
-        } else {
-            combined.push(item);
-        }
+    for (_, item) in curated_scored {
+        combined.push(item);
     }
 
     {
@@ -612,4 +616,20 @@ pub async fn search_addon_catalog(
             addons: combined,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excludes_builtin_liteforge_companion_from_directory() {
+        assert!(CURATED_ADDONS
+            .iter()
+            .all(|e| !is_builtin_companion_addon(e.name, e.ext_id)));
+        assert!(is_builtin_companion_addon("LiteForge Companion", "12345"));
+        assert!(is_builtin_companion_addon("LiteForgeCompanion_Guide", "12345"));
+        assert!(is_builtin_companion_addon("Anything", "jruhland/liteforge"));
+        assert!(!is_builtin_companion_addon("Questie", "Questie/Questie"));
+    }
 }

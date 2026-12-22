@@ -5829,11 +5829,21 @@ body.lf-web-body #app {
 }
 
 .lf-site-brand {
+  align-self: center;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 9px;
+  flex-shrink: 0;
+  border-radius: 7px;
   text-decoration: none;
   color: var(--web-ink);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.lf-site-brand:hover {
+  opacity: 0.9;
+  transform: translateY(-0.5px);
 }
 
 .lf-site-brand-text {

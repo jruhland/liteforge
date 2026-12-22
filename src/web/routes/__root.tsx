@@ -726,6 +726,17 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
         <header className="lf-site-topbar">
           <div className="lf-site-topbar-inner">
             <div className="lf-topbar-left">
+              <Link
+                to="/{-$flavor}"
+                params={{ flavor: currentFlavorInfo.slug }}
+                preload="intent"
+                className="lf-site-brand"
+                aria-label="LiteForge Home"
+                title="LiteForge Home"
+              >
+                <BrandMark />
+              </Link>
+
               <div className="lf-topbar-flavor" ref={flavorMenuRef}>
                 <button
                   type="button"
