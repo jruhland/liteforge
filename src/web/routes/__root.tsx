@@ -238,6 +238,12 @@ export const Route = createRootRouteWithContext<{
       links: [
         { rel: "stylesheet", href: appCss },
         { rel: "icon", type: "image/x-icon", href: "/favicon.ico" },
+        {
+          rel: "alternate",
+          type: "application/rss+xml",
+          title: "LiteForge Blue Tracker & News RSS",
+          href: "/rss.xml",
+        },
         { rel: "shortcut icon", href: "/favicon.ico" },
         { rel: "icon", type: "image/png", sizes: "32x32", href: "/favicon-32x32.png" },
         { rel: "icon", type: "image/png", sizes: "64x64", href: "/favicon-64x64.png" },
@@ -323,8 +329,23 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
   const [wtfBackupsOpen, setWtfBackupsOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [cmdkInitialQuery, setCmdkInitialQuery] = useState("");
+  const [modKeyLabel, setModKeyLabel] = useState("Ctrl+K");
   const flavorMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    const nav = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const platform =
+      nav.userAgentData?.platform || navigator.platform || navigator.userAgent || "";
+    if (/mac|iphone|ipad|ipod/i.test(platform)) {
+      setModKeyLabel("⌘K");
+    } else {
+      setModKeyLabel("Ctrl+K");
+    }
+  }, []);
 
   const [webSession, setWebSession] = useState<SharedAuthSession | null>(() =>
     ssrUser ? { token: "cookie", user: ssrUser } : loadWebAuthSession(),
@@ -853,8 +874,8 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                 type="button"
                 className="lf-omnibar-trigger lf-desktop-only"
                 onClick={() => openCommandPalette()}
-                aria-label={`Search ${currentFlavorInfo.shortLabel} or open command menu (Cmd+K / Ctrl+K)`}
-                title={`Search ${currentFlavorInfo.shortLabel} or jump to any page (⌘K or /)`}
+                aria-label={`Search ${currentFlavorInfo.shortLabel} or open command menu (${modKeyLabel})`}
+                title={`Search ${currentFlavorInfo.shortLabel} or jump to any page (${modKeyLabel} or /)`}
               >
                 <SearchIcon />
                 <span
@@ -863,7 +884,7 @@ function LiteForgeWebsiteLayout({ children }: { children: ReactNode }) {
                   {activeCodexQuery ||
                     `Search ${currentFlavorInfo.shortLabel}…`}
                 </span>
-                <kbd className="lf-omnibar-kbd">⌘K</kbd>
+                <kbd className="lf-omnibar-kbd">{modKeyLabel}</kbd>
               </button>
 
               <button

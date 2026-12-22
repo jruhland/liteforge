@@ -5880,6 +5880,7 @@ body.lf-web-body #app {
 }
 
 .lf-region-toggle {
+  align-self: center;
   display: inline-flex;
   align-items: center;
   height: 32px;
@@ -6090,6 +6091,7 @@ body.lf-web-body #app {
   background: var(--web-bg);
   border: 1px solid var(--web-border);
   color: var(--web-ink-muted);
+  white-space: nowrap;
   flex-shrink: 0;
 }
 

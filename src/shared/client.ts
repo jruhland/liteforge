@@ -25,6 +25,7 @@ import type {
   DesktopArchivedCombatLogFile,
   DesktopClientLoggingStatus,
   DesktopLocalCombatLogPreview,
+  DiscordNewsFeed,
   LiteForgeGuild,
   LogCharacterProfile,
   LogFightDetailPayload,
@@ -508,6 +509,7 @@ export const sharedClient = {
 
   listNews(params: {
     flavor?: string;
+    region?: string;
     badge?: string;
     q?: string;
     limit?: number;
@@ -515,11 +517,135 @@ export const sharedClient = {
   }): Promise<NewsFeedResponse> {
     const qs = new URLSearchParams();
     qs.set("flavor", params.flavor || "forever");
+    if (params.region) qs.set("region", params.region);
     if (params.badge && params.badge !== "all") qs.set("badge", params.badge);
     if (params.q?.trim()) qs.set("q", params.q.trim());
     if (params.limit) qs.set("limit", String(params.limit));
     if (params.offset) qs.set("offset", String(params.offset));
     return getJson<NewsFeedResponse>(`/api/v1/news?${qs.toString()}`);
+  },
+
+  getNewsRssUrl(flavorSlug: string, region = "us"): string {
+    const cleanFlavor = (flavorSlug || "forever").trim().toLowerCase();
+    const cleanRegion = (region || "us").trim().toLowerCase();
+    const origin =
+      typeof window !== "undefined" &&
+      !isTauriDesktop() &&
+      window.location?.origin
+        ? window.location.origin
+        : DEFAULT_SERVER_BASE;
+    return `${origin}/${encodeURIComponent(cleanFlavor)}/rss.xml?region=${encodeURIComponent(cleanRegion)}`;
+  },
+
+  async listDiscordNewsFeeds(): Promise<DiscordNewsFeed[]> {
+    const resp = await fetch(`${resolveApiBase()}/api/v1/news/discord-feeds`, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...webAuthHeaders() },
+    });
+    if (!resp.ok) {
+      const j = await resp.json().catch(() => ({}));
+      throw new Error((j as { error?: string })?.error || `HTTP ${resp.status}`);
+    }
+    const data = (await resp.json()) as { feeds?: DiscordNewsFeed[] };
+    return data.feeds ?? [];
+  },
+
+  async createDiscordNewsFeed(input: {
+    name?: string;
+    flavor: string;
+    region: string;
+    webhookUrl: string;
+  }): Promise<DiscordNewsFeed> {
+    const resp = await fetch(`${resolveApiBase()}/api/v1/news/discord-feeds`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...webAuthHeaders(),
+      },
+      body: JSON.stringify(input),
+    });
+    const j = (await resp.json().catch(() => ({}))) as {
+      feed?: DiscordNewsFeed;
+      error?: string;
+    };
+    if (!resp.ok || !j.feed) {
+      throw new Error(j.error || `HTTP ${resp.status}`);
+    }
+    return j.feed;
+  },
+
+  async updateDiscordNewsFeed(
+    id: number,
+    patch: {
+      name?: string;
+      flavor?: string;
+      region?: string;
+      webhookUrl?: string;
+      enabled?: boolean;
+    },
+  ): Promise<void> {
+    const resp = await fetch(
+      `${resolveApiBase()}/api/v1/news/discord-feeds/${id}`,
+      {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...webAuthHeaders(),
+        },
+        body: JSON.stringify(patch),
+      },
+    );
+    if (!resp.ok) {
+      const j = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(j.error || `HTTP ${resp.status}`);
+    }
+  },
+
+  async deleteDiscordNewsFeed(id: number): Promise<void> {
+    const resp = await fetch(
+      `${resolveApiBase()}/api/v1/news/discord-feeds/${id}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { Accept: "application/json", ...webAuthHeaders() },
+      },
+    );
+    if (!resp.ok) {
+      const j = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(j.error || `HTTP ${resp.status}`);
+    }
+  },
+
+  async syncDiscordNewsFeed(
+    id: number,
+  ): Promise<{ ok: boolean; posted: number; edited: number; error?: string }> {
+    const resp = await fetch(
+      `${resolveApiBase()}/api/v1/news/discord-feeds/${id}/sync`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json", ...webAuthHeaders() },
+      },
+    );
+    const j = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      posted?: number;
+      edited?: number;
+      error?: string;
+    };
+    if (!resp.ok) {
+      throw new Error(j.error || `HTTP ${resp.status}`);
+    }
+    return {
+      ok: Boolean(j.ok),
+      posted: j.posted ?? 0,
+      edited: j.edited ?? 0,
+      error: j.error,
+    };
   },
 
   getNewsPost(idOrSlug: string): Promise<NewsPostDetail> {

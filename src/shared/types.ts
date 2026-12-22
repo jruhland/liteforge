@@ -579,6 +579,7 @@ export interface LiteForgeGuild {
 
 export interface NewsPostSummary {
   postId: number;
+  region?: string;
   slug: string;
   flavor: string;
   categoryId: number;
@@ -596,6 +597,7 @@ export interface NewsPostSummary {
   replyCount: number;
   isPinned: boolean;
   publishedAt: number;
+  updatedAt?: number;
 }
 
 export interface NewsPostDetail {
@@ -606,8 +608,22 @@ export interface NewsPostDetail {
 
 export interface NewsFeedResponse {
   flavor: string;
+  region?: string;
   total: number;
   posts: NewsPostSummary[];
+}
+
+export interface DiscordNewsFeed {
+  id: number;
+  name: string;
+  flavor: string;
+  region: string;
+  webhookMasked: string;
+  enabled: boolean;
+  deliveryCount: number;
+  lastSyncedAt: number;
+  lastError: string;
+  createdAt: number;
 }
 
 export interface WebCommunityPackSummary {

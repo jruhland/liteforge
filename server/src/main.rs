@@ -1565,7 +1565,23 @@ async fn main() {
             "/api/v1/og/character/{flavor}/{realm}/{name_png}",
             get(og_card::get_character_og_card),
         )
+        .route("/rss.xml", get(news::serve_news_rss))
+        .route("/{flavor}/rss.xml", get(news::serve_flavor_news_rss))
         .route("/api/v1/news", get(news::list_news_posts))
+        .route("/api/v1/news/rss.xml", get(news::serve_news_rss))
+        .route(
+            "/api/v1/news/discord-feeds",
+            get(news::list_my_discord_news_feeds).post(news::create_discord_news_feed),
+        )
+        .route(
+            "/api/v1/news/discord-feeds/{id}",
+            axum::routing::put(news::update_discord_news_feed)
+                .delete(news::delete_discord_news_feed),
+        )
+        .route(
+            "/api/v1/news/discord-feeds/{id}/sync",
+            post(news::trigger_discord_news_feed_sync),
+        )
         .route("/api/v1/news/{id_or_slug}", get(news::get_news_post_detail))
         .route("/api/v1/addons/catalog", get(addon_catalog::search_addon_catalog))
         // CurseForge-compatible self-hosted addon mirror + hybrid FTS5/vector search + compacted blob downloads

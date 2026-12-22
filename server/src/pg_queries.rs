@@ -12,8 +12,11 @@ use crate::news::NewsPostSummary;
 use crate::pg;
 use crate::armory::strip_battletag_discriminator;
 
-/// Lists news posts from Postgres (`news_posts`).
+/// Lists news posts from Postgres (`news_posts`), optionally filtered by region & flavor.
+#[allow(clippy::too_many_arguments)]
 pub async fn list_news_posts(
+    all_regions: bool,
+    region: &str,
     all_flavors: bool,
     flavor: &str,
     badge: &str,
@@ -26,10 +29,11 @@ pub async fn list_news_posts(
     let total: i64 = client
         .query_one(
             "SELECT COUNT(*)::BIGINT FROM news_posts
-             WHERE ($1 OR flavor = $2)
-               AND ($3 = '' OR LOWER(badge) = LOWER($3))
-               AND (NOT $4 OR LOWER(title) LIKE $5 OR LOWER(excerpt) LIKE $5 OR LOWER(author_name) LIKE $5)",
-            &[&all_flavors, &flavor, &badge, &has_search, &search_like],
+             WHERE ($1 OR region = $2)
+               AND ($3 OR flavor = $4)
+               AND ($5 = '' OR LOWER(badge) = LOWER($5))
+               AND (NOT $6 OR LOWER(title) LIKE $7 OR LOWER(excerpt) LIKE $7 OR LOWER(author_name) LIKE $7)",
+            &[&all_regions, &region, &all_flavors, &flavor, &badge, &has_search, &search_like],
         )
         .await
         .ok()?
@@ -37,17 +41,18 @@ pub async fn list_news_posts(
 
     let rows = client
         .query(
-            "SELECT post_id, slug, flavor, category_id, category_label, badge,
+            "SELECT post_id, region, slug, flavor, category_id, category_label, badge,
                     topic_id, post_number, title, excerpt, (body_html <> ''),
                     author_name, author_role, author_avatar, source_url,
-                    reply_count, is_pinned, published_at
+                    reply_count, is_pinned, published_at, GREATEST(published_at, updated_at)
              FROM news_posts
-             WHERE ($1 OR flavor = $2)
-               AND ($3 = '' OR LOWER(badge) = LOWER($3))
-               AND (NOT $4 OR LOWER(title) LIKE $5 OR LOWER(excerpt) LIKE $5 OR LOWER(author_name) LIKE $5)
+             WHERE ($1 OR region = $2)
+               AND ($3 OR flavor = $4)
+               AND ($5 = '' OR LOWER(badge) = LOWER($5))
+               AND (NOT $6 OR LOWER(title) LIKE $7 OR LOWER(excerpt) LIKE $7 OR LOWER(author_name) LIKE $7)
              ORDER BY published_at DESC
-             LIMIT $6 OFFSET $7",
-            &[&all_flavors, &flavor, &badge, &has_search, &search_like, &limit, &offset],
+             LIMIT $8 OFFSET $9",
+            &[&all_regions, &region, &all_flavors, &flavor, &badge, &has_search, &search_like, &limit, &offset],
         )
         .await
         .ok()?;
@@ -56,37 +61,109 @@ pub async fn list_news_posts(
         .into_iter()
         .map(|r| NewsPostSummary {
             post_id: r.get(0),
-            slug: r.get(1),
-            flavor: r.get(2),
-            category_id: r.get::<_, i32>(3) as i64,
-            category_label: r.get(4),
-            badge: r.get(5),
-            topic_id: r.get(6),
-            post_number: r.get::<_, i32>(7) as i64,
-            title: r.get(8),
-            excerpt: r.get(9),
-            has_full_body: r.get(10),
-            author_name: r.get(11),
-            author_role: r.get(12),
-            author_avatar: r.get(13),
-            source_url: r.get(14),
-            reply_count: r.get::<_, i32>(15) as i64,
-            is_pinned: r.get(16),
-            published_at: r.get(17),
+            region: r.get(1),
+            slug: r.get(2),
+            flavor: r.get(3),
+            category_id: r.get::<_, i32>(4) as i64,
+            category_label: r.get(5),
+            badge: r.get(6),
+            topic_id: r.get(7),
+            post_number: r.get::<_, i32>(8) as i64,
+            title: r.get(9),
+            excerpt: r.get(10),
+            has_full_body: r.get(11),
+            author_name: r.get(12),
+            author_role: r.get(13),
+            author_avatar: r.get(14),
+            source_url: r.get(15),
+            reply_count: r.get::<_, i32>(16) as i64,
+            is_pinned: r.get(17),
+            published_at: r.get(18),
+            updated_at: r.get(19),
         })
         .collect();
     Some((total, posts))
 }
 
+/// Lists deduplicated news articles (1 entry per `(region, topic_id)`) for RSS feeds & Discord webhook sync.
+/// Returns `(summary, body_html, content_hash)` ordered newest-updated first.
+pub async fn list_latest_news_articles(
+    all_regions: bool,
+    region: &str,
+    all_flavors: bool,
+    flavor: &str,
+    badge: &str,
+    limit: i64,
+) -> Option<Vec<(NewsPostSummary, String, String)>> {
+    let client = pg::get_client().await?;
+    let rows = client
+        .query(
+            "SELECT post_id, region, slug, flavor, category_id, category_label, badge,
+                    topic_id, post_number, title, excerpt, (body_html <> ''),
+                    author_name, author_role, author_avatar, source_url,
+                    reply_count, is_pinned, published_at, GREATEST(published_at, updated_at) AS eff_updated,
+                    body_html, content_hash
+             FROM (
+                 SELECT DISTINCT ON (region, topic_id)
+                        post_id, region, slug, flavor, category_id, category_label, badge,
+                        topic_id, post_number, title, excerpt, body_html,
+                        author_name, author_role, author_avatar, source_url,
+                        reply_count, is_pinned, published_at, updated_at, content_hash
+                 FROM news_posts
+                 WHERE ($1 OR region = $2)
+                   AND ($3 OR flavor = $4)
+                   AND ($5 = '' OR LOWER(badge) = LOWER($5))
+                 ORDER BY region, topic_id, published_at DESC, post_number DESC, post_id DESC
+             ) dedup
+             ORDER BY eff_updated DESC, published_at DESC
+             LIMIT $6",
+            &[&all_regions, &region, &all_flavors, &flavor, &badge, &limit],
+        )
+        .await
+        .ok()?;
+
+    let out = rows
+        .into_iter()
+        .map(|r| {
+            let summary = NewsPostSummary {
+                post_id: r.get(0),
+                region: r.get(1),
+                slug: r.get(2),
+                flavor: r.get(3),
+                category_id: r.get::<_, i32>(4) as i64,
+                category_label: r.get(5),
+                badge: r.get(6),
+                topic_id: r.get(7),
+                post_number: r.get::<_, i32>(8) as i64,
+                title: r.get(9),
+                excerpt: r.get(10),
+                has_full_body: r.get(11),
+                author_name: r.get(12),
+                author_role: r.get(13),
+                author_avatar: r.get(14),
+                source_url: r.get(15),
+                reply_count: r.get::<_, i32>(16) as i64,
+                is_pinned: r.get(17),
+                published_at: r.get(18),
+                updated_at: r.get(19),
+            };
+            let body_html: String = r.get(20);
+            let content_hash: String = r.get(21);
+            (summary, body_html, content_hash)
+        })
+        .collect();
+    Some(out)
+}
+
 /// Checks whether a Blizzard post already has cached HTML body text in Postgres.
-pub async fn has_news_body(post_id: i64) -> bool {
+pub async fn has_news_body(region: &str, post_id: i64) -> bool {
     let Some(client) = pg::get_client().await else {
         return false;
     };
     client
         .query_opt(
-            "SELECT (body_html <> '') FROM news_posts WHERE post_id = $1",
-            &[&post_id],
+            "SELECT (body_html <> '') FROM news_posts WHERE region = $1 AND post_id = $2",
+            &[&region, &post_id],
         )
         .await
         .ok()
@@ -96,29 +173,42 @@ pub async fn has_news_body(post_id: i64) -> bool {
 }
 
 /// Checks whether a Blizzard forum topic already has cached HTML body text in Postgres.
-pub async fn has_news_topic_body(topic_id: i64) -> bool {
+pub async fn has_news_topic_body(region: &str, topic_id: i64) -> bool {
     let Some(client) = pg::get_client().await else {
         return false;
     };
     client
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM news_posts WHERE topic_id = $1 AND body_html <> '')",
-            &[&topic_id],
+            "SELECT EXISTS(SELECT 1 FROM news_posts WHERE region = $1 AND topic_id = $2 AND body_html <> '')",
+            &[&region, &topic_id],
         )
         .await
         .map(|r| r.get::<_, bool>(0))
         .unwrap_or(false)
 }
 
-/// Updates cached `body_html` for a Blizzard blue post in Postgres.
-pub async fn update_news_body_html(post_id: i64, body_html: &str) -> bool {
+/// Updates cached `body_html` and `content_hash` for a Blizzard blue post in Postgres.
+pub async fn update_news_body_html(
+    region: &str,
+    post_id: i64,
+    body_html: &str,
+    content_hash: &str,
+    now_ts: i64,
+) -> bool {
     let Some(client) = pg::get_client().await else {
         return false;
     };
     client
         .execute(
-            "UPDATE news_posts SET body_html = $2 WHERE post_id = $1",
-            &[&post_id, &body_html],
+            "UPDATE news_posts
+             SET body_html = $3,
+                 content_hash = CASE WHEN $4 <> '' THEN $4 ELSE content_hash END,
+                 updated_at = CASE
+                     WHEN body_html <> '' AND body_html <> $3 THEN GREATEST(updated_at, $5)
+                     ELSE GREATEST(updated_at, published_at)
+                 END
+             WHERE region = $1 AND post_id = $2",
+            &[&region, &post_id, &body_html, &content_hash, &now_ts],
         )
         .await
         .is_ok()
@@ -185,9 +275,10 @@ pub async fn insert_upload_log(
         .is_ok()
 }
 
-/// Upserts a Blizzard news post into Postgres (`news_posts`).
+/// Upserts a Blizzard news post into Postgres (`news_posts`), tracking content changes in `updated_at`.
 #[allow(dead_code, clippy::too_many_arguments)]
 pub async fn upsert_news_post(
+    region: &str,
     post_id: i64,
     slug: &str,
     flavor: &str,
@@ -207,6 +298,7 @@ pub async fn upsert_news_post(
     is_pinned: bool,
     published_at: i64,
     fetched_at: i64,
+    content_hash: &str,
 ) -> bool {
     let Some(client) = pg::get_client().await else {
         return false;
@@ -214,12 +306,12 @@ pub async fn upsert_news_post(
     client
         .execute(
             "INSERT INTO news_posts (
-                post_id, slug, flavor, category_id, category_label, badge,
+                region, post_id, slug, flavor, category_id, category_label, badge,
                 topic_id, post_number, title, excerpt, body_html,
                 author_name, author_role, author_avatar, source_url,
-                reply_count, is_pinned, published_at, fetched_at
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-             ON CONFLICT (post_id) DO UPDATE SET
+                reply_count, is_pinned, published_at, fetched_at, content_hash, updated_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$19)
+             ON CONFLICT (region, post_id) DO UPDATE SET
                 slug           = EXCLUDED.slug,
                 flavor         = EXCLUDED.flavor,
                 category_id    = EXCLUDED.category_id,
@@ -234,12 +326,23 @@ pub async fn upsert_news_post(
                 source_url     = EXCLUDED.source_url,
                 reply_count    = GREATEST(news_posts.reply_count, EXCLUDED.reply_count),
                 is_pinned      = EXCLUDED.is_pinned,
-                fetched_at     = EXCLUDED.fetched_at",
+                fetched_at     = EXCLUDED.fetched_at,
+                content_hash   = CASE
+                    WHEN EXCLUDED.content_hash <> '' THEN EXCLUDED.content_hash
+                    ELSE news_posts.content_hash
+                END,
+                updated_at     = CASE
+                    WHEN news_posts.content_hash <> ''
+                         AND EXCLUDED.content_hash <> ''
+                         AND news_posts.content_hash <> EXCLUDED.content_hash
+                    THEN EXCLUDED.fetched_at
+                    ELSE GREATEST(news_posts.updated_at, news_posts.published_at)
+                END",
             &[
-                &post_id, &slug, &flavor, &category_id, &category_label, &badge,
+                &region, &post_id, &slug, &flavor, &category_id, &category_label, &badge,
                 &topic_id, &post_number, &title, &excerpt, &body_html,
                 &author_name, &author_role, &author_avatar, &source_url,
-                &reply_count, &is_pinned, &published_at, &fetched_at,
+                &reply_count, &is_pinned, &published_at, &fetched_at, &content_hash,
             ],
         )
         .await
@@ -268,70 +371,99 @@ pub async fn load_pg_health_counts() -> Option<(i64, i64, i64, i64, i64)> {
 /// Fetches a single news post + body HTML + related posts from Postgres (`news_posts`).
 pub async fn get_news_post_detail(
     parsed_id: Option<i64>,
+    region_hint: Option<&str>,
     slug: &str,
 ) -> Option<(NewsPostSummary, String, Vec<NewsPostSummary>)> {
     let client = pg::get_client().await?;
-    let row = if let Some(id) = parsed_id {
-        client
-            .query_opt(
-                "SELECT post_id, slug, flavor, category_id, category_label, badge,
-                        topic_id, post_number, title, excerpt, (body_html <> ''),
-                        author_name, author_role, author_avatar, source_url,
-                        reply_count, is_pinned, published_at, body_html
-                 FROM news_posts
-                 WHERE post_id = $1
-                 LIMIT 1",
-                &[&id],
-            )
-            .await
-            .ok()??
-    } else {
-        client
-            .query_opt(
-                "SELECT post_id, slug, flavor, category_id, category_label, badge,
-                        topic_id, post_number, title, excerpt, (body_html <> ''),
-                        author_name, author_role, author_avatar, source_url,
-                        reply_count, is_pinned, published_at, body_html
-                 FROM news_posts
-                 WHERE slug = $1
-                 LIMIT 1",
-                &[&slug],
-            )
-            .await
-            .ok()??
-    };
-    let summary = NewsPostSummary {
-        post_id: row.get(0),
-        slug: row.get(1),
-        flavor: row.get(2),
-        category_id: row.get::<_, i32>(3) as i64,
-        category_label: row.get(4),
-        badge: row.get(5),
-        topic_id: row.get(6),
-        post_number: row.get::<_, i32>(7) as i64,
-        title: row.get(8),
-        excerpt: row.get(9),
-        has_full_body: row.get(10),
-        author_name: row.get(11),
-        author_role: row.get(12),
-        author_avatar: row.get(13),
-        source_url: row.get(14),
-        reply_count: row.get::<_, i32>(15) as i64,
-        is_pinned: row.get(16),
-        published_at: row.get(17),
-    };
-    let body_html: String = row.get(18);
-    let rel_rows = client
-        .query(
-            "SELECT post_id, slug, flavor, category_id, category_label, badge,
+    // Prefer exact slug match first so `eu-<slug>-<id>` resolves unambiguously.
+    let mut row = client
+        .query_opt(
+            "SELECT post_id, region, slug, flavor, category_id, category_label, badge,
                     topic_id, post_number, title, excerpt, (body_html <> ''),
                     author_name, author_role, author_avatar, source_url,
-                    reply_count, is_pinned, published_at
+                    reply_count, is_pinned, published_at, GREATEST(published_at, updated_at), body_html
              FROM news_posts
-             WHERE flavor = $1 AND post_id <> $2
+             WHERE slug = $1
+             LIMIT 1",
+            &[&slug],
+        )
+        .await
+        .ok()
+        .flatten();
+
+    if row.is_none() {
+        if let Some(id) = parsed_id {
+            if let Some(reg) = region_hint {
+                row = client
+                    .query_opt(
+                        "SELECT post_id, region, slug, flavor, category_id, category_label, badge,
+                                topic_id, post_number, title, excerpt, (body_html <> ''),
+                                author_name, author_role, author_avatar, source_url,
+                                reply_count, is_pinned, published_at, GREATEST(published_at, updated_at), body_html
+                         FROM news_posts
+                         WHERE region = $1 AND post_id = $2
+                         LIMIT 1",
+                        &[&reg, &id],
+                    )
+                    .await
+                    .ok()
+                    .flatten();
+            }
+            if row.is_none() {
+                row = client
+                    .query_opt(
+                        "SELECT post_id, region, slug, flavor, category_id, category_label, badge,
+                                topic_id, post_number, title, excerpt, (body_html <> ''),
+                                author_name, author_role, author_avatar, source_url,
+                                reply_count, is_pinned, published_at, GREATEST(published_at, updated_at), body_html
+                         FROM news_posts
+                         WHERE post_id = $1
+                         ORDER BY (region = 'us') DESC
+                         LIMIT 1",
+                        &[&id],
+                    )
+                    .await
+                    .ok()
+                    .flatten();
+            }
+        }
+    }
+
+    let row = row?;
+    let summary = NewsPostSummary {
+        post_id: row.get(0),
+        region: row.get(1),
+        slug: row.get(2),
+        flavor: row.get(3),
+        category_id: row.get::<_, i32>(4) as i64,
+        category_label: row.get(5),
+        badge: row.get(6),
+        topic_id: row.get(7),
+        post_number: row.get::<_, i32>(8) as i64,
+        title: row.get(9),
+        excerpt: row.get(10),
+        has_full_body: row.get(11),
+        author_name: row.get(12),
+        author_role: row.get(13),
+        author_avatar: row.get(14),
+        source_url: row.get(15),
+        reply_count: row.get::<_, i32>(16) as i64,
+        is_pinned: row.get(17),
+        published_at: row.get(18),
+        updated_at: row.get(19),
+    };
+    let body_html: String = row.get(20);
+    let rel_rows = client
+        .query(
+            "SELECT post_id, region, slug, flavor, category_id, category_label, badge,
+                    topic_id, post_number, title, excerpt, (body_html <> ''),
+                    author_name, author_role, author_avatar, source_url,
+                    reply_count, is_pinned, published_at, GREATEST(published_at, updated_at)
+             FROM news_posts
+             WHERE region = $1 AND flavor = $2 AND post_id <> $3
              ORDER BY published_at DESC
              LIMIT 6",
-            &[&summary.flavor, &summary.post_id],
+            &[&summary.region, &summary.flavor, &summary.post_id],
         )
         .await
         .unwrap_or_default();
@@ -339,23 +471,25 @@ pub async fn get_news_post_detail(
         .into_iter()
         .map(|r| NewsPostSummary {
             post_id: r.get(0),
-            slug: r.get(1),
-            flavor: r.get(2),
-            category_id: r.get::<_, i32>(3) as i64,
-            category_label: r.get(4),
-            badge: r.get(5),
-            topic_id: r.get(6),
-            post_number: r.get::<_, i32>(7) as i64,
-            title: r.get(8),
-            excerpt: r.get(9),
-            has_full_body: r.get(10),
-            author_name: r.get(11),
-            author_role: r.get(12),
-            author_avatar: r.get(13),
-            source_url: r.get(14),
-            reply_count: r.get::<_, i32>(15) as i64,
-            is_pinned: r.get(16),
-            published_at: r.get(17),
+            region: r.get(1),
+            slug: r.get(2),
+            flavor: r.get(3),
+            category_id: r.get::<_, i32>(4) as i64,
+            category_label: r.get(5),
+            badge: r.get(6),
+            topic_id: r.get(7),
+            post_number: r.get::<_, i32>(8) as i64,
+            title: r.get(9),
+            excerpt: r.get(10),
+            has_full_body: r.get(11),
+            author_name: r.get(12),
+            author_role: r.get(13),
+            author_avatar: r.get(14),
+            source_url: r.get(15),
+            reply_count: r.get::<_, i32>(16) as i64,
+            is_pinned: r.get(17),
+            published_at: r.get(18),
+            updated_at: r.get(19),
         })
         .collect();
     Some((summary, body_html, related))

@@ -1,19 +1,24 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { sharedClient } from "../../../shared/client";
 import { getFlavorInfo, resolveRouteFlavor } from "../../../shared/flavors";
+import { getClientRegion } from "../../../shared/preferences";
 import {
   WebNewsHomeView,
   type WebNewsHomeInitialData,
 } from "../../../shared/WebNewsHomeView";
-import { useWebShell } from "../../shellContext";
+import { getServerUserPrefs, useWebShell } from "../../shellContext";
 
 export const Route = createFileRoute("/{-$flavor}/")({
   loader: async ({ params }): Promise<WebNewsHomeInitialData> => {
     const fl = resolveRouteFlavor(params.flavor) ?? "forever";
+    const region =
+      typeof window === "undefined"
+        ? (await getServerUserPrefs()).region
+        : getClientRegion();
     const [newsRes, codexRes, recentReports, packsRes] = await Promise.all([
       sharedClient
-        .listNews({ flavor: fl, limit: 28 })
-        .catch(() => ({ flavor: fl, total: 0, posts: [] })),
+        .listNews({ flavor: fl, region, limit: 28 })
+        .catch(() => ({ flavor: fl, region, total: 0, posts: [] })),
       sharedClient
         .searchCodex({ q: "", kind: "all", flavor: fl, limit: 8 })
         .catch(() => ({ flavor: fl, query: "", kind: "all", results: [] })),
@@ -26,6 +31,7 @@ export const Route = createFileRoute("/{-$flavor}/")({
     ]);
     return {
       flavor: fl,
+      region,
       posts: newsRes.posts,
       codexHighlights: codexRes.results,
       recentReports,
@@ -54,7 +60,8 @@ export const Route = createFileRoute("/{-$flavor}/")({
 function NewsLandingRouteComponent() {
   const loaderData = Route.useLoaderData();
   const params = Route.useParams();
-  const { activeFlavor, activeRegion } = useWebShell();
+  const { activeFlavor, activeRegion, webSession, bnetSignInUrl, showToast } =
+    useWebShell();
   const effectiveFlavor = params.flavor
     ? (resolveRouteFlavor(params.flavor) ?? activeFlavor)
     : activeFlavor;
@@ -63,6 +70,9 @@ function NewsLandingRouteComponent() {
     <WebNewsHomeView
       activeFlavor={effectiveFlavor}
       activeRegion={activeRegion}
+      authUser={webSession?.user ?? null}
+      loginUrl={bnetSignInUrl}
+      showToast={showToast}
       initialData={loaderData}
     />
   );

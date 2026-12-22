@@ -2,12 +2,14 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { ExternalLinkIcon, SearchIcon } from "../icons";
 import { sharedClient } from "./client";
-import { getFlavorInfo, normalizeGameFlavor } from "./flavors";
+import { GAME_FLAVORS, getFlavorInfo, normalizeGameFlavor } from "./flavors";
 import { safeExternalHref } from "./safeUrl";
 import type {
   CodexSearchHit,
+  DiscordNewsFeed,
   LogReportListItem,
   NewsPostSummary,
+  SharedAuthUser,
   WebCommunityPackSummary,
   WebRealmMarketItem,
 } from "./types";
@@ -16,6 +18,7 @@ import { WowItemTrigger, WowSpellTrigger } from "./WowTooltip";
 
 export interface WebNewsHomeInitialData {
   flavor: string;
+  region?: string;
   posts: NewsPostSummary[];
   codexHighlights: CodexSearchHit[];
   recentReports: LogReportListItem[];
@@ -106,11 +109,18 @@ function computeTopMarketMovers(
 export function WebNewsHomeView(props: {
   activeFlavor: string;
   activeRegion?: string;
+  authUser?: SharedAuthUser | null;
+  loginUrl?: string;
+  showToast?: (msg: string, isErr?: boolean) => void;
   initialData: WebNewsHomeInitialData;
 }) {
   const flavor = normalizeGameFlavor(
     props.activeFlavor || props.initialData.flavor,
   );
+  const region = (props.activeRegion || props.initialData.region || "us")
+    .toLowerCase() === "eu"
+    ? "eu"
+    : "us";
   const flInfo = getFlavorInfo(flavor);
 
   const [posts, setPosts] = useState<NewsPostSummary[]>(
@@ -130,13 +140,140 @@ export function WebNewsHomeView(props: {
   const [newsFilter, setNewsFilter] = useState<string>("");
   const [loadingFlavor, setLoadingFlavor] = useState(false);
 
+  // RSS & Discord auto-updating feed subscription modal state
+  const [subscribeOpen, setSubscribeOpen] = useState(false);
+  const [rssCopied, setRssCopied] = useState(false);
+  const [discordFeeds, setDiscordFeeds] = useState<DiscordNewsFeed[]>([]);
+  const [loadingFeeds, setLoadingFeeds] = useState(false);
+  const [feedWebhookUrl, setFeedWebhookUrl] = useState("");
+  const [feedName, setFeedName] = useState("");
+  const [feedFlavor, setFeedFlavor] = useState<string>(flInfo.slug);
+  const [feedRegion, setFeedRegion] = useState<string>(region);
+  const [submittingFeed, setSubmittingFeed] = useState(false);
+  const [syncingFeedId, setSyncingFeedId] = useState<number | null>(null);
+  const [feedError, setFeedError] = useState<string | null>(null);
+
+  const rssUrl = useMemo(
+    () => sharedClient.getNewsRssUrl(flInfo.slug, region),
+    [flInfo.slug, region],
+  );
+
+  useEffect(() => {
+    setFeedFlavor(flInfo.slug);
+    setFeedRegion(region);
+  }, [flInfo.slug, region]);
+
+  useEffect(() => {
+    if (!subscribeOpen || !props.authUser) return;
+    let cancelled = false;
+    setLoadingFeeds(true);
+    setFeedError(null);
+    void sharedClient
+      .listDiscordNewsFeeds()
+      .then((list) => {
+        if (!cancelled) setDiscordFeeds(list);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFeedError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFeeds(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subscribeOpen, props.authUser]);
+
+  async function handleCopyRssUrl() {
+    try {
+      await navigator.clipboard.writeText(rssUrl);
+      setRssCopied(true);
+      props.showToast?.("Copied RSS feed URL");
+      setTimeout(() => setRssCopied(false), 2000);
+    } catch {
+      props.showToast?.("Could not copy URL", true);
+    }
+  }
+
+  async function handleCreateDiscordFeed(e: React.FormEvent) {
+    e.preventDefault();
+    if (!feedWebhookUrl.trim()) return;
+    setSubmittingFeed(true);
+    setFeedError(null);
+    try {
+      const created = await sharedClient.createDiscordNewsFeed({
+        name: feedName.trim() || undefined,
+        flavor: feedFlavor,
+        region: feedRegion,
+        webhookUrl: feedWebhookUrl.trim(),
+      });
+      setDiscordFeeds((prev) => [created, ...prev]);
+      setFeedWebhookUrl("");
+      setFeedName("");
+      props.showToast?.("Discord channel connected — syncing latest news");
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmittingFeed(false);
+    }
+  }
+
+  async function handleToggleDiscordFeed(feed: DiscordNewsFeed) {
+    try {
+      await sharedClient.updateDiscordNewsFeed(feed.id, {
+        enabled: !feed.enabled,
+      });
+      setDiscordFeeds((prev) =>
+        prev.map((f) =>
+          f.id === feed.id ? { ...f, enabled: !f.enabled } : f,
+        ),
+      );
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSyncDiscordFeed(feed: DiscordNewsFeed) {
+    setSyncingFeedId(feed.id);
+    setFeedError(null);
+    try {
+      const res = await sharedClient.syncDiscordNewsFeed(feed.id);
+      const fresh = await sharedClient.listDiscordNewsFeeds().catch(() => null);
+      if (fresh) setDiscordFeeds(fresh);
+      props.showToast?.(
+        res.posted > 0 || res.edited > 0
+          ? `Discord synced: ${res.posted} posted, ${res.edited} updated in place`
+          : "Discord channel is already up to date",
+      );
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingFeedId(null);
+    }
+  }
+
+  async function handleDeleteDiscordFeed(id: number) {
+    try {
+      await sharedClient.deleteDiscordNewsFeed(id);
+      setDiscordFeeds((prev) => prev.filter((f) => f.id !== id));
+      props.showToast?.("Removed Discord news subscription");
+    } catch (err) {
+      setFeedError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const weeklyPostCount = useMemo(() => {
     const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400;
     return posts.filter((p) => (p.publishedAt || 0) >= cutoff).length;
   }, [posts]);
 
   useEffect(() => {
-    if (normalizeGameFlavor(props.initialData.flavor) === flavor) {
+    const initFlavor = normalizeGameFlavor(props.initialData.flavor);
+    const initRegion =
+      (props.initialData.region || "us").toLowerCase() === "eu" ? "eu" : "us";
+    if (initFlavor === flavor && initRegion === region) {
       setPosts(props.initialData.posts);
       setCodexHighlights(props.initialData.codexHighlights);
       setRecentReports(props.initialData.recentReports);
@@ -146,8 +283,9 @@ export function WebNewsHomeView(props: {
     let cancelled = false;
     setLoadingFlavor(true);
     void Promise.all([
-      sharedClient.listNews({ flavor, limit: 28 }).catch(() => ({
+      sharedClient.listNews({ flavor, region, limit: 28 }).catch(() => ({
         flavor,
+        region,
         total: 0,
         posts: [],
       })),
@@ -174,7 +312,7 @@ export function WebNewsHomeView(props: {
     return () => {
       cancelled = true;
     };
-  }, [flavor, props.initialData]);
+  }, [flavor, region, props.initialData]);
 
   // Client-side lightweight Market Movers fetch (keeps SSR TTFB ultra fast)
   useEffect(() => {
@@ -257,6 +395,14 @@ export function WebNewsHomeView(props: {
         </div>
 
         <div className="lf-ed-controls">
+          <button
+            type="button"
+            className="lf-mini-btn"
+            onClick={() => setSubscribeOpen(true)}
+            title="Subscribe via RSS feed or auto-updating Discord channel webhook"
+          >
+            RSS / Discord
+          </button>
           <div className="lf-news-mini-search">
             <SearchIcon />
             <input
@@ -780,6 +926,316 @@ export function WebNewsHomeView(props: {
           )}
         </aside>
       </div>
+
+      {subscribeOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Subscribe to Blue Tracker RSS and Discord"
+          onClick={() => setSubscribeOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 210,
+            background: "rgba(5, 8, 16, 0.75)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: 560,
+              maxHeight: "88vh",
+              overflowY: "auto",
+              borderRadius: 12,
+              background: "#0d1220",
+              border: "1px solid var(--lf-border-subtle, rgba(148,163,184,0.22))",
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.7)",
+              padding: "18px 20px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 16,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: "1.02rem" }}>
+                  Subscribe to {flInfo.shortLabel} ({region.toUpperCase()}) News
+                </h3>
+                <p className="meta" style={{ margin: "3px 0 0", fontSize: "0.8rem" }}>
+                  Standard RSS 2.0 feed or native Discord channel sync with in-place edits
+                </p>
+              </div>
+              <button
+                type="button"
+                className="lf-btn lf-btn-sm lf-btn-ghost"
+                onClick={() => setSubscribeOpen(false)}
+                aria-label="Close subscribe modal"
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Section 1: Standard RSS 2.0 Feed */}
+            <div className="lf-section-card" style={{ padding: "12px 14px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  marginBottom: 8,
+                }}
+              >
+                <strong style={{ fontSize: "0.88rem" }}>RSS 2.0 Feed</strong>
+                <a
+                  href={rssUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="lf-rail-link"
+                  style={{ fontSize: "0.78rem" }}
+                >
+                  Open XML ↗
+                </a>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input
+                  type="text"
+                  readOnly
+                  className="lf-input"
+                  aria-label="RSS feed URL"
+                  value={rssUrl}
+                  onFocus={(e) => e.currentTarget.select()}
+                  style={{ flex: 1, fontSize: "0.8rem" }}
+                />
+                <button
+                  type="button"
+                  className="lf-btn lf-btn-sm lf-btn-secondary"
+                  onClick={() => void handleCopyRssUrl()}
+                >
+                  {rssCopied ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <p className="meta" style={{ margin: "6px 0 0", fontSize: "0.76rem" }}>
+                Stable per-article GUIDs (<code>liteforge-news:{region}:topic:…</code>). Works with any RSS reader or Discord RSS bot.
+              </p>
+            </div>
+
+            {/* Section 2: Native Discord Channel Auto-Sync (1 message/article, PATCH in place) */}
+            <div className="lf-section-card" style={{ padding: "12px 14px" }}>
+              <strong style={{ display: "block", fontSize: "0.88rem", marginBottom: 4 }}>
+                Discord Channel Auto-Sync (In-Place Updates)
+              </strong>
+              <p className="meta" style={{ margin: "0 0 10px", fontSize: "0.78rem", lineHeight: 1.45 }}>
+                Paste a Discord channel webhook URL (Channel Settings → Integrations → Webhooks).
+                LiteForge posts <strong>1 message per news article</strong> and edits that exact message
+                in place whenever the post or thread updates — zero duplicate spam.
+              </p>
+
+              {!props.authUser ? (
+                <div style={{ textAlign: "center", padding: "10px 0 4px" }}>
+                  <a
+                    href={
+                      props.loginUrl ||
+                      sharedClient.getWebBnetSignInUrl(
+                        typeof window !== "undefined"
+                          ? window.location.pathname + window.location.search
+                          : `/${flInfo.slug}`,
+                      )
+                    }
+                    className="lf-top-signin-btn"
+                    style={{ display: "inline-flex", textDecoration: "none" }}
+                  >
+                    Sign in with Battle.net to Connect Discord
+                  </a>
+                </div>
+              ) : (
+                <>
+                  <form
+                    onSubmit={(e) => void handleCreateDiscordFeed(e)}
+                    style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                  >
+                    <input
+                      type="url"
+                      required
+                      className="lf-input"
+                      placeholder="https://discord.com/api/webhooks/..."
+                      aria-label="Discord webhook URL"
+                      value={feedWebhookUrl}
+                      onChange={(e) => setFeedWebhookUrl(e.currentTarget.value)}
+                    />
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "1fr auto auto",
+                        gap: 8,
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="lf-input"
+                        placeholder="Label (optional, e.g. #wow-news)"
+                        aria-label="Channel label"
+                        value={feedName}
+                        onChange={(e) => setFeedName(e.currentTarget.value)}
+                      />
+                      <select
+                        className="lf-select"
+                        aria-label="Edition"
+                        value={feedFlavor}
+                        onChange={(e) => setFeedFlavor(e.currentTarget.value)}
+                      >
+                        {GAME_FLAVORS.map((f) => (
+                          <option key={f.slug} value={f.slug}>
+                            {f.shortLabel}
+                          </option>
+                        ))}
+                        <option value="all">All Editions</option>
+                      </select>
+                      <select
+                        className="lf-select"
+                        aria-label="Region"
+                        value={feedRegion}
+                        onChange={(e) => setFeedRegion(e.currentTarget.value)}
+                      >
+                        <option value="us">US</option>
+                        <option value="eu">EU</option>
+                        <option value="all">US + EU</option>
+                      </select>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <button
+                        type="submit"
+                        className="lf-btn lf-btn-sm lf-btn-primary"
+                        disabled={submittingFeed || !feedWebhookUrl.trim()}
+                      >
+                        {submittingFeed ? "Connecting…" : "Connect Discord Channel"}
+                      </button>
+                    </div>
+                  </form>
+
+                  {feedError && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: "7px 10px",
+                        borderRadius: 6,
+                        background: "rgba(239, 68, 68, 0.14)",
+                        border: "1px solid rgba(239, 68, 68, 0.35)",
+                        color: "#fecaca",
+                        fontSize: "0.78rem",
+                      }}
+                    >
+                      {feedError}
+                    </div>
+                  )}
+
+                  {loadingFeeds ? (
+                    <p className="meta" style={{ marginTop: 10, fontSize: "0.78rem" }}>
+                      Loading connected channels…
+                    </p>
+                  ) : discordFeeds.length > 0 ? (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      {discordFeeds.map((feed) => (
+                        <div
+                          key={feed.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
+                            padding: "8px 10px",
+                            borderRadius: 8,
+                            background: "rgba(15, 23, 42, 0.55)",
+                            border: "1px solid rgba(148, 163, 184, 0.16)",
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontSize: "0.84rem",
+                                fontWeight: 600,
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 6,
+                                flexWrap: "wrap",
+                              }}
+                            >
+                              <span>{feed.name}</span>
+                              <span className="lf-badge">
+                                {feed.region.toUpperCase()} · {feed.flavor}
+                              </span>
+                              <span className="meta" style={{ fontSize: "0.74rem" }}>
+                                {feed.deliveryCount} tracked
+                              </span>
+                            </div>
+                            <div
+                              className="meta"
+                              style={{
+                                fontSize: "0.72rem",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {feed.lastError
+                                ? `Error: ${feed.lastError}`
+                                : feed.webhookMasked}
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="lf-btn lf-btn-sm lf-btn-secondary"
+                              disabled={syncingFeedId === feed.id}
+                              onClick={() => void handleSyncDiscordFeed(feed)}
+                            >
+                              {syncingFeedId === feed.id ? "Syncing…" : "Sync"}
+                            </button>
+                            <button
+                              type="button"
+                              className="lf-btn lf-btn-sm lf-btn-ghost"
+                              onClick={() => void handleToggleDiscordFeed(feed)}
+                            >
+                              {feed.enabled ? "Pause" : "Resume"}
+                            </button>
+                            <button
+                              type="button"
+                              className="lf-btn lf-btn-sm lf-btn-danger"
+                              onClick={() => void handleDeleteDiscordFeed(feed.id)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

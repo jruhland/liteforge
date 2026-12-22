@@ -1,10 +1,11 @@
 use axum::{
     extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
+    http::{header, HeaderMap, HeaderName, StatusCode},
     response::IntoResponse,
     Json,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -12,13 +13,12 @@ use std::{
 
 use crate::AppState;
 
-const BLIZZARD_FORUM_BASE: &str = "https://us.forums.blizzard.com/en/wow";
-const BLUE_TRACKER_URL: &str =
-    "https://us.forums.blizzard.com/en/wow/groups/blizzard-tracker/posts.json";
+const US_FORUM_HOST: &str = "https://us.forums.blizzard.com";
+const EU_FORUM_HOST: &str = "https://eu.forums.blizzard.com";
+const PUBLIC_SITE_BASE: &str = "https://lite-forge.app";
 
-/// Flavor-specific official forum categories polled alongside the global Blue Tracker
-/// so every supported game release always has deep, up-to-date official Blue Posts.
-const FLAVOR_CATEGORY_FEEDS: &[(u32, &str, &str)] = &[
+/// Flavor-specific official US forum categories polled alongside the global US Blue Tracker.
+const FLAVOR_CATEGORY_FEEDS_US: &[(u32, &str, &str)] = &[
     (347, "forever", "WoW Forever General"),
     (355, "forever", "WoW Forever PTR"),
     (335, "tbc", "Burning Crusade Classic"),
@@ -30,6 +30,19 @@ const FLAVOR_CATEGORY_FEEDS: &[(u32, &str, &str)] = &[
     (171, "retail", "Retail General"),
 ];
 
+/// Flavor-specific official EU forum categories polled alongside the global EU Blue Tracker.
+const FLAVOR_CATEGORY_FEEDS_EU: &[(u32, &str, &str)] = &[
+    (360, "forever", "WoW Forever General"),
+    (367, "forever", "WoW Forever PTR"),
+    (348, "tbc", "Burning Crusade Classic"),
+    (366, "tbc", "Burning Crusade PTR"),
+    (288, "mop", "Mists of Pandaria Classic"),
+    (265, "classic", "WoW Classic Era"),
+    (365, "retail", "Retail PTR"),
+    (364, "retail", "Retail PTR"),
+    (235, "retail", "Retail General"),
+];
+
 fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -37,10 +50,75 @@ fn now_secs() -> i64 {
         .as_secs() as i64
 }
 
+pub fn normalize_news_region(raw: Option<&str>) -> &'static str {
+    match raw
+        .unwrap_or("us")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "eu" | "europe" => "eu",
+        "all" => "all",
+        _ => "us",
+    }
+}
+
+pub fn normalize_news_flavor(raw: Option<&str>) -> &'static str {
+    match raw
+        .unwrap_or("forever")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "all" => "all",
+        "classic" | "classic_era" | "classic-era" | "era" => "classic",
+        "tbc" | "bcc" | "anniversary" | "classic_anniversary" | "classic-anniversary" => "tbc",
+        "mop" => "mop",
+        "retail" => "retail",
+        _ => "forever",
+    }
+}
+
+fn flavor_label(flavor: &str) -> &'static str {
+    match flavor {
+        "forever" => "WoW Forever",
+        "tbc" => "Burning Crusade Classic",
+        "mop" => "Mists of Pandaria Classic",
+        "classic" => "WoW Classic Era",
+        "retail" => "World of Warcraft Retail",
+        "all" => "All WoW Editions",
+        _ => "WoW Forever",
+    }
+}
+
+fn flavor_url_slug(flavor: &str) -> &'static str {
+    match flavor {
+        "forever" => "forever",
+        "tbc" => "tbc",
+        "mop" => "mop",
+        "classic" => "classic",
+        "retail" => "retail",
+        _ => "forever",
+    }
+}
+
+fn forum_host_for_region(region: &str) -> &'static str {
+    if region.eq_ignore_ascii_case("eu") {
+        EU_FORUM_HOST
+    } else {
+        US_FORUM_HOST
+    }
+}
+
+fn forum_base_for_region(region: &str) -> String {
+    format!("{}/en/wow", forum_host_for_region(region))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewsPostSummary {
     pub post_id: i64,
+    pub region: String,
     pub slug: String,
     pub flavor: String,
     pub category_id: i64,
@@ -58,6 +136,7 @@ pub struct NewsPostSummary {
     pub reply_count: i64,
     pub is_pinned: bool,
     pub published_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +151,7 @@ pub struct NewsPostDetail {
 #[serde(rename_all = "camelCase")]
 pub struct NewsFeedResponse {
     pub flavor: String,
+    pub region: String,
     pub total: i64,
     pub posts: Vec<NewsPostSummary>,
 }
@@ -80,27 +160,48 @@ pub struct NewsFeedResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ListNewsQuery {
     pub flavor: Option<String>,
+    pub region: Option<String>,
     pub badge: Option<String>,
     pub q: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
 
-/// Maps Blizzard Discourse category IDs + topic title keywords to LiteForge's 5 game releases.
-pub fn classify_flavor_and_category(category_id: i64, title: &str, excerpt: &str) -> (&'static str, &'static str) {
+/// Maps Blizzard Discourse category IDs + topic title keywords to LiteForge's 5 game releases,
+/// aware of US vs EU category ID differences.
+pub fn classify_flavor_and_category(
+    region: &str,
+    category_id: i64,
+    title: &str,
+    excerpt: &str,
+) -> (&'static str, &'static str) {
     let t = title.to_ascii_lowercase();
     let ex = excerpt.to_ascii_lowercase();
 
-    match category_id {
-        346 | 347 | 348 | 352 => return ("forever", "WoW Forever"),
-        355 => return ("forever", "WoW Forever PTR"),
-        335 => return ("tbc", "Burning Crusade"),
-        354 => return ("tbc", "Burning Crusade PTR"),
-        254 => return ("mop", "Mists of Pandaria"),
-        172 | 197 | 199 | 200 | 201 => return ("classic", "Classic Era"),
-        296 => return ("classic", "Classic Hardcore"),
-        302 => return ("classic", "Season of Discovery"),
-        _ => {}
+    if region.eq_ignore_ascii_case("eu") {
+        match category_id {
+            359 | 360 | 361 => return ("forever", "WoW Forever"),
+            367 => return ("forever", "WoW Forever PTR"),
+            348 => return ("tbc", "Burning Crusade"),
+            366 => return ("tbc", "Burning Crusade PTR"),
+            288 => return ("mop", "Mists of Pandaria"),
+            249 | 250 | 251 | 265 => return ("classic", "Classic Era"),
+            311 => return ("classic", "Classic Hardcore"),
+            317 => return ("classic", "Season of Discovery"),
+            _ => {}
+        }
+    } else {
+        match category_id {
+            346 | 347 | 348 | 352 => return ("forever", "WoW Forever"),
+            355 => return ("forever", "WoW Forever PTR"),
+            335 => return ("tbc", "Burning Crusade"),
+            354 => return ("tbc", "Burning Crusade PTR"),
+            254 => return ("mop", "Mists of Pandaria"),
+            172 | 197 | 199 | 200 | 201 => return ("classic", "Classic Era"),
+            296 => return ("classic", "Classic Hardcore"),
+            302 => return ("classic", "Season of Discovery"),
+            _ => {}
+        }
     }
 
     if t.contains("forever") || ex.contains("wow forever") || ex.contains("wow: forever") {
@@ -125,28 +226,40 @@ pub fn classify_flavor_and_category(category_id: i64, title: &str, excerpt: &str
         return ("classic", "Classic Era");
     }
 
-    let label = match category_id {
-        23 | 351 | 353 => "Retail PTR",
-        20 => "Retail PvP",
-        174 => "Class Tuning",
-        36..=42 | 333 | 344 => "Retail Gameplay",
-        12 => "Support & Service",
-        _ => "Retail",
+    let label = if region.eq_ignore_ascii_case("eu") {
+        match category_id {
+            21 | 364 | 365 => "Retail PTR",
+            18 => "Retail PvP",
+            30 => "Class Tuning",
+            47 => "Retail Gameplay",
+            10 => "Support & Service",
+            _ => "Retail",
+        }
+    } else {
+        match category_id {
+            23 | 351 | 353 => "Retail PTR",
+            20 => "Retail PvP",
+            174 => "Class Tuning",
+            36..=42 | 333 | 344 => "Retail Gameplay",
+            12 => "Support & Service",
+            _ => "Retail",
+        }
     };
     ("retail", label)
 }
 
-pub fn classify_post_badge(category_id: i64, title: &str) -> &'static str {
+pub fn classify_post_badge(region: &str, category_id: i64, title: &str) -> &'static str {
     let t = title.to_ascii_lowercase();
+    let is_ptr_cat = if region.eq_ignore_ascii_case("eu") {
+        matches!(category_id, 21 | 364 | 365 | 366 | 367)
+    } else {
+        matches!(category_id, 23 | 351 | 353 | 354 | 355)
+    };
     if t.contains("hotfix") {
         "Hotfixes"
     } else if t.contains("patch") || t.contains("release notes") || t.contains("update notes") {
         "Patch Notes"
-    } else if matches!(category_id, 23 | 351 | 353 | 354 | 355)
-        || t.contains("ptr")
-        || t.contains("test realm")
-        || t.contains("beta")
-    {
+    } else if is_ptr_cat || t.contains("ptr") || t.contains("test realm") || t.contains("beta") {
         "PTR"
     } else if t.contains("letter from")
         || t.contains("podcast")
@@ -161,7 +274,7 @@ pub fn classify_post_badge(category_id: i64, title: &str) -> &'static str {
     }
 }
 
-fn slugify_news(title: &str, post_id: i64) -> String {
+fn slugify_news(region: &str, title: &str, post_id: i64) -> String {
     let mut base = String::new();
     let mut prev_dash = false;
     for ch in title.trim().to_ascii_lowercase().chars() {
@@ -177,30 +290,67 @@ fn slugify_news(title: &str, post_id: i64) -> String {
         }
     }
     let clean = base.trim_matches('-');
-    if clean.is_empty() {
-        format!("blue-post-{}", post_id)
+    let prefix = if region.eq_ignore_ascii_case("eu") {
+        "eu-"
     } else {
-        format!("{}-{}", clean, post_id)
+        ""
+    };
+    if clean.is_empty() {
+        format!("{}blue-post-{}", prefix, post_id)
+    } else {
+        format!("{}{}-{}", prefix, clean, post_id)
     }
 }
 
-fn normalize_avatar_url(tpl: &str) -> String {
+fn normalize_avatar_url(region: &str, tpl: &str) -> String {
     let trimmed = tpl.trim();
     if trimmed.is_empty() {
         return String::new();
     }
+    let host = forum_host_for_region(region);
+    let base = forum_base_for_region(region);
     let sized = trimmed.replace("{size}", "96");
     if sized.starts_with("https://") {
         sized
     } else if sized.starts_with("//") {
         format!("https:{}", sized)
     } else if sized.starts_with("/en/wow/") {
-        format!("https://us.forums.blizzard.com{}", sized)
+        format!("{}{}", host, sized)
     } else if sized.starts_with('/') {
-        format!("{}{}", BLIZZARD_FORUM_BASE, sized)
+        format!("{}{}", base, sized)
     } else {
         sized
     }
+}
+
+/// Deterministic SHA-256 fingerprint of an article's visible content, used to detect real
+/// updates for RSS `<pubDate>` and in-place Discord webhook message edits.
+pub fn compute_news_content_hash(
+    title: &str,
+    badge: &str,
+    excerpt: &str,
+    body_html: &str,
+    author_name: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(title.trim().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(badge.trim().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(author_name.trim().as_bytes());
+    hasher.update(b"\n");
+    if !body_html.trim().is_empty() {
+        hasher.update(body_html.trim().as_bytes());
+    } else {
+        hasher.update(excerpt.trim().as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
 }
 
 /// Parses ISO-8601 timestamps like `2026-12-19T01:26:25.028Z` into Unix seconds without extra crates.
@@ -225,6 +375,86 @@ pub fn parse_iso8601_to_unix(iso: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
     Some(days * 86_400 + hour * 3600 + min * 60 + sec)
+}
+
+/// Formats Unix epoch seconds into RFC 2822 UTC date string for RSS 2.0 `<pubDate>` / `<lastBuildDate>`.
+pub fn format_rfc2822_utc(unix_secs: i64) -> String {
+    let secs = unix_secs.max(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+
+    // Civil date from days since 1970-01-01 (Howard Hinnant algorithm)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+
+    // 1970-01-01 was Thursday (index 4 in Sun=0..Sat=6)
+    const WD: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MO: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let wday = WD[((days + 4).rem_euclid(7)) as usize];
+    let mon = MO[(month - 1).clamp(0, 11) as usize];
+    format!(
+        "{}, {:02} {} {:04} {:02}:{:02}:{:02} +0000",
+        wday, day, mon, year, hour, min, sec
+    )
+}
+
+/// Formats Unix epoch seconds into ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`) for Discord embed timestamps.
+fn format_iso8601_utc(unix_secs: i64) -> String {
+    let secs = unix_secs.max(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, month, day, hour, min, sec
+    )
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() && c != '\n' && c != '\r' && c != '\t' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn cdata_safe(s: &str) -> String {
+    s.replace("]]>", "]]]]><![CDATA[>")
 }
 
 fn clean_excerpt_text(raw: &str) -> String {
@@ -260,17 +490,17 @@ fn clean_excerpt_text(raw: &str) -> String {
 }
 
 /// Strict server-side sanitizer for Discourse `cooked` HTML:
-/// - Strips `<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<input>`, `<button>` blocks and all `on*=` attributes / `javascript:` URIs.
-/// - Rewrites protocol-relative `//...` and forum-relative `/...` URLs to `https://...` so CSP & HTTPS-only succeed cleanly.
-pub fn sanitize_blue_post_html(raw: &str) -> String {
-    // Normalize protocol-relative & Blizzard forum-relative links/images before allowlist sanitization
+/// - Strips dangerous tags/attributes/URIs via `security::sanitize_untrusted_html`.
+/// - Rewrites protocol-relative `//...` and forum-relative `/...` URLs using the post's regional Blizzard host.
+pub fn sanitize_blue_post_html(region: &str, raw: &str) -> String {
+    let base = forum_base_for_region(region);
     let normalized = raw
         .replace("src=\"//", "src=\"https://")
         .replace("href=\"//", "href=\"https://")
-        .replace("src=\"/en/wow/", "src=\"https://us.forums.blizzard.com/en/wow/")
-        .replace("href=\"/en/wow/", "href=\"https://us.forums.blizzard.com/en/wow/")
-        .replace("href=\"/t/", "href=\"https://us.forums.blizzard.com/en/wow/t/")
-        .replace("href=\"/u/", "href=\"https://us.forums.blizzard.com/en/wow/u/");
+        .replace("src=\"/en/wow/", &format!("src=\"{}/", base))
+        .replace("href=\"/en/wow/", &format!("href=\"{}/", base))
+        .replace("href=\"/t/", &format!("href=\"{}/t/", base))
+        .replace("href=\"/u/", &format!("href=\"{}/u/", base));
 
     crate::security::sanitize_untrusted_html(&normalized)
 }
@@ -387,8 +617,13 @@ struct DiscourseTopicStreamPost {
     avatar_template: String,
 }
 
-async fn fetch_single_post_cooked(http: &reqwest::Client, post_id: i64) -> Option<String> {
-    let url = format!("{}/posts/{}.json", BLIZZARD_FORUM_BASE, post_id);
+async fn fetch_single_post_cooked(
+    http: &reqwest::Client,
+    region: &str,
+    post_id: i64,
+) -> Option<String> {
+    let base = forum_base_for_region(region);
+    let url = format!("{}/posts/{}.json", base, post_id);
     let resp = http
         .get(&url)
         .header("Accept", "application/json")
@@ -400,22 +635,29 @@ async fn fetch_single_post_cooked(http: &reqwest::Client, post_id: i64) -> Optio
     }
     let parsed: DiscourseSinglePost = resp.json().await.ok()?;
     if parsed.id == post_id && !parsed.cooked.trim().is_empty() {
-        Some(sanitize_blue_post_html(&parsed.cooked))
+        Some(sanitize_blue_post_html(region, &parsed.cooked))
     } else {
         None
     }
 }
 
-/// Syncs official Blue Posts from Blizzard's Blue Tracker + per-flavor official pinned topics.
-pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
-    let mut before_id: Option<i64> = None;
-    let mut to_hydrate_ids: Vec<i64> = Vec::new();
+async fn sync_blizzard_blue_posts_for_region(state: &Arc<AppState>, region: &str) {
+    let forum_base = forum_base_for_region(region);
+    let tracker_url = format!("{}/groups/blizzard-tracker/posts.json", forum_base);
+    let category_feeds = if region.eq_ignore_ascii_case("eu") {
+        FLAVOR_CATEGORY_FEEDS_EU
+    } else {
+        FLAVOR_CATEGORY_FEEDS_US
+    };
 
-    // 1. Poll 4 pages of the global Blizzard Blue Tracker (~100 recent Blue Posts)
+    let mut before_id: Option<i64> = None;
+    let mut to_hydrate: Vec<(i64, String, String, String, String)> = Vec::new();
+
+    // 1. Poll 4 pages of the regional Blizzard Blue Tracker (~100 recent Blue Posts)
     for page in 0..4 {
         let url = match before_id {
-            Some(bid) => format!("{}?before={}", BLUE_TRACKER_URL, bid),
-            None => BLUE_TRACKER_URL.to_string(),
+            Some(bid) => format!("{}?before={}", tracker_url, bid),
+            None => tracker_url.clone(),
         };
         let Ok(resp) = state
             .http
@@ -443,24 +685,36 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
             }
             let excerpt = clean_excerpt_text(&p.excerpt);
             let (flavor, cat_label) =
-                classify_flavor_and_category(p.category_id, &p.topic_title, &excerpt);
-            let badge = classify_post_badge(p.category_id, &p.topic_title);
+                classify_flavor_and_category(region, p.category_id, &p.topic_title, &excerpt);
+            let badge = classify_post_badge(region, p.category_id, &p.topic_title);
             let pub_ts = parse_iso8601_to_unix(&p.created_at).unwrap_or_else(now_secs);
             let src_url = if p.url.starts_with("http") {
                 p.url.clone()
             } else {
-                format!("{}{}", BLIZZARD_FORUM_BASE, p.url)
+                format!("{}{}", forum_base, p.url)
             };
             let role = p
                 .user_title
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("Community Manager");
-            let avatar = normalize_avatar_url(&p.avatar_template);
-            let slug = slugify_news(&p.topic_title, p.id);
-            let cooked = p.cooked.as_deref().map(sanitize_blue_post_html).unwrap_or_default();
+            let avatar = normalize_avatar_url(region, &p.avatar_template);
+            let slug = slugify_news(region, &p.topic_title, p.id);
+            let cooked = p
+                .cooked
+                .as_deref()
+                .map(|c| sanitize_blue_post_html(region, c))
+                .unwrap_or_default();
+            let content_hash = compute_news_content_hash(
+                &p.topic_title,
+                badge,
+                &excerpt,
+                &cooked,
+                &p.username,
+            );
 
             crate::pg_queries::upsert_news_post(
+                region,
                 p.id,
                 &slug,
                 flavor,
@@ -478,21 +732,28 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
                 &src_url,
                 (p.posts_count - 1).max(0) as i32,
                 false,
-                pub_ts as i64,
-                now_secs() as i64,
+                pub_ts,
+                now_secs(),
+                &content_hash,
             )
             .await;
 
             // Pre-hydrate full article HTML for the top posts on page 0
-            if page == 0 && idx < 14 && !crate::pg_queries::has_news_body(p.id).await {
-                to_hydrate_ids.push(p.id);
+            if page == 0 && idx < 12 && !crate::pg_queries::has_news_body(region, p.id).await {
+                to_hydrate.push((
+                    p.id,
+                    p.topic_title.clone(),
+                    badge.to_string(),
+                    excerpt,
+                    p.username.clone(),
+                ));
             }
         }
     }
 
-    // 2. Poll pinned/official announcement topics in each game release's dedicated forum category
-    for &(cat_id, default_flavor, cat_label) in FLAVOR_CATEGORY_FEEDS {
-        let cat_url = format!("{}/c/{}.json", BLIZZARD_FORUM_BASE, cat_id);
+    // 2. Poll pinned/official announcement topics in each game release's dedicated regional forum category
+    for &(cat_id, default_flavor, cat_label) in category_feeds {
+        let cat_url = format!("{}/c/{}.json", forum_base, cat_id);
         let Ok(resp) = state
             .http
             .get(&cat_url)
@@ -513,9 +774,7 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
         };
 
         for topic in topic_list.topics.into_iter().take(12) {
-            if topic.title.trim().is_empty()
-                || topic.title.starts_with("About the ")
-            {
+            if topic.title.trim().is_empty() || topic.title.starts_with("About the ") {
                 continue;
             }
             let op_uid = topic.posters.first().and_then(|p| p.user_id);
@@ -536,12 +795,11 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
                 continue;
             }
 
-            // Fetch topic JSON once if not already stored by topic_id
-            if crate::pg_queries::has_news_topic_body(topic.id).await {
+            if crate::pg_queries::has_news_topic_body(region, topic.id).await {
                 continue;
             }
 
-            let topic_url = format!("{}/t/{}.json", BLIZZARD_FORUM_BASE, topic.id);
+            let topic_url = format!("{}/t/{}.json", forum_base, topic.id);
             let Ok(t_resp) = state
                 .http
                 .get(&topic_url)
@@ -573,19 +831,27 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
                 .chars()
                 .take(280)
                 .collect::<String>();
-            let badge = classify_post_badge(cat_id as i64, &topic.title);
+            let badge = classify_post_badge(region, cat_id as i64, &topic.title);
             let pub_ts = parse_iso8601_to_unix(&topic.created_at).unwrap_or_else(now_secs);
-            let src_url = format!("{}/t/{}/{}/1", BLIZZARD_FORUM_BASE, topic.slug, topic.id);
+            let src_url = format!("{}/t/{}/{}/1", forum_base, topic.slug, topic.id);
             let role = first_post
                 .user_title
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("Blizzard Entertainment");
-            let avatar = normalize_avatar_url(&first_post.avatar_template);
+            let avatar = normalize_avatar_url(region, &first_post.avatar_template);
 
-            let slug = slugify_news(&topic.title, first_post.id);
-            let cooked = sanitize_blue_post_html(&first_post.cooked);
+            let slug = slugify_news(region, &topic.title, first_post.id);
+            let cooked = sanitize_blue_post_html(region, &first_post.cooked);
+            let content_hash = compute_news_content_hash(
+                &topic.title,
+                badge,
+                &excerpt,
+                &cooked,
+                &first_post.username,
+            );
             crate::pg_queries::upsert_news_post(
+                region,
                 first_post.id,
                 &slug,
                 default_flavor,
@@ -603,19 +869,36 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
                 &src_url,
                 (topic.posts_count - 1).max(0) as i32,
                 topic.pinned,
-                pub_ts as i64,
-                now_secs() as i64,
+                pub_ts,
+                now_secs(),
+                &content_hash,
             )
             .await;
         }
     }
 
     // 3. Hydrate full HTML bodies for top recent Blue Tracker posts
-    for pid in to_hydrate_ids.into_iter().take(16) {
-        if let Some(cooked_clean) = fetch_single_post_cooked(&state.http, pid).await {
-            let _ = crate::pg_queries::update_news_body_html(pid, &cooked_clean).await;
+    for (pid, title, badge, excerpt, author) in to_hydrate.into_iter().take(12) {
+        if let Some(cooked_clean) = fetch_single_post_cooked(&state.http, region, pid).await {
+            let hash = compute_news_content_hash(&title, &badge, &excerpt, &cooked_clean, &author);
+            let _ = crate::pg_queries::update_news_body_html(
+                region,
+                pid,
+                &cooked_clean,
+                &hash,
+                now_secs(),
+            )
+            .await;
         }
     }
+}
+
+/// Syncs official Blue Posts from BOTH US and EU Blizzard forums, then dispatches
+/// in-place Discord channel webhook updates for any subscribed feeds.
+pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
+    sync_blizzard_blue_posts_for_region(state, "us").await;
+    sync_blizzard_blue_posts_for_region(state, "eu").await;
+    sync_all_discord_news_feeds(state).await;
 }
 
 impl DiscourseTrackerPost {
@@ -633,20 +916,18 @@ pub fn spawn_background_news_poller(state: Arc<AppState>) {
     });
 }
 
+// ============================================================================
+// HTTP Handlers: News JSON & Detail
+// ============================================================================
+
 pub async fn list_news_posts(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListNewsQuery>,
 ) -> impl IntoResponse {
-    let raw_flavor = q.flavor.as_deref().unwrap_or("forever").trim().to_ascii_lowercase();
-    let flavor = match raw_flavor.as_str() {
-        "all" => "all",
-        "classic" | "classic_era" | "classic-era" => "classic",
-        "tbc" | "bcc" | "anniversary" => "tbc",
-        "mop" => "mop",
-        "retail" => "retail",
-        _ => "forever",
-    };
-    let all_fl = if flavor == "all" { 1i64 } else { 0i64 };
+    let flavor = normalize_news_flavor(q.flavor.as_deref());
+    let region = normalize_news_region(q.region.as_deref());
+    let all_flavors = flavor == "all";
+    let all_regions = region == "all";
 
     let badge = q
         .badge
@@ -656,16 +937,18 @@ pub async fn list_news_posts(
         .unwrap_or("")
         .to_string();
     let search = q.q.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-    let has_search = if search.is_empty() { 0i64 } else { 1i64 };
+    let has_search = !search.is_empty();
     let search_like = format!("%{}%", search);
     let limit = q.limit.unwrap_or(25).clamp(1, 80) as i64;
     let offset = q.offset.unwrap_or(0).min(1000) as i64;
 
     match crate::pg_queries::list_news_posts(
-        all_fl == 1,
+        all_regions,
+        region,
+        all_flavors,
         flavor,
         &badge,
-        has_search == 1,
+        has_search,
         &search_like,
         limit,
         offset,
@@ -673,20 +956,29 @@ pub async fn list_news_posts(
     .await
     {
         Some((total, posts)) => {
-            if total == 0 && badge.is_empty() && has_search == 0 {
+            if total == 0 && badge.is_empty() && !has_search {
                 let st = state.clone();
+                let reg_owned = region.to_string();
                 tokio::spawn(async move {
-                    sync_blizzard_blue_posts(&st).await;
+                    if reg_owned == "all" {
+                        sync_blizzard_blue_posts(&st).await;
+                    } else {
+                        sync_blizzard_blue_posts_for_region(&st, &reg_owned).await;
+                    }
                 });
             }
             (
                 StatusCode::OK,
                 [
-                    (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
-                    (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+                    (
+                        header::CACHE_CONTROL,
+                        "public, max-age=120, stale-while-revalidate=300",
+                    ),
+                    (HeaderName::from_static("x-liteforge-db"), "postgres"),
                 ],
                 Json(NewsFeedResponse {
                     flavor: flavor.to_string(),
+                    region: region.to_string(),
                     total,
                     posts,
                 }),
@@ -695,11 +987,12 @@ pub async fn list_news_posts(
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
             [
-                (axum::http::header::CACHE_CONTROL, "no-store"),
-                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+                (header::CACHE_CONTROL, "no-store"),
+                (HeaderName::from_static("x-liteforge-db"), "postgres"),
             ],
             Json(NewsFeedResponse {
                 flavor: flavor.to_string(),
+                region: region.to_string(),
                 total: 0,
                 posts: Vec::new(),
             }),
@@ -712,46 +1005,65 @@ pub async fn get_news_post_detail(
     AxumPath(id_or_slug): AxumPath<String>,
 ) -> impl IntoResponse {
     let clean = id_or_slug.trim();
-    // Accept either numeric `post_id` or `<slug>-<post_id>`
+    let region_hint = if clean.starts_with("eu-") {
+        Some("eu")
+    } else {
+        None
+    };
     let parsed_id: Option<i64> = clean
         .parse::<i64>()
         .ok()
         .or_else(|| clean.rsplit('-').next().and_then(|tail| tail.parse::<i64>().ok()));
 
     let clean_owned = clean.to_string();
-    let row_opt = crate::pg_queries::get_news_post_detail(parsed_id, &clean_owned).await;
+    let row_opt =
+        crate::pg_queries::get_news_post_detail(parsed_id, region_hint, &clean_owned).await;
 
     let Some((summary, mut body_html, related)) = row_opt else {
         return (
             StatusCode::NOT_FOUND,
             [
-                (axum::http::header::CACHE_CONTROL, "no-store"),
-                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+                (header::CACHE_CONTROL, "no-store"),
+                (HeaderName::from_static("x-liteforge-db"), "postgres"),
             ],
             Json(serde_json::json!({ "error": "Blue post not found" })),
         )
             .into_response();
     };
 
-    // Never block HTTP requests on live Blizzard fetches — serve cached DB content
-    // immediately and hydrate full HTML asynchronously in the background if missing.
     if body_html.trim().is_empty() {
         body_html = format!("<p>{}</p>", summary.excerpt);
         let st = state.clone();
         let pid = summary.post_id;
+        let reg = summary.region.clone();
+        let title = summary.title.clone();
+        let badge = summary.badge.clone();
+        let excerpt = summary.excerpt.clone();
+        let author = summary.author_name.clone();
         tokio::spawn(async move {
-            if let Some(fresh_html) = fetch_single_post_cooked(&st.http, pid).await {
-                let _ = crate::pg_queries::update_news_body_html(pid, &fresh_html).await;
+            if let Some(fresh_html) = fetch_single_post_cooked(&st.http, &reg, pid).await {
+                let hash = compute_news_content_hash(&title, &badge, &excerpt, &fresh_html, &author);
+                let _ = crate::pg_queries::update_news_body_html(
+                    &reg,
+                    pid,
+                    &fresh_html,
+                    &hash,
+                    now_secs(),
+                )
+                .await;
             }
         });
     }
-    body_html = sanitize_blue_post_html(&body_html);
+    body_html = sanitize_blue_post_html(&summary.region, &body_html);
 
     (
         StatusCode::OK,
         [
-            (axum::http::header::CACHE_CONTROL, "public, max-age=120, stale-while-revalidate=300"),
-            (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=120, stale-while-revalidate=300",
+            ),
+            (HeaderName::from_static("x-liteforge-db"), "postgres"),
         ],
         Json(NewsPostDetail {
             post: summary,
@@ -762,62 +1074,968 @@ pub async fn get_news_post_detail(
         .into_response()
 }
 
+// ============================================================================
+// RSS 2.0 News Feeds (`GET /rss.xml`, `/api/v1/news/rss.xml`, `/{flavor}/rss.xml`)
+// ============================================================================
+
+pub fn render_rss_xml(
+    flavor: &str,
+    region: &str,
+    self_url: &str,
+    articles: &[(NewsPostSummary, String, String)],
+) -> String {
+    let reg_label = match region {
+        "eu" => "EU",
+        "all" => "US & EU",
+        _ => "US",
+    };
+    let channel_title = format!(
+        "LiteForge — {} ({}) Blue Tracker & News",
+        flavor_label(flavor),
+        reg_label
+    );
+    let channel_link = if flavor == "all" {
+        format!("{}/", PUBLIC_SITE_BASE)
+    } else {
+        format!("{}/{}", PUBLIC_SITE_BASE, flavor_url_slug(flavor))
+    };
+    let last_build = articles
+        .first()
+        .map(|(p, _, _)| p.updated_at.max(p.published_at))
+        .unwrap_or_else(now_secs);
+
+    let mut xml = String::with_capacity(4096 + articles.len() * 768);
+    xml.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    xml.push('\n');
+    xml.push_str(
+        r#"<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+    );
+    xml.push_str("\n  <channel>\n");
+    xml.push_str(&format!("    <title>{}</title>\n", xml_escape(&channel_title)));
+    xml.push_str(&format!("    <link>{}</link>\n", xml_escape(&channel_link)));
+    xml.push_str(&format!(
+        "    <description>Official World of Warcraft Blue Posts, hotfixes, and patch notes for {} ({}). One item per news article, updated in place as threads evolve.</description>\n",
+        xml_escape(flavor_label(flavor)),
+        xml_escape(reg_label),
+    ));
+    xml.push_str("    <language>en-us</language>\n");
+    xml.push_str(&format!(
+        "    <lastBuildDate>{}</lastBuildDate>\n",
+        format_rfc2822_utc(last_build)
+    ));
+    xml.push_str(&format!(
+        "    <atom:link href=\"{}\" rel=\"self\" type=\"application/rss+xml\" />\n",
+        xml_escape(self_url)
+    ));
+    xml.push_str("    <ttl>10</ttl>\n");
+
+    for (post, body_html, _hash) in articles {
+        let article_url = format!(
+            "{}/{}/news/{}",
+            PUBLIC_SITE_BASE,
+            flavor_url_slug(&post.flavor),
+            post.slug
+        );
+        // Stable per-article GUID so RSS readers update the same item when a thread evolves
+        let guid = format!("liteforge-news:{}:topic:{}", post.region, post.topic_id);
+        let eff_ts = post.updated_at.max(post.published_at);
+        let desc = if post.excerpt.trim().is_empty() {
+            post.title.clone()
+        } else {
+            post.excerpt.clone()
+        };
+        let encoded_html = if !body_html.trim().is_empty() {
+            sanitize_blue_post_html(&post.region, body_html)
+        } else {
+            format!("<p>{}</p>", xml_escape(&desc))
+        };
+
+        xml.push_str("    <item>\n");
+        xml.push_str(&format!("      <title>{}</title>\n", xml_escape(&post.title)));
+        xml.push_str(&format!("      <link>{}</link>\n", xml_escape(&article_url)));
+        xml.push_str(&format!(
+            "      <guid isPermaLink=\"false\">{}</guid>\n",
+            xml_escape(&guid)
+        ));
+        xml.push_str(&format!(
+            "      <pubDate>{}</pubDate>\n",
+            format_rfc2822_utc(eff_ts)
+        ));
+        xml.push_str(&format!(
+            "      <dc:creator>{}</dc:creator>\n",
+            xml_escape(&post.author_name)
+        ));
+        xml.push_str(&format!(
+            "      <category>{}</category>\n",
+            xml_escape(&post.badge)
+        ));
+        xml.push_str(&format!(
+            "      <category>{}</category>\n",
+            xml_escape(&post.region.to_ascii_uppercase())
+        ));
+        xml.push_str(&format!(
+            "      <description>{}</description>\n",
+            xml_escape(&desc)
+        ));
+        xml.push_str(&format!(
+            "      <content:encoded><![CDATA[{}]]></content:encoded>\n",
+            cdata_safe(&encoded_html)
+        ));
+        if !post.source_url.is_empty() {
+            xml.push_str(&format!(
+                "      <comments>{}</comments>\n",
+                xml_escape(&post.source_url)
+            ));
+        }
+        xml.push_str("    </item>\n");
+    }
+
+    xml.push_str("  </channel>\n</rss>\n");
+    xml
+}
+
+async fn build_rss_response(
+    flavor: &str,
+    region: &str,
+    badge: &str,
+    limit: i64,
+    self_path: &str,
+) -> impl IntoResponse {
+    let articles = crate::pg_queries::list_latest_news_articles(
+        region == "all",
+        region,
+        flavor == "all",
+        flavor,
+        badge,
+        limit,
+    )
+    .await
+    .unwrap_or_default();
+
+    let self_url = format!("{}{}", PUBLIC_SITE_BASE, self_path);
+    let xml = render_rss_xml(flavor, region, &self_url, &articles);
+
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/rss+xml; charset=utf-8",
+            ),
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=120, stale-while-revalidate=300",
+            ),
+        ],
+        xml,
+    )
+}
+
+pub async fn serve_news_rss(Query(q): Query<ListNewsQuery>) -> impl IntoResponse {
+    let flavor = normalize_news_flavor(q.flavor.as_deref());
+    let region = normalize_news_region(q.region.as_deref());
+    let badge = q
+        .badge
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .unwrap_or("");
+    let limit = q.limit.unwrap_or(30).clamp(1, 60) as i64;
+    let self_path = format!("/api/v1/news/rss.xml?flavor={}&region={}", flavor, region);
+    build_rss_response(flavor, region, badge, limit, &self_path).await
+}
+
+pub async fn serve_flavor_news_rss(
+    AxumPath(flavor_param): AxumPath<String>,
+    Query(q): Query<ListNewsQuery>,
+) -> impl IntoResponse {
+    let flavor = normalize_news_flavor(Some(&flavor_param));
+    let region = normalize_news_region(q.region.as_deref());
+    let badge = q
+        .badge
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .unwrap_or("");
+    let limit = q.limit.unwrap_or(30).clamp(1, 60) as i64;
+    let self_path = format!("/{}/rss.xml?region={}", flavor_url_slug(flavor), region);
+    build_rss_response(flavor, region, badge, limit, &self_path).await
+}
+
+// ============================================================================
+// Native Discord Channel News Webhook Sync (1 message/article, PATCH in place)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordNewsFeedView {
+    pub id: i64,
+    pub name: String,
+    pub flavor: String,
+    pub region: String,
+    pub webhook_masked: String,
+    pub enabled: bool,
+    pub delivery_count: i64,
+    pub last_synced_at: i64,
+    pub last_error: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDiscordNewsFeedRequest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub flavor: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    pub webhook_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDiscordNewsFeedRequest {
+    pub name: Option<String>,
+    pub flavor: Option<String>,
+    pub region: Option<String>,
+    pub webhook_url: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct DiscordNewsFeedRow {
+    id: i64,
+    flavor: String,
+    region: String,
+    webhook_url: String,
+}
+
+fn mask_discord_webhook(url: &str) -> String {
+    let u = url.trim();
+    if u.is_empty() {
+        return String::new();
+    }
+    if let Some((prefix, _)) = u.rsplit_once('/') {
+        format!("{prefix}/••••••")
+    } else {
+        "••••••".into()
+    }
+}
+
+fn build_discord_news_embed_payload(
+    post: &NewsPostSummary,
+    is_update: bool,
+) -> serde_json::Value {
+    let article_url = format!(
+        "{}/{}/news/{}",
+        PUBLIC_SITE_BASE,
+        flavor_url_slug(&post.flavor),
+        post.slug
+    );
+    let accent_color: u32 = match post.badge.to_ascii_lowercase().as_str() {
+        "hotfixes" => 0xEF4444,
+        "patch notes" => 0xD4A853,
+        "ptr" => 0xA855F7,
+        "developer update" => 0x38BDF8,
+        _ => 0x29B6FF,
+    };
+    let excerpt_clean: String = post.excerpt.trim().chars().take(1200).collect();
+    let mut description = if excerpt_clean.is_empty() {
+        format!("Read the full update on [LiteForge]({}).", article_url)
+    } else if post.excerpt.trim().chars().count() > 1200 {
+        format!("{}…", excerpt_clean)
+    } else {
+        excerpt_clean
+    };
+    if !post.source_url.is_empty() {
+        description.push_str(&format!(
+            "\n\n[Read on LiteForge]({}) · [Official Blizzard Forum]({})",
+            article_url, post.source_url
+        ));
+    } else {
+        description.push_str(&format!("\n\n[Read on LiteForge]({})", article_url));
+    }
+
+    let reg_up = post.region.to_ascii_uppercase();
+    let footer_text = if is_update {
+        format!(
+            "LiteForge · {} · {} · {} · Updated",
+            flavor_label(&post.flavor),
+            reg_up,
+            post.badge
+        )
+    } else {
+        format!(
+            "LiteForge · {} · {} · {}",
+            flavor_label(&post.flavor),
+            reg_up,
+            post.badge
+        )
+    };
+    let eff_ts = post.updated_at.max(post.published_at);
+
+    let mut author_obj = serde_json::json!({
+        "name": format!("{} ({})", post.author_name, post.author_role),
+    });
+    if !post.author_avatar.is_empty() {
+        author_obj["icon_url"] = serde_json::json!(post.author_avatar);
+    }
+
+    serde_json::json!({
+        "username": "LiteForge Blue Tracker",
+        "allowed_mentions": { "parse": [] },
+        "embeds": [
+            {
+                "title": post.title.chars().take(250).collect::<String>(),
+                "url": article_url,
+                "description": description,
+                "color": accent_color,
+                "author": author_obj,
+                "footer": { "text": footer_text },
+                "timestamp": format_iso8601_utc(eff_ts),
+            }
+        ]
+    })
+}
+
+async fn sync_single_discord_news_feed(
+    state: &Arc<AppState>,
+    feed: &DiscordNewsFeedRow,
+) -> (usize, usize, Option<String>) {
+    let Some(client) = crate::pg::get_client().await else {
+        return (0, 0, Some("Database unavailable".into()));
+    };
+
+    let articles = crate::pg_queries::list_latest_news_articles(
+        feed.region == "all",
+        &feed.region,
+        feed.flavor == "all",
+        &feed.flavor,
+        "",
+        15,
+    )
+    .await
+    .unwrap_or_default();
+
+    if articles.is_empty() {
+        let now = now_secs();
+        let _ = client
+            .execute(
+                "UPDATE news_discord_feeds SET last_synced_at = $2, last_error = '' WHERE id = $1",
+                &[&feed.id, &now],
+            )
+            .await;
+        return (0, 0, None);
+    }
+
+    // Load existing deliveries for this feed so we know which articles to POST vs PATCH in place.
+    let existing_rows = client
+        .query(
+            "SELECT article_key, discord_message_id, content_hash
+             FROM news_discord_deliveries
+             WHERE feed_id = $1",
+            &[&feed.id],
+        )
+        .await
+        .unwrap_or_default();
+    let is_first_sync = existing_rows.is_empty();
+    let mut existing: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::with_capacity(existing_rows.len());
+    for r in existing_rows {
+        existing.insert(r.get(0), (r.get(1), r.get(2)));
+    }
+
+    // On first sync for a brand-new feed, cap initial posts to the 3 newest articles so we
+    // don't flood the Discord channel with historical posts. Afterwards, check all 15 recent.
+    let mut candidates: Vec<&(NewsPostSummary, String, String)> = if is_first_sync {
+        articles.iter().take(3).collect()
+    } else {
+        articles.iter().collect()
+    };
+    // Post oldest-to-newest so channel chronological order matches publication order.
+    candidates.reverse();
+
+    let webhook_base = feed.webhook_url.trim().trim_end_matches('/');
+    let mut posted = 0usize;
+    let mut edited = 0usize;
+    let mut last_err: Option<String> = None;
+
+    for (post, body_html, stored_hash) in candidates {
+        let article_key = format!("{}:topic:{}", post.region, post.topic_id);
+        let eff_hash = if stored_hash.trim().is_empty() {
+            compute_news_content_hash(
+                &post.title,
+                &post.badge,
+                &post.excerpt,
+                body_html,
+                &post.author_name,
+            )
+        } else {
+            stored_hash.clone()
+        };
+
+        if let Some((msg_id, prev_hash)) = existing.get(&article_key) {
+            if prev_hash == &eff_hash {
+                continue;
+            }
+            // Article changed: PATCH the existing Discord message in place!
+            let patch_url = format!("{}/messages/{}", webhook_base, msg_id);
+            let payload = build_discord_news_embed_payload(post, true);
+            match state.http.patch(&patch_url).json(&payload).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let now = now_secs();
+                    let _ = client
+                        .execute(
+                            "UPDATE news_discord_deliveries
+                             SET post_id = $3, content_hash = $4, updated_at = $5
+                             WHERE feed_id = $1 AND article_key = $2",
+                            &[&feed.id, &article_key, &post.post_id, &eff_hash, &now],
+                        )
+                        .await;
+                    edited += 1;
+                }
+                Ok(resp) if resp.status() == StatusCode::NOT_FOUND => {
+                    // Message was manually deleted in Discord — drop delivery row so it isn't retried endlessly.
+                    let _ = client
+                        .execute(
+                            "DELETE FROM news_discord_deliveries WHERE feed_id = $1 AND article_key = $2",
+                            &[&feed.id, &article_key],
+                        )
+                        .await;
+                }
+                Ok(resp) => {
+                    last_err = Some(format!("Discord PATCH HTTP {}", resp.status().as_u16()));
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(format!("Discord PATCH error: {}", e));
+                    break;
+                }
+            }
+        } else {
+            // Brand new article: POST 1 message with `?wait=true` and persist its Discord message ID.
+            let post_url = format!("{}?wait=true", webhook_base);
+            let payload = build_discord_news_embed_payload(post, false);
+            match state.http.post(&post_url).json(&payload).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(body_json) = resp.json::<serde_json::Value>().await {
+                        if let Some(msg_id) = body_json.get("id").and_then(|v| v.as_str()) {
+                            let now = now_secs();
+                            let _ = client
+                                .execute(
+                                    "INSERT INTO news_discord_deliveries (
+                                        feed_id, article_key, post_id, discord_message_id,
+                                        content_hash, posted_at, updated_at
+                                     ) VALUES ($1,$2,$3,$4,$5,$6,$6)
+                                     ON CONFLICT (feed_id, article_key) DO UPDATE SET
+                                        post_id = EXCLUDED.post_id,
+                                        discord_message_id = EXCLUDED.discord_message_id,
+                                        content_hash = EXCLUDED.content_hash,
+                                        updated_at = EXCLUDED.updated_at",
+                                    &[
+                                        &feed.id,
+                                        &article_key,
+                                        &post.post_id,
+                                        &msg_id,
+                                        &eff_hash,
+                                        &now,
+                                    ],
+                                )
+                                .await;
+                            posted += 1;
+                        }
+                    }
+                }
+                Ok(resp) => {
+                    last_err = Some(format!("Discord POST HTTP {}", resp.status().as_u16()));
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(format!("Discord POST error: {}", e));
+                    break;
+                }
+            }
+        }
+
+        // Polite pacing for Discord webhook rate limits
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+
+    let now = now_secs();
+    let err_str = last_err.as_deref().unwrap_or("");
+    let _ = client
+        .execute(
+            "UPDATE news_discord_feeds SET last_synced_at = $2, last_error = $3 WHERE id = $1",
+            &[&feed.id, &now, &err_str],
+        )
+        .await;
+
+    (posted, edited, last_err)
+}
+
+pub async fn sync_all_discord_news_feeds(state: &Arc<AppState>) {
+    let Some(client) = crate::pg::get_client().await else {
+        return;
+    };
+    let rows = client
+        .query(
+            "SELECT id, flavor, region, webhook_url
+             FROM news_discord_feeds
+             WHERE enabled = TRUE
+             ORDER BY id ASC
+             LIMIT 100",
+            &[],
+        )
+        .await
+        .unwrap_or_default();
+
+    for r in rows {
+        let feed = DiscordNewsFeedRow {
+            id: r.get(0),
+            flavor: r.get(1),
+            region: r.get(2),
+            webhook_url: r.get(3),
+        };
+        if !crate::guild_ops::is_valid_discord_webhook(&feed.webhook_url)
+            || feed.webhook_url.trim().is_empty()
+        {
+            continue;
+        }
+        let _ = sync_single_discord_news_feed(state, &feed).await;
+    }
+}
+
+pub async fn list_my_discord_news_feeds(
+    State(_state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net to manage Discord news webhooks." })),
+        )
+            .into_response();
+    };
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let rows = client
+        .query(
+            "SELECT f.id, f.name, f.flavor, f.region, f.webhook_url, f.enabled,
+                    f.last_synced_at, f.last_error, f.created_at,
+                    COALESCE((SELECT COUNT(*)::BIGINT FROM news_discord_deliveries d WHERE d.feed_id = f.id), 0)
+             FROM news_discord_feeds f
+             WHERE f.owner_user_id = $1
+             ORDER BY f.created_at DESC
+             LIMIT 25",
+            &[&user.id],
+        )
+        .await
+        .unwrap_or_default();
+
+    let feeds: Vec<DiscordNewsFeedView> = rows
+        .into_iter()
+        .map(|r| {
+            let raw_url: String = r.get(4);
+            DiscordNewsFeedView {
+                id: r.get(0),
+                name: r.get(1),
+                flavor: r.get(2),
+                region: r.get(3),
+                webhook_masked: mask_discord_webhook(&raw_url),
+                enabled: r.get(5),
+                last_synced_at: r.get(6),
+                last_error: r.get(7),
+                created_at: r.get(8),
+                delivery_count: r.get(9),
+            }
+        })
+        .collect();
+
+    (StatusCode::OK, Json(serde_json::json!({ "feeds": feeds }))).into_response()
+}
+
+pub async fn create_discord_news_feed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateDiscordNewsFeedRequest>,
+) -> impl IntoResponse {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in with Battle.net to connect a Discord channel." })),
+        )
+            .into_response();
+    };
+    let webhook_url = req.webhook_url.trim().to_string();
+    if webhook_url.is_empty() || !crate::guild_ops::is_valid_discord_webhook(&webhook_url) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Enter a valid Discord webhook URL (https://discord.com/api/webhooks/...)."
+            })),
+        )
+            .into_response();
+    }
+    let flavor = normalize_news_flavor(req.flavor.as_deref()).to_string();
+    let region = normalize_news_region(req.region.as_deref()).to_string();
+    let name: String = req.name.trim().chars().take(60).collect();
+    let display_name = if name.is_empty() {
+        format!("{} ({})", flavor_label(&flavor), region.to_ascii_uppercase())
+    } else {
+        name
+    };
+
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let count: i64 = client
+        .query_one(
+            "SELECT COUNT(*)::BIGINT FROM news_discord_feeds WHERE owner_user_id = $1",
+            &[&user.id],
+        )
+        .await
+        .map(|r| r.get(0))
+        .unwrap_or(0);
+    if count >= 10 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Maximum of 10 Discord news webhooks per account." })),
+        )
+            .into_response();
+    }
+
+    let now = now_secs();
+    let row = match client
+        .query_one(
+            "INSERT INTO news_discord_feeds (
+                owner_user_id, name, flavor, region, webhook_url, enabled,
+                last_synced_at, last_error, created_at, updated_at
+             ) VALUES ($1,$2,$3,$4,$5,TRUE,0,'',$6,$6)
+             RETURNING id",
+            &[&user.id, &display_name, &flavor, &region, &webhook_url, &now],
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Failed saving feed: {}", crate::pg::fmt_pg_err(&e)) })),
+            )
+                .into_response();
+        }
+    };
+    let id: i64 = row.get(0);
+
+    // Kick off initial sync immediately in the background
+    let st = state.clone();
+    let feed_row = DiscordNewsFeedRow {
+        id,
+        flavor: flavor.clone(),
+        region: region.clone(),
+        webhook_url: webhook_url.clone(),
+    };
+    tokio::spawn(async move {
+        let _ = sync_single_discord_news_feed(&st, &feed_row).await;
+    });
+
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "feed": DiscordNewsFeedView {
+                id,
+                name: display_name,
+                flavor,
+                region,
+                webhook_masked: mask_discord_webhook(&webhook_url),
+                enabled: true,
+                delivery_count: 0,
+                last_synced_at: 0,
+                last_error: String::new(),
+                created_at: now,
+            }
+        })),
+    )
+        .into_response()
+}
+
+pub async fn update_discord_news_feed(
+    State(_state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(feed_id): AxumPath<i64>,
+    Json(req): Json<UpdateDiscordNewsFeedRequest>,
+) -> impl IntoResponse {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(existing) = client
+        .query_opt(
+            "SELECT name, flavor, region, webhook_url, enabled
+             FROM news_discord_feeds
+             WHERE id = $1 AND owner_user_id = $2",
+            &[&feed_id, &user.id],
+        )
+        .await
+        .ok()
+        .flatten()
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Discord news feed not found." })),
+        )
+            .into_response();
+    };
+
+    let name: String = req
+        .name
+        .map(|s| s.trim().chars().take(60).collect())
+        .filter(|s: &String| !s.is_empty())
+        .unwrap_or_else(|| existing.get(0));
+    let flavor = req
+        .flavor
+        .as_deref()
+        .map(|s| normalize_news_flavor(Some(s)).to_string())
+        .unwrap_or_else(|| existing.get(1));
+    let region = req
+        .region
+        .as_deref()
+        .map(|s| normalize_news_region(Some(s)).to_string())
+        .unwrap_or_else(|| existing.get(2));
+    let webhook_url = match req.webhook_url.as_deref().map(str::trim) {
+        Some(u) if !u.is_empty() => {
+            if !crate::guild_ops::is_valid_discord_webhook(u) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "Invalid Discord webhook URL." })),
+                )
+                    .into_response();
+            }
+            u.to_string()
+        }
+        _ => existing.get(3),
+    };
+    let enabled: bool = req.enabled.unwrap_or_else(|| existing.get(4));
+    let now = now_secs();
+
+    let _ = client
+        .execute(
+            "UPDATE news_discord_feeds
+             SET name = $3, flavor = $4, region = $5, webhook_url = $6, enabled = $7, updated_at = $8
+             WHERE id = $1 AND owner_user_id = $2",
+            &[&feed_id, &user.id, &name, &flavor, &region, &webhook_url, &enabled, &now],
+        )
+        .await;
+
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+pub async fn delete_discord_news_feed(
+    State(_state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(feed_id): AxumPath<i64>,
+) -> impl IntoResponse {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let deleted = client
+        .execute(
+            "DELETE FROM news_discord_feeds WHERE id = $1 AND owner_user_id = $2",
+            &[&feed_id, &user.id],
+        )
+        .await
+        .unwrap_or(0);
+    if deleted == 0 {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Discord news feed not found." })),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+pub async fn trigger_discord_news_feed_sync(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(feed_id): AxumPath<i64>,
+) -> impl IntoResponse {
+    let Some(user) = crate::pg_auth::authenticate_headers_pg(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Sign in required." })),
+        )
+            .into_response();
+    };
+    let client = match crate::pg::require_client().await {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let Some(row) = client
+        .query_opt(
+            "SELECT id, flavor, region, webhook_url
+             FROM news_discord_feeds
+             WHERE id = $1 AND owner_user_id = $2",
+            &[&feed_id, &user.id],
+        )
+        .await
+        .ok()
+        .flatten()
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Discord news feed not found." })),
+        )
+            .into_response();
+    };
+    let feed = DiscordNewsFeedRow {
+        id: row.get(0),
+        flavor: row.get(1),
+        region: row.get(2),
+        webhook_url: row.get(3),
+    };
+    let (posted, edited, err) = sync_single_discord_news_feed(&state, &feed).await;
+    if let Some(e) = err {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "ok": false,
+                "posted": posted,
+                "edited": edited,
+                "error": e
+            })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "posted": posted,
+            "edited": edited
+        })),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn classifies_blizzard_categories_sanitizes_html_and_stores_blue_posts() {
+    fn classifies_us_and_eu_categories_sanitizes_html_and_renders_rss() {
         assert_eq!(
-            classify_flavor_and_category(347, "A Letter From the WoW Forever Team", ""),
+            classify_flavor_and_category("us", 347, "A Letter From the WoW Forever Team", ""),
             ("forever", "WoW Forever")
         );
         assert_eq!(
-            classify_flavor_and_category(355, "Patch 1.60.2 Test Notes", ""),
+            classify_flavor_and_category("us", 355, "Patch 1.60.2 Test Notes", ""),
             ("forever", "WoW Forever PTR")
         );
         assert_eq!(
-            classify_flavor_and_category(354, "Fury of the Sunwell Raid Testing", ""),
-            ("tbc", "Burning Crusade PTR")
+            classify_flavor_and_category("eu", 360, "Mage Tuning Incoming - 23 December", ""),
+            ("forever", "WoW Forever")
         );
         assert_eq!(
-            classify_flavor_and_category(254, "Throne of Thunder Adjustments", ""),
+            classify_flavor_and_category("eu", 348, "Season 3 Ends on 5 January", ""),
+            ("tbc", "Burning Crusade")
+        );
+        assert_eq!(
+            classify_flavor_and_category("eu", 288, "Throne of Thunder Adjustments", ""),
             ("mop", "Mists of Pandaria")
         );
         assert_eq!(
-            classify_flavor_and_category(172, "Classic Era Realm Maintenance", ""),
+            classify_flavor_and_category("eu", 265, "Classic Era Realm Maintenance", ""),
             ("classic", "Classic Era")
         );
-        assert_eq!(classify_post_badge(347, "Hotfixes: December 18, 2026"), "Hotfixes");
         assert_eq!(
-            classify_post_badge(347, "A Letter From the WoW Forever Team"),
-            "Developer Update"
+            classify_post_badge("us", 347, "Hotfixes: December 18, 2026"),
+            "Hotfixes"
+        );
+        assert_eq!(
+            classify_post_badge("eu", 367, "Upcoming Testing"),
+            "PTR"
         );
 
         let dirty = r#"<p onclick="evil()">We’re thrilled — “WoW Forever’s” next patch… 🔥 <a href="/t/foo/123" title="Kaivax’s note">Thread</a> <img src="//cdn.blizzard.com/a.png" onerror='hack()'/></p><script>alert(1)</script><a href="javascript:evil()">bad</a>"#;
-        let clean = sanitize_blue_post_html(dirty);
-        assert!(!clean.contains("<script"));
-        assert!(!clean.contains("onclick="));
-        assert!(!clean.contains("onerror="));
-        assert!(!clean.contains("javascript:"));
-        assert!(clean.contains("We’re thrilled — “WoW Forever’s” next patch… 🔥"));
-        assert!(clean.contains("https://us.forums.blizzard.com/en/wow/t/foo/123"));
-        assert!(clean.contains("https://cdn.blizzard.com/a.png"));
+        let clean_us = sanitize_blue_post_html("us", dirty);
+        assert!(!clean_us.contains("<script"));
+        assert!(!clean_us.contains("onclick="));
+        assert!(!clean_us.contains("onerror="));
+        assert!(!clean_us.contains("javascript:"));
+        assert!(clean_us.contains("https://us.forums.blizzard.com/en/wow/t/foo/123"));
+        assert!(clean_us.contains("https://cdn.blizzard.com/a.png"));
+
+        let clean_eu = sanitize_blue_post_html("eu", dirty);
+        assert!(clean_eu.contains("https://eu.forums.blizzard.com/en/wow/t/foo/123"));
 
         let ts = parse_iso8601_to_unix("2026-12-19T01:26:25.028Z").unwrap();
         assert!(ts > 1_790_000_000);
+        assert_eq!(format_rfc2822_utc(0), "Thu, 01 Jan 1970 00:00:00 +0000");
 
         assert_eq!(
-            slugify_news("A Letter From the WoW Forever Team", 31387426),
+            slugify_news("us", "A Letter From the WoW Forever Team", 31387426),
             "a-letter-from-the-wow-forever-team-31387426"
         );
         assert_eq!(
-            clean_excerpt_text("<p>Greetings&nbsp; &amp; welcome&hellip;</p>"),
-            "Greetings&nbsp; & welcome…"
+            slugify_news("eu", "Mage Tuning Incoming - 23 December", 6606019),
+            "eu-mage-tuning-incoming-23-december-6606019"
         );
         assert_eq!(
-            normalize_avatar_url("/en/wow/user_avatar/kaivax/{size}/1.png"),
-            "https://us.forums.blizzard.com/en/wow/user_avatar/kaivax/96/1.png"
+            normalize_avatar_url("eu", "/en/wow/user_avatar/kaivax/{size}/1.png"),
+            "https://eu.forums.blizzard.com/en/wow/user_avatar/kaivax/96/1.png"
         );
+
+        let sample = NewsPostSummary {
+            post_id: 6606019,
+            region: "eu".into(),
+            slug: "eu-mage-tuning-incoming-6606019".into(),
+            flavor: "forever".into(),
+            category_id: 360,
+            category_label: "WoW Forever".into(),
+            badge: "Developer Update".into(),
+            topic_id: 653001,
+            post_number: 1,
+            title: "Mage Tuning Incoming - 23 December".into(),
+            excerpt: "Adjusting Arcane & Fire tuning.".into(),
+            has_full_body: true,
+            author_name: "Kaivax".into(),
+            author_role: "Community Manager".into(),
+            author_avatar: String::new(),
+            source_url: "https://eu.forums.blizzard.com/en/wow/t/653001/1".into(),
+            reply_count: 12,
+            is_pinned: false,
+            published_at: 1797960000,
+            updated_at: 1797963600,
+        };
+        let rss = render_rss_xml(
+            "forever",
+            "eu",
+            "https://lite-forge.app/forever/rss.xml?region=eu",
+            &[(sample, "<p>Adjusting Arcane &amp; Fire tuning.</p>".into(), "abc".into())],
+        );
+        assert!(rss.contains("<rss version=\"2.0\""));
+        assert!(rss.contains("<guid isPermaLink=\"false\">liteforge-news:eu:topic:653001</guid>"));
+        assert!(rss.contains("https://lite-forge.app/forever/news/eu-mage-tuning-incoming-6606019"));
+        assert!(rss.contains("WoW Forever (EU) Blue Tracker &amp; News"));
     }
 }
