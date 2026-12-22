@@ -15,11 +15,14 @@ use crate::AppState;
 
 const US_FORUM_HOST: &str = "https://us.forums.blizzard.com";
 const EU_FORUM_HOST: &str = "https://eu.forums.blizzard.com";
+const BLIZZARD_NEWS_HOST: &str = "https://news.blizzard.com";
+const BLIZZARD_NEWS_POST_ID_OFFSET: i64 = 900_000_000;
 const PUBLIC_SITE_BASE: &str = "https://lite-forge.app";
 
 /// Flavor-specific official US forum categories polled alongside the global US Blue Tracker.
 const FLAVOR_CATEGORY_FEEDS_US: &[(u32, &str, &str)] = &[
     (347, "forever", "WoW Forever General"),
+    (352, "forever", "WoW Forever Hotfixes & Issues"),
     (355, "forever", "WoW Forever PTR"),
     (335, "tbc", "Burning Crusade Classic"),
     (354, "tbc", "Burning Crusade PTR"),
@@ -208,6 +211,8 @@ pub fn classify_flavor_and_category(
         return ("forever", "WoW Forever");
     }
     if t.contains("burning crusade")
+        || t.contains("bcca:")
+        || t.contains("bcca ")
         || t.contains("sunwell")
         || t.contains("outland")
         || t.contains("black temple")
@@ -745,10 +750,11 @@ async fn sync_blizzard_blue_posts_for_region(state: &Arc<AppState>, region: &str
     let mut before_id: Option<i64> = None;
     let mut to_hydrate: Vec<(i64, String, String, String, String)> = Vec::new();
 
-    // 1. Poll 4 pages of the regional Blizzard Blue Tracker (~100 recent Blue Posts)
-    for page in 0..4 {
+    // 1. Poll 5 pages of the regional Blizzard Blue Tracker (~100 recent Blue Posts)
+    // NOTE: Blizzard Discourse uses `before_post_id=<id>` (NOT `before=<id>`, which returns HTTP 500).
+    for page in 0..5 {
         let url = match before_id {
-            Some(bid) => format!("{}?before={}", tracker_url, bid),
+            Some(bid) => format!("{}?before_post_id={}", tracker_url, bid),
             None => tracker_url.clone(),
         };
         let Ok(resp) = state
@@ -830,8 +836,11 @@ async fn sync_blizzard_blue_posts_for_region(state: &Arc<AppState>, region: &str
             )
             .await;
 
-            // Pre-hydrate full article HTML for the top posts on page 0
-            if page == 0 && idx < 12 && !crate::pg_queries::has_news_body(region, p.id).await {
+            // Always refresh full article HTML for the newest posts on page 0 so edited
+            // hotfixes / PTR dev notes stay current (and hydrate any uncached posts on later pages).
+            if (page == 0 && idx < 12)
+                || (page <= 2 && !crate::pg_queries::has_news_body(region, p.id).await)
+            {
                 to_hydrate.push((
                     p.id,
                     p.topic_title.clone(),
@@ -969,8 +978,8 @@ async fn sync_blizzard_blue_posts_for_region(state: &Arc<AppState>, region: &str
         }
     }
 
-    // 3. Hydrate full HTML bodies for top recent Blue Tracker posts
-    for (pid, title, badge, excerpt, author) in to_hydrate.into_iter().take(12) {
+    // 3. Hydrate/refresh full HTML bodies for recent Blue Tracker posts
+    for (pid, title, badge, excerpt, author) in to_hydrate.into_iter().take(24) {
         if let Some(cooked_clean) = fetch_single_post_cooked(&state.http, region, pid).await {
             let hash = compute_news_content_hash(&title, &badge, &excerpt, &cooked_clean, &author);
             let _ = crate::pg_queries::update_news_body_html(
@@ -982,6 +991,198 @@ async fn sync_blizzard_blue_posts_for_region(state: &Arc<AppState>, region: &str
             )
             .await;
         }
+    }
+
+    // 4. Sync official Blizzard News blog articles (news.blizzard.com) for this region
+    sync_blizzard_official_news_for_region(state, region).await;
+}
+
+#[derive(Deserialize)]
+struct BlizzardNewsFeedResponse {
+    feed: Option<BlizzardNewsFeedBody>,
+}
+
+#[derive(Deserialize)]
+struct BlizzardNewsFeedBody {
+    #[serde(rename = "contentItems", default)]
+    content_items: Vec<BlizzardNewsContentItem>,
+}
+
+#[derive(Deserialize)]
+struct BlizzardNewsContentItem {
+    properties: Option<BlizzardNewsProperties>,
+}
+
+#[derive(Deserialize)]
+struct BlizzardNewsProperties {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    category: String,
+    #[serde(rename = "lastUpdated", default)]
+    last_updated: String,
+    #[serde(default)]
+    author: String,
+    #[serde(rename = "newsUrl", default)]
+    news_url: String,
+    #[serde(rename = "newsId", default)]
+    news_id: serde_json::Value,
+}
+
+/// Extract the clean `<section class="blog">...</section>` prose from a `news.blizzard.com` HTML page.
+pub fn extract_blizzard_blog_section_html(raw_html: &str) -> Option<String> {
+    let lower = raw_html.to_ascii_lowercase();
+    let start_tag = lower.find("<section class=\"blog\"")?;
+    let content_start = raw_html[start_tag..].find('>')? + start_tag + 1;
+    let tail_lower = &lower[content_start..];
+    let end_rel = tail_lower
+        .find("</section>")
+        .or_else(|| tail_lower.find("</article>"))?;
+    let inner = raw_html[content_start..content_start + end_rel].trim();
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_string())
+    }
+}
+
+async fn fetch_blizzard_news_body_html(
+    http: &reqwest::Client,
+    region: &str,
+    article_url: &str,
+) -> Option<String> {
+    let resp = http
+        .get(article_url)
+        .header("User-Agent", "Mozilla/5.0 (compatible; LiteForge/1.0)")
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let html = resp.text().await.ok()?;
+    let section = extract_blizzard_blog_section_html(&html)?;
+    let clean = sanitize_blue_post_html(region, &section);
+    if clean.trim().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+async fn sync_blizzard_official_news_for_region(state: &Arc<AppState>, region: &str) {
+    let locale = if region.eq_ignore_ascii_case("eu") {
+        "en-gb"
+    } else {
+        "en-us"
+    };
+    let feed_url = format!(
+        "{}/{}/api/news/world-of-warcraft?pageSize=24",
+        BLIZZARD_NEWS_HOST, locale
+    );
+    let Ok(resp) = state
+        .http
+        .get(&feed_url)
+        .header("Accept", "application/json")
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+    else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(payload) = resp.json::<BlizzardNewsFeedResponse>().await else {
+        return;
+    };
+    let Some(items) = payload.feed.map(|f| f.content_items) else {
+        return;
+    };
+
+    let mut fetched_bodies = 0usize;
+    for item in items {
+        let Some(p) = item.properties else {
+            continue;
+        };
+        let title = p.title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        // Keep the feed focused on actual game news, patches, events & dev updates (skip store sales)
+        let cat_low = p.category.trim().to_ascii_lowercase();
+        if cat_low == "shop now" || cat_low == "on sale" {
+            continue;
+        }
+        let news_id = p
+            .news_id
+            .as_i64()
+            .or_else(|| p.news_id.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+            .unwrap_or(0);
+        if news_id <= 0 {
+            continue;
+        }
+        let post_id = BLIZZARD_NEWS_POST_ID_OFFSET + news_id;
+        let excerpt = clean_excerpt_text(&p.summary);
+        let (flavor, cat_label) = classify_flavor_and_category(region, 0, title, &excerpt);
+        let badge = if cat_low.contains("content update") {
+            "Patch Notes"
+        } else if cat_low.contains("this week") {
+            "Developer Update"
+        } else {
+            classify_post_badge(region, 0, title)
+        };
+        let pub_ts = parse_iso8601_to_unix(&p.last_updated).unwrap_or_else(now_secs);
+        let src_url = if p.news_url.starts_with("https://") {
+            p.news_url.clone()
+        } else {
+            format!("{}/{}/article/{}", BLIZZARD_NEWS_HOST, locale, news_id)
+        };
+        let author = if p.author.trim().is_empty() {
+            "Blizzard Entertainment"
+        } else {
+            p.author.trim()
+        };
+        let slug = slugify_news(region, title, post_id);
+
+        let needs_body = !crate::pg_queries::has_news_body(region, post_id).await;
+        let body_html = if (needs_body || fetched_bodies < 4) && fetched_bodies < 12 {
+            fetched_bodies += 1;
+            fetch_blizzard_news_body_html(&state.http, region, &src_url)
+                .await
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let content_hash = compute_news_content_hash(title, badge, &excerpt, &body_html, author);
+        crate::pg_queries::upsert_news_post(
+            region,
+            post_id,
+            &slug,
+            flavor,
+            0,
+            cat_label,
+            badge,
+            post_id,
+            1,
+            title,
+            &excerpt,
+            &body_html,
+            author,
+            "Blizzard Official News",
+            "",
+            &src_url,
+            0,
+            false,
+            pub_ts,
+            now_secs(),
+            &content_hash,
+        )
+        .await;
     }
 }
 
@@ -1132,8 +1333,15 @@ pub async fn get_news_post_detail(
         let badge = summary.badge.clone();
         let excerpt = summary.excerpt.clone();
         let author = summary.author_name.clone();
+        let src_url = summary.source_url.clone();
         tokio::spawn(async move {
-            if let Some(fresh_html) = fetch_single_post_cooked(&st.http, &reg, pid).await {
+            let fetched = if pid >= BLIZZARD_NEWS_POST_ID_OFFSET && src_url.starts_with("https://")
+            {
+                fetch_blizzard_news_body_html(&st.http, &reg, &src_url).await
+            } else {
+                fetch_single_post_cooked(&st.http, &reg, pid).await
+            };
+            if let Some(fresh_html) = fetched {
                 let hash = compute_news_content_hash(&title, &badge, &excerpt, &fresh_html, &author);
                 let _ = crate::pg_queries::update_news_body_html(
                     &reg,
@@ -2059,6 +2267,23 @@ mod tests {
             classify_flavor_and_category("eu", 265, "Classic Era Realm Maintenance", ""),
             ("classic", "Classic Era")
         );
+        assert_eq!(
+            classify_flavor_and_category("us", 0, "BCCA: Fury of the Sunwell Arrives January 14", ""),
+            ("tbc", "Burning Crusade")
+        );
+        assert_eq!(
+            classify_flavor_and_category(
+                "us",
+                0,
+                "The World of Warcraft: Forever Hardcore Ruleset Goes Live February 4",
+                ""
+            ),
+            ("forever", "WoW Forever")
+        );
+        let blog_html = r#"<article><header>Top</header><section class="blog"><p>Hardcore launches Feb 4!</p><script>bad()</script></section></article>"#;
+        let extracted = extract_blizzard_blog_section_html(blog_html).unwrap();
+        assert!(extracted.contains("Hardcore launches Feb 4!"));
+        assert!(!sanitize_blue_post_html("us", &extracted).contains("<script"));
         assert_eq!(
             classify_post_badge("us", 347, "Hotfixes: December 18, 2026"),
             "Hotfixes"

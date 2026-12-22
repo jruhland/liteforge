@@ -49,3 +49,104 @@ fn parses_wow_combat_log_encounters_pets_deaths_auras_and_raid_coach() {
 
     assert!(!f.coach_tips.is_empty());
 }
+
+#[test]
+fn parses_forever_two_word_names_combatant_info_gear_casts_and_multi_instance_zones() {
+    // Mirrors exact real WoW Forever combat log lines from LF1EA4E18FF3C7
+    let sample_log = r#"12/20 20:00:00.100  COMBAT_LOG_VERSION,9,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,1.15.7,PROJECT_ID,2
+12/20 20:00:01.000  ZONE_CHANGE,249,"Onyxia's Lair",9
+12/20 20:01:00.000  ENCOUNTER_START,1084,"Onyxia",9,40,249
+12/20 20:01:00.010  COMBATANT_INFO,Player-1-0001,0,150,245,380,120,110,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2850,1485,[(1,2,3)],(0,0,0,0),[(16939,76,(2544,0,0),(),()),(18404,74,(0,0,0),(),()),(16937,76,(0,0,0),(),()),(0,0,(),(),()),(16942,76,(1891,0,0),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(18713,75,(0,0,0),(),()),(0,0,(),(),()),(18715,75,(0,0,0),(),()),(0,0,(),(),())],[]
+12/20 20:01:00.020  COMBATANT_INFO,Player-1-0002,0,410,120,450,60,70,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7200,1491,[],(0,0,0,0),[(16963,76,(0,0,0),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),()),(19019,80,(1900,0,0),(),()),(0,0,(),(),()),(0,0,(),(),()),(0,0,(),(),())],[]
+12/20 20:01:02.000  SPELL_CAST_SUCCESS,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-249-1-10184-0001,"Onyxia",0x10a48,0x0,19434,"Aimed Shot",0x1
+12/20 20:01:02.100  RANGE_DAMAGE,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-249-1-10184-0001,"Onyxia",0x10a48,0x0,19434,"Aimed Shot",0x1,Player-1-0001,0000000000000000,100,100,0,0,0,0,0,0,0,0,0,0,2200,0,1,0,0,0,1,0,0
+12/20 20:01:03.000  SPELL_CAST_SUCCESS,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-249-1-10184-0001,"Onyxia",0x10a48,0x0,14290,"Multi-Shot",0x1
+12/20 20:01:03.100  RANGE_DAMAGE,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-249-1-10184-0001,"Onyxia",0x10a48,0x0,14290,"Multi-Shot",0x1,Player-1-0001,0000000000000000,100,100,0,0,0,0,0,0,0,0,0,0,1400,0,1,0,0,0,0,0,0
+12/20 20:01:04.000  SPELL_CAST_SUCCESS,Player-1-0002,"Double-Clutchin-PvP-US",0x512,0x0,Creature-0-1-249-1-10184-0001,"Onyxia",0x10a48,0x0,23922,"Shield Slam",0x1
+12/20 20:01:04.100  SPELL_DAMAGE,Player-1-0002,"Double-Clutchin-PvP-US",0x512,0x0,Creature-0-1-249-1-10184-0001,"Onyxia",0x10a48,0x0,23922,"Shield Slam",0x1,Player-1-0002,0000000000000000,100,100,0,0,0,0,0,0,0,0,0,0,980,0,1,0,0,0,0,0,0
+12/20 20:01:30.000  ENCOUNTER_END,1084,"Onyxia",9,40,1
+12/20 20:05:00.000  ZONE_CHANGE,1,"Orgrimmar",0
+12/20 20:10:00.000  ZONE_CHANGE,2981,"Hyjal Summit",242
+12/20 20:10:30.000  ZONE_CHANGE,2981,"The Rootspire",242
+12/20 20:11:00.000  ENCOUNTER_START,3601,"Archonus",242,20,2981
+12/20 20:11:02.000  SPELL_CAST_SUCCESS,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-2981-1-99999-0001,"Archonus",0x10a48,0x0,19434,"Aimed Shot",0x1
+12/20 20:11:02.100  RANGE_DAMAGE,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-2981-1-99999-0001,"Archonus",0x10a48,0x0,19434,"Aimed Shot",0x1,Player-1-0001,0000000000000000,100,100,0,0,0,0,0,0,0,0,0,0,2100,0,1,0,0,0,0,0,0
+12/20 20:11:20.000  ENCOUNTER_END,3601,"Archonus",242,20,0
+12/20 20:13:00.000  ENCOUNTER_START,3601,"Archonus",242,20,2981
+12/20 20:13:02.000  SPELL_CAST_SUCCESS,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-2981-1-99999-0001,"Archonus",0x10a48,0x0,19434,"Aimed Shot",0x1
+12/20 20:13:02.100  RANGE_DAMAGE,Player-1-0001,"Antonio-Sanctus-PvP-US",0x511,0x0,Creature-0-1-2981-1-99999-0001,"Archonus",0x10a48,0x0,19434,"Aimed Shot",0x1,Player-1-0001,0000000000000000,100,100,0,0,0,0,0,0,0,0,0,0,2500,0,1,0,0,0,1,0,0
+12/20 20:13:30.000  ENCOUNTER_END,3601,"Archonus",242,20,1
+12/20 20:20:00.000  ZONE_CHANGE,1,"Orgrimmar",0
+"#;
+
+    let report =
+        parse_combat_log_reader(Cursor::new(sample_log.as_bytes()), "forever", "", None)
+            .expect("parses Forever multi-instance raid log");
+
+    // Orgrimmar (difficulty 0) must NOT poison the report zone!
+    assert_eq!(report.zone_name, "Onyxia's Lair & Hyjal Summit");
+    assert_eq!(report.realm, "PvP");
+    assert_eq!(report.boss_kills, 2);
+    assert_eq!(report.wipes, 1);
+    assert_eq!(report.fights.len(), 3);
+
+    // Per-fight instance resolution & subzone roll-up (The Rootspire -> Hyjal Summit via instance_id 2981)
+    assert_eq!(report.fights[0].summary.zone_name, "Onyxia's Lair");
+    assert_eq!(report.fights[0].summary.instance_id, 249);
+    assert_eq!(report.fights[1].summary.zone_name, "Hyjal Summit");
+    assert_eq!(report.fights[1].summary.instance_id, 2981);
+    assert!(!report.fights[1].summary.kill);
+    assert_eq!(report.fights[2].summary.zone_name, "Hyjal Summit");
+    assert!(report.fights[2].summary.kill);
+
+    // Two-word WoW Forever player names + COMBATANT_INFO gear/stats + casts
+    let ony = &report.fights[0];
+    let antonio = ony
+        .players
+        .iter()
+        .find(|p| p.name == "Antonio Sanctus")
+        .expect("full two-word name preserved");
+    assert_eq!(antonio.realm, "PvP");
+    assert_eq!(antonio.class_name, "Hunter");
+    assert_eq!(antonio.faction, "Horde");
+    assert_eq!(antonio.gear.len(), 6);
+    assert_eq!(antonio.gear[0].slot, 1);
+    assert_eq!(antonio.gear[0].item_id, 16939);
+    assert_eq!(antonio.gear[0].item_level, 76);
+    assert_eq!(antonio.gear[0].enchant_id, 2544);
+    assert!(antonio.avg_item_level >= 75);
+    let stats = antonio.stats.as_ref().expect("COMBATANT_INFO stats");
+    assert_eq!(stats.agility, 245);
+    assert_eq!(stats.stamina, 380);
+    assert_eq!(stats.armor, 2850);
+    assert_eq!(antonio.cast_abilities.len(), 2);
+    assert!(antonio
+        .cast_abilities
+        .iter()
+        .any(|c| c.spell_id == 19434 && c.hits == 1));
+    assert!(antonio
+        .cast_abilities
+        .iter()
+        .any(|c| c.spell_id == 14290 && c.hits == 1));
+
+    let clutch = ony
+        .players
+        .iter()
+        .find(|p| p.name == "Double Clutchin")
+        .expect("second two-word name preserved");
+    assert_eq!(clutch.class_name, "Warrior");
+    assert_eq!(clutch.gear.len(), 2);
+    assert_eq!(clutch.gear[1].slot, 16);
+    assert_eq!(clutch.gear[1].item_id, 19019);
+    assert_eq!(clutch.gear[1].enchant_id, 1900);
+
+    // Classic/Retail single-word Name-Realm still splits cleanly
+    assert_eq!(
+        split_player_name_realm("Thrall-CrusaderStrike"),
+        ("Thrall".to_string(), "CrusaderStrike".to_string(), None)
+    );
+    assert_eq!(
+        split_player_name_realm("Antonio-Sanctus-PvP-US"),
+        ("Antonio Sanctus".to_string(), "PvP".to_string(), Some("us".to_string()))
+    );
+}

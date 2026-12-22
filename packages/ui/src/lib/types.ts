@@ -787,13 +787,35 @@ export interface LogRaidCoachTip {
   marketQuery?: string | null;
 }
 
+export interface LogCombatantGearItem {
+  slot: number; // 1..19 canonical WoW InventorySlotId
+  itemId: number;
+  itemLevel: number;
+  enchantId?: number;
+  name?: string;
+  icon?: string;
+  quality?: number;
+}
+
+export interface LogCombatantStats {
+  strength: number;
+  agility: number;
+  stamina: number;
+  intellect: number;
+  spirit: number;
+  armor: number;
+  avgItemLevel: number;
+}
+
 export interface LogFightPlayerStats {
   guid: string;
   name: string;
   realm: string;
+  faction?: string;
   className: string;
   specName: string;
   role: "tank" | "healer" | "dps" | string;
+  avgItemLevel?: number;
   damageDone: number;
   dps: number;
   damagePct: number;
@@ -815,13 +837,18 @@ export interface LogFightPlayerStats {
   damageAbilities: LogAbilityBreakdownRow[];
   healingAbilities: LogAbilityBreakdownRow[];
   damageTakenAbilities: LogAbilityBreakdownRow[];
+  castAbilities?: LogAbilityBreakdownRow[];
   buffs: LogAuraUptimeRow[];
+  gear?: LogCombatantGearItem[];
+  stats?: LogCombatantStats | null;
 }
 
 export interface LogFightSummaryCard {
   fightId: number;
   encounterId: number;
   name: string;
+  zoneName?: string;
+  instanceId?: number;
   isBoss: boolean;
   kill: boolean;
   startOffsetMs: number;
@@ -874,9 +901,12 @@ export interface LogFightDetailPayload {
 
 export interface LogReportParticipantSummary {
   name: string;
+  realm?: string;
+  faction?: string;
   className: string;
   specName: string;
   role: string;
+  avgItemLevel?: number;
   totalDamage: number;
   totalHealing: number;
   deaths: number;

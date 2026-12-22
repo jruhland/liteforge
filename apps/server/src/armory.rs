@@ -961,6 +961,158 @@ pub async fn upsert_armory_character(
     Ok(true)
 }
 
+/// Non-destructively creates or enriches a character's public Armory profile using
+/// gear, stats, class, spec, and faction extracted from a combat log's `COMBATANT_INFO`.
+/// Never overwrites user ownership (`owner_user_id` / `owner_battletag`) or richer
+/// Battle.net / Companion-synced profiles (`reputations`, `talents`, `professions`, etc.).
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_armory_character_from_combat_log(
+    client: &Client,
+    flavor: &str,
+    region: &str,
+    realm: &str,
+    name: &str,
+    class_name: &str,
+    spec_name: &str,
+    faction: &str,
+    avg_item_level: i64,
+    equipment: Vec<ArmoryEquippedItem>,
+    stats: ArmoryStatsPayload,
+    now: i64,
+) -> Result<bool, tokio_postgres::Error> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() || clean_name.eq_ignore_ascii_case("unknown") {
+        return Ok(false);
+    }
+    let clean_flavor = sanitize_part(flavor, 24);
+    let clean_realm = if realm.trim().is_empty() {
+        if clean_flavor == "forever" {
+            "PvP".to_string()
+        } else {
+            "Forever".to_string()
+        }
+    } else if clean_flavor == "forever" {
+        match realm.trim().to_ascii_lowercase().as_str() {
+            "pvp" => "PvP".to_string(),
+            "pve" => "PvE".to_string(),
+            "rp" => "RP".to_string(),
+            "rppvp" | "rp-pvp" => "RP-PvP".to_string(),
+            _ => realm.trim().chars().take(40).collect(),
+        }
+    } else {
+        realm.trim().chars().take(40).collect()
+    };
+
+    let name_lower = clean_name.to_lowercase();
+    let realm_slug = slugify_realm(&clean_realm);
+    let clean_region = if region.trim().is_empty() {
+        "us".to_string()
+    } else {
+        sanitize_part(region, 8)
+    };
+    let default_level: i32 = match clean_flavor.as_str() {
+        "tbc" => 70,
+        "wotlk" | "retail" => 80,
+        _ => 60,
+    };
+
+    let mut clean_eq: Vec<ArmoryEquippedItem> = equipment
+        .into_iter()
+        .filter(|e| (1..=19).contains(&e.slot) && e.item_id > 0)
+        .collect();
+    clean_eq.sort_by_key(|e| e.slot);
+    clean_eq.dedup_by_key(|e| e.slot);
+
+    if !clean_eq.is_empty() {
+        hydrate_equipment_from_codex(client, &clean_flavor, &mut clean_eq).await;
+    }
+
+    let computed_ilvl = compute_average_ilvl(&clean_eq);
+    let final_ilvl = (if computed_ilvl > 0 {
+        computed_ilvl
+    } else {
+        avg_item_level.max(0)
+    }) as i32;
+
+    let clean_class = class_name.trim();
+    let clean_spec = spec_name.trim();
+    let clean_faction = faction.trim();
+
+    let eq_json = serde_json::to_string(&clean_eq).unwrap_or_else(|_| "[]".into());
+    let st_json = serde_json::to_string(&stats).unwrap_or_else(|_| "{}".into());
+    let has_eq = !clean_eq.is_empty();
+    let has_stats = stats.stamina > 0
+        || stats.armor > 0
+        || stats.strength > 0
+        || stats.agility > 0
+        || stats.intellect > 0;
+    let empty_obj = "{}";
+    let empty_arr = "[]";
+    let owner_uid: i64 = 0;
+    let empty_str = "";
+    let source = "combat_log";
+
+    client
+        .execute(
+            "INSERT INTO armory_characters (
+                owner_user_id, owner_battletag, flavor, region, realm, realm_slug,
+                name, name_lower, level, race, class_name, faction, guild_name, title,
+                spec_name, talent_summary, avg_item_level, avatar_url, render_url,
+                equipment, talents, stats, professions,
+                reputations, pvp, source, synced_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6,
+                $7, $8, $9, $2, $10, $11, $2, $2,
+                $12, $2, $13, $2, $2,
+                $14::text::jsonb, $15::text::jsonb, $16::text::jsonb, $17::text::jsonb,
+                $17::text::jsonb, $15::text::jsonb, $18, $19
+             )
+             ON CONFLICT (flavor, realm_slug, name_lower) DO UPDATE SET
+                level = CASE WHEN armory_characters.level <= 1 THEN EXCLUDED.level ELSE armory_characters.level END,
+                class_name = CASE WHEN EXCLUDED.class_name <> '' AND (armory_characters.class_name = '' OR armory_characters.source = 'combat_log')
+                             THEN EXCLUDED.class_name ELSE armory_characters.class_name END,
+                faction = CASE WHEN EXCLUDED.faction <> '' AND (armory_characters.faction = '' OR armory_characters.source = 'combat_log')
+                          THEN EXCLUDED.faction ELSE armory_characters.faction END,
+                spec_name = CASE WHEN EXCLUDED.spec_name <> '' AND (armory_characters.spec_name = '' OR armory_characters.source = 'combat_log')
+                            THEN EXCLUDED.spec_name ELSE armory_characters.spec_name END,
+                avg_item_level = CASE WHEN EXCLUDED.avg_item_level > 0 AND (armory_characters.avg_item_level = 0 OR armory_characters.source = 'combat_log')
+                                 THEN EXCLUDED.avg_item_level ELSE armory_characters.avg_item_level END,
+                equipment = CASE WHEN $20 AND (armory_characters.equipment = '[]'::jsonb OR armory_characters.source = 'combat_log')
+                            THEN EXCLUDED.equipment ELSE armory_characters.equipment END,
+                stats = CASE WHEN $21 AND (armory_characters.source = 'combat_log' OR COALESCE((armory_characters.stats->>'stamina')::bigint, 0) = 0)
+                        THEN EXCLUDED.stats ELSE armory_characters.stats END,
+                synced_at = CASE WHEN armory_characters.source = 'combat_log'
+                            THEN GREATEST(armory_characters.synced_at, EXCLUDED.synced_at)
+                            ELSE armory_characters.synced_at END",
+            &[
+                &owner_uid,
+                &empty_str,
+                &clean_flavor,
+                &clean_region,
+                &clean_realm,
+                &realm_slug,
+                &clean_name,
+                &name_lower,
+                &default_level,
+                &clean_class,
+                &clean_faction,
+                &clean_spec,
+                &final_ilvl,
+                &eq_json,
+                &empty_obj,
+                &st_json,
+                &empty_arr,
+                &source,
+                &now,
+                &has_eq,
+                &has_stats,
+            ],
+        )
+        .await?;
+
+    Ok(true)
+}
+
 // ============================================================================
 // Battle.net WoW Profile API Importer (`wow.profile` OAuth Scope)
 // ============================================================================

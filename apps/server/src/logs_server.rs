@@ -8,11 +8,11 @@ use axum::{
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio_postgres::Client;
 
 use liteforge_combat_log::{
@@ -827,6 +827,12 @@ pub async fn store_or_merge_report(
         now
     };
 
+    // Hydrate COMBATANT_INFO gear from Codex & auto-profile raiders into Armory before persisting
+    hydrate_report_gear_from_codex(client, &flavor, &mut report.fights, &mut report.participants)
+        .await;
+    sync_armory_profiles_from_fights(client, &flavor, &clean_realm, &report.fights, started_at)
+        .await;
+
     // Layer 2: compute canonical pull fingerprints for every fight (tolerates clock drift ±30s & duration ±3s)
     let mut fight_meta: Vec<(i64, String)> = Vec::with_capacity(report.fights.len());
     for f in &report.fights {
@@ -1036,11 +1042,16 @@ pub async fn store_or_merge_report(
                             if p.name.trim().is_empty() || (p.dps <= 0.0 && p.hps <= 0.0) {
                                 continue;
                             }
+                            let fight_zone = if !fight.summary.zone_name.is_empty() {
+                                fight.summary.zone_name.as_str()
+                            } else {
+                                clean_zone.as_str()
+                            };
                             upsert_log_ranking_tx(
                                 &tx,
                                 &flavor,
                                 &clean_realm,
-                                &clean_zone,
+                                fight_zone,
                                 enc_i32,
                                 &fight.summary.name,
                                 &p.name,
@@ -1304,11 +1315,16 @@ pub async fn store_or_merge_report(
                     }
                     // Layer 2: deduplicate identical kills uploaded by 2+ players in the same raid,
                     // keeping GREATEST(dps)/GREATEST(hps) so combat log range dropoff doesn't undercount anyone.
+                    let fight_zone = if !fight.summary.zone_name.is_empty() {
+                        fight.summary.zone_name.as_str()
+                    } else {
+                        clean_zone.as_str()
+                    };
                     upsert_log_ranking_tx(
                         &tx,
                         &flavor,
                         &clean_realm,
-                        &clean_zone,
+                        fight_zone,
                         enc_i32,
                         &fight.summary.name,
                         &p.name,
@@ -1351,6 +1367,505 @@ pub async fn store_or_merge_report(
         new_fights_added,
         duplicate_fights_skipped,
     })
+}
+
+fn clean_codex_icon_slug(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    if s.is_empty() {
+        return String::new();
+    }
+    if let Some(idx) = s.rfind('/') {
+        s = s[idx + 1..].to_string();
+    }
+    for ext in [".blp", ".BLP", ".tga", ".TGA", ".jpg", ".JPG", ".png", ".PNG"] {
+        if let Some(stripped) = s.strip_suffix(ext) {
+            s = stripped.to_string();
+            break;
+        }
+    }
+    s.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect()
+}
+
+/// Batch-hydrates all equipped `COMBATANT_INFO` item IDs across a report from `codex_entries`
+/// so combat log fight payloads carry real item names, icons, qualities, and fallback iLvls.
+async fn hydrate_report_gear_from_codex(
+    client: &Client,
+    flavor: &str,
+    fights: &mut [FightDetailPayload],
+    participants: &mut [ReportParticipantSummary],
+) {
+    let mut item_ids: Vec<i64> = Vec::new();
+    for f in fights.iter() {
+        for p in &f.players {
+            for g in &p.gear {
+                if g.item_id > 0 {
+                    item_ids.push(g.item_id as i64);
+                }
+            }
+        }
+    }
+    item_ids.sort_unstable();
+    item_ids.dedup();
+
+    let mut codex_map: HashMap<i64, (String, String, u8, u32)> = HashMap::new();
+    if !item_ids.is_empty() {
+        if let Ok(rows) = client
+            .query(
+                "SELECT entry_id, name, icon,
+                        COALESCE(NULLIF(data->>'quality', '')::bigint, 0),
+                        COALESCE(NULLIF(data->>'item_level', '')::bigint, 0)
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = 'item' AND entry_id = ANY($2)",
+                &[&flavor, &item_ids],
+            )
+            .await
+        {
+            for r in rows {
+                let eid: i64 = r.get(0);
+                let name: String = r.get(1);
+                let icon: String = clean_codex_icon_slug(r.get::<_, &str>(2));
+                let qual: i64 = r.get(3);
+                let ilvl: i64 = r.get(4);
+                codex_map.insert(eid, (name, icon, qual.clamp(0, 7) as u8, ilvl.max(0) as u32));
+            }
+        }
+    }
+
+    let mut best_ilvl_by_name: HashMap<String, u32> = HashMap::new();
+    let mut best_faction_by_name: HashMap<String, String> = HashMap::new();
+    let mut best_realm_by_name: HashMap<String, String> = HashMap::new();
+
+    for f in fights.iter_mut() {
+        for p in &mut f.players {
+            for g in &mut p.gear {
+                if let Some((name, icon, qual, ilvl)) = codex_map.get(&(g.item_id as i64)) {
+                    if g.name.is_empty() && !name.is_empty() {
+                        g.name = name.clone();
+                    }
+                    if g.icon.is_empty() && !icon.is_empty() {
+                        g.icon = icon.clone();
+                    }
+                    if g.quality == 0 && *qual > 0 {
+                        g.quality = *qual;
+                    }
+                    if g.item_level == 0 && *ilvl > 0 {
+                        g.item_level = *ilvl;
+                    }
+                }
+            }
+            if p.avg_item_level == 0 && !p.gear.is_empty() {
+                let mut sum = 0u64;
+                let mut cnt = 0u64;
+                for g in &p.gear {
+                    if g.slot != 4 && g.slot != 19 && g.item_level > 0 {
+                        sum += g.item_level as u64;
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0 {
+                    p.avg_item_level = ((sum + cnt / 2) / cnt) as u32;
+                }
+            }
+            let key = p.name.to_lowercase();
+            if p.avg_item_level > 0 {
+                let e = best_ilvl_by_name.entry(key.clone()).or_insert(0);
+                if p.avg_item_level > *e {
+                    *e = p.avg_item_level;
+                }
+            }
+            if !p.faction.is_empty() {
+                best_faction_by_name
+                    .entry(key.clone())
+                    .or_insert_with(|| p.faction.clone());
+            }
+            if !p.realm.is_empty() {
+                best_realm_by_name
+                    .entry(key)
+                    .or_insert_with(|| p.realm.clone());
+            }
+        }
+    }
+
+    for part in participants.iter_mut() {
+        let key = part.name.to_lowercase();
+        if part.avg_item_level == 0 {
+            if let Some(&ilvl) = best_ilvl_by_name.get(&key) {
+                part.avg_item_level = ilvl;
+            }
+        }
+        if part.faction.is_empty() {
+            if let Some(fac) = best_faction_by_name.get(&key) {
+                part.faction = fac.clone();
+            }
+        }
+        if part.realm.is_empty() {
+            if let Some(rlm) = best_realm_by_name.get(&key) {
+                part.realm = rlm.clone();
+            }
+        }
+    }
+}
+
+/// Automatically creates / enriches public Armory profiles for every raider captured
+/// via `COMBATANT_INFO` in a combat log (non-destructive; never overwrites user-owned profiles).
+async fn sync_armory_profiles_from_fights(
+    client: &Client,
+    flavor: &str,
+    default_realm: &str,
+    fights: &[FightDetailPayload],
+    now: i64,
+) {
+    struct BestSnapshot<'a> {
+        player: &'a liteforge_combat_log::FightPlayerStats,
+        gear_count: usize,
+    }
+    let mut best_by_player: HashMap<String, BestSnapshot<'_>> = HashMap::new();
+    for f in fights {
+        for p in &f.players {
+            let clean = p.name.trim();
+            if clean.is_empty() || clean.eq_ignore_ascii_case("unknown") {
+                continue;
+            }
+            if p.gear.is_empty() && p.class_name.eq_ignore_ascii_case("unknown") {
+                continue;
+            }
+            let key = clean.to_lowercase();
+            let gc = p.gear.len();
+            let replace = match best_by_player.get(&key) {
+                None => true,
+                Some(prev) => {
+                    gc > prev.gear_count
+                        || (gc == prev.gear_count && p.avg_item_level > prev.player.avg_item_level)
+                }
+            };
+            if replace {
+                best_by_player.insert(key, BestSnapshot { player: p, gear_count: gc });
+            }
+        }
+    }
+
+    for snap in best_by_player.values().take(120) {
+        let p = snap.player;
+        let realm = if !p.realm.trim().is_empty() {
+            p.realm.as_str()
+        } else {
+            default_realm
+        };
+        let equipment: Vec<crate::armory::ArmoryEquippedItem> = p
+            .gear
+            .iter()
+            .filter(|g| (1..=19).contains(&g.slot) && g.item_id > 0)
+            .map(|g| crate::armory::ArmoryEquippedItem {
+                slot: g.slot as i64,
+                item_id: g.item_id as i64,
+                name: g.name.clone(),
+                quality: g.quality as i64,
+                item_level: g.item_level as i64,
+                icon: g.icon.clone(),
+                enchant_id: g.enchant_id as i64,
+                ..Default::default()
+            })
+            .collect();
+        let stats = if let Some(ref s) = p.stats {
+            crate::armory::ArmoryStatsPayload {
+                strength: s.strength as i64,
+                agility: s.agility as i64,
+                stamina: s.stamina as i64,
+                intellect: s.intellect as i64,
+                spirit: s.spirit as i64,
+                armor: s.armor as i64,
+                ..Default::default()
+            }
+        } else {
+            crate::armory::ArmoryStatsPayload::default()
+        };
+        let class_name = if p.class_name.eq_ignore_ascii_case("unknown") {
+            ""
+        } else {
+            p.class_name.as_str()
+        };
+        let spec_name = if p.spec_name.eq_ignore_ascii_case("unknown") {
+            ""
+        } else {
+            p.spec_name.as_str()
+        };
+
+        let _ = crate::armory::upsert_armory_character_from_combat_log(
+            client,
+            flavor,
+            "us",
+            realm,
+            &p.name,
+            class_name,
+            spec_name,
+            &p.faction,
+            p.avg_item_level as i64,
+            equipment,
+            stats,
+            now,
+        )
+        .await;
+    }
+}
+
+fn report_upgrade_lock(code: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(code.to_uppercase())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn report_needs_parser_upgrade(ov: &LogReportOverview) -> bool {
+    if !ov.has_raw_log || ov.fights.is_empty() {
+        return false;
+    }
+    ov.fights.iter().all(|f| f.zone_name.is_empty())
+        || ov.zone_name.eq_ignore_ascii_case("Orgrimmar")
+        || ov.zone_name.eq_ignore_ascii_case("Stormwind City")
+        || ov.zone_name.eq_ignore_ascii_case("Ironforge")
+}
+
+/// Transparently re-parses legacy reports that were stored before multi-instance zone detection,
+/// two-word WoW Forever names, `COMBATANT_INFO` gear/stats, and per-spell cast breakdowns existed.
+/// Serialized per report code so concurrent `/overview` and `/fight/:id` fetches share one pass.
+async fn maybe_upgrade_legacy_report(
+    state: &AppState,
+    client: &mut Client,
+    ov: &mut LogReportOverview,
+) -> bool {
+    if !report_needs_parser_upgrade(ov) {
+        return false;
+    }
+
+    let code = ov.code.clone();
+    let lock = report_upgrade_lock(&code);
+    let _guard = lock.lock().await;
+
+    // Re-check Postgres after acquiring the lock in case a sibling request already upgraded it
+    if let Some(fresh) = load_report_overview_from_db(client, &code).await {
+        if !report_needs_parser_upgrade(&fresh) {
+            *ov = fresh;
+            return true;
+        }
+    }
+
+    let Some(raw_path) =
+        ensure_log_blob_local(&state.http, &state.logs_dir, &code, "raw.log.gz").await
+    else {
+        return false;
+    };
+
+    let flavor = ov.flavor.clone();
+    let old_realm = ov.realm.clone();
+    let old_zone = ov.zone_name.clone();
+    let old_title = ov.title.clone();
+    let raw_for_parse = raw_path.clone();
+
+    let parsed_res = tokio::task::spawn_blocking(move || -> Result<ParsedCombatReport, String> {
+        let file = fs::File::open(&raw_for_parse)
+            .map_err(|e| format!("Failed opening raw.log.gz: {}", e))?;
+        let dec = GzDecoder::new(file).take(crate::security::MAX_DECOMPRESSED_RAW_LOG_BYTES);
+        let reader = BufReader::with_capacity(64 * 1024, dec);
+        parse_combat_log_reader(reader, &flavor, "", None)
+    })
+    .await;
+
+    let mut report = match parsed_res {
+        Ok(Ok(r)) => r,
+        _ => return false,
+    };
+
+    let clean_realm = if !report.realm.trim().is_empty() {
+        report.realm.trim().chars().take(40).collect::<String>()
+    } else if !old_realm.trim().is_empty() {
+        old_realm
+    } else {
+        "Forever".to_string()
+    };
+    let clean_zone = if !report.zone_name.trim().is_empty() {
+        report.zone_name.trim().chars().take(60).collect::<String>()
+    } else {
+        old_zone.clone()
+    };
+    let old_is_auto_title = old_title.trim().is_empty()
+        || old_title.to_lowercase().contains("orgrimmar")
+        || old_title.to_lowercase().contains("stormwind")
+        || old_title.eq_ignore_ascii_case(&format!("{} Combat Log", old_zone))
+        || old_title.starts_with(&format!("{} (", old_zone));
+    let clean_title = if old_is_auto_title {
+        format!("{} Combat Log", clean_zone)
+    } else {
+        old_title
+    };
+
+    let started_at = if report.started_at_unix > 0 {
+        report.started_at_unix
+    } else {
+        ov.started_at
+    };
+
+    hydrate_report_gear_from_codex(client, &ov.flavor, &mut report.fights, &mut report.participants)
+        .await;
+    sync_armory_profiles_from_fights(client, &ov.flavor, &clean_realm, &report.fights, started_at)
+        .await;
+
+    let mut fight_meta: Vec<(i64, String)> = Vec::with_capacity(report.fights.len());
+    for f in &report.fights {
+        let f_start = fight_started_at_unix(started_at, f.summary.start_offset_ms);
+        let fp = resolve_canonical_pull_fingerprint(client, &ov.flavor, &clean_realm, f_start, f)
+            .await;
+        fight_meta.push((f_start, fp));
+    }
+
+    let summary_cards: Vec<FightSummaryCard> =
+        report.fights.iter().map(|f| f.summary.clone()).collect();
+
+    let mut upgraded_ov = ov.clone();
+    upgraded_ov.title = clean_title.clone();
+    upgraded_ov.zone_name = clean_zone.clone();
+    upgraded_ov.realm = clean_realm.clone();
+    upgraded_ov.started_at = started_at;
+    upgraded_ov.duration_ms = report.duration_ms;
+    upgraded_ov.boss_kills = report.boss_kills;
+    upgraded_ov.wipes = report.wipes;
+    upgraded_ov.participants = report.participants;
+    upgraded_ov.fights = summary_cards;
+
+    let Ok(overview_gz) = gzip_json(&upgraded_ov) else {
+        return false;
+    };
+
+    if let Ok(tx) = client.transaction().await {
+        let dur_i64 = upgraded_ov.duration_ms as i64;
+        let kills_i32 = upgraded_ov.boss_kills as i32;
+        let wipes_i32 = upgraded_ov.wipes as i32;
+        let pcount_i32 = upgraded_ov.participants.len() as i32;
+        let _ = tx
+            .execute(
+                "UPDATE log_reports SET
+                    title = $1, zone_name = $2, realm = $3, started_at = $4,
+                    duration_ms = $5, boss_kills = $6, wipes = $7,
+                    player_count = $8, overview_gz = $9
+                 WHERE code = $10",
+                &[
+                    &clean_title,
+                    &clean_zone,
+                    &clean_realm,
+                    &started_at,
+                    &dur_i64,
+                    &kills_i32,
+                    &wipes_i32,
+                    &pcount_i32,
+                    &overview_gz,
+                    &code,
+                ],
+            )
+            .await;
+
+        let _ = tx
+            .execute("DELETE FROM log_fights WHERE report_code = $1", &[&code])
+            .await;
+        let _ = tx
+            .execute("DELETE FROM log_rankings WHERE report_code = $1", &[&code])
+            .await;
+
+        for (fight, (f_start, fp)) in report.fights.iter().zip(fight_meta.iter()) {
+            let fid_i32 = fight.summary.fight_id as i32;
+            let enc_i32 = fight.summary.encounter_id as i32;
+            let f_dur_i64 = fight.summary.duration_ms as i64;
+            let raid_size_i32 = fight.summary.raid_size as i32;
+            let deaths_i32 = fight.summary.deaths_count as i32;
+            let _ = tx
+                .execute(
+                    "INSERT INTO log_fights (
+                        report_code, fight_id, encounter_id, boss_name, is_boss, kill,
+                        duration_ms, raid_size, raid_dps, raid_hps, deaths, pull_fingerprint, started_at
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                    &[
+                        &code,
+                        &fid_i32,
+                        &enc_i32,
+                        &fight.summary.name,
+                        &fight.summary.is_boss,
+                        &fight.summary.kill,
+                        &f_dur_i64,
+                        &raid_size_i32,
+                        &fight.summary.raid_dps,
+                        &fight.summary.raid_hps,
+                        &deaths_i32,
+                        fp,
+                        f_start,
+                    ],
+                )
+                .await;
+
+            if upgraded_ov.visibility == "public"
+                && fight.summary.is_boss
+                && fight.summary.kill
+                && fight.summary.encounter_id > 0
+            {
+                let fight_zone = if !fight.summary.zone_name.is_empty() {
+                    fight.summary.zone_name.as_str()
+                } else {
+                    clean_zone.as_str()
+                };
+                for p in &fight.players {
+                    if p.name.trim().is_empty() || (p.dps <= 0.0 && p.hps <= 0.0) {
+                        continue;
+                    }
+                    let _ = upsert_log_ranking_tx(
+                        &tx,
+                        &upgraded_ov.flavor,
+                        &clean_realm,
+                        fight_zone,
+                        enc_i32,
+                        &fight.summary.name,
+                        &p.name,
+                        &p.class_name,
+                        &p.spec_name,
+                        &p.role,
+                        p.dps,
+                        p.hps,
+                        f_dur_i64,
+                        p.deaths as i32,
+                        &code,
+                        fid_i32,
+                        *f_start,
+                        fp,
+                    )
+                    .await;
+                }
+            }
+        }
+        let _ = tx.commit().await;
+    }
+
+    let report_folder = state.logs_dir.join(&code);
+    let _ = fs::create_dir_all(&report_folder);
+    for fight in &mut report.fights {
+        if fight.summary.is_boss && fight.summary.encounter_id > 0 {
+            enrich_fight_parse_percentiles(client, &upgraded_ov.flavor, fight).await;
+        }
+        if let Ok(gz) = gzip_json(fight) {
+            let _ = fs::write(
+                report_folder.join(format!("fight_{}.json.gz", fight.summary.fight_id)),
+                gz,
+            );
+        }
+    }
+
+    spawn_mirror_report_blobs_to_tigris(state.http.clone(), state.logs_dir.clone(), code);
+    *ov = upgraded_ov;
+    true
 }
 
 pub async fn compute_player_parse_percentile(
@@ -2072,7 +2587,7 @@ pub async fn get_log_report_overview(
     let viewer_uid = crate::pg_auth::authenticate_headers_pg(&headers)
         .await
         .map(|u| u.id);
-    let client = match crate::pg::require_client().await {
+    let mut client = match crate::pg::require_client().await {
         Ok(c) => c,
         Err(err) => return err.into_response(),
     };
@@ -2100,6 +2615,8 @@ pub async fn get_log_report_overview(
                     }
                 }
             }
+            let _ = maybe_upgrade_legacy_report(&state, &mut client, &mut ov).await;
+            ov.author_name = String::new();
             (StatusCode::OK, Json(serde_json::to_value(ov).unwrap())).into_response()
         }
         Err(e) => (
@@ -2125,16 +2642,28 @@ pub async fn get_log_fight_detail(
     let viewer_uid = crate::pg_auth::authenticate_headers_pg(&headers)
         .await
         .map(|u| u.id);
-    let client = match crate::pg::require_client().await {
+    let mut client = match crate::pg::require_client().await {
         Ok(c) => c,
         Err(err) => return err.into_response(),
     };
-    let (real_code, flavor) = match check_report_access(&client, &clean_code, viewer_uid).await {
-        Ok((rc, fl, _, _, _, _)) => (rc, fl),
-        Err((st, msg)) => {
-            return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+    let (real_code, flavor, vis, gid, gname, ov_gz) =
+        match check_report_access(&client, &clean_code, viewer_uid).await {
+            Ok(t) => t,
+            Err((st, msg)) => {
+                return (st, Json(serde_json::json!({ "error": msg }))).into_response();
+            }
+        };
+
+    // Transparently upgrade legacy reports before reading fight_<id>.json.gz so direct deep-links
+    // (e.g. /logs/report/CODE/3) immediately get gear, casts, full names, and instance zones.
+    if let Ok(mut ov) = gunzip_json::<LogReportOverview>(&ov_gz) {
+        ov.visibility = vis;
+        ov.guild_id = gid;
+        ov.guild_name = gname;
+        if report_needs_parser_upgrade(&ov) {
+            let _ = maybe_upgrade_legacy_report(&state, &mut client, &mut ov).await;
         }
-    };
+    }
 
     let fight_filename = format!("fight_{}.json.gz", fight_id);
     let Some(fight_path) =

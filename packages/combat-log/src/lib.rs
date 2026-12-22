@@ -85,15 +85,47 @@ pub struct RaidCoachTip {
     pub market_query: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CombatantGearItem {
+    pub slot: u8,
+    pub item_id: u32,
+    pub item_level: u32,
+    #[serde(default)]
+    pub enchant_id: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub quality: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CombatantStats {
+    pub strength: u32,
+    pub agility: u32,
+    pub stamina: u32,
+    pub intellect: u32,
+    pub spirit: u32,
+    pub armor: u32,
+    pub avg_item_level: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FightPlayerStats {
     pub guid: String,
     pub name: String,
     pub realm: String,
+    #[serde(default)]
+    pub faction: String,
     pub class_name: String,
     pub spec_name: String,
     pub role: String, // "tank" | "healer" | "dps"
+    #[serde(default)]
+    pub avg_item_level: u32,
     pub damage_done: u64,
     pub dps: f64,
     pub damage_pct: f64,
@@ -115,7 +147,13 @@ pub struct FightPlayerStats {
     pub damage_abilities: Vec<AbilityBreakdownRow>,
     pub healing_abilities: Vec<AbilityBreakdownRow>,
     pub damage_taken_abilities: Vec<AbilityBreakdownRow>,
+    #[serde(default)]
+    pub cast_abilities: Vec<AbilityBreakdownRow>,
     pub buffs: Vec<AuraUptimeRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gear: Vec<CombatantGearItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<CombatantStats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +162,10 @@ pub struct FightSummaryCard {
     pub fight_id: u32,
     pub encounter_id: u32,
     pub name: String,
+    #[serde(default)]
+    pub zone_name: String,
+    #[serde(default)]
+    pub instance_id: u32,
     pub is_boss: bool,
     pub kill: bool,
     pub start_offset_ms: i64,
@@ -231,9 +273,15 @@ pub struct ParsedCombatReport {
 #[serde(rename_all = "camelCase")]
 pub struct ReportParticipantSummary {
     pub name: String,
+    #[serde(default)]
+    pub realm: String,
+    #[serde(default)]
+    pub faction: String,
     pub class_name: String,
     pub spec_name: String,
     pub role: String,
+    #[serde(default)]
+    pub avg_item_level: u32,
     pub total_damage: u64,
     pub total_healing: u64,
     pub deaths: u32,
@@ -489,15 +537,21 @@ struct PlayerFightAcc {
     dmg_abilities: HashMap<(u32, bool), AbilityAcc>,
     heal_abilities: HashMap<u32, AbilityAcc>,
     taken_abilities: HashMap<u32, AbilityAcc>,
+    cast_abilities: HashMap<u32, AbilityAcc>,
     auras: HashMap<u32, AuraAcc>,
     recent_events: VecDeque<DeathRecapEvent>,
     tank_threat_spells: u32,
+    gear: Vec<CombatantGearItem>,
+    stats: Option<CombatantStats>,
+    faction: String,
 }
 
 struct ActiveSegment {
     encounter_id: u32,
     explicit_encounter: bool,
     boss_name: String,
+    zone_name: String,
+    instance_id: u32,
     kill: bool,
     start_ms: i64,
     last_combat_ms: i64,
@@ -515,11 +569,21 @@ struct ActiveSegment {
 }
 
 impl ActiveSegment {
-    fn new(start_ms: i64, encounter_id: u32, boss_name: String, explicit: bool, line_no: u64) -> Self {
+    fn new(
+        start_ms: i64,
+        encounter_id: u32,
+        boss_name: String,
+        zone_name: String,
+        instance_id: u32,
+        explicit: bool,
+        line_no: u64,
+    ) -> Self {
         Self {
             encounter_id,
             explicit_encounter: explicit,
             boss_name,
+            zone_name,
+            instance_id,
             kill: false,
             start_ms,
             last_combat_ms: start_ms,
@@ -542,10 +606,13 @@ impl ActiveSegment {
 struct GlobalPlayerIdentity {
     name: String,
     realm: String,
+    faction: String,
     class_name: String,
     spec_name: String,
     role: String,
     spec_locked: bool,
+    gear: Vec<CombatantGearItem>,
+    stats: Option<CombatantStats>,
 }
 
 // ============================================================================
@@ -700,12 +767,193 @@ fn parse_npc_id(guid: &str) -> u32 {
     0
 }
 
-fn split_name_realm(raw_name: &str) -> (String, String) {
+fn is_forever_ruleset_token(tok: &str) -> Option<&'static str> {
+    match tok.trim().to_ascii_lowercase().as_str() {
+        "pvp" => Some("PvP"),
+        "pve" => Some("PvE"),
+        "normal" => Some("Normal"),
+        "rp" => Some("RP"),
+        "rppvp" => Some("RP-PvP"),
+        "hardcore" | "hc" => Some("Hardcore"),
+        _ => None,
+    }
+}
+
+fn is_region_token(tok: &str) -> Option<&'static str> {
+    match tok.trim().to_ascii_lowercase().as_str() {
+        "us" | "na" => Some("us"),
+        "eu" => Some("eu"),
+        "kr" => Some("kr"),
+        "tw" => Some("tw"),
+        _ => None,
+    }
+}
+
+/// Parses a combat log player name cleanly across WoW Forever and Classic/Retail:
+/// - WoW Forever: `"Antonio-Sanctus-PvP-US"` -> `("Antonio Sanctus", "PvP", Some("us"))`
+/// - WoW Forever (single name): `"Thrall-PvP-US"` -> `("Thrall", "PvP", Some("us"))`
+/// - Classic / Retail: `"Thrall-Faerlina"` -> `("Thrall", "Faerlina", None)`
+pub fn split_player_name_realm(raw_name: &str) -> (String, String, Option<String>) {
     let trimmed = raw_name.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return (String::new(), String::new(), None);
+    }
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    if parts.len() >= 3 {
+        // Check trailing `-<Ruleset>-<Region>` (WoW Forever format: First-Last-PvP-US)
+        if let (Some(reg), Some(ruleset)) = (
+            is_region_token(parts[parts.len() - 1]),
+            is_forever_ruleset_token(parts[parts.len() - 2]),
+        ) {
+            let name_parts = &parts[..parts.len() - 2];
+            let full_name = name_parts
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return (full_name, ruleset.to_string(), Some(reg.to_string()));
+        }
+        // Check trailing `-<Ruleset>` without region (First-Last-PvP)
+        if let Some(ruleset) = is_forever_ruleset_token(parts[parts.len() - 1]) {
+            let name_parts = &parts[..parts.len() - 1];
+            let full_name = name_parts
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return (full_name, ruleset.to_string(), None);
+        }
+    }
     if let Some((n, r)) = trimmed.split_once('-') {
-        (n.to_string(), r.to_string())
+        (n.to_string(), r.to_string(), None)
     } else {
-        (trimmed.to_string(), String::new())
+        (trimmed.to_string(), String::new(), None)
+    }
+}
+
+fn split_name_realm(raw_name: &str) -> (String, String) {
+    let (n, r, _) = split_player_name_realm(raw_name);
+    (n, r)
+}
+
+fn clean_npc_name(raw_name: &str) -> String {
+    raw_name.trim().trim_matches('"').to_string()
+}
+
+fn is_city_or_open_world_zone(zone: &str) -> bool {
+    matches!(
+        zone.trim().to_ascii_lowercase().as_str(),
+        "" | "orgrimmar"
+            | "stormwind city"
+            | "ironforge"
+            | "undercity"
+            | "thunder bluff"
+            | "darnassus"
+            | "shattrath city"
+            | "dalaran"
+            | "kalimdor"
+            | "eastern kingdoms"
+            | "outland"
+            | "northrend"
+            | "valdrakken"
+            | "dornogal"
+    )
+}
+
+fn class_from_forever_spec_id(spec_id: u32) -> Option<&'static str> {
+    // WoW Forever / Classic class-spec IDs observed in COMBATANT_INFO
+    match spec_id {
+        1480 | 256..=258 => Some("Priest"),
+        1481 | 102..=105 => Some("Druid"),
+        1482 | 62..=64 => Some("Mage"),
+        1483 | 259..=261 => Some("Rogue"),
+        1484 | 262..=264 => Some("Shaman"),
+        1485 | 253..=255 => Some("Hunter"),
+        1486 | 65..=66 | 70 => Some("Paladin"),
+        1487 | 265..=267 => Some("Warlock"),
+        1491 | 71..=73 => Some("Warrior"),
+        250..=252 => Some("Death Knight"),
+        268..=270 => Some("Monk"),
+        577 | 581 => Some("Demon Hunter"),
+        1467 | 1468 | 1473 => Some("Evoker"),
+        _ => None,
+    }
+}
+
+/// Parses `COMBATANT_INFO` equipped items field:
+/// `[(itemId,itemLevel,(enchantId,...),(bonusIds...),(gems...)), ...]` (19 slots, 1-indexed)
+fn parse_combatant_gear_list(raw: &str) -> Vec<CombatantGearItem> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if inner.is_empty() {
+        return Vec::new();
+    }
+
+    let entries = split_csv_fields(inner);
+    let mut items = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let slot = (idx + 1) as u8;
+        if slot > 19 {
+            break;
+        }
+        let e = entry.trim();
+        let e_inner = e
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(e);
+        if e_inner.is_empty() {
+            continue;
+        }
+        let parts = split_csv_fields(e_inner);
+        let item_id = parse_u32(parts.first());
+        if item_id == 0 {
+            continue;
+        }
+        let item_level = parse_u32(parts.get(1));
+        let enchant_id = parts
+            .get(2)
+            .and_then(|ench_raw| {
+                let t = ench_raw
+                    .trim()
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .unwrap_or(ench_raw.trim());
+                t.split(',').next()?.trim().parse::<u32>().ok()
+            })
+            .unwrap_or(0);
+        items.push(CombatantGearItem {
+            slot,
+            item_id,
+            item_level,
+            enchant_id,
+            name: String::new(),
+            icon: String::new(),
+            quality: 0,
+        });
+    }
+    items
+}
+
+fn compute_avg_gear_ilvl(gear: &[CombatantGearItem]) -> u32 {
+    let mut sum = 0u64;
+    let mut cnt = 0u64;
+    for g in gear {
+        // Exclude cosmetic Shirt (4) and Tabard (19) from average item level
+        if g.slot == 4 || g.slot == 19 || g.item_level == 0 {
+            continue;
+        }
+        sum += g.item_level as u64;
+        cnt += 1;
+    }
+    if cnt == 0 {
+        0
+    } else {
+        ((sum as f64 / cnt as f64).round()) as u32
     }
 }
 
@@ -735,6 +983,10 @@ pub fn parse_combat_log_reader<R: BufRead>(
 
     let mut detected_zone = String::new();
     let mut detected_realm = default_realm.trim().to_string();
+    let mut detected_region = "us".to_string();
+    let mut current_instance_id: u32 = 0;
+    let mut current_zone_name = String::new();
+    let mut instance_canonical_names: HashMap<u32, String> = HashMap::new();
     let mut pet_owners: HashMap<String, String> = HashMap::new(); // pet_guid -> player_guid
     let mut identities: HashMap<String, GlobalPlayerIdentity> = HashMap::new();
 
@@ -779,10 +1031,33 @@ pub fn parse_combat_log_reader<R: BufRead>(
             continue;
         }
         if subevent == "ZONE_CHANGE" {
-            if let Some(zname) = fields.get(2) {
-                let z = zname.trim();
-                if !z.is_empty() {
-                    detected_zone = z.to_string();
+            let inst_id = parse_u32(fields.get(1));
+            let zname = fields.get(2).map(|s| s.trim()).unwrap_or("");
+            let diff_id = parse_u32(fields.get(3));
+            if !zname.is_empty() {
+                if diff_id > 0 && inst_id > 0 {
+                    // Preserve canonical top-level name per instance_id so subzones like
+                    // "The Rootspire" / "The Undergrove" (instance 2981) stay grouped under "Hyjal Summit".
+                    let canonical = instance_canonical_names
+                        .entry(inst_id)
+                        .or_insert_with(|| zname.to_string())
+                        .clone();
+                    current_instance_id = inst_id;
+                    current_zone_name = canonical.clone();
+                    if detected_zone.is_empty() {
+                        detected_zone = canonical;
+                    }
+                } else if !is_city_or_open_world_zone(zname) {
+                    current_instance_id = inst_id;
+                    current_zone_name = zname.to_string();
+                    if detected_zone.is_empty() {
+                        detected_zone = zname.to_string();
+                    }
+                } else {
+                    // Entered a city / open world (e.g. Orgrimmar, diff_id=0):
+                    // clear current instance context without poisoning raid/dungeon zone names.
+                    current_instance_id = 0;
+                    current_zone_name.clear();
                 }
             }
             continue;
@@ -798,7 +1073,33 @@ pub fn parse_combat_log_reader<R: BufRead>(
                 .map(|s| (*s).to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("Encounter #{}", enc_id));
-            active_seg = Some(ActiveSegment::new(ts_ms, enc_id, enc_name, true, line_no));
+            let enc_inst_id = parse_u32(fields.get(5));
+            let seg_inst_id = if enc_inst_id > 0 {
+                enc_inst_id
+            } else {
+                current_instance_id
+            };
+            let seg_zone = instance_canonical_names
+                .get(&seg_inst_id)
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    if !current_zone_name.is_empty() {
+                        Some(current_zone_name.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            active_seg = Some(ActiveSegment::new(
+                ts_ms,
+                enc_id,
+                enc_name,
+                seg_zone,
+                seg_inst_id,
+                true,
+                line_no,
+            ));
             continue;
         }
         if subevent == "ENCOUNTER_END" {
@@ -816,6 +1117,101 @@ pub fn parse_combat_log_reader<R: BufRead>(
             continue;
         }
         if subevent == "COMBATANT_INFO" {
+            if let Some(pguid) = fields.get(1).copied().filter(|g| is_player_guid(g)) {
+                let faction = match fields.get(2).copied().unwrap_or("") {
+                    "0" => "Horde".to_string(),
+                    "1" => "Alliance".to_string(),
+                    _ => String::new(),
+                };
+                let strength = parse_u32(fields.get(3));
+                let agility = parse_u32(fields.get(4));
+                let stamina = parse_u32(fields.get(5));
+                let intellect = parse_u32(fields.get(6));
+                let spirit = parse_u32(fields.get(7));
+                let armor = parse_u32(fields.get(24));
+                let spec_id = parse_u32(fields.get(25));
+                // Equipped items array is typically field 28 (or scan fields 26..30 for `[(...)` with >= 10 entries)
+                let gear = fields
+                    .get(28)
+                    .map(|raw| parse_combatant_gear_list(raw))
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        fields
+                            .iter()
+                            .skip(26)
+                            .take(4)
+                            .find_map(|raw| {
+                                let t = raw.trim();
+                                if t.starts_with("[(") && t.matches("),(").count() >= 8 {
+                                    let parsed = parse_combatant_gear_list(t);
+                                    if !parsed.is_empty() {
+                                        return Some(parsed);
+                                    }
+                                }
+                                None
+                            })
+                    })
+                    .unwrap_or_default();
+                let avg_item_level = compute_avg_gear_ilvl(&gear);
+                let stats = if strength > 0 || agility > 0 || stamina > 0 || intellect > 0 || armor > 0 || avg_item_level > 0 {
+                    Some(CombatantStats {
+                        strength,
+                        agility,
+                        stamina,
+                        intellect,
+                        spirit,
+                        armor,
+                        avg_item_level,
+                    })
+                } else {
+                    None
+                };
+
+                let id_entry = identities
+                    .entry(pguid.to_string())
+                    .or_insert_with(|| GlobalPlayerIdentity {
+                        name: String::new(),
+                        realm: String::new(),
+                        faction: faction.clone(),
+                        class_name: "Unknown".to_string(),
+                        spec_name: String::new(),
+                        role: "dps".to_string(),
+                        spec_locked: false,
+                        gear: Vec::new(),
+                        stats: None,
+                    });
+                if !faction.is_empty() {
+                    id_entry.faction = faction.clone();
+                }
+                if id_entry.class_name == "Unknown" {
+                    if let Some(cls) = class_from_forever_spec_id(spec_id) {
+                        id_entry.class_name = cls.to_string();
+                    }
+                }
+                if !gear.is_empty() {
+                    id_entry.gear = gear.clone();
+                }
+                if stats.is_some() {
+                    id_entry.stats = stats.clone();
+                }
+
+                if let Some(seg) = active_seg.as_mut() {
+                    let p = seg.players.entry(pguid.to_string()).or_insert_with(|| PlayerFightAcc {
+                        name: id_entry.name.clone(),
+                        realm: id_entry.realm.clone(),
+                        ..Default::default()
+                    });
+                    if !gear.is_empty() {
+                        p.gear = gear;
+                    }
+                    if stats.is_some() {
+                        p.stats = stats;
+                    }
+                    if !faction.is_empty() {
+                        p.faction = faction;
+                    }
+                }
+            }
             continue;
         }
 
@@ -852,38 +1248,63 @@ pub fn parse_combat_log_reader<R: BufRead>(
 
         // Register player identities & pet summons
         if is_player_guid(src_guid) && !src_name_raw.is_empty() && src_name_raw != "nil" {
-            let (pname, prealm) = split_name_realm(src_name_raw);
-            if detected_realm.is_empty() && !prealm.is_empty() {
+            let (pname, prealm, preg) = split_player_name_realm(src_name_raw);
+            if let Some(reg) = preg {
+                detected_region = reg;
+            }
+            if (detected_realm.is_empty() || detected_realm.eq_ignore_ascii_case("Forever"))
+                && !prealm.is_empty()
+            {
                 detected_realm = prealm.clone();
             }
             let id_entry = identities.entry(src_guid.to_string()).or_insert_with(|| GlobalPlayerIdentity {
                 name: pname.clone(),
                 realm: prealm.clone(),
+                faction: String::new(),
                 class_name: "Unknown".to_string(),
                 spec_name: String::new(),
                 role: "dps".to_string(),
                 spec_locked: false,
+                gear: Vec::new(),
+                stats: None,
             });
             if id_entry.name.is_empty() {
                 id_entry.name = pname;
+            }
+            if id_entry.realm.is_empty() && !prealm.is_empty() {
+                id_entry.realm = prealm;
             }
             if subevent == "SPELL_SUMMON" && is_creature_or_pet_guid(dst_guid) {
                 pet_owners.insert(dst_guid.to_string(), src_guid.to_string());
             }
         }
         if is_player_guid(dst_guid) && !dst_name_raw.is_empty() && dst_name_raw != "nil" {
-            let (pname, prealm) = split_name_realm(dst_name_raw);
-            if detected_realm.is_empty() && !prealm.is_empty() {
+            let (pname, prealm, preg) = split_player_name_realm(dst_name_raw);
+            if let Some(reg) = preg {
+                detected_region = reg;
+            }
+            if (detected_realm.is_empty() || detected_realm.eq_ignore_ascii_case("Forever"))
+                && !prealm.is_empty()
+            {
                 detected_realm = prealm.clone();
             }
-            identities.entry(dst_guid.to_string()).or_insert_with(|| GlobalPlayerIdentity {
-                name: pname,
-                realm: prealm,
+            let id_entry = identities.entry(dst_guid.to_string()).or_insert_with(|| GlobalPlayerIdentity {
+                name: pname.clone(),
+                realm: prealm.clone(),
+                faction: String::new(),
                 class_name: "Unknown".to_string(),
                 spec_name: String::new(),
                 role: "dps".to_string(),
                 spec_locked: false,
+                gear: Vec::new(),
+                stats: None,
             });
+            if id_entry.name.is_empty() {
+                id_entry.name = pname;
+            }
+            if id_entry.realm.is_empty() && !prealm.is_empty() {
+                id_entry.realm = prealm;
+            }
         }
 
         // Resolve owner if source is a player's pet/totem/guardian
@@ -936,7 +1357,7 @@ pub fn parse_combat_log_reader<R: BufRead>(
         }
         if active_seg.is_none() && is_hostile_combat_event {
             let npc_name = if dst_is_npc { dst_name_raw } else { src_name_raw };
-            let clean_npc = split_name_realm(npc_name).0;
+            let clean_npc = clean_npc_name(npc_name);
             active_seg = Some(ActiveSegment::new(
                 ts_ms,
                 0,
@@ -945,6 +1366,8 @@ pub fn parse_combat_log_reader<R: BufRead>(
                 } else {
                     clean_npc
                 },
+                current_zone_name.clone(),
+                current_instance_id,
                 false,
                 line_no,
             ));
@@ -1232,12 +1655,22 @@ pub fn parse_combat_log_reader<R: BufRead>(
                 });
             }
         } else if subevent == "SPELL_CAST_SUCCESS" {
+            let spell_id = parse_u32(fields.get(p_idx));
             let spell_name = fields.get(p_idx + 1).copied().unwrap_or("");
             if let Some(ref pguid) = effective_src_player_guid {
                 if !src_is_pet {
                     let p = unsafe { &mut *ensure_p(&mut seg.players, pguid, &identities) };
                     p.casts += 1;
                     p.active_seconds.insert((ts_ms - seg.start_ms).max(0) / 1000);
+                    if spell_id > 0 && !spell_name.is_empty() {
+                        let cab = p.cast_abilities.entry(spell_id).or_insert_with(|| AbilityAcc {
+                            spell_id,
+                            name: spell_name.to_string(),
+                            ..Default::default()
+                        });
+                        cab.hits += 1;
+                        cab.total += 1;
+                    }
                     if is_instant_consumable_cast(spell_name) {
                         p.instant_consumables.insert(spell_name.to_string());
                     }
@@ -1396,9 +1829,12 @@ pub fn parse_combat_log_reader<R: BufRead>(
                 if !nname.is_empty() {
                     seg.boss_name = nname.clone();
                 }
-                if let Some((known_enc, zname)) = known_boss_info(*nid, nname) {
+                    if let Some((known_enc, zname)) = known_boss_info(*nid, nname) {
                     is_boss = true;
                     seg.encounter_id = known_enc;
+                    if seg.zone_name.is_empty() {
+                        seg.zone_name = zname.to_string();
+                    }
                     if detected_zone.is_empty() {
                         detected_zone = zname.to_string();
                     }
@@ -1412,13 +1848,21 @@ pub fn parse_combat_log_reader<R: BufRead>(
                     seg.kill = !seg.dead_npc_guids.is_empty();
                 }
             }
-        } else if detected_zone.is_empty() {
+        } else if seg.zone_name.is_empty() || detected_zone.is_empty() {
             for (_, (nid, nname, _)) in &seg.npc_damage_taken {
                 if let Some((_, zname)) = known_boss_info(*nid, nname) {
-                    detected_zone = zname.to_string();
+                    if seg.zone_name.is_empty() {
+                        seg.zone_name = zname.to_string();
+                    }
+                    if detected_zone.is_empty() {
+                        detected_zone = zname.to_string();
+                    }
                     break;
                 }
             }
+        }
+        if seg.zone_name.is_empty() && !detected_zone.is_empty() {
+            seg.zone_name = detected_zone.clone();
         }
 
         if is_boss {
@@ -1539,32 +1983,70 @@ pub fn parse_combat_log_reader<R: BufRead>(
                 0.0
             };
 
+            let resolved_name = ident
+                .map(|i| i.name.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| pacc.name.clone());
+            let resolved_realm = if !pacc.realm.is_empty() {
+                pacc.realm.clone()
+            } else {
+                ident
+                    .map(|i| i.realm.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| detected_realm.clone())
+            };
+            let resolved_faction = if !pacc.faction.is_empty() {
+                pacc.faction.clone()
+            } else {
+                ident.map(|i| i.faction.clone()).unwrap_or_default()
+            };
+            let resolved_gear = if !pacc.gear.is_empty() {
+                pacc.gear
+            } else {
+                ident.map(|i| i.gear.clone()).unwrap_or_default()
+            };
+            let resolved_stats = pacc
+                .stats
+                .or_else(|| ident.and_then(|i| i.stats.clone()));
+            let avg_item_level = resolved_stats
+                .as_ref()
+                .map(|s| s.avg_item_level)
+                .filter(|&v| v > 0)
+                .unwrap_or_else(|| compute_avg_gear_ilvl(&resolved_gear));
+
             let part = participant_totals
-                .entry(pacc.name.clone())
+                .entry(resolved_name.clone())
                 .or_insert_with(|| ReportParticipantSummary {
-                    name: pacc.name.clone(),
+                    name: resolved_name.clone(),
+                    realm: resolved_realm.clone(),
+                    faction: resolved_faction.clone(),
                     class_name: cls.clone(),
                     spec_name: spec.clone(),
                     role: role.clone(),
+                    avg_item_level,
                     total_damage: 0,
                     total_healing: 0,
                     deaths: 0,
                 });
+            if part.avg_item_level == 0 && avg_item_level > 0 {
+                part.avg_item_level = avg_item_level;
+            }
+            if part.faction.is_empty() && !resolved_faction.is_empty() {
+                part.faction = resolved_faction.clone();
+            }
             part.total_damage += pacc.damage_done;
             part.total_healing += pacc.healing_done;
             part.deaths += pacc.deaths;
 
             players_out.push(FightPlayerStats {
                 guid: pguid,
-                name: pacc.name,
-                realm: if pacc.realm.is_empty() {
-                    detected_realm.clone()
-                } else {
-                    pacc.realm
-                },
+                name: resolved_name,
+                realm: resolved_realm,
+                faction: resolved_faction,
                 class_name: cls,
                 spec_name: spec,
                 role,
+                avg_item_level,
                 damage_done: pacc.damage_done,
                 dps,
                 damage_pct: dmg_pct,
@@ -1583,10 +2065,13 @@ pub fn parse_combat_log_reader<R: BufRead>(
                 parse_pct: None,
                 consumables,
                 world_buffs,
-                damage_abilities: map_abilities(pacc.dmg_abilities.into_values().collect(), 20),
-                healing_abilities: map_abilities(pacc.heal_abilities.into_values().collect(), 16),
-                damage_taken_abilities: map_abilities(pacc.taken_abilities.into_values().collect(), 12),
+                damage_abilities: map_abilities(pacc.dmg_abilities.into_values().collect(), 24),
+                healing_abilities: map_abilities(pacc.heal_abilities.into_values().collect(), 20),
+                damage_taken_abilities: map_abilities(pacc.taken_abilities.into_values().collect(), 16),
+                cast_abilities: map_abilities(pacc.cast_abilities.into_values().collect(), 28),
                 buffs,
+                gear: resolved_gear,
+                stats: resolved_stats,
             });
         }
 
@@ -1608,6 +2093,8 @@ pub fn parse_combat_log_reader<R: BufRead>(
             fight_id,
             encounter_id: seg.encounter_id,
             name: seg.boss_name,
+            zone_name: seg.zone_name,
+            instance_id: seg.instance_id,
             is_boss,
             kill: seg.kill,
             start_offset_ms: (seg.start_ms - first_ts_ms.unwrap_or(seg.start_ms)).max(0),
@@ -1681,16 +2168,41 @@ pub fn parse_combat_log_reader<R: BufRead>(
         return Err("No valid combat encounters or damage events were found in this WoWCombatLog file.".to_string());
     }
 
-    if detected_zone.is_empty() {
-        detected_zone = fights
-            .iter()
-            .find(|f| f.summary.is_boss)
-            .map(|f| f.summary.name.clone())
-            .unwrap_or_else(|| "Azeroth Raid / Dungeon".to_string());
+    // Derive top-level report zone from distinct non-city instances across boss fights (or all fights).
+    let mut distinct_zones: Vec<String> = Vec::new();
+    for f in fights.iter().filter(|f| f.summary.is_boss) {
+        let z = f.summary.zone_name.trim();
+        if !z.is_empty() && !is_city_or_open_world_zone(z) && !distinct_zones.iter().any(|x| x == z) {
+            distinct_zones.push(z.to_string());
+        }
     }
+    if distinct_zones.is_empty() {
+        for f in &fights {
+            let z = f.summary.zone_name.trim();
+            if !z.is_empty() && !is_city_or_open_world_zone(z) && !distinct_zones.iter().any(|x| x == z) {
+                distinct_zones.push(z.to_string());
+            }
+        }
+    }
+    detected_zone = match distinct_zones.len() {
+        0 => {
+            if !detected_zone.is_empty() && !is_city_or_open_world_zone(&detected_zone) {
+                detected_zone
+            } else {
+                fights
+                    .iter()
+                    .find(|f| f.summary.is_boss)
+                    .map(|f| f.summary.name.clone())
+                    .unwrap_or_else(|| "Raid / Dungeon".to_string())
+            }
+        }
+        1 => distinct_zones[0].clone(),
+        2 => format!("{} & {}", distinct_zones[0], distinct_zones[1]),
+        n => format!("{} + {} Instances", distinct_zones[0], n - 1),
+    };
     if detected_realm.is_empty() {
         detected_realm = if default_flavor == "forever" {
-            "Forever".to_string()
+            "PvP".to_string()
         } else {
             "Unknown".to_string()
         };
@@ -1715,7 +2227,7 @@ pub fn parse_combat_log_reader<R: BufRead>(
         title,
         flavor: default_flavor.to_string(),
         realm: detected_realm,
-        region: "us".to_string(),
+        region: detected_region,
         zone_name: detected_zone,
         started_at_unix,
         duration_ms: total_duration_ms,
