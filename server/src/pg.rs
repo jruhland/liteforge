@@ -113,24 +113,15 @@ async fn backfill_all_codex_to_pg(state: &Arc<AppState>, client: &tokio_postgres
     Ok(())
 }
 
-/// Consolidates `codex_spells` (and any missing rows from the other 5 tables) into the
-/// unified `codex_entries` JSONB table in gentle 5,000-row chunks inside `sjc`.
+/// Consolidates `codex_spells` into the unified `codex_entries` JSONB table in gentle
+/// 1,000-row chunks inside `sjc` (small enough that GIN/expression indexes stay within
+/// `dev-256` 256 MB RAM without stalling).
 async fn consolidate_codex_entries(client: &tokio_postgres::Client) -> Result<(), String> {
     let spells_total = pg_table_count(client, "codex_spells").await;
-    let spells_done: i64 = client
-        .query_one(
-            "SELECT COUNT(*)::BIGINT FROM codex_entries WHERE entry_type = 'spell'",
-            &[],
-        )
-        .await
-        .map(|r| r.get(0))
-        .unwrap_or(0);
-    if spells_done >= spells_total {
-        return Ok(());
-    }
-    const CHUNK: i64 = 5_000;
-    let mut offset = spells_done;
+    const CHUNK: i64 = 1_000;
+    let mut offset = 0i64;
     let mut loops = 0usize;
+    eprintln!("[pg] codex_entries spell consolidation starting (total={spells_total}, chunk={CHUNK})");
     while offset < spells_total {
         let res = client
             .execute(
@@ -152,19 +143,23 @@ async fn consolidate_codex_entries(client: &tokio_postgres::Client) -> Result<()
                 &[&CHUNK, &offset],
             )
             .await;
-        if let Err(e) = res {
-            eprintln!("[pg] WARN codex_entries chunk at {offset} failed: {e}");
-            break;
+        match res {
+            Ok(inserted) => {
+                if loops == 0 || loops % 25 == 0 || offset + CHUNK >= spells_total {
+                    eprintln!(
+                        "[pg] codex_entries spells: offset={}/{} (+{inserted})",
+                        offset + CHUNK.min(spells_total - offset),
+                        spells_total
+                    );
+                }
+            }
+            Err(e) => {
+                eprintln!("[pg] WARN codex_entries chunk at {offset} failed: {e}");
+                break;
+            }
         }
         offset += CHUNK;
         loops += 1;
-        if loops % 10 == 0 || offset >= spells_total {
-            eprintln!(
-                "[pg] codex_entries spell consolidation: {}/{}",
-                offset.min(spells_total),
-                spells_total
-            );
-        }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let _ = client.execute("ANALYZE codex_entries", &[]).await;
