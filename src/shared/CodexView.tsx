@@ -381,6 +381,7 @@ export function CodexView(props: CodexViewProps) {
   );
 
   const autoSyncedKeyRef = useRef<string>("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   function notify(msg: string, isErr = false) {
     props.showToast?.(msg, isErr);
@@ -409,15 +410,22 @@ export function CodexView(props: CodexViewProps) {
   }
 
   useEffect(() => {
+    const needsZones =
+      kindFilter === "quest" ||
+      kindFilter === "npc" ||
+      kindFilter === "object" ||
+      Boolean(zoneFilter);
+    if (!needsZones) return;
     if (
       props.initialData?.zones &&
+      props.initialData.zones.length > 0 &&
       normalizeGameFlavor(props.initialData.flavor) === flavor
     ) {
       setZones(props.initialData.zones);
       return;
     }
     void refreshOverview(flavor);
-  }, [flavor, props.initialData]);
+  }, [flavor, kindFilter, zoneFilter, props.initialData]);
 
   // Passive auto-harvest & catch-up sync on Desktop when entering Codex or signing into Battle.net
   useEffect(() => {
@@ -460,13 +468,19 @@ export function CodexView(props: CodexViewProps) {
     }
   }, [props.externalSyncSummary]);
 
-  // Debounced search
+  // Debounced search — never query or list entries until a search query or zone filter is active
   useEffect(() => {
+    if (!query.trim() && !zoneFilter) {
+      setResults([]);
+      setLoadingList(false);
+      return;
+    }
     if (
       props.initialData?.results &&
+      props.initialData.results.length > 0 &&
       normalizeGameFlavor(props.initialData.flavor) === flavor &&
-      query === (props.initialQuery || "") &&
-      kindFilter === "all" &&
+      query.trim() === (props.initialQuery || "").trim() &&
+      kindFilter === (props.initialKind || "all") &&
       zoneFilter === ""
     ) {
       setResults(props.initialData.results);
@@ -752,6 +766,7 @@ export function CodexView(props: CodexViewProps) {
           <div className="search-box" style={{ flex: "1", minWidth: "240px" }}>
             <SearchIcon />
             <input
+              ref={searchInputRef}
               type="text"
               placeholder="Search item names, tooltip stats (+hit, spell power), spells, quests, NPCs, nodes, or #ID..."
               value={query}
@@ -2685,37 +2700,7 @@ export function CodexView(props: CodexViewProps) {
               />
             ) : null}
           </div>
-        ) : kindFilter === "area" || factionsMode ? null : loadingList ? (
-          <div className="empty-state">
-            <RefreshIcon />
-            <p>Searching LiteForge Codex...</p>
-          </div>
-        ) : results.length === 0 ? (
-          <div className="empty-state">
-            <GlobeIcon />
-            <p>
-              {query || zoneFilter ? (
-                <>
-                  No matching entries found for{" "}
-                  <strong>{query || zoneFilter}</strong> in{" "}
-                  <strong>{flavor}</strong>.
-                </>
-              ) : (
-                <>
-                  No live Codex discoveries uploaded for{" "}
-                  <strong>{flavor}</strong> yet.
-                </>
-              )}
-            </p>
-            <p className="meta" style={{ maxWidth: "520px" }}>
-              LiteForge Codex is 100% live persistent server storage — play with{" "}
-              <strong>LiteForge Companion</strong> installed and LiteForge
-              passively indexes items, full tooltip stats, spells, quests,
-              multi-pin NPC &amp; node spawn maps, and real drop rates as
-              players explore!
-            </p>
-          </div>
-        ) : !query.trim() && !zoneFilter && kindFilter === "all" && !factionsMode ? (
+        ) : kindFilter === "area" || factionsMode ? null : !query.trim() && !zoneFilter ? (
           <div className="lf-codex-results-wrap" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <div
               style={{
@@ -2747,10 +2732,15 @@ export function CodexView(props: CodexViewProps) {
                     flexDirection: "column",
                     gap: 4,
                     margin: 0,
+                    borderColor:
+                      kindFilter === cat.kind ? "var(--lf-gold)" : undefined,
                   }}
                   onClick={() => {
                     setKindFilter(cat.kind);
                     setZoneFilter("");
+                    if (cat.kind !== "area") {
+                      requestAnimationFrame(() => searchInputRef.current?.focus());
+                    }
                   }}
                 >
                   <strong style={{ fontSize: "1.02rem" }}>{cat.label}</strong>
@@ -2761,9 +2751,13 @@ export function CodexView(props: CodexViewProps) {
 
             <div className="lf-section-card" style={{ margin: 0 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-                <strong style={{ fontSize: "0.92rem" }}>Quick Searches</strong>
+                <strong style={{ fontSize: "0.92rem" }}>
+                  {kindFilter === "all"
+                    ? "Start typing above or pick a Quick Search"
+                    : `Search ${kindFilter.charAt(0).toUpperCase() + kindFilter.slice(1)}s above or pick a Quick Search`}
+                </strong>
                 <span className="meta" style={{ fontSize: "0.8rem" }}>
-                  Tip: search by name, numeric ID, or prefix (<code>item:</code>, <code>quest:</code>, <code>npc:</code>, <code>spell:</code>)
+                  Tip: search by name or numeric ID (e.g. <code>19019</code>)
                 </span>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -2782,6 +2776,23 @@ export function CodexView(props: CodexViewProps) {
                 ))}
               </div>
             </div>
+          </div>
+        ) : loadingList ? (
+          <div className="empty-state">
+            <RefreshIcon />
+            <p>Searching LiteForge Codex...</p>
+          </div>
+        ) : results.length === 0 ? (
+          <div className="empty-state">
+            <GlobeIcon />
+            <p>
+              No matching entries found for{" "}
+              <strong>{query || zoneFilter}</strong> in{" "}
+              <strong>{flavor}</strong>.
+            </p>
+            <p className="meta" style={{ maxWidth: "520px" }}>
+              Try a broader name, a numeric WoW ID, or switch the category tab above.
+            </p>
           </div>
         ) : (
           <div className="lf-codex-results-wrap">

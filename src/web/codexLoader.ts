@@ -26,24 +26,24 @@ export async function loadCodexIndexData(
   const safeKind: CodexEntityKind = VALID_KINDS.has(kind.toLowerCase())
     ? (kind.toLowerCase() as CodexEntityKind)
     : "all";
-  const [zones, searchRes] = await Promise.all([
-    sharedClient.listCodexZones(matchedFlavor).catch(() => []),
-    sharedClient
-      .searchCodex({
-        q,
-        kind: safeKind,
-        flavor: matchedFlavor,
-        limit: 60,
-      })
-      .catch(() => ({ query: q, total: 0, results: [] })),
-  ]);
+  const trimmedQ = q.trim();
+  const searchRes = trimmedQ
+    ? await sharedClient
+        .searchCodex({
+          q: trimmedQ,
+          kind: safeKind,
+          flavor: matchedFlavor,
+          limit: 60,
+        })
+        .catch(() => ({ query: trimmedQ, total: 0, results: [] }))
+    : { query: "", total: 0, results: [] };
   return {
     flavor: matchedFlavor,
-    q,
+    q: trimmedQ,
     kind: safeKind,
     codex: {
       flavor: matchedFlavor,
-      zones,
+      zones: [],
       results: searchRes.results,
     },
   };
@@ -104,17 +104,10 @@ export async function loadCodexEntityData(
   const kind = kindLower as SelectedCodexEntity["kind"];
   const flInfo = getFlavorInfo(matchedFlavor);
 
-  const [zones, searchRes] = await Promise.all([
-    sharedClient.listCodexZones(matchedFlavor).catch(() => []),
-    sharedClient
-      .searchCodex({ q: "", kind: "all", flavor: matchedFlavor, limit: 40 })
-      .catch(() => ({ query: "", total: 0, results: [] })),
-  ]);
-
   const codex: CodexSsrInitialData = {
     flavor: matchedFlavor,
-    zones,
-    results: searchRes.results,
+    zones: [],
+    results: [],
   };
 
   let seoTitle = `${kind.toUpperCase()} #${numericId} — ${flInfo.label} Codex — LiteForge`;

@@ -2948,6 +2948,39 @@ pub async fn query_codex_search(
     query_codex_search_with_slot(client, flavor, raw_query, kind, zone_filter, None, limit).await
 }
 
+/// Builds a safe Postgres prefix `tsquery` (`word1:* & word2:*`) so partial-word
+/// Codex queries hit the `idx_codex_entries_search_tsv` GIN index in milliseconds
+/// instead of falling back to sequential `LIKE '%...%'` full-table scans.
+fn build_prefix_tsquery(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .take(8)
+        .map(|t| format!("{t}:*"))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" & "))
+    }
+}
+
+fn map_codex_entry_search_row(
+    r: &tokio_postgres::Row,
+    entry_type: &str,
+    q_lower: &str,
+    include_item_tooltips: bool,
+) -> CodexSearchHit {
+    match entry_type {
+        "item" => map_item_search_row(r, q_lower, include_item_tooltips),
+        "spell" => map_spell_search_row(r, q_lower),
+        "quest" => map_quest_search_row(r, q_lower),
+        "npc" => map_npc_search_row(r),
+        _ => map_object_search_row(r),
+    }
+}
+
 pub async fn query_codex_search_with_slot(
     client: &Client,
     flavor: &str,
@@ -2960,6 +2993,13 @@ pub async fn query_codex_search_with_slot(
     let lim = limit.clamp(1, 100);
     let q = raw_query.trim();
     let q_lower = q.trim_start_matches('#').to_lowercase();
+    let clean_zone = zone_filter.trim();
+
+    // Never run unbounded full-table browse sorts on empty search queries.
+    if q_lower.is_empty() && clean_zone.is_empty() && slot_filter.is_none() {
+        return Vec::new();
+    }
+
     let exact_id = q
         .trim_start_matches('#')
         .parse::<i64>()
@@ -2972,452 +3012,252 @@ pub async fn query_codex_search_with_slot(
     } else {
         lim
     } as i64;
-    let like_pat = format!("%{}%", q_lower.replace('%', "").replace('_', ""));
     let prefix_pat = format!("{}%", q_lower.replace('%', "").replace('_', ""));
-    let clean_zone = zone_filter.trim();
+    let ts_prefix = build_prefix_tsquery(q);
     let include_item_tooltips = !want_all_kinds;
     let slot_clause = slot_sql_filter(slot_filter);
+    let target_types: Vec<&str> = if slot_filter.is_some() || kind == "item" {
+        vec!["item"]
+    } else if want_all_kinds {
+        if clean_zone.is_empty() {
+            vec!["item", "spell", "quest", "npc", "object"]
+        } else {
+            vec!["quest", "npc", "object"]
+        }
+    } else {
+        match kind {
+            "spell" => vec!["spell"],
+            "quest" => vec!["quest"],
+            "npc" => vec!["npc"],
+            "object" => vec!["object"],
+            _ => vec!["item"],
+        }
+    };
 
     let mut hits: Vec<(i32, CodexSearchHit)> = Vec::new();
+    let mut seen: HashSet<(String, String, i64)> = HashSet::new();
 
-    // 1. Items
-    if (want_all_kinds || kind == "item" || slot_filter.is_some()) && clean_zone.is_empty() {
-        let mut item_hits_added = 0i64;
-        let mut seen_item_ids: HashSet<(String, i64)> = HashSet::new();
-
-        if q_lower.is_empty() {
-            let sql = format!(
-                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                 FROM codex_entries
-                 WHERE ($1 OR flavor = $2) AND entry_type = 'item'{slot_clause}
-                 ORDER BY COALESCE((data->>'quality')::int, 1) DESC,
-                          COALESCE((data->>'item_level')::int, 0) DESC,
-                          updated_at DESC
-                 LIMIT $3"
-            );
-            if let Ok(rows) = client
-                .query(sql.as_str(), &[&all_flavors, &flavor, &per_kind_lim])
-                .await
-            {
+    // Fast path A: empty query with explicit slot filter (CodexUpgradeCard) or zone filter
+    if q_lower.is_empty() {
+        if slot_filter.is_some() {
+            let (sql, rows) = if all_flavors {
+                let s = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE entry_type = 'item'{slot_clause}
+                     ORDER BY ((data->>'quality')::int) DESC NULLS LAST,
+                              ((data->>'item_level')::int) DESC NULLS LAST
+                     LIMIT $1"
+                );
+                let r = client.query(s.as_str(), &[&per_kind_lim]).await.ok();
+                (s, r)
+            } else {
+                let s = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     FROM codex_entries
+                     WHERE flavor = $1 AND entry_type = 'item'{slot_clause}
+                     ORDER BY ((data->>'quality')::int) DESC NULLS LAST,
+                              ((data->>'item_level')::int) DESC NULLS LAST
+                     LIMIT $2"
+                );
+                let r = client
+                    .query(s.as_str(), &[&flavor, &per_kind_lim])
+                    .await
+                    .ok();
+                (s, r)
+            };
+            let _ = sql;
+            if let Some(rows) = rows {
                 for r in rows {
                     let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
                     let score = compute_hit_rank(&h, &q_lower, exact_id);
                     hits.push((score, h));
                 }
             }
-        } else {
-            if let Some(eid) = exact_id {
-                let pk_sql = format!(
+        } else if !clean_zone.is_empty() {
+            for et in &target_types {
+                let rows = if all_flavors {
+                    client
+                        .query(
+                            "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                             FROM codex_entries
+                             WHERE entry_type = $1 AND zone_name = $2
+                             ORDER BY updated_at DESC
+                             LIMIT $3",
+                            &[et, &clean_zone, &per_kind_lim],
+                        )
+                        .await
+                        .ok()
+                } else {
+                    client
+                        .query(
+                            "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                             FROM codex_entries
+                             WHERE flavor = $1 AND entry_type = $2 AND zone_name = $3
+                             ORDER BY updated_at DESC
+                             LIMIT $4",
+                            &[&flavor, et, &clean_zone, &per_kind_lim],
+                        )
+                        .await
+                        .ok()
+                };
+                if let Some(rows) = rows {
+                    for r in rows {
+                        let h = map_codex_entry_search_row(&r, et, &q_lower, include_item_tooltips);
+                        let score = compute_hit_rank(&h, &q_lower, exact_id);
+                        hits.push((score, h));
+                    }
+                }
+            }
+        }
+        hits.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.quality.cmp(&a.1.quality))
+                .then_with(|| b.1.level.cmp(&a.1.level))
+        });
+        return hits.into_iter().map(|(_, h)| h).take(lim).collect();
+    }
+
+    // Fast path B: Exact numeric ID lookup via PK (flavor, entry_type, entry_id) — <1ms
+    if let Some(eid) = exact_id {
+        for et in &target_types {
+            let slot_cond = if *et == "item" { slot_clause } else { "" };
+            let rows = if all_flavors {
+                let sql = format!(
                     "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
                      FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'item' AND entry_id = $3{slot_clause}
+                     WHERE entry_type = $1 AND entry_id = $2{slot_cond}
                      LIMIT 4"
                 );
-                if let Ok(rows) = client
-                    .query(pk_sql.as_str(), &[&all_flavors, &flavor, &eid])
-                    .await
-                {
-                    for r in rows {
-                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
-                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                            item_hits_added += 1;
-                        }
-                    }
-                }
-            }
-            if item_hits_added < per_kind_lim {
-                let need = per_kind_lim - item_hits_added;
-                let pref_sql = format!(
+                client.query(sql.as_str(), &[et, &eid]).await.ok()
+            } else {
+                let sql = format!(
                     "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
                      FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'item' AND name_lower LIKE $3{slot_clause}
-                     ORDER BY LENGTH(name), name
-                     LIMIT $4"
+                     WHERE flavor = $1 AND entry_type = $2 AND entry_id = $3{slot_cond}
+                     LIMIT 4"
                 );
-                if let Ok(rows) = client
-                    .query(pref_sql.as_str(), &[&all_flavors, &flavor, &prefix_pat, &need])
-                    .await
-                {
-                    for r in rows {
-                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
-                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                            item_hits_added += 1;
-                        }
-                    }
-                }
-            }
-            if item_hits_added < per_kind_lim && q_lower.len() >= 2 {
-                let need = per_kind_lim - item_hits_added;
-                let fts_sql = format!(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'item'
-                       AND search_tsv @@ plainto_tsquery('english', $3){slot_clause}
-                     ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $3)) DESC, updated_at DESC
-                     LIMIT $4"
-                );
-                if let Ok(rows) = client
-                    .query(fts_sql.as_str(), &[&all_flavors, &flavor, &q, &need])
-                    .await
-                {
-                    for r in rows {
-                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
-                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                            item_hits_added += 1;
-                        }
-                    }
-                }
-            }
-            if item_hits_added < per_kind_lim && q_lower.len() >= 2 {
-                let need = per_kind_lim - item_hits_added;
-                let sub_sql = format!(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'item' AND name_lower LIKE $3{slot_clause}
-                     LIMIT $4"
-                );
-                if let Ok(rows) = client
-                    .query(sub_sql.as_str(), &[&all_flavors, &flavor, &like_pat, &need])
-                    .await
-                {
-                    for r in rows {
-                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
-                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                            item_hits_added += 1;
-                        }
-                    }
-                }
-            }
-            if item_hits_added == 0 && !want_all_kinds && q_lower.len() >= 3 {
-                let tt_sql = format!(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'item'
-                       AND COALESCE(data->>'tooltip_lower', '') LIKE $3{slot_clause}
-                     LIMIT $4"
-                );
-                if let Ok(rows) = client
-                    .query(
-                        tt_sql.as_str(),
-                        &[&all_flavors, &flavor, &like_pat, &per_kind_lim],
-                    )
-                    .await
-                {
-                    for r in rows {
-                        let h = map_item_search_row(&r, &q_lower, include_item_tooltips);
-                        if seen_item_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                        }
+                client.query(sql.as_str(), &[&flavor, et, &eid]).await.ok()
+            };
+            if let Some(rows) = rows {
+                for r in rows {
+                    let h = map_codex_entry_search_row(&r, et, &q_lower, include_item_tooltips);
+                    if seen.insert((h.flavor.clone(), h.kind.clone(), h.id)) {
+                        let score = compute_hit_rank(&h, &q_lower, exact_id);
+                        hits.push((score, h));
                     }
                 }
             }
         }
     }
 
-    // 2. Spells & Abilities
-    if (want_all_kinds || kind == "spell") && clean_zone.is_empty() {
-        let mut spell_hits_added = 0i64;
-        let mut seen_spell_ids: HashSet<(String, i64)> = HashSet::new();
-
-        if q_lower.is_empty() {
-            if let Ok(rows) = client
+    // Fast path C: Prefix match using `idx_codex_entries_type_name` (flavor, entry_type, name_lower text_pattern_ops) — <5ms
+    for et in &target_types {
+        let slot_cond = if *et == "item" { slot_clause } else { "" };
+        let rows = if all_flavors {
+            let sql = format!(
+                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                 FROM codex_entries
+                 WHERE entry_type = $1 AND name_lower LIKE $2{slot_cond}
+                 LIMIT $3"
+            );
+            client
+                .query(sql.as_str(), &[et, &prefix_pat, &per_kind_lim])
+                .await
+                .ok()
+        } else if clean_zone.is_empty() {
+            let sql = format!(
+                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = $2 AND name_lower LIKE $3{slot_cond}
+                 LIMIT $4"
+            );
+            client
+                .query(sql.as_str(), &[&flavor, et, &prefix_pat, &per_kind_lim])
+                .await
+                .ok()
+        } else {
+            let sql = format!(
+                "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                 FROM codex_entries
+                 WHERE flavor = $1 AND entry_type = $2 AND zone_name = $3 AND name_lower LIKE $4{slot_cond}
+                 LIMIT $5"
+            );
+            client
                 .query(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'spell'
-                     ORDER BY COALESCE((data->>'req_level')::int, 0) DESC, updated_at DESC, entry_id DESC
-                     LIMIT $3",
-                    &[&all_flavors, &flavor, &per_kind_lim],
+                    sql.as_str(),
+                    &[&flavor, et, &clean_zone, &prefix_pat, &per_kind_lim],
                 )
                 .await
-            {
-                for r in rows {
-                    let h = map_spell_search_row(&r, &q_lower);
+                .ok()
+        };
+        if let Some(rows) = rows {
+            for r in rows {
+                let h = map_codex_entry_search_row(&r, et, &q_lower, include_item_tooltips);
+                if seen.insert((h.flavor.clone(), h.kind.clone(), h.id)) {
                     let score = compute_hit_rank(&h, &q_lower, exact_id);
                     hits.push((score, h));
                 }
             }
-        } else {
-            if let Some(eid) = exact_id {
-                if let Ok(rows) = client
-                    .query(
-                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                         FROM codex_entries
-                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell' AND entry_id = $3
-                         LIMIT 4",
-                        &[&all_flavors, &flavor, &eid],
-                    )
-                    .await
-                {
-                    for r in rows {
-                        let h = map_spell_search_row(&r, &q_lower);
-                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                            spell_hits_added += 1;
-                        }
-                    }
-                }
-            }
-            if spell_hits_added < per_kind_lim {
-                let need = per_kind_lim - spell_hits_added;
-                if let Ok(rows) = client
-                    .query(
-                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                         FROM codex_entries
-                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell' AND name_lower LIKE $3
-                         ORDER BY LENGTH(name), name
-                         LIMIT $4",
-                        &[&all_flavors, &flavor, &prefix_pat, &need],
-                    )
-                    .await
-                {
-                    for r in rows {
-                        let h = map_spell_search_row(&r, &q_lower);
-                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                            spell_hits_added += 1;
-                        }
-                    }
-                }
-            }
-            if spell_hits_added < per_kind_lim && q_lower.len() >= 2 {
-                let need = per_kind_lim - spell_hits_added;
-                if let Ok(rows) = client
-                    .query(
-                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                         FROM codex_entries
-                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell'
-                           AND search_tsv @@ plainto_tsquery('english', $3)
-                         ORDER BY ts_rank(search_tsv, plainto_tsquery('english', $3)) DESC, updated_at DESC
-                         LIMIT $4",
-                        &[&all_flavors, &flavor, &q, &need],
-                    )
-                    .await
-                {
-                    for r in rows {
-                        let h = map_spell_search_row(&r, &q_lower);
-                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                            spell_hits_added += 1;
-                        }
-                    }
-                }
-            }
-            if spell_hits_added < per_kind_lim && q_lower.len() >= 2 {
-                let need = per_kind_lim - spell_hits_added;
-                if let Ok(rows) = client
-                    .query(
-                        "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                         FROM codex_entries
-                         WHERE ($1 OR flavor = $2) AND entry_type = 'spell' AND name_lower LIKE $3
-                         LIMIT $4",
-                        &[&all_flavors, &flavor, &like_pat, &need],
-                    )
-                    .await
-                {
-                    for r in rows {
-                        let h = map_spell_search_row(&r, &q_lower);
-                        if seen_spell_ids.insert((h.flavor.clone(), h.id)) {
-                            let score = compute_hit_rank(&h, &q_lower, exact_id);
-                            hits.push((score, h));
-                        }
-                    }
-                }
-            }
         }
     }
 
-    // 3. Quests
-    if want_all_kinds || kind == "quest" {
-        let rows = if q_lower.is_empty() {
-            client
-                .query(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+    // Fast path D: Single GIN full-text + prefix query across `search_tsv` — <10ms
+    if let Some(ref tsq) = ts_prefix {
+        if q_lower.len() >= 2 && hits.len() < lim {
+            let fts_lim = (lim as i64).max(48);
+            let types_arr: Vec<String> = target_types.iter().map(|s| s.to_string()).collect();
+            let slot_cond = if target_types.len() == 1 && target_types[0] == "item" {
+                slot_clause
+            } else {
+                ""
+            };
+            let rows = if all_flavors {
+                let sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                      FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'quest'
-                       AND ($4 = '' OR LOWER(zone_name) = LOWER($4))
-                     ORDER BY COALESCE((data->>'quest_level')::int, 0) DESC, updated_at DESC
-                     LIMIT $3",
-                    &[&all_flavors, &flavor, &per_kind_lim, &clean_zone],
-                )
-                .await
-                .ok()
-        } else {
-            let eid = exact_id.unwrap_or(-1);
-            client
-                .query(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     WHERE entry_type = ANY($1)
+                       AND search_tsv @@ to_tsquery('english', $2){slot_cond}
+                     LIMIT $3"
+                );
+                client.query(sql.as_str(), &[&types_arr, tsq, &fts_lim]).await.ok()
+            } else if clean_zone.is_empty() {
+                let sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                      FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'quest'
-                       AND ($8 = '' OR LOWER(zone_name) = LOWER($8))
-                       AND (entry_id = $4 OR name_lower LIKE $5 OR LOWER(zone_name) LIKE $5
-                            OR search_tsv @@ plainto_tsquery('english', $9))
-                     ORDER BY
-                        CASE
-                            WHEN entry_id = $4 THEN 0
-                            WHEN name_lower = $6 THEN 1
-                            WHEN name_lower LIKE $7 THEN 2
-                            ELSE 3
-                        END,
-                        COALESCE((data->>'quest_level')::int, 0) DESC
-                     LIMIT $3",
-                    &[
-                        &all_flavors,
-                        &flavor,
-                        &per_kind_lim,
-                        &eid,
-                        &like_pat,
-                        &q_lower,
-                        &prefix_pat,
-                        &clean_zone,
-                        &q,
-                    ],
-                )
-                .await
-                .ok()
-        };
-        if let Some(rows) = rows {
-            for r in rows {
-                let h = map_quest_search_row(&r, &q_lower);
-                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                hits.push((score, h));
-            }
-        }
-    }
-
-    // 4. NPCs
-    if want_all_kinds || kind == "npc" {
-        let rows = if q_lower.is_empty() {
-            client
-                .query(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
+                     WHERE flavor = $1 AND entry_type = ANY($2)
+                       AND search_tsv @@ to_tsquery('english', $3){slot_cond}
+                     LIMIT $4"
+                );
+                client
+                    .query(sql.as_str(), &[&flavor, &types_arr, tsq, &fts_lim])
+                    .await
+                    .ok()
+            } else {
+                let sql = format!(
+                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT, entry_type
                      FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'npc'
-                       AND ($4 = '' OR LOWER(zone_name) = LOWER($4))
-                     ORDER BY COALESCE((data->>'kill_samples')::bigint, 0) DESC,
-                              COALESCE((data->>'rank')::int, 0) DESC,
-                              COALESCE((data->>'max_level')::int, 0) DESC
-                     LIMIT $3",
-                    &[&all_flavors, &flavor, &per_kind_lim, &clean_zone],
-                )
-                .await
-                .ok()
-        } else {
-            let eid = exact_id.unwrap_or(-1);
-            client
-                .query(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'npc'
-                       AND ($8 = '' OR LOWER(zone_name) = LOWER($8))
-                       AND (entry_id = $4 OR name_lower LIKE $5
-                            OR LOWER(COALESCE(data->>'sub_name', '')) LIKE $5
-                            OR LOWER(COALESCE(data->>'creature_type', '')) LIKE $5
-                            OR LOWER(zone_name) LIKE $5
-                            OR search_tsv @@ plainto_tsquery('english', $9))
-                     ORDER BY
-                        CASE
-                            WHEN entry_id = $4 THEN 0
-                            WHEN name_lower = $6 THEN 1
-                            WHEN name_lower LIKE $7 THEN 2
-                            WHEN name_lower LIKE $5 THEN 3
-                            ELSE 4
-                        END,
-                        COALESCE((data->>'rank')::int, 0) DESC,
-                        COALESCE((data->>'max_level')::int, 0) DESC
-                     LIMIT $3",
-                    &[
-                        &all_flavors,
-                        &flavor,
-                        &per_kind_lim,
-                        &eid,
-                        &like_pat,
-                        &q_lower,
-                        &prefix_pat,
-                        &clean_zone,
-                        &q,
-                    ],
-                )
-                .await
-                .ok()
-        };
-        if let Some(rows) = rows {
-            for r in rows {
-                let h = map_npc_search_row(&r);
-                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                hits.push((score, h));
-            }
-        }
-    }
-
-    // 5. World Objects / Nodes / Chests
-    if want_all_kinds || kind == "object" {
-        let obj_lim = (per_kind_lim / 2).max(12);
-        let rows = if q_lower.is_empty() {
-            client
-                .query(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'object'
-                       AND ($4 = '' OR LOWER(zone_name) = LOWER($4))
-                     ORDER BY COALESCE((data->>'open_samples')::bigint, 0) DESC, entry_id DESC
-                     LIMIT $3",
-                    &[&all_flavors, &flavor, &obj_lim, &clean_zone],
-                )
-                .await
-                .ok()
-        } else {
-            let eid = exact_id.unwrap_or(-1);
-            client
-                .query(
-                    "SELECT flavor, entry_id, name, icon, zone_name, data::TEXT
-                     FROM codex_entries
-                     WHERE ($1 OR flavor = $2) AND entry_type = 'object'
-                       AND ($8 = '' OR LOWER(zone_name) = LOWER($8))
-                       AND (entry_id = $4 OR name_lower LIKE $5
-                            OR LOWER(COALESCE(data->>'object_type', '')) LIKE $5
-                            OR LOWER(zone_name) LIKE $5
-                            OR search_tsv @@ plainto_tsquery('english', $9))
-                     ORDER BY
-                        CASE
-                            WHEN entry_id = $4 THEN 0
-                            WHEN name_lower = $6 THEN 1
-                            WHEN name_lower LIKE $7 THEN 2
-                            ELSE 3
-                        END
-                     LIMIT $3",
-                    &[
-                        &all_flavors,
-                        &flavor,
-                        &obj_lim,
-                        &eid,
-                        &like_pat,
-                        &q_lower,
-                        &prefix_pat,
-                        &clean_zone,
-                        &q,
-                    ],
-                )
-                .await
-                .ok()
-        };
-        if let Some(rows) = rows {
-            for r in rows {
-                let h = map_object_search_row(&r);
-                let score = compute_hit_rank(&h, &q_lower, exact_id);
-                hits.push((score, h));
+                     WHERE flavor = $1 AND entry_type = ANY($2) AND zone_name = $3
+                       AND search_tsv @@ to_tsquery('english', $4){slot_cond}
+                     LIMIT $5"
+                );
+                client
+                    .query(
+                        sql.as_str(),
+                        &[&flavor, &types_arr, &clean_zone, tsq, &fts_lim],
+                    )
+                    .await
+                    .ok()
+            };
+            if let Some(rows) = rows {
+                for r in rows {
+                    let et: String = r.get(6);
+                    let h = map_codex_entry_search_row(&r, &et, &q_lower, include_item_tooltips);
+                    if seen.insert((h.flavor.clone(), h.kind.clone(), h.id)) {
+                        let score = compute_hit_rank(&h, &q_lower, exact_id);
+                        hits.push((score, h));
+                    }
+                }
             }
         }
     }
@@ -3426,6 +3266,7 @@ pub async fn query_codex_search_with_slot(
         a.0.cmp(&b.0)
             .then_with(|| b.1.quality.cmp(&a.1.quality))
             .then_with(|| b.1.level.cmp(&a.1.level))
+            .then_with(|| a.1.name.len().cmp(&b.1.name.len()))
     });
     hits.into_iter().map(|(_, h)| h).take(lim).collect()
 }
