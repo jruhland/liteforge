@@ -27,7 +27,7 @@ export async function loadMarketSsrData(
           ruleset: target.ruleset,
           realm: target.realm,
           days: 30,
-          limit: 100,
+          limit: initialQuery?.trim() ? 25 : 24,
           q: initialQuery,
         })
         .catch(() => null)
@@ -44,7 +44,7 @@ export async function loadMarketSsrData(
   // visible window (+ any deep-linked `?item=` / `?q=` matches) so initial SSR
   // HTML stays ~80 KB (<90ms TTFB) instead of 8.5 MB across 7,780 OHLC series.
   // The client upgrades to the full realm dataset in binary gzipped JSON on mount.
-  if (typeof window === "undefined" && sorted.length > 100) {
+  if (typeof window === "undefined" && sorted.length > 24) {
     const qLow = (initialQuery || "").trim().toLowerCase();
     const numQ = qLow ? Number(qLow.replace(/^#/, "")) : NaN;
     const picked: typeof sorted = [];
@@ -69,13 +69,13 @@ export async function loadMarketSsrData(
         if (matched) {
           picked.push(it);
           seen.add(it.id);
-          if (picked.length >= 100) break;
+          if (picked.length >= 24) break;
         }
       }
     }
 
     for (const it of sorted) {
-      if (picked.length >= 100) break;
+      if (picked.length >= 24) break;
       if (!seen.has(it.id)) {
         picked.push(it);
         seen.add(it.id);

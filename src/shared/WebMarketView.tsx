@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  FolderPlusIcon,
   GlobeIcon,
   RefreshIcon,
   SearchIcon,
+  TrashIcon,
   TrendingUpIcon,
 } from "../icons";
 import { CandlestickChart, CopperPrice, Sparkline } from "../marketHelpers";
 import type { OhlcCandle } from "../types";
 import { sharedClient } from "./client";
-import { getFlavorInfo } from "./flavors";
+import { buildCodexPath, getFlavorInfo } from "./flavors";
+import { ItemPicker } from "./ItemPicker";
 import type {
   CodexItemDetail,
   WebRealmMarketItem,
@@ -43,14 +46,11 @@ export interface WebMarketViewProps {
   showToast?: (msg: string, isErr?: boolean) => void;
 }
 
-type MarketCategoryFilter =
-  | "all"
-  | "weapon"
-  | "armor"
-  | "tradegoods"
-  | "consumable"
-  | "recipe"
-  | "vendor_flip";
+interface MarketList {
+  id: string;
+  name: string;
+  itemIds: number[];
+}
 
 interface ResolvedItemMeta {
   name: string;
@@ -64,43 +64,60 @@ interface ResolvedItemMeta {
   sellCopper: number;
 }
 
-function classifyMarketCategory(
-  typeLabel: string,
-  equipLoc: string,
-  buyoutCopper: number,
-  sellCopper: number,
-): MarketCategoryFilter[] {
-  const cats: MarketCategoryFilter[] = ["all"];
-  const tl = typeLabel.toLowerCase();
-  const eq = equipLoc.toUpperCase();
-  if (
-    tl.includes("weapon") ||
-    eq === "INVTYPE_WEAPON" ||
-    eq === "INVTYPE_2HWEAPON" ||
-    eq === "INVTYPE_WEAPONMAINHAND" ||
-    eq === "INVTYPE_WEAPONOFFHAND" ||
-    eq === "INVTYPE_RANGED"
-  ) {
-    cats.push("weapon");
-  } else if (
-    tl.includes("armor") ||
-    (eq.startsWith("INVTYPE_") && eq !== "INVTYPE_BAG")
-  ) {
-    cats.push("armor");
-  } else if (tl.includes("trade") || tl.includes("reagent") || tl.includes("material")) {
-    cats.push("tradegoods");
-  } else if (tl.includes("consumable")) {
-    cats.push("consumable");
-  } else if (tl.includes("recipe")) {
-    cats.push("recipe");
+const POPULAR_LIMIT = 12;
+const SEARCH_LIMIT = 25;
+
+function marketListsStorageKey(flavor: string): string {
+  return `lf_market_lists_v1:${flavor || "forever"}`;
+}
+
+function loadMarketLists(flavor: string): MarketList[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(marketListsStorageKey(flavor));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is MarketList =>
+          x &&
+          typeof x.id === "string" &&
+          typeof x.name === "string" &&
+          Array.isArray(x.itemIds),
+      )
+      .map((x) => ({
+        id: x.id,
+        name: x.name.trim().slice(0, 48) || "Untitled List",
+        itemIds: Array.from(
+          new Set(x.itemIds.filter((id) => typeof id === "number" && id > 0)),
+        ),
+      }));
+  } catch {
+    return [];
   }
-  if (sellCopper > 0 && buyoutCopper > 0 && buyoutCopper < sellCopper) {
-    cats.push("vendor_flip");
+}
+
+function saveMarketLists(flavor: string, lists: MarketList[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      marketListsStorageKey(flavor),
+      JSON.stringify(lists),
+    );
+  } catch {
+    // Ignore storage quota errors
   }
-  return cats;
+}
+
+function makeListId(): string {
+  return `list-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
 export function WebMarketView(props: WebMarketViewProps) {
+  const targetFlavor = props.activeFlavor || "forever";
+  const activeFlavor = targetFlavor;
+
   const [realms, setRealms] = useState<WebRealmSummary[]>(
     () => props.initialData?.realms ?? [],
   );
@@ -110,13 +127,13 @@ export function WebMarketView(props: WebMarketViewProps) {
   const [items, setItems] = useState<WebRealmMarketItem[]>(
     () => props.initialData?.items ?? [],
   );
+  const [listItemsMap, setListItemsMap] = useState<
+    Record<number, WebRealmMarketItem>
+  >({});
   const [resolvedMap, setResolvedMap] = useState<
     Record<number, ResolvedItemMeta>
   >({});
   const [query, setQuery] = useState(props.initialQuery ?? "");
-  const [categoryFilter, setCategoryFilter] =
-    useState<MarketCategoryFilter>("all");
-  const [pageLimit, setPageLimit] = useState(80);
   const [loading, setLoading] = useState(!props.initialData);
   const [selectedItemId, setSelectedItemId] = useState<number | null>(
     () => props.initialItemId ?? props.initialData?.items?.[0]?.id ?? null,
@@ -124,6 +141,28 @@ export function WebMarketView(props: WebMarketViewProps) {
   const [selectedCodexDetail, setSelectedCodexDetail] =
     useState<CodexItemDetail | null>(null);
   const [loadingCodexDetail, setLoadingCodexDetail] = useState(false);
+
+  // User-created Market Lists (persisted per-flavor in localStorage)
+  const [lists, setLists] = useState<MarketList[]>([]);
+  const [listsLoaded, setListsLoaded] = useState(false);
+  const [activeListId, setActiveListId] = useState<string>("popular");
+  const [creatingList, setCreatingList] = useState(false);
+  const [newListName, setNewListName] = useState("");
+  const [addItemText, setAddItemText] = useState("");
+
+  useEffect(() => {
+    const loaded = loadMarketLists(activeFlavor);
+    setLists(loaded);
+    setListsLoaded(true);
+    // Default Market home page to the user's first populated list, else Popular
+    const firstWithItems = loaded.find((l) => l.itemIds.length > 0);
+    setActiveListId(firstWithItems ? firstWithItems.id : "popular");
+  }, [activeFlavor]);
+
+  useEffect(() => {
+    if (!listsLoaded) return;
+    saveMarketLists(activeFlavor, lists);
+  }, [activeFlavor, lists, listsLoaded]);
 
   useEffect(() => {
     if (props.initialQuery !== undefined) {
@@ -137,11 +176,6 @@ export function WebMarketView(props: WebMarketViewProps) {
     }
   }, [props.initialItemId]);
 
-  useEffect(() => {
-    setPageLimit(80);
-  }, [query, categoryFilter, selectedIdx]);
-
-  const targetFlavor = props.activeFlavor || "forever";
   const scopedRealms = useMemo(
     () => realms.filter((r) => r.flavor === targetFlavor),
     [realms, targetFlavor],
@@ -188,37 +222,41 @@ export function WebMarketView(props: WebMarketViewProps) {
   }, [props.initialData, targetFlavor]);
 
   const activeRealm = scopedRealms[selectedIdx] ?? scopedRealms[0] ?? null;
-  const activeFlavor = targetFlavor;
 
+  // Fetch bounded Popular items or targeted search results (never unbounded dumps)
   useEffect(() => {
     if (!activeRealm) return;
     let cancelled = false;
-    const t = setTimeout(() => {
-      setLoading(true);
-      void sharedClient
-        .getRealmMarket({
-          flavor: activeRealm.flavor,
-          region: activeRealm.region,
-          ruleset: activeRealm.ruleset,
-          realm: activeRealm.realm,
-          days: 30,
-          limit: Math.min(2000, Math.max(100, pageLimit + 20)),
-          q: query.trim() || undefined,
-        })
-        .then((snap) => {
-          if (cancelled) return;
-          setItems(snap.items);
-          if (snap.items.length > 0 && !selectedItemId) {
-            setSelectedItemId(snap.items[0].id);
-          }
-        })
-        .catch((err) => {
-          if (!cancelled) props.showToast?.(String(err), true);
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
-    }, query.trim() ? 180 : 0);
+    const trimmed = query.trim();
+    const t = setTimeout(
+      () => {
+        setLoading(true);
+        void sharedClient
+          .getRealmMarket({
+            flavor: activeRealm.flavor,
+            region: activeRealm.region,
+            ruleset: activeRealm.ruleset,
+            realm: activeRealm.realm,
+            days: 30,
+            limit: trimmed ? SEARCH_LIMIT : POPULAR_LIMIT,
+            q: trimmed || undefined,
+          })
+          .then((snap) => {
+            if (cancelled) return;
+            setItems(snap.items);
+            if (snap.items.length > 0 && !selectedItemId) {
+              setSelectedItemId(snap.items[0].id);
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) props.showToast?.(String(err), true);
+          })
+          .finally(() => {
+            if (!cancelled) setLoading(false);
+          });
+      },
+      trimmed ? 180 : 0,
+    );
     return () => {
       cancelled = true;
       clearTimeout(t);
@@ -228,55 +266,103 @@ export function WebMarketView(props: WebMarketViewProps) {
     activeRealm?.region,
     activeRealm?.ruleset,
     activeRealm?.realm,
-    pageLimit,
     query,
   ]);
 
-  // Also search Codex full-text (stats, effects, tooltip lines) when user types a text query
-  const [searchedIds, setSearchedIds] = useState<Set<number> | null>(null);
+  const activeList = useMemo(
+    () => lists.find((l) => l.id === activeListId) ?? null,
+    [lists, activeListId],
+  );
+
+  // Fetch market prices for items saved in the active custom list (by exact #ID)
   useEffect(() => {
-    const q = query.trim();
-    if (!q || /^\d+$/.test(q.replace(/^#/, ""))) {
-      setSearchedIds(null);
-      return;
-    }
+    if (!activeRealm || !activeList || activeList.itemIds.length === 0) return;
     let cancelled = false;
-    const t = setTimeout(() => {
-      void sharedClient
-        .searchCodex({
-          q,
-          kind: "item",
-          flavor: activeFlavor,
-          limit: 80,
-        })
-        .then((res) => {
-          if (cancelled) return;
-          const mapUpdates: Record<number, ResolvedItemMeta> = {};
-          const s = new Set<number>();
-          for (const h of res.results) {
-            s.add(h.id);
-            mapUpdates[h.id] = {
-              name: h.name,
-              quality: h.quality,
-              icon: h.icon || "",
-              itemLevel: h.level,
-              reqLevel: h.reqLevel,
-              typeLabel: h.subtitle,
-              subtypeLabel: "",
-              equipLoc: "",
-              sellCopper: 0,
-            };
-          }
-          setResolvedMap((prev) => ({ ...mapUpdates, ...prev }));
-          setSearchedIds(s);
-        })
-        .catch(() => {});
-    }, 140);
+    const missing = activeList.itemIds.filter(
+      (id) => !items.some((it) => it.id === id) && !listItemsMap[id],
+    );
+    if (missing.length === 0) return;
+    void Promise.all(
+      missing.slice(0, 30).map((id) =>
+        sharedClient
+          .getRealmMarket({
+            flavor: activeRealm.flavor,
+            region: activeRealm.region,
+            ruleset: activeRealm.ruleset,
+            realm: activeRealm.realm,
+            days: 30,
+            limit: 1,
+            q: `#${id}`,
+          })
+          .then((snap) => snap.items.find((it) => it.id === id) ?? null)
+          .catch(() => null),
+      ),
+    ).then((results) => {
+      if (cancelled) return;
+      const updates: Record<number, WebRealmMarketItem> = {};
+      for (const hit of results) {
+        if (hit) updates[hit.id] = hit;
+      }
+      if (Object.keys(updates).length > 0) {
+        setListItemsMap((prev) => ({ ...prev, ...updates }));
+      }
+    });
     return () => {
       cancelled = true;
-      clearTimeout(t);
     };
-  }, [query, activeFlavor]);
+  }, [
+    activeRealm?.flavor,
+    activeRealm?.region,
+    activeRealm?.ruleset,
+    activeRealm?.realm,
+    activeList?.id,
+    activeList?.itemIds.join(","),
+    items,
+  ]);
+
+  // Also resolve missing Codex metadata for items saved in the active custom list
+  useEffect(() => {
+    if (!activeList || activeList.itemIds.length === 0) return;
+    let cancelled = false;
+    const missing = activeList.itemIds.filter((id) => !resolvedMap[id]);
+    if (missing.length === 0) return;
+    void Promise.all(
+      missing.slice(0, 30).map((id) => fetchCachedCodexItem(id, activeFlavor)),
+    ).then((details) => {
+      if (cancelled) return;
+      const updates: Record<number, ResolvedItemMeta> = {};
+      for (const d of details) {
+        if (!d) continue;
+        updates[d.id] = {
+          name: d.name,
+          quality: d.quality,
+          icon: d.icon,
+          itemLevel: d.itemLevel,
+          reqLevel: d.reqLevel,
+          typeLabel: d.typeLabel,
+          subtypeLabel: d.subtypeLabel,
+          equipLoc: d.equipLoc,
+          sellCopper: d.sellCopper,
+        };
+      }
+      if (Object.keys(updates).length > 0) {
+        setResolvedMap((prev) => ({ ...prev, ...updates }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeList?.id, activeList?.itemIds.join(","), activeFlavor]);
+
+  // Clear per-realm cached list items when realm changes
+  useEffect(() => {
+    setListItemsMap({});
+  }, [
+    activeRealm?.flavor,
+    activeRealm?.region,
+    activeRealm?.ruleset,
+    activeRealm?.realm,
+  ]);
 
   function getItemMeta(it: WebRealmMarketItem): ResolvedItemMeta {
     const cached = resolvedMap[it.id];
@@ -297,44 +383,48 @@ export function WebMarketView(props: WebMarketViewProps) {
     };
   }
 
-  const allMatchingItems = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const numId = q ? Number(q.replace(/^#/, "")) : NaN;
-    return items.filter((it) => {
-      const meta = getItemMeta(it);
-      if (categoryFilter !== "all") {
-        const cats = classifyMarketCategory(
-          meta.typeLabel,
-          meta.equipLoc,
-          it.c,
-          meta.sellCopper,
-        );
-        if (!cats.includes(categoryFilter)) return false;
-      }
-      if (!q) return true;
-      if (!Number.isNaN(numId) && numId > 0 && it.id === numId) return true;
-      if (meta.name.toLowerCase().includes(q)) return true;
-      if (meta.typeLabel.toLowerCase().includes(q)) return true;
-      if (meta.subtypeLabel.toLowerCase().includes(q)) return true;
-      if (searchedIds?.has(it.id)) return true;
-      return false;
-    });
-  }, [items, query, categoryFilter, resolvedMap, searchedIds]);
+  const isSearching = query.trim().length > 0;
 
-  const visibleItems = useMemo(
-    () => allMatchingItems.slice(0, pageLimit),
-    [allMatchingItems, pageLimit],
-  );
+  const displayedItems = useMemo(() => {
+    if (isSearching) {
+      return items.slice(0, SEARCH_LIMIT);
+    }
+    if (activeList) {
+      return activeList.itemIds.map((id) => {
+        const live = items.find((it) => it.id === id) ?? listItemsMap[id];
+        if (live) return live;
+        return {
+          id,
+          c: 0,
+          q: undefined,
+          candles: [],
+        } as WebRealmMarketItem;
+      });
+    }
+    // Popular items: strictly capped at POPULAR_LIMIT
+    return [...items]
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.name)) - Number(Boolean(a.name)) ||
+          b.candles.length - a.candles.length ||
+          (b.q ?? 0) - (a.q ?? 0) ||
+          b.c - a.c,
+      )
+      .slice(0, POPULAR_LIMIT);
+  }, [isSearching, activeList, items, listItemsMap]);
 
   const selectedItem = useMemo(() => {
     if (selectedItemId != null) {
-      const exact = items.find((i) => i.id === selectedItemId);
+      const exact =
+        displayedItems.find((i) => i.id === selectedItemId) ??
+        items.find((i) => i.id === selectedItemId) ??
+        listItemsMap[selectedItemId];
       if (exact) return exact;
     }
-    return visibleItems[0] ?? null;
-  }, [items, visibleItems, selectedItemId]);
+    return displayedItems[0] ?? null;
+  }, [displayedItems, items, listItemsMap, selectedItemId]);
 
-  // Load full Codex item detail (tooltip lines, drop sources, vendors, quest rewards) for selected market item
+  // Load full Codex item detail for selected market item
   useEffect(() => {
     if (!selectedItem) {
       setSelectedCodexDetail(null);
@@ -405,6 +495,60 @@ export function WebMarketView(props: WebMarketViewProps) {
     }
   }
 
+  function handleCreateList() {
+    const clean = newListName.trim().slice(0, 48);
+    if (!clean) return;
+    const created: MarketList = { id: makeListId(), name: clean, itemIds: [] };
+    setLists((prev) => [...prev, created]);
+    setActiveListId(created.id);
+    setNewListName("");
+    setCreatingList(false);
+    setQuery("");
+    props.showToast?.(`Created list "${clean}"`);
+  }
+
+  function handleDeleteList(listId: string) {
+    const target = lists.find((l) => l.id === listId);
+    setLists((prev) => prev.filter((l) => l.id !== listId));
+    if (activeListId === listId) {
+      setActiveListId("popular");
+    }
+    if (target) props.showToast?.(`Deleted list "${target.name}"`);
+  }
+
+  function toggleItemInList(listId: string, itemId: number, itemName?: string) {
+    setLists((prev) =>
+      prev.map((l) => {
+        if (l.id !== listId) return l;
+        const exists = l.itemIds.includes(itemId);
+        const nextIds = exists
+          ? l.itemIds.filter((id) => id !== itemId)
+          : [...l.itemIds, itemId];
+        if (itemName) {
+          props.showToast?.(
+            exists
+              ? `Removed ${itemName} from "${l.name}"`
+              : `Added ${itemName} to "${l.name}"`,
+          );
+        }
+        return { ...l, itemIds: nextIds };
+      }),
+    );
+  }
+
+  function addItemToList(listId: string, itemId: number, itemName?: string) {
+    if (!itemId || itemId <= 0) return;
+    setLists((prev) =>
+      prev.map((l) => {
+        if (l.id !== listId || l.itemIds.includes(itemId)) return l;
+        if (itemName) {
+          props.showToast?.(`Added ${itemName} to "${l.name}"`);
+        }
+        return { ...l, itemIds: [...l.itemIds, itemId] };
+      }),
+    );
+  }
+
   return (
     <div className="lf-codex-wrap">
       <div className="stage-header has-tabs">
@@ -415,8 +559,8 @@ export function WebMarketView(props: WebMarketViewProps) {
               <span>Auction House Market</span>
             </h2>
             <p className="stage-sub">
-              30-day OHLC buyout candles, realm pricing snapshots, and live
-              Codex drop &amp; vendor intelligence.
+              Your saved watchlists and popular items with 30-day OHLC buyout
+              candles.
             </p>
           </div>
           {scopedRealms.length > 1 ? (
@@ -449,8 +593,7 @@ export function WebMarketView(props: WebMarketViewProps) {
                       value={String(idx)}
                     >
                       {r.realm}
-                      {showRuleset ? ` · ${r.ruleset}` : ""} (
-                      {r.itemCount.toLocaleString()} items)
+                      {showRuleset ? ` · ${r.ruleset}` : ""}
                     </option>
                   );
                 })}
@@ -458,8 +601,7 @@ export function WebMarketView(props: WebMarketViewProps) {
             </label>
           ) : scopedRealms.length === 1 ? (
             <span className="meta" style={{ fontWeight: 600 }}>
-              {scopedRealms[0].realm} (
-              {scopedRealms[0].itemCount.toLocaleString()} items)
+              {scopedRealms[0].realm}
             </span>
           ) : !loading ? (
             <span className="meta">
@@ -468,35 +610,88 @@ export function WebMarketView(props: WebMarketViewProps) {
           ) : null}
         </div>
 
+        {/* Lists & Popular Quick-Selection Bar + Targeted Search */}
         <div className="lf-codex-toolbar">
-          <div className="lf-kind-pills">
-            {(
-              [
-                { id: "all", label: "All Items" },
-                { id: "tradegoods", label: "Trade Goods" },
-                { id: "consumable", label: "Consumables" },
-                { id: "weapon", label: "Weapons" },
-                { id: "armor", label: "Armor" },
-                { id: "recipe", label: "Recipes" },
-                { id: "vendor_flip", label: "Below Vendor Sell" },
-              ] as const
-            ).map((tab) => (
+          <div className="lf-kind-pills" role="tablist" aria-label="Market lists">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isSearching && activeListId === "popular"}
+              className={!isSearching && activeListId === "popular" ? "active" : ""}
+              onClick={() => {
+                setActiveListId("popular");
+                setQuery("");
+              }}
+            >
+              Popular
+            </button>
+            {lists.map((l) => (
               <button
-                key={tab.id}
+                key={l.id}
                 type="button"
-                className={categoryFilter === tab.id ? "active" : ""}
-                onClick={() => setCategoryFilter(tab.id)}
+                role="tab"
+                aria-selected={!isSearching && activeListId === l.id}
+                className={!isSearching && activeListId === l.id ? "active" : ""}
+                onClick={() => {
+                  setActiveListId(l.id);
+                  setQuery("");
+                }}
               >
-                {tab.label}
+                {l.name}
+                {l.itemIds.length > 0 ? ` (${l.itemIds.length})` : ""}
               </button>
             ))}
+            {creatingList ? (
+              <form
+                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleCreateList();
+                }}
+              >
+                <input
+                  type="text"
+                  className="lf-input"
+                  autoFocus
+                  placeholder="List name…"
+                  aria-label="New market list name"
+                  value={newListName}
+                  onChange={(e) => setNewListName(e.currentTarget.value)}
+                  style={{ width: 140, padding: "4px 8px", fontSize: "0.82rem" }}
+                />
+                <button type="submit" className="lf-mini-btn active">
+                  Create
+                </button>
+                <button
+                  type="button"
+                  className="lf-mini-btn"
+                  onClick={() => {
+                    setCreatingList(false);
+                    setNewListName("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                className="lf-mini-btn"
+                onClick={() => setCreatingList(true)}
+                title="Create a custom market watchlist"
+              >
+                <FolderPlusIcon />
+                <span>New List</span>
+              </button>
+            )}
           </div>
 
           <div className="search-box" style={{ flex: 1, minWidth: "240px" }}>
             <SearchIcon />
             <input
               type="text"
-              placeholder="Search market items by name, stat, type, or ID (e.g. Arcanite Bar, Stamina, #12360)..."
+              placeholder="Look up an item by name or #ID…"
+              aria-label="Search market items"
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
@@ -504,6 +699,7 @@ export function WebMarketView(props: WebMarketViewProps) {
               <button
                 type="button"
                 className="clear-btn"
+                aria-label="Clear search"
                 onClick={() => setQuery("")}
               >
                 ×
@@ -514,7 +710,7 @@ export function WebMarketView(props: WebMarketViewProps) {
       </div>
 
       <div className="stage-body lf-codex-body">
-        {loading && items.length === 0 ? (
+        {loading && displayedItems.length === 0 && !activeList ? (
           <div className="empty-state">
             <RefreshIcon />
             <p>Loading realm market prices...</p>
@@ -577,7 +773,12 @@ export function WebMarketView(props: WebMarketViewProps) {
                           }}
                         >
                           <span>
-                            Buyout: <CopperPrice copper={selectedItem.c} />
+                            Buyout:{" "}
+                            {selectedItem.c > 0 ? (
+                              <CopperPrice copper={selectedItem.c} />
+                            ) : (
+                              "No active scans"
+                            )}
                           </span>
                           {low30d > 0 && high30d > 0 && (
                             <span>
@@ -600,18 +801,67 @@ export function WebMarketView(props: WebMarketViewProps) {
                       </div>
                     </div>
 
-                    {(props.onOpenCodexEntity || props.onOpenCodexItem) && (
-                      <button
-                        type="button"
-                        className="lf-mini-btn"
-                        onClick={() => openCodexEntity("item", selectedItem.id)}
-                      >
-                        <GlobeIcon />
-                        <span>Open in Codex</span>
-                      </button>
-                    )}
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {lists.map((l) => {
+                        const saved = l.itemIds.includes(selectedItem.id);
+                        return (
+                          <button
+                            key={l.id}
+                            type="button"
+                            className={`lf-mini-btn ${saved ? "active" : ""}`}
+                            onClick={() =>
+                              toggleItemInList(
+                                l.id,
+                                selectedItem.id,
+                                selectedMeta.name,
+                              )
+                            }
+                            title={
+                              saved
+                                ? `Remove from ${l.name}`
+                                : `Add to ${l.name}`
+                            }
+                          >
+                            {saved ? `✓ ${l.name}` : `+ ${l.name}`}
+                          </button>
+                        );
+                      })}
+                      {(props.onOpenCodexEntity || props.onOpenCodexItem) && (
+                        <a
+                          href={buildCodexPath(activeFlavor, {
+                            kind: "item",
+                            id: selectedItem.id,
+                          })}
+                          className="lf-mini-btn"
+                          style={{ textDecoration: "none" }}
+                          onClick={(e) => {
+                            if (
+                              e.metaKey ||
+                              e.ctrlKey ||
+                              e.shiftKey ||
+                              e.altKey ||
+                              e.button !== 0
+                            ) {
+                              return;
+                            }
+                            e.preventDefault();
+                            openCodexEntity("item", selectedItem.id);
+                          }}
+                        >
+                          <GlobeIcon />
+                          <span>Open in Codex</span>
+                        </a>
+                      )}
+                    </div>
                   </div>
-                  <CandlestickChart candles={selectedCandles} />
+                  {selectedCandles.length > 0 ? (
+                    <CandlestickChart candles={selectedCandles} />
+                  ) : (
+                    <p className="meta" style={{ margin: 0 }}>
+                      No recent auction history recorded for this item on{" "}
+                      {activeRealm?.realm || "this realm"} yet.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -622,329 +872,293 @@ export function WebMarketView(props: WebMarketViewProps) {
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
-                    marginBottom: "8px",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    marginBottom: "10px",
                   }}
                 >
-                  <span className="meta">
-                    Showing {visibleItems.length.toLocaleString()} of{" "}
-                    {allMatchingItems.length.toLocaleString()} auctioned items
-                  </span>
-                  <span className="meta">
-                    Hover any item for in-game tooltip · Click row for OHLC chart
-                  </span>
+                  <div>
+                    <strong>
+                      {isSearching
+                        ? `Search Results (${displayedItems.length})`
+                        : activeList
+                          ? activeList.name
+                          : "Popular Items"}
+                    </strong>{" "}
+                    <span className="meta">
+                      {isSearching
+                        ? `for "${query.trim()}"`
+                        : activeList
+                          ? `· ${activeList.itemIds.length} saved`
+                          : `· Top ${displayedItems.length} most-tracked on ${activeRealm?.realm ?? "realm"}`}
+                    </span>
+                  </div>
+
+                  {activeList && !isSearching && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <ItemPicker
+                        flavor={activeFlavor}
+                        value={addItemText}
+                        placeholder="Add item to list…"
+                        ariaLabel={`Add item to ${activeList.name}`}
+                        minWidth={200}
+                        onChange={(name, itemId) => {
+                          if (itemId > 0) {
+                            addItemToList(activeList.id, itemId, name);
+                            setAddItemText("");
+                            setSelectedItemId(itemId);
+                          } else {
+                            setAddItemText(name);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="lf-mini-btn"
+                        title={`Delete list "${activeList.name}"`}
+                        aria-label={`Delete list ${activeList.name}`}
+                        onClick={() => handleDeleteList(activeList.id)}
+                      >
+                        <TrashIcon />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                <table className="lf-data-table">
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th>Category</th>
-                      <th>30d Trend</th>
-                      <th style={{ textAlign: "right" }}>Supply</th>
-                      <th style={{ textAlign: "right" }}>Latest Buyout</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleItems.map((it) => {
-                      const meta = getItemMeta(it);
-                      const pts = it.candles.map((c, idx) => ({
-                        day: idx + 1,
-                        copper: c[3],
-                      }));
-                      const slot = equipLocLabel(meta.equipLoc);
-                      const catText =
-                        meta.subtypeLabel && meta.subtypeLabel !== meta.typeLabel
-                          ? `${slot || meta.typeLabel} · ${meta.subtypeLabel}`
-                          : slot || meta.typeLabel || "Auction Item";
-                      return (
-                        <tr
-                          key={it.id}
-                          className={`clickable ${selectedItem?.id === it.id ? "selected-row" : ""}`}
-                          onClick={() => setSelectedItemId(it.id)}
-                        >
-                          <td>
-                            <div
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "8px",
-                              }}
-                            >
-                              <WowItemTrigger
-                                itemId={it.id}
-                                flavor={activeFlavor}
-                                showIcon
-                                iconSize={28}
-                                seed={{
-                                  name: meta.name,
-                                  quality: meta.quality,
-                                  icon: meta.icon,
-                                  itemLevel: meta.itemLevel,
-                                  reqLevel: meta.reqLevel,
-                                  typeLabel: meta.typeLabel,
-                                  subtypeLabel: meta.subtypeLabel,
-                                  equipLoc: meta.equipLoc,
-                                  sellCopper: meta.sellCopper,
-                                  marketCopper: it.c,
-                                }}
-                                onResolved={(d) => {
-                                  setResolvedMap((prev) =>
-                                    prev[d.id]?.icon
-                                      ? prev
-                                      : {
-                                          ...prev,
-                                          [d.id]: {
-                                            name: d.name,
-                                            quality: d.quality,
-                                            icon: d.icon,
-                                            itemLevel: d.itemLevel,
-                                            reqLevel: d.reqLevel,
-                                            typeLabel: d.typeLabel,
-                                            subtypeLabel: d.subtypeLabel,
-                                            equipLoc: d.equipLoc,
-                                            sellCopper: d.sellCopper,
-                                          },
-                                        },
-                                  );
+                {displayedItems.length === 0 ? (
+                  <div style={{ padding: "24px 8px", textAlign: "center" }}>
+                    <p className="meta" style={{ margin: "0 0 10px" }}>
+                      {isSearching
+                        ? `No market items matched "${query.trim()}".`
+                        : activeList
+                          ? `"${activeList.name}" is empty. Use the search box above to add items you want to track.`
+                          : "No popular items available on this realm yet."}
+                    </p>
+                    {!isSearching && !activeList && lists.length === 0 && (
+                      <button
+                        type="button"
+                        className="lf-mini-btn active"
+                        onClick={() => setCreatingList(true)}
+                      >
+                        <FolderPlusIcon />
+                        <span>Create Your First List</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <table className="lf-data-table">
+                    <thead>
+                      <tr>
+                        <th>Item</th>
+                        <th>Category</th>
+                        <th>30d Trend</th>
+                        <th style={{ textAlign: "right" }}>Supply</th>
+                        <th style={{ textAlign: "right" }}>Latest Buyout</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {displayedItems.map((it) => {
+                        const meta = getItemMeta(it);
+                        const pts = it.candles.map((c, idx) => ({
+                          day: idx + 1,
+                          copper: c[3],
+                        }));
+                        const slot = equipLocLabel(meta.equipLoc);
+                        const catText =
+                          meta.subtypeLabel && meta.subtypeLabel !== meta.typeLabel
+                            ? `${slot || meta.typeLabel} · ${meta.subtypeLabel}`
+                            : slot || meta.typeLabel || "Auction Item";
+                        return (
+                          <tr
+                            key={it.id}
+                            className={`clickable ${selectedItem?.id === it.id ? "selected-row" : ""}`}
+                            onClick={() => setSelectedItemId(it.id)}
+                          >
+                            <td>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "8px",
                                 }}
                               >
-                                <div style={{ minWidth: 0 }}>
-                                  <strong
-                                    style={{ color: qualityHex(meta.quality) }}
-                                  >
-                                    {meta.name}
-                                  </strong>{" "}
-                                  <span className="meta">#{it.id}</span>
-                                </div>
-                              </WowItemTrigger>
-                            </div>
-                          </td>
-                          <td className="meta">
-                            {catText}
-                            {meta.itemLevel > 0
-                              ? ` · iLvl ${meta.itemLevel}`
-                              : ""}
-                          </td>
-                          <td>
-                            <Sparkline points={pts} signal="hold" />
-                          </td>
-                          <td style={{ textAlign: "right" }} className="meta">
-                            {it.q != null ? it.q.toLocaleString() : "—"}
-                          </td>
-                          <td style={{ textAlign: "right" }}>
-                            <div
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "8px",
-                              }}
-                            >
-                              <CopperPrice copper={it.c} />
-                              {(props.onOpenCodexEntity ||
-                                props.onOpenCodexItem) && (
-                                <button
-                                  type="button"
-                                  className="lf-row-codex-link"
-                                  title="View item in LiteForge Codex"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openCodexEntity("item", it.id);
+                                <WowItemTrigger
+                                  itemId={it.id}
+                                  flavor={activeFlavor}
+                                  showIcon
+                                  iconSize={28}
+                                  seed={{
+                                    name: meta.name,
+                                    quality: meta.quality,
+                                    icon: meta.icon,
+                                    itemLevel: meta.itemLevel,
+                                    reqLevel: meta.reqLevel,
+                                    typeLabel: meta.typeLabel,
+                                    subtypeLabel: meta.subtypeLabel,
+                                    equipLoc: meta.equipLoc,
+                                    sellCopper: meta.sellCopper,
+                                    marketCopper: it.c,
+                                  }}
+                                  onResolved={(d) => {
+                                    setResolvedMap((prev) =>
+                                      prev[d.id]?.icon
+                                        ? prev
+                                        : {
+                                            ...prev,
+                                            [d.id]: {
+                                              name: d.name,
+                                              quality: d.quality,
+                                              icon: d.icon,
+                                              itemLevel: d.itemLevel,
+                                              reqLevel: d.reqLevel,
+                                              typeLabel: d.typeLabel,
+                                              subtypeLabel: d.subtypeLabel,
+                                              equipLoc: d.equipLoc,
+                                              sellCopper: d.sellCopper,
+                                            },
+                                          },
+                                    );
                                   }}
                                 >
-                                  Codex →
-                                </button>
+                                  <div style={{ minWidth: 0 }}>
+                                    <strong
+                                      style={{ color: qualityHex(meta.quality) }}
+                                    >
+                                      {meta.name}
+                                    </strong>{" "}
+                                    <span className="meta">#{it.id}</span>
+                                  </div>
+                                </WowItemTrigger>
+                              </div>
+                            </td>
+                            <td className="meta">
+                              {catText}
+                              {meta.itemLevel > 0
+                                ? ` · iLvl ${meta.itemLevel}`
+                                : ""}
+                            </td>
+                            <td>
+                              {pts.length >= 2 ? (
+                                <Sparkline points={pts} signal="hold" />
+                              ) : (
+                                <span className="meta">—</span>
                               )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-
-                {visibleItems.length < allMatchingItems.length && (
-                  <div style={{ marginTop: "14px", textAlign: "center" }}>
-                    <button
-                      type="button"
-                      className="lf-mini-btn"
-                      onClick={() => setPageLimit((p) => p + 100)}
-                    >
-                      Load More Items (
-                      {(
-                        allMatchingItems.length - visibleItems.length
-                      ).toLocaleString()}{" "}
-                      remaining)
-                    </button>
-                  </div>
+                            </td>
+                            <td style={{ textAlign: "right" }} className="meta">
+                              {it.q != null ? it.q.toLocaleString() : "—"}
+                            </td>
+                            <td style={{ textAlign: "right" }}>
+                              <div
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "8px",
+                                }}
+                              >
+                                {it.c > 0 ? (
+                                  <CopperPrice copper={it.c} />
+                                ) : (
+                                  <span className="meta">—</span>
+                                )}
+                                {activeList && !isSearching && (
+                                  <button
+                                    type="button"
+                                    className="lf-mini-btn"
+                                    aria-label={`Remove ${meta.name} from ${activeList.name}`}
+                                    title={`Remove from ${activeList.name}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleItemInList(
+                                        activeList.id,
+                                        it.id,
+                                        meta.name,
+                                      );
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 )}
               </div>
             </div>
 
-            {/* RIGHT SIDEBAR: Deep Codex Integration for Selected Market Item */}
+            {/* RIGHT SIDEBAR: Tooltip & Quick Codex Link */}
             {selectedItem && selectedMeta && (
               <div className="lf-entity-side">
                 {selectedCodexDetail ? (
-                  <>
-                    <WowTooltipCard
-                      name={selectedCodexDetail.name}
-                      quality={selectedCodexDetail.quality}
-                      itemLevel={selectedCodexDetail.itemLevel}
-                      reqLevel={selectedCodexDetail.reqLevel}
-                      typeLabel={selectedCodexDetail.typeLabel}
-                      subtypeLabel={selectedCodexDetail.subtypeLabel}
-                      equipLoc={selectedCodexDetail.equipLoc}
-                      icon={selectedCodexDetail.icon}
-                      sellCopper={selectedCodexDetail.sellCopper}
-                      tooltipLines={selectedCodexDetail.tooltipLines}
-                      isCustomForever={selectedCodexDetail.isCustomForever}
-                      crowdsourced={selectedCodexDetail.crowdsourced}
-                    />
-
-                    {selectedCodexDetail.sellCopper > 0 &&
-                      selectedItem.c > 0 &&
-                      selectedItem.c < selectedCodexDetail.sellCopper && (
-                        <div
-                          className="lf-section-card"
-                          style={{
-                            borderColor: "rgba(74, 222, 128, 0.45)",
-                            background: "rgba(74, 222, 128, 0.07)",
-                          }}
-                        >
-                          <h4 style={{ color: "#4ade80", margin: "0 0 4px" }}>
-                            Vendor Arbitrage Alert
-                          </h4>
-                          <div className="meta">
-                            AH Buyout (<CopperPrice copper={selectedItem.c} />)
-                            is below Vendor Sell Price (
-                            <CopperPrice
-                              copper={selectedCodexDetail.sellCopper}
-                            />
-                            ) — net instant vendor profit of{" "}
-                            <CopperPrice
-                              copper={
-                                selectedCodexDetail.sellCopper - selectedItem.c
-                              }
-                            />
-                            !
-                          </div>
-                        </div>
-                      )}
-
-                    {selectedCodexDetail.soldBy.length > 0 && (
-                      <div className="lf-section-card">
-                        <h4>
-                          Sold By Vendors ({selectedCodexDetail.soldBy.length})
-                        </h4>
-                        <div className="lf-link-stack">
-                          {selectedCodexDetail.soldBy.slice(0, 6).map((v) => (
-                            <button
-                              type="button"
-                              key={v.npcId}
-                              className="lf-link-row"
-                              onClick={() => openCodexEntity("npc", v.npcId)}
-                            >
-                              <div>
-                                <strong>{v.npcName}</strong>
-                                {v.zoneName && (
-                                  <div className="meta">{v.zoneName}</div>
-                                )}
-                              </div>
-                              <span>
-                                {v.priceCopper > 0 ? (
-                                  <CopperPrice copper={v.priceCopper} />
-                                ) : (
-                                  <span className="meta">Vendor</span>
-                                )}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedCodexDetail.droppedBy.length > 0 && (
-                      <div className="lf-section-card">
-                        <h4>
-                          Dropped By ({selectedCodexDetail.droppedBy.length})
-                        </h4>
-                        <div className="lf-link-stack">
-                          {selectedCodexDetail.droppedBy
-                            .slice(0, 8)
-                            .map((d) => (
-                              <button
-                                type="button"
-                                key={d.npcId}
-                                className="lf-link-row"
-                                onClick={() => openCodexEntity("npc", d.npcId)}
-                              >
-                                <div>
-                                  <strong>{d.npcName}</strong>
-                                  {d.zoneName && (
-                                    <div className="meta">{d.zoneName}</div>
-                                  )}
-                                </div>
-                                <span className="gold-accent">
-                                  {d.dropPct != null
-                                    ? `${d.dropPct.toFixed(1)}%`
-                                    : "Drops"}
-                                </span>
-                              </button>
-                            ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedCodexDetail.rewardFromQuests.length > 0 && (
-                      <div className="lf-section-card">
-                        <h4>
-                          Quest Reward (
-                          {selectedCodexDetail.rewardFromQuests.length})
-                        </h4>
-                        <div className="lf-link-stack">
-                          {selectedCodexDetail.rewardFromQuests
-                            .slice(0, 6)
-                            .map((rq) => (
-                              <button
-                                type="button"
-                                key={rq.id}
-                                className="lf-link-row"
-                                onClick={() => openCodexEntity("quest", rq.id)}
-                              >
-                                <span>{rq.name}</span>
-                                <span className="meta">
-                                  Lv {rq.questLevel || rq.reqLevel}
-                                </span>
-                              </button>
-                            ))}
-                        </div>
-                      </div>
-                    )}
-                  </>
+                  <WowTooltipCard
+                    name={selectedCodexDetail.name}
+                    quality={selectedCodexDetail.quality}
+                    itemLevel={selectedCodexDetail.itemLevel}
+                    reqLevel={selectedCodexDetail.reqLevel}
+                    typeLabel={selectedCodexDetail.typeLabel}
+                    subtypeLabel={selectedCodexDetail.subtypeLabel}
+                    equipLoc={selectedCodexDetail.equipLoc}
+                    icon={selectedCodexDetail.icon}
+                    sellCopper={selectedCodexDetail.sellCopper}
+                    tooltipLines={selectedCodexDetail.tooltipLines}
+                    isCustomForever={selectedCodexDetail.isCustomForever}
+                    crowdsourced={selectedCodexDetail.crowdsourced}
+                  />
                 ) : (
                   <div className="lf-section-card">
                     <h4>Codex Entry</h4>
                     <p className="meta">
                       {loadingCodexDetail
-                        ? "Loading Codex stats & drop sources…"
-                        : "No extended Codex drop sources recorded yet for this item."}
+                        ? "Loading Codex stats & tooltip…"
+                        : "No extended Codex data recorded yet for this item."}
                     </p>
                   </div>
                 )}
 
                 {(props.onOpenCodexEntity || props.onOpenCodexItem) && (
                   <div className="lf-section-card">
-                    <button
-                      type="button"
+                    <a
+                      href={buildCodexPath(activeFlavor, {
+                        kind: "item",
+                        id: selectedItem.id,
+                      })}
                       className="lf-mini-btn"
-                      style={{ width: "100%", justifyContent: "center" }}
-                      onClick={() => openCodexEntity("item", selectedItem.id)}
+                      style={{
+                        width: "100%",
+                        justifyContent: "center",
+                        textDecoration: "none",
+                      }}
+                      onClick={(e) => {
+                        if (
+                          e.metaKey ||
+                          e.ctrlKey ||
+                          e.shiftKey ||
+                          e.altKey ||
+                          e.button !== 0
+                        ) {
+                          return;
+                        }
+                        e.preventDefault();
+                        openCodexEntity("item", selectedItem.id);
+                      }}
                     >
                       <GlobeIcon />
                       <span>
                         Open Codex Page &amp; Comments (
                         {selectedCodexDetail?.comments?.length ?? 0}) →
                       </span>
-                    </button>
+                    </a>
                   </div>
                 )}
               </div>
