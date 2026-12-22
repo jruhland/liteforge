@@ -1,5 +1,6 @@
 import { useMemo, useState, type MouseEvent } from "react";
 import { CodexCommentsSection, hashZoneEntityId } from "./CodexComments";
+import { CodexGraphTabs } from "./CodexGraphTabs";
 import { buildCodexPath } from "./flavors";
 import type { CodexAreaDetail, SharedAuthUser } from "./types";
 import { ZoneMinimap } from "./ZoneMinimap";
@@ -337,6 +338,13 @@ export function CodexAreaDetailView(props: {
             </div>
           )}
         </div>
+
+        <CodexGraphTabs
+          flavor={area.flavor}
+          kind="area"
+          id={area.id}
+          onSelectEntity={(ent) => props.onSelectEntity(ent)}
+        />
 
         <CodexCommentsSection
           flavor={area.flavor}

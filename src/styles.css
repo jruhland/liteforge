@@ -12226,3 +12226,109 @@ textarea::placeholder {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
+
+/* ============================================================================
+   Wowhead-Style Codex Relationship Tab Bar (CodexGraphTabs)
+   ============================================================================ */
+.lf-rel-panel {
+  margin-top: 14px;
+  border: 1px solid var(--lf-border-subtle, rgba(255, 255, 255, 0.09));
+  border-radius: 10px;
+  background: var(--lf-surface-card, rgba(17, 20, 28, 0.85));
+  overflow: hidden;
+}
+
+.lf-rel-tabbar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--lf-border-subtle, rgba(255, 255, 255, 0.09));
+  background: rgba(255, 255, 255, 0.025);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.lf-rel-tabbar::-webkit-scrollbar {
+  display: none;
+}
+
+.lf-rel-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 13px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--lf-ink-muted, #94a3b8);
+  font-size: 0.86rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.lf-rel-tab:hover {
+  color: var(--lf-ink, #f1f5f9);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.lf-rel-tab.active {
+  color: var(--lf-gold-bright, #f4cf6a);
+  border-bottom-color: var(--lf-gold, #c59b45);
+  background: rgba(197, 155, 69, 0.08);
+}
+
+.lf-rel-tab-count {
+  font-size: 0.78rem;
+  font-weight: 500;
+  opacity: 0.75;
+}
+
+.lf-rel-filter-wrap {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  padding: 5px 0 5px 10px;
+}
+
+.lf-rel-filter-input {
+  width: 170px;
+  padding: 4px 9px;
+  font-size: 0.8rem;
+}
+
+.lf-rel-table-wrap {
+  overflow-x: auto;
+}
+
+.lf-rel-table {
+  margin: 0;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.lf-rel-table th {
+  padding: 8px 14px;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--lf-ink-muted, #94a3b8);
+  border-bottom: 1px solid var(--lf-border-subtle, rgba(255, 255, 255, 0.07));
+}
+
+.lf-rel-table td {
+  padding: 8px 14px;
+  vertical-align: middle;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  font-size: 0.88rem;
+}
+
+.lf-rel-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.lf-rel-table tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.03);
+}

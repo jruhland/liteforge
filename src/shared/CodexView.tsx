@@ -58,7 +58,6 @@ import {
   WowSpellTrigger,
 } from "./WowTooltip";
 import { CodexAreaDetailView } from "./CodexAreaDetailView";
-import { CodexItemSourcesCard } from "./CodexItemSourcesCard";
 import { CodexGraphTabs } from "./CodexGraphTabs";
 import { CodexUpgradeCard } from "./CodexUpgradeCard";
 import { MultiZoneSpawnMap } from "./MultiZoneSpawnMap";
@@ -972,15 +971,6 @@ export function CodexView(props: CodexViewProps) {
               </div>
             </div>
 
-            {selected && !loadingDetail && !detailError && (
-              <CodexGraphTabs
-                flavor={flavor}
-                kind={selected.kind}
-                id={selected.id}
-                onSelectEntity={(ent) => selectEntity(ent)}
-              />
-            )}
-
             {loadingDetail ? (
               <div className="empty-state">
                 <RefreshIcon />
@@ -1022,9 +1012,11 @@ export function CodexView(props: CodexViewProps) {
                     onCopyWish={(msg) => props.showToast?.(msg)}
                   />
 
-                  <CodexItemSourcesCard
+                  <CodexGraphTabs
                     flavor={itemDetail.flavor || flavor}
-                    item={itemDetail}
+                    kind="item"
+                    id={itemDetail.id}
+                    itemDetail={itemDetail}
                     onSelectEntity={(ent) => selectEntity(ent)}
                   />
 
@@ -1528,6 +1520,13 @@ export function CodexView(props: CodexViewProps) {
                       </div>
                     </div>
                   )}
+                  <CodexGraphTabs
+                    flavor={spellDetail.flavor}
+                    kind="spell"
+                    id={spellDetail.id}
+                    onSelectEntity={(ent) => selectEntity(ent)}
+                  />
+
                   <RelatedGuidesStrip
                     flavor={spellDetail.flavor}
                     kind="spell"
@@ -1850,6 +1849,13 @@ export function CodexView(props: CodexViewProps) {
                       onCopyWay={(cmd) => notify(`Copied: ${cmd}`)}
                     />
                   )}
+
+                  <CodexGraphTabs
+                    flavor={questDetail.flavor}
+                    kind="quest"
+                    id={questDetail.id}
+                    onSelectEntity={(ent) => selectEntity(ent)}
+                  />
 
                   <RelatedGuidesStrip
                     flavor={questDetail.flavor}
@@ -2374,6 +2380,13 @@ export function CodexView(props: CodexViewProps) {
                     </div>
                   )}
 
+                  <CodexGraphTabs
+                    flavor={npcDetail.flavor}
+                    kind="npc"
+                    id={npcDetail.id}
+                    onSelectEntity={(ent) => selectEntity(ent)}
+                  />
+
                   <RelatedGuidesStrip
                     flavor={npcDetail.flavor}
                     kind="npc"
@@ -2592,6 +2605,13 @@ export function CodexView(props: CodexViewProps) {
                       </table>
                     </div>
                   )}
+                  <CodexGraphTabs
+                    flavor={objectDetail.flavor}
+                    kind="object"
+                    id={objectDetail.id}
+                    onSelectEntity={(ent) => selectEntity(ent)}
+                  />
+
                   <RelatedGuidesStrip
                     flavor={objectDetail.flavor}
                     kind="object"
