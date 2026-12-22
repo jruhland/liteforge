@@ -432,7 +432,7 @@ async fn backfill_addon_index(state: &Arc<AppState>, client: &tokio_postgres::Cl
             if i > 0 { sql.push(','); }
             let b = i * 18;
             sql.push_str(&format!(
-                "(${},${},${},${},${},${},${},${}::jsonb,${}::jsonb,${},${},${},${},${},${},${}::jsonb,${},${})",
+                "(${},${},${},${},${},${},${},${}::text::jsonb,${}::text::jsonb,${},${},${},${},${},${},${}::text::jsonb,${},${})",
                 b+1,b+2,b+3,b+4,b+5,b+6,b+7,b+8,b+9,b+10,b+11,b+12,b+13,b+14,b+15,b+16,b+17,b+18
             ));
             params.extend([
@@ -478,7 +478,7 @@ async fn backfill_addon_files(state: &Arc<AppState>, client: &tokio_postgres::Cl
             if i > 0 { sql.push(','); }
             let b = i * 13;
             sql.push_str(&format!(
-                "(${},${},${},${},${}::jsonb,${},${},${},${},${},${},${}::jsonb,${})",
+                "(${},${},${},${},${}::text::jsonb,${},${},${},${},${},${},${}::text::jsonb,${})",
                 b+1,b+2,b+3,b+4,b+5,b+6,b+7,b+8,b+9,b+10,b+11,b+12,b+13
             ));
             params.extend([

@@ -352,7 +352,7 @@ async fn backfill_armory_characters(state: &Arc<AppState>, client: &tokio_postgr
             }
             let b = i * 25;
             sql.push_str(&format!(
-                "(${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${}::jsonb,${}::jsonb,${}::jsonb,${}::jsonb,${},${})",
+                "(${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${},${}::text::jsonb,${}::text::jsonb,${}::text::jsonb,${}::text::jsonb,${},${})",
                 b+1,b+2,b+3,b+4,b+5,b+6,b+7,b+8,b+9,b+10,b+11,b+12,b+13,b+14,b+15,b+16,b+17,b+18,b+19,b+20,b+21,b+22,b+23,b+24,b+25
             ));
             params.extend([
