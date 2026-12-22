@@ -1537,6 +1537,24 @@ pub fn init_codex_tables(conn: &mut Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_codex_recipe_reagents_item
             ON codex_recipe_reagents (flavor, item_id);
 
+        CREATE TABLE IF NOT EXISTS codex_edges (
+            flavor      TEXT    NOT NULL,
+            from_type   TEXT    NOT NULL,
+            from_id     INTEGER NOT NULL,
+            rel         TEXT    NOT NULL,
+            to_type     TEXT    NOT NULL,
+            to_id       INTEGER NOT NULL,
+            count       INTEGER NOT NULL DEFAULT 1,
+            samples     INTEGER NOT NULL DEFAULT 0,
+            meta        TEXT    NOT NULL DEFAULT '{}',
+            updated_at  INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (flavor, from_type, from_id, rel, to_type, to_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_codex_edges_to
+            ON codex_edges (flavor, to_type, to_id, rel, from_type, from_id);
+        CREATE INDEX IF NOT EXISTS idx_codex_edges_rel
+            ON codex_edges (flavor, rel, from_type);
+
         CREATE TABLE IF NOT EXISTS codex_item_revisions (
             id                  INTEGER PRIMARY KEY AUTOINCREMENT,
             flavor              TEXT NOT NULL,
@@ -4053,6 +4071,163 @@ fn load_recipe_summary(
         craft_cost_copper,
         profit_copper,
         reagents,
+    }
+}
+
+/// Directed knowledge-graph edge connecting any two Codex entities.
+/// Mirrors Postgres `V006__codex_edges.sql`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct CodexEdge {
+    pub flavor: String,
+    pub from_type: String,
+    pub from_id: i64,
+    pub rel: String,
+    pub to_type: String,
+    pub to_id: i64,
+    pub count: i64,
+    pub samples: i64,
+    pub meta: String,
+    pub updated_at: i64,
+}
+
+/// Inserts or updates a directed edge in `codex_edges`.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub fn upsert_edge(
+    conn: &Connection,
+    flavor: &str,
+    from_type: &str,
+    from_id: i64,
+    rel: &str,
+    to_type: &str,
+    to_id: i64,
+    count: i64,
+    samples: i64,
+    meta: &str,
+    updated_at: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO codex_edges (
+            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+            count = MAX(codex_edges.count, excluded.count),
+            samples = MAX(codex_edges.samples, excluded.samples),
+            meta = CASE WHEN excluded.meta != '{}' THEN excluded.meta ELSE codex_edges.meta END,
+            updated_at = excluded.updated_at",
+        params![
+            flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+        ],
+    )?;
+    Ok(())
+}
+
+/// Outgoing edges from a node (optionally filtered by `rel`).
+#[allow(dead_code)]
+pub fn query_edges_from(
+    conn: &Connection,
+    flavor: &str,
+    from_type: &str,
+    from_id: i64,
+    rel: Option<&str>,
+    limit: i64,
+) -> Vec<CodexEdge> {
+    let sql = if rel.is_some() {
+        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+         FROM codex_edges
+         WHERE flavor = ?1 AND from_type = ?2 AND from_id = ?3 AND rel = ?4
+         ORDER BY count DESC, to_id ASC
+         LIMIT ?5"
+    } else {
+        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+         FROM codex_edges
+         WHERE flavor = ?1 AND from_type = ?2 AND from_id = ?3
+         ORDER BY rel ASC, count DESC, to_id ASC
+         LIMIT ?4"
+    };
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        return Vec::new();
+    };
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexEdge> {
+        Ok(CodexEdge {
+            flavor: r.get(0)?,
+            from_type: r.get(1)?,
+            from_id: r.get(2)?,
+            rel: r.get(3)?,
+            to_type: r.get(4)?,
+            to_id: r.get(5)?,
+            count: r.get(6)?,
+            samples: r.get(7)?,
+            meta: r.get(8)?,
+            updated_at: r.get(9)?,
+        })
+    };
+    match rel {
+        Some(r) => stmt
+            .query_map(params![flavor, from_type, from_id, r, limit], map_row)
+            .ok()
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default(),
+        None => stmt
+            .query_map(params![flavor, from_type, from_id, limit], map_row)
+            .ok()
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// Incoming edges to a node (optionally filtered by `rel`).
+#[allow(dead_code)]
+pub fn query_edges_to(
+    conn: &Connection,
+    flavor: &str,
+    to_type: &str,
+    to_id: i64,
+    rel: Option<&str>,
+    limit: i64,
+) -> Vec<CodexEdge> {
+    let sql = if rel.is_some() {
+        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+         FROM codex_edges
+         WHERE flavor = ?1 AND to_type = ?2 AND to_id = ?3 AND rel = ?4
+         ORDER BY count DESC, from_id ASC
+         LIMIT ?5"
+    } else {
+        "SELECT flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+         FROM codex_edges
+         WHERE flavor = ?1 AND to_type = ?2 AND to_id = ?3
+         ORDER BY rel ASC, count DESC, from_id ASC
+         LIMIT ?4"
+    };
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        return Vec::new();
+    };
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CodexEdge> {
+        Ok(CodexEdge {
+            flavor: r.get(0)?,
+            from_type: r.get(1)?,
+            from_id: r.get(2)?,
+            rel: r.get(3)?,
+            to_type: r.get(4)?,
+            to_id: r.get(5)?,
+            count: r.get(6)?,
+            samples: r.get(7)?,
+            meta: r.get(8)?,
+            updated_at: r.get(9)?,
+        })
+    };
+    match rel {
+        Some(r) => stmt
+            .query_map(params![flavor, to_type, to_id, r, limit], map_row)
+            .ok()
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default(),
+        None => stmt
+            .query_map(params![flavor, to_type, to_id, limit], map_row)
+            .ok()
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default(),
     }
 }
 

@@ -900,6 +900,14 @@ pub fn reconcile_spell_effect_recipes_chunk(
                 .unwrap_or(0);
             let output_count = (raw_bp + 1).max(1);
             stmt.execute(params![flavor, spell_id, item_id, output_count, now])?;
+            let _ = tx.execute(
+                "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+                 VALUES (?1, 'spell', ?2, 'creates', 'item', ?3, ?4, 0, '{}', ?5)
+                 ON CONFLICT(flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                    count = MAX(codex_edges.count, excluded.count),
+                    updated_at = excluded.updated_at",
+                params![flavor, spell_id, item_id, output_count, now],
+            );
             synced += 1;
         }
     }
@@ -955,6 +963,14 @@ pub fn reconcile_spell_reagents_chunk(
                     .unwrap_or(1)
                     .max(1);
                 stmt.execute(params![flavor, spell_id, item_id, count])?;
+                let _ = tx.execute(
+                    "INSERT INTO codex_edges (flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at)
+                     VALUES (?1, 'spell', ?2, 'reagent', 'item', ?3, ?4, 0, '{}', ?5)
+                     ON CONFLICT(flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                        count = MAX(codex_edges.count, excluded.count),
+                        updated_at = excluded.updated_at",
+                    params![flavor, spell_id, item_id, count, now_secs()],
+                );
                 synced += 1;
             }
         }
