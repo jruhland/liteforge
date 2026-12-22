@@ -23,7 +23,7 @@ use crate::{codex_db, now_secs, pg, AppState};
 const POLL_INTERVAL_SECS: u64 = 6 * 60 * 60; // 6 hours
 const INITIAL_DELAY_SECS: u64 = 60;
 const CHUNK_SIZE: usize = 100;
-const CHUNK_SLEEP_MS: u64 = 20;
+const CHUNK_SLEEP_MS: u64 = 100;
 /// Bump when adding new DB2 tables so existing builds re-enrich automatically.
 const WAGO_SCHEMA_VERSION: i32 = 5;
 

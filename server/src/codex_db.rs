@@ -6095,33 +6095,61 @@ pub async fn list_codex_zones(
 
     let mut list: Vec<CodexZoneSummary> = Vec::new();
     if let Some(client) = pg::get_client().await {
-        if let Ok(rows) = client
-            .query(
-                "SELECT zone_name,
-                        COUNT(*) FILTER (WHERE entry_type = 'quest')::BIGINT AS q_cnt,
-                        COUNT(*) FILTER (WHERE entry_type = 'npc')::BIGINT AS n_cnt,
-                        COUNT(*) FILTER (WHERE entry_type = 'object')::BIGINT AS o_cnt,
-                        MIN(CASE
-                            WHEN entry_type = 'quest' AND COALESCE((data->>'req_level')::int, 0) > 0 THEN (data->>'req_level')::bigint
-                            WHEN entry_type = 'npc' AND COALESCE((data->>'min_level')::int, 0) > 0 THEN (data->>'min_level')::bigint
-                            ELSE NULL
-                        END) AS min_lvl,
-                        MAX(CASE
-                            WHEN entry_type = 'quest' THEN COALESCE((data->>'quest_level')::bigint, 0)
-                            WHEN entry_type = 'npc' THEN COALESCE((data->>'max_level')::bigint, 0)
-                            ELSE 0
-                        END) AS max_lvl
-                 FROM codex_entries
-                 WHERE ($1 OR flavor = $2)
-                   AND entry_type IN ('quest', 'npc', 'object')
-                   AND zone_name <> ''
-                 GROUP BY zone_name
-                 ORDER BY COUNT(*) DESC
-                 LIMIT 80",
-                &[&all_fl, &flavor],
-            )
-            .await
-        {
+        let rows_res = if all_fl {
+            client
+                .query(
+                    "SELECT zone_name,
+                            COUNT(*) FILTER (WHERE entry_type = 'quest')::BIGINT AS q_cnt,
+                            COUNT(*) FILTER (WHERE entry_type = 'npc')::BIGINT AS n_cnt,
+                            COUNT(*) FILTER (WHERE entry_type = 'object')::BIGINT AS o_cnt,
+                            MIN(CASE
+                                WHEN entry_type = 'quest' AND COALESCE((data->>'req_level')::int, 0) > 0 THEN (data->>'req_level')::bigint
+                                WHEN entry_type = 'npc' AND COALESCE((data->>'min_level')::int, 0) > 0 THEN (data->>'min_level')::bigint
+                                ELSE NULL
+                            END) AS min_lvl,
+                            MAX(CASE
+                                WHEN entry_type = 'quest' THEN COALESCE((data->>'quest_level')::bigint, 0)
+                                WHEN entry_type = 'npc' THEN COALESCE((data->>'max_level')::bigint, 0)
+                                ELSE 0
+                            END) AS max_lvl
+                     FROM codex_entries
+                     WHERE entry_type IN ('quest', 'npc', 'object')
+                       AND zone_name <> ''
+                     GROUP BY zone_name
+                     ORDER BY COUNT(*) DESC
+                     LIMIT 80",
+                    &[],
+                )
+                .await
+        } else {
+            client
+                .query(
+                    "SELECT zone_name,
+                            COUNT(*) FILTER (WHERE entry_type = 'quest')::BIGINT AS q_cnt,
+                            COUNT(*) FILTER (WHERE entry_type = 'npc')::BIGINT AS n_cnt,
+                            COUNT(*) FILTER (WHERE entry_type = 'object')::BIGINT AS o_cnt,
+                            MIN(CASE
+                                WHEN entry_type = 'quest' AND COALESCE((data->>'req_level')::int, 0) > 0 THEN (data->>'req_level')::bigint
+                                WHEN entry_type = 'npc' AND COALESCE((data->>'min_level')::int, 0) > 0 THEN (data->>'min_level')::bigint
+                                ELSE NULL
+                            END) AS min_lvl,
+                            MAX(CASE
+                                WHEN entry_type = 'quest' THEN COALESCE((data->>'quest_level')::bigint, 0)
+                                WHEN entry_type = 'npc' THEN COALESCE((data->>'max_level')::bigint, 0)
+                                ELSE 0
+                            END) AS max_lvl
+                     FROM codex_entries
+                     WHERE flavor = $1
+                       AND entry_type IN ('quest', 'npc', 'object')
+                       AND zone_name <> ''
+                     GROUP BY zone_name
+                     ORDER BY COUNT(*) DESC
+                     LIMIT 80",
+                    &[&flavor],
+                )
+                .await
+        };
+        if let Ok(rows) = rows_res {
             for r in rows {
                 let z: String = r.get(0);
                 list.push(CodexZoneSummary {
@@ -6280,12 +6308,19 @@ pub fn clear_codex_detail_cache() {
     codex_detail_cache().clear();
 }
 
-fn codex_detail_cache_header(has_viewer: bool) -> &'static str {
-    if has_viewer {
+fn codex_detail_cache_header(has_viewer_personalized_votes: bool) -> &'static str {
+    if has_viewer_personalized_votes {
         "private, no-cache"
     } else {
         "public, max-age=300, stale-while-revalidate=600"
     }
+}
+
+fn cached_detail_has_comments(val: &serde_json::Value) -> bool {
+    val.get("comments")
+        .and_then(|c| c.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false)
 }
 
 pub async fn get_codex_item(
@@ -6298,8 +6333,8 @@ pub async fn get_codex_item(
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
     let cache_key = format!("item|{flavor}|{item_id}");
-    if !has_auth {
-        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+    if let Some(cached) = codex_detail_cache().get(&cache_key) {
+        if !has_auth || !cached_detail_has_comments(&cached) {
             return (
                 StatusCode::OK,
                 [(
@@ -6323,7 +6358,9 @@ pub async fn get_codex_item(
     let existing = if let Some(client) = pg::get_client().await {
         let mut d_opt = query_item_detail(&client, &flavor, item_id).await;
         if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
-            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+            if !d.comments.is_empty() {
+                populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+            }
         }
         d_opt
     } else {
@@ -6342,15 +6379,16 @@ pub async fn get_codex_item(
                 invalidate_codex_entity(&fl_bg, "item", item_id);
             });
         }
+        let has_personalized = viewer_uid.is_some() && !detail.comments.is_empty();
         let val = serde_json::to_value(detail).unwrap();
-        if viewer_uid.is_none() {
+        if !has_personalized {
             codex_detail_cache().insert(cache_key, val.clone());
         }
         return (
             StatusCode::OK,
             [(
                 axum::http::header::CACHE_CONTROL,
-                codex_detail_cache_header(viewer_uid.is_some()),
+                codex_detail_cache_header(has_personalized),
             )],
             Json(val),
         )
@@ -6399,8 +6437,8 @@ pub async fn get_codex_quest(
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
     let cache_key = format!("quest|{flavor}|{quest_id}");
-    if !has_auth {
-        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+    if let Some(cached) = codex_detail_cache().get(&cache_key) {
+        if !has_auth || !cached_detail_has_comments(&cached) {
             return (
                 StatusCode::OK,
                 [(
@@ -6422,7 +6460,9 @@ pub async fn get_codex_quest(
     let detail_opt = if let Some(client) = pg::get_client().await {
         let mut d_opt = query_quest_detail(&client, &flavor, quest_id).await;
         if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
-            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+            if !d.comments.is_empty() {
+                populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+            }
         }
         d_opt
     } else {
@@ -6430,15 +6470,16 @@ pub async fn get_codex_quest(
     };
     match detail_opt {
         Some(detail) => {
+            let has_personalized = viewer_uid.is_some() && !detail.comments.is_empty();
             let val = serde_json::to_value(detail).unwrap();
-            if viewer_uid.is_none() {
+            if !has_personalized {
                 codex_detail_cache().insert(cache_key, val.clone());
             }
             (
                 StatusCode::OK,
                 [(
                     axum::http::header::CACHE_CONTROL,
-                    codex_detail_cache_header(viewer_uid.is_some()),
+                    codex_detail_cache_header(has_personalized),
                 )],
                 Json(val),
             )
@@ -6463,8 +6504,8 @@ pub async fn get_codex_npc(
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
     let cache_key = format!("npc|{flavor}|{npc_id}");
-    if !has_auth {
-        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+    if let Some(cached) = codex_detail_cache().get(&cache_key) {
+        if !has_auth || !cached_detail_has_comments(&cached) {
             return (
                 StatusCode::OK,
                 [(
@@ -6487,7 +6528,7 @@ pub async fn get_codex_npc(
         let mut d_opt = query_npc_detail(&client, &flavor, npc_id).await;
         let mut ids: Vec<i64> = Vec::new();
         if let Some(ref mut d) = d_opt {
-            if viewer_uid.is_some() {
+            if viewer_uid.is_some() && !d.comments.is_empty() {
                 populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
             }
             ids.extend(d.loot.iter().map(|l| l.item_id));
@@ -6525,15 +6566,16 @@ pub async fn get_codex_npc(
             for v in detail.vendor_items.iter_mut() {
                 v.market_copper = market_prices.get(&v.item_id).copied();
             }
+            let has_personalized = viewer_uid.is_some() && !detail.comments.is_empty();
             let val = serde_json::to_value(detail).unwrap();
-            if viewer_uid.is_none() {
+            if !has_personalized {
                 codex_detail_cache().insert(cache_key, val.clone());
             }
             (
                 StatusCode::OK,
                 [(
                     axum::http::header::CACHE_CONTROL,
-                    codex_detail_cache_header(viewer_uid.is_some()),
+                    codex_detail_cache_header(has_personalized),
                 )],
                 Json(val),
             )
@@ -6558,8 +6600,8 @@ pub async fn get_codex_object(
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
     let cache_key = format!("object|{flavor}|{object_id}");
-    if !has_auth {
-        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+    if let Some(cached) = codex_detail_cache().get(&cache_key) {
+        if !has_auth || !cached_detail_has_comments(&cached) {
             return (
                 StatusCode::OK,
                 [(
@@ -6582,7 +6624,7 @@ pub async fn get_codex_object(
         let mut d_opt = query_object_detail(&client, &flavor, object_id).await;
         let mut ids: Vec<i64> = Vec::new();
         if let Some(ref mut d) = d_opt {
-            if viewer_uid.is_some() {
+            if viewer_uid.is_some() && !d.comments.is_empty() {
                 populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
             }
             ids.extend(d.loot.iter().map(|l| l.item_id));
@@ -6616,15 +6658,16 @@ pub async fn get_codex_object(
             } else {
                 None
             };
+            let has_personalized = viewer_uid.is_some() && !detail.comments.is_empty();
             let val = serde_json::to_value(detail).unwrap();
-            if viewer_uid.is_none() {
+            if !has_personalized {
                 codex_detail_cache().insert(cache_key, val.clone());
             }
             (
                 StatusCode::OK,
                 [(
                     axum::http::header::CACHE_CONTROL,
-                    codex_detail_cache_header(viewer_uid.is_some()),
+                    codex_detail_cache_header(has_personalized),
                 )],
                 Json(val),
             )
@@ -6649,8 +6692,8 @@ pub async fn get_codex_spell(
     let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers.contains_key(axum::http::header::COOKIE);
     let cache_key = format!("spell|{flavor}|{spell_id}");
-    if !has_auth {
-        if let Some(cached) = codex_detail_cache().get(&cache_key) {
+    if let Some(cached) = codex_detail_cache().get(&cache_key) {
+        if !has_auth || !cached_detail_has_comments(&cached) {
             return (
                 StatusCode::OK,
                 [(
@@ -6673,7 +6716,9 @@ pub async fn get_codex_spell(
     let existing = if let Some(client) = pg::get_client().await {
         let mut d_opt = query_spell_detail(&client, &flavor, spell_id).await;
         if let (Some(ref mut d), Some(_)) = (&mut d_opt, viewer_uid) {
-            populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+            if !d.comments.is_empty() {
+                populate_viewer_votes(&client, &mut d.comments, viewer_uid).await;
+            }
         }
         d_opt
     } else {
@@ -6689,15 +6734,16 @@ pub async fn get_codex_spell(
                 invalidate_codex_entity(&fl_bg, "spell", spell_id);
             });
         }
+        let has_personalized = viewer_uid.is_some() && !detail.comments.is_empty();
         let val = serde_json::to_value(detail).unwrap();
-        if viewer_uid.is_none() {
+        if !has_personalized {
             codex_detail_cache().insert(cache_key, val.clone());
         }
         return (
             StatusCode::OK,
             [(
                 axum::http::header::CACHE_CONTROL,
-                codex_detail_cache_header(viewer_uid.is_some()),
+                codex_detail_cache_header(has_personalized),
             )],
             Json(val),
         )

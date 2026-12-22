@@ -1009,6 +1009,32 @@ fn render_fallback_html() -> Response {
         .into_response()
 }
 
+fn is_public_cacheable_ssr_path(path: &str) -> bool {
+    if path == "/" || path == "/privacy" || path == "/terms" || path == "/addons" {
+        return true;
+    }
+    let rest = path
+        .strip_prefix("/forever")
+        .or_else(|| path.strip_prefix("/classic"))
+        .or_else(|| path.strip_prefix("/retail"));
+    matches!(
+        rest,
+        Some("")
+            | Some("/")
+            | Some("/codex")
+            | Some("/news")
+            | Some("/addons")
+            | Some("/market")
+            | Some("/maps")
+            | Some("/guides")
+    ) || rest.is_some_and(|r| {
+        r.starts_with("/codex/")
+            || r.starts_with("/news/")
+            || r.starts_with("/addons/")
+            || r.starts_with("/maps/")
+    })
+}
+
 async fn proxy_tanstack_ssr(
     State(state): State<Arc<AppState>>,
     method: Method,
@@ -1019,6 +1045,12 @@ async fn proxy_tanstack_ssr(
     if !state.web_dist_dir.join("server/server.js").is_file() {
         return render_fallback_html();
     }
+
+    let has_session_auth = headers.contains_key(header::AUTHORIZATION)
+        || headers
+            .get(header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|c| c.contains("lf_session="));
 
     let pq = uri
         .path_and_query()
@@ -1108,10 +1140,16 @@ async fn proxy_tanstack_ssr(
         if let Ok(hv) = HeaderValue::from_str(&csp) {
             out_headers.insert(header::CONTENT_SECURITY_POLICY, hv);
         }
-        out_headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-cache"),
-        );
+        let cc = if method == Method::GET
+            && status == StatusCode::OK
+            && !has_session_auth
+            && is_public_cacheable_ssr_path(uri.path())
+        {
+            "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+        } else {
+            "no-cache"
+        };
+        out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
     }
 
     let stream_body = Body::from_stream(ssr_resp.bytes_stream());
