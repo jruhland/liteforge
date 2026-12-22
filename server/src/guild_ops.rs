@@ -214,7 +214,7 @@ pub struct DecideApplicationRequest {
 }
 
 pub async fn list_recruitment_posts(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Query(q): Query<RecruitmentQuery>,
 ) -> impl IntoResponse {
     let flavor = if q.flavor.trim().is_empty() || q.flavor == "all" {
@@ -224,47 +224,26 @@ pub async fn list_recruitment_posts(
     };
     let role_q = q.role.trim().to_lowercase();
 
-    let posts: Vec<RecruitmentPostView> = {
-        let db = state.db.lock().expect("db mutex poisoned");
-        db.prepare(
-            "SELECT p.guild_id, g.name, g.slug, g.realm, g.faction, p.flavor,
-                    p.title, p.role_tags, p.raid_times, p.loot_system,
-                    p.description, p.is_open, p.updated_at
-             FROM guild_recruitment_posts p
-             JOIN guilds g ON g.id = p.guild_id
-             WHERE p.flavor = ?1 AND p.is_open = 1
-             ORDER BY p.updated_at DESC
-             LIMIT 100",
+    match crate::pg_queries::list_recruitment_posts(&flavor, &role_q).await {
+        Some(posts) => (
+            StatusCode::OK,
+            [
+                (axum::http::header::CACHE_CONTROL, "public, max-age=60, stale-while-revalidate=120"),
+                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({ "posts": posts })),
         )
-        .and_then(|mut stmt| {
-            let it = stmt.query_map(params![flavor], |r| {
-                Ok(RecruitmentPostView {
-                    guild_id: r.get(0)?,
-                    guild_name: r.get(1)?,
-                    guild_slug: r.get(2)?,
-                    realm: r.get(3)?,
-                    faction: r.get(4)?,
-                    flavor: r.get(5)?,
-                    title: r.get(6)?,
-                    role_tags: r.get(7)?,
-                    raid_times: r.get(8)?,
-                    loot_system: r.get(9)?,
-                    description: r.get(10)?,
-                    is_open: r.get::<_, i64>(11)? != 0,
-                    updated_at: r.get(12)?,
-                })
-            })?;
-            Ok(it
-                .filter_map(Result::ok)
-                .filter(|p| {
-                    role_q.is_empty() || p.role_tags.to_lowercase().contains(&role_q)
-                })
-                .collect())
-        })
-        .unwrap_or_default()
-    };
-
-    (StatusCode::OK, Json(serde_json::json!({ "posts": posts }))).into_response()
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({ "error": "Database unavailable", "posts": [] })),
+        )
+            .into_response(),
+    }
 }
 
 pub async fn get_guild_recruitment(

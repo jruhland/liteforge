@@ -353,7 +353,7 @@ pub async fn delete_lfg_post(
 /// GET `/api/v1/armory/character/{realm}/{name}/kills?flavor=...`
 /// Pure factual per-boss kill counts and fastest kills from uploaded combat logs.
 pub async fn get_character_boss_kills(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     AxumPath((_realm, name)): AxumPath<(String, String)>,
     Query(q): Query<FlavorRoleQuery>,
 ) -> Response {
@@ -367,50 +367,30 @@ pub async fn get_character_boss_kills(
         q.flavor.trim().to_ascii_lowercase()
     };
 
-    let st = Arc::clone(&state);
-    let fl = flavor.clone();
-    let cl = char_lower.clone();
-    let bosses: Vec<serde_json::Value> = tokio::task::spawn_blocking(move || {
-        st.db_readers.with_conn_blocking(&st.db, |db| {
-            let mut out = Vec::new();
-            if let Ok(mut stmt) = db.prepare_cached(
-                "SELECT boss_name, zone_name, COUNT(*), MIN(CASE WHEN duration_ms > 0 THEN duration_ms END), MAX(dps), MAX(hps), MAX(report_code)
-                 FROM log_rankings
-                 WHERE flavor = ?1 AND char_lower = ?2
-                 GROUP BY boss_name, zone_name
-                 ORDER BY COUNT(*) DESC, boss_name ASC
-                 LIMIT 50",
-            ) {
-                if let Ok(rows) = stmt.query_map(params![fl, cl], |r| {
-                    Ok(serde_json::json!({
-                        "bossName": r.get::<_, String>(0)?,
-                        "zoneName": r.get::<_, String>(1)?,
-                        "kills": r.get::<_, i64>(2)?,
-                        "bestDurationMs": r.get::<_, Option<i64>>(3)?,
-                        "bestDps": r.get::<_, f64>(4)?,
-                        "bestHps": r.get::<_, f64>(5)?,
-                        "latestReportCode": r.get::<_, String>(6)?,
-                    }))
-                }) {
-                    out = rows.flatten().collect();
-                }
-            }
-            out
-        })
-    })
-    .await
-    .unwrap_or_default();
-
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "public, max-age=120")],
-        Json(serde_json::json!({
-            "characterName": name.trim(),
-            "flavor": flavor,
-            "bosses": bosses,
-        })),
-    )
-        .into_response()
+    match crate::pg_queries::list_character_boss_kills(&flavor, &char_lower).await {
+        Some(bosses) => (
+            StatusCode::OK,
+            [
+                (header::CACHE_CONTROL, "public, max-age=120"),
+                (header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({
+                "characterName": name.trim(),
+                "flavor": flavor,
+                "bosses": bosses,
+            })),
+        )
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({ "error": "Database unavailable", "bosses": [] })),
+        )
+            .into_response(),
+    }
 }
 
 /// GET `/api/v1/guilds/live-progress?flavor=...`

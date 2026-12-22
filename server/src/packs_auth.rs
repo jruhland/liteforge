@@ -2110,20 +2110,43 @@ pub async fn list_guilds(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let st = Arc::clone(&state);
-    let guilds = tokio::task::spawn_blocking(move || {
+    let user_id = tokio::task::spawn_blocking(move || {
         st.db_readers.with_conn_blocking(&st.db, |db| {
-            let Some(user) = authenticate_headers(db, &headers) else {
-                return Vec::new();
-            };
-            list_user_guilds_in_db(db, user.id)
+            authenticate_headers(db, &headers).map(|u| u.id)
         })
     })
     .await
-    .unwrap_or_default();
+    .ok()
+    .flatten();
+    let Some(uid) = user_id else {
+        return (
+            StatusCode::OK,
+            [
+                (axum::http::header::CACHE_CONTROL, "private, no-cache"),
+                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({ "guilds": [] })),
+        )
+            .into_response();
+    };
+    if let Some(guilds) = crate::pg_auth::list_user_guilds(uid).await {
+        return (
+            StatusCode::OK,
+            [
+                (axum::http::header::CACHE_CONTROL, "private, no-cache"),
+                (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+            ],
+            Json(serde_json::json!({ "guilds": guilds })),
+        )
+            .into_response();
+    }
     (
-        StatusCode::OK,
-        [(axum::http::header::CACHE_CONTROL, "private, no-cache")],
-        Json(serde_json::json!({ "guilds": guilds })),
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::header::HeaderName::from_static("x-liteforge-db"), "postgres"),
+        ],
+        Json(serde_json::json!({ "error": "Database unavailable", "guilds": [] })),
     )
         .into_response()
 }

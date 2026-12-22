@@ -63,6 +63,18 @@ pub async fn get_client() -> Option<deadpool_postgres::Object> {
     PG_POOL.get()?.get().await.ok()
 }
 
+/// Checks out a pooled Postgres connection or returns a clean 503 JSON response.
+#[allow(dead_code)]
+pub async fn require_client(
+) -> Result<deadpool_postgres::Object, (axum::http::StatusCode, axum::Json<serde_json::Value>)> {
+    get_client().await.ok_or_else(|| {
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({ "error": "Database unavailable" })),
+        )
+    })
+}
+
 pub fn pool_status() -> Option<(usize, usize)> {
     let st = PG_POOL.get()?.status();
     Some((st.size, st.max_size))

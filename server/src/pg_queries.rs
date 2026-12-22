@@ -78,6 +78,38 @@ pub async fn list_news_posts(
     Some((total, posts))
 }
 
+/// Checks whether a Blizzard post already has cached HTML body text in Postgres.
+pub async fn has_news_body(post_id: i64) -> bool {
+    let Some(client) = pg::get_client().await else {
+        return false;
+    };
+    client
+        .query_opt(
+            "SELECT (body_html <> '') FROM news_posts WHERE post_id = $1",
+            &[&post_id],
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
+}
+
+/// Checks whether a Blizzard forum topic already has cached HTML body text in Postgres.
+pub async fn has_news_topic_body(topic_id: i64) -> bool {
+    let Some(client) = pg::get_client().await else {
+        return false;
+    };
+    client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM news_posts WHERE topic_id = $1 AND body_html <> '')",
+            &[&topic_id],
+        )
+        .await
+        .map(|r| r.get::<_, bool>(0))
+        .unwrap_or(false)
+}
+
 /// Updates cached `body_html` for a Blizzard blue post in Postgres.
 pub async fn update_news_body_html(post_id: i64, body_html: &str) -> bool {
     let Some(client) = pg::get_client().await else {
@@ -492,6 +524,86 @@ pub async fn list_lfg_posts(
                     updated_at: r.get(15),
                 }
             })
+            .collect(),
+    )
+}
+
+/// Lists character boss kills summary from Postgres (`log_rankings`).
+pub async fn list_character_boss_kills(
+    flavor: &str,
+    char_lower: &str,
+) -> Option<Vec<serde_json::Value>> {
+    let client = pg::get_client().await?;
+    let rows = client
+        .query(
+            "SELECT boss_name, zone_name, COUNT(*)::BIGINT,
+                    MIN(CASE WHEN duration_ms > 0 THEN duration_ms END),
+                    MAX(dps), MAX(hps), MAX(report_code)
+             FROM log_rankings
+             WHERE flavor = $1 AND char_lower = $2
+             GROUP BY boss_name, zone_name
+             ORDER BY COUNT(*) DESC, boss_name ASC
+             LIMIT 50",
+            &[&flavor, &char_lower],
+        )
+        .await
+        .ok()?;
+    Some(
+        rows.into_iter()
+            .map(|r| {
+                serde_json::json!({
+                    "bossName": r.get::<_, String>(0),
+                    "zoneName": r.get::<_, String>(1),
+                    "kills": r.get::<_, i64>(2),
+                    "bestDurationMs": r.get::<_, Option<i64>>(3),
+                    "bestDps": r.get::<_, f64>(4),
+                    "bestHps": r.get::<_, f64>(5),
+                    "latestReportCode": r.get::<_, String>(6),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Lists guild recruitment posts directly from Postgres (`guild_recruitment_posts JOIN guilds`).
+pub async fn list_recruitment_posts(
+    flavor: &str,
+    role_filter: &str,
+) -> Option<Vec<crate::guild_ops::RecruitmentPostView>> {
+    let client = pg::get_client().await?;
+    let rows = client
+        .query(
+            "SELECT p.guild_id, g.name, g.slug, g.realm, g.faction, p.flavor,
+                    p.title, p.role_tags, p.raid_times, p.loot_system,
+                    p.description, p.is_open, p.updated_at
+             FROM guild_recruitment_posts p
+             JOIN guilds g ON g.id = p.guild_id
+             WHERE p.flavor = $1 AND p.is_open = TRUE
+             ORDER BY p.updated_at DESC
+             LIMIT 100",
+            &[&flavor],
+        )
+        .await
+        .ok()?;
+    let rf = role_filter.trim().to_ascii_lowercase();
+    Some(
+        rows.into_iter()
+            .map(|r| crate::guild_ops::RecruitmentPostView {
+                guild_id: r.get(0),
+                guild_name: r.get(1),
+                guild_slug: r.get(2),
+                realm: r.get(3),
+                faction: r.get(4),
+                flavor: r.get(5),
+                title: r.get(6),
+                role_tags: r.get(7),
+                raid_times: r.get(8),
+                loot_system: r.get(9),
+                description: r.get(10),
+                is_open: r.get(11),
+                updated_at: r.get(12),
+            })
+            .filter(|p| rf.is_empty() || p.role_tags.to_lowercase().contains(&rf))
             .collect(),
     )
 }

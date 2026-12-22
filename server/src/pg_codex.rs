@@ -234,3 +234,157 @@ pub async fn upsert_entry(
         .await
         .is_ok()
 }
+
+/// First-level resolved knowledge graph edge from Postgres `codex_edges` joined
+/// with `codex_entries` so any detail page (`item`, `spell`, `quest`, `npc`, `object`)
+/// can render every relation tab from a single query.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexResolvedEdge {
+    pub direction: String,
+    pub rel: String,
+    pub entity_type: String,
+    pub entity_id: i64,
+    pub name: String,
+    pub icon: String,
+    pub zone_name: String,
+    pub quality: Option<i64>,
+    pub count: i64,
+    pub samples: i64,
+    pub meta: serde_json::Value,
+}
+
+/// Fetches all outgoing + incoming 1st-level edges for `(flavor, entry_type, entry_id)`
+/// directly from Postgres (`codex_edges` + `codex_entries`).
+pub async fn get_first_level_edges(
+    flavor: &str,
+    entry_type: &str,
+    entry_id: i64,
+    limit: i64,
+) -> Vec<CodexResolvedEdge> {
+    let Some(client) = pg::get_client().await else {
+        return Vec::new();
+    };
+    let lim = limit.clamp(1, 200);
+    let rows = match client
+        .query(
+            "(SELECT 'out'::TEXT AS direction, e.rel, e.to_type AS entity_type, e.to_id AS entity_id,
+                     COALESCE(n.name, e.to_type || ' #' || e.to_id) AS name,
+                     COALESCE(n.icon, '') AS icon,
+                     COALESCE(n.zone_name, '') AS zone_name,
+                     (n.data->>'quality')::BIGINT AS quality,
+                     e.count, e.samples, e.meta::TEXT AS meta_text
+              FROM codex_edges e
+              LEFT JOIN codex_entries n
+                ON n.flavor = e.flavor AND n.entry_type = e.to_type AND n.entry_id = e.to_id
+              WHERE e.flavor = $1 AND e.from_type = $2 AND e.from_id = $3
+              ORDER BY e.rel ASC, e.count DESC, e.to_id ASC
+              LIMIT $4)
+             UNION ALL
+             (SELECT 'in'::TEXT AS direction, e.rel, e.from_type AS entity_type, e.from_id AS entity_id,
+                     COALESCE(n.name, e.from_type || ' #' || e.from_id) AS name,
+                     COALESCE(n.icon, '') AS icon,
+                     COALESCE(n.zone_name, '') AS zone_name,
+                     (n.data->>'quality')::BIGINT AS quality,
+                     e.count, e.samples, e.meta::TEXT AS meta_text
+              FROM codex_edges e
+              LEFT JOIN codex_entries n
+                ON n.flavor = e.flavor AND n.entry_type = e.from_type AND n.entry_id = e.from_id
+              WHERE e.flavor = $1 AND e.to_type = $2 AND e.to_id = $3
+              ORDER BY e.rel ASC, e.count DESC, e.from_id ASC
+              LIMIT $4)",
+            &[&flavor, &entry_type, &entry_id, &lim],
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+
+    rows.into_iter()
+        .map(|r| {
+            let meta_text: String = r.get(10);
+            let meta = serde_json::from_str(&meta_text).unwrap_or_else(|_| serde_json::json!({}));
+            CodexResolvedEdge {
+                direction: r.get(0),
+                rel: r.get(1),
+                entity_type: r.get(2),
+                entity_id: r.get(3),
+                name: r.get(4),
+                icon: r.get(5),
+                zone_name: r.get(6),
+                quality: r.get(7),
+                count: r.get(8),
+                samples: r.get(9),
+                meta,
+            }
+        })
+        .collect()
+}
+
+/// Upserts a directed edge directly into Postgres (`codex_edges`).
+#[allow(dead_code, clippy::too_many_arguments)]
+pub async fn upsert_edge(
+    flavor: &str,
+    from_type: &str,
+    from_id: i64,
+    rel: &str,
+    to_type: &str,
+    to_id: i64,
+    count: i64,
+    samples: i64,
+    meta: &serde_json::Value,
+    updated_at: i64,
+) -> bool {
+    let Some(client) = pg::get_client().await else {
+        return false;
+    };
+    let meta_json = serde_json::to_string(meta).unwrap_or_else(|_| "{}".to_string());
+    client
+        .execute(
+            "INSERT INTO codex_edges (
+                flavor, from_type, from_id, rel, to_type, to_id, count, samples, meta, updated_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::jsonb,$10)
+             ON CONFLICT (flavor, from_type, from_id, rel, to_type, to_id) DO UPDATE SET
+                count      = GREATEST(codex_edges.count, EXCLUDED.count),
+                samples    = GREATEST(codex_edges.samples, EXCLUDED.samples),
+                meta       = CASE WHEN EXCLUDED.meta <> '{}'::jsonb THEN codex_edges.meta || EXCLUDED.meta ELSE codex_edges.meta END,
+                updated_at = EXCLUDED.updated_at",
+            &[
+                &flavor, &from_type, &from_id, &rel, &to_type, &to_id, &count, &samples,
+                &meta_json, &updated_at,
+            ],
+        )
+        .await
+        .is_ok()
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CodexEdgesQuery {
+    pub flavor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+/// `GET /api/v1/db/edges/{kind}/{id}?flavor=forever&limit=100`
+pub async fn get_codex_edges(
+    axum::extract::Path((kind, id)): axum::extract::Path<(String, i64)>,
+    axum::extract::Query(q): axum::extract::Query<CodexEdgesQuery>,
+) -> impl axum::response::IntoResponse {
+    let flavor = q.flavor.unwrap_or_else(|| "forever".to_string());
+    let clean_kind = kind.trim().to_ascii_lowercase();
+    let limit = q.limit.unwrap_or(100);
+    let edges = get_first_level_edges(&flavor, &clean_kind, id, limit).await;
+    (
+        axum::http::StatusCode::OK,
+        [(
+            axum::http::header::CACHE_CONTROL,
+            "public, max-age=60, stale-while-revalidate=300",
+        )],
+        axum::Json(serde_json::json!({
+            "flavor": flavor,
+            "entityType": clean_kind,
+            "entityId": id,
+            "edges": edges,
+        })),
+    )
+}

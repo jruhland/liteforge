@@ -1,7 +1,8 @@
-use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::BTreeMap;
+use tokio_postgres::Client;
 
-use crate::db::logs_repo;
+use crate::pg::fmt_pg_err;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,8 +62,32 @@ pub struct UiStringRow {
     pub updated_at: i64,
 }
 
-pub fn load_character_boss_parses(
-    conn: &Connection,
+async fn ranking_percentile_counts_pg(
+    client: &Client,
+    flavor: &str,
+    encounter_id: i32,
+    class_name: &str,
+    use_hps: bool,
+    val: f64,
+) -> (i64, i64) {
+    let sql = if use_hps {
+        "SELECT COUNT(*)::BIGINT, COUNT(*) FILTER (WHERE hps < $4)::BIGINT
+         FROM log_rankings
+         WHERE flavor = $1 AND encounter_id = $2 AND class_name = $3 AND role = 'healer'"
+    } else {
+        "SELECT COUNT(*)::BIGINT, COUNT(*) FILTER (WHERE dps < $4)::BIGINT
+         FROM log_rankings
+         WHERE flavor = $1 AND encounter_id = $2 AND class_name = $3 AND role != 'healer'"
+    };
+    client
+        .query_one(sql, &[&flavor, &encounter_id, &class_name, &val])
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap_or((0, 0))
+}
+
+pub async fn load_character_boss_parses(
+    client: &Client,
     flavor: &str,
     char_name: &str,
 ) -> Vec<CharacterBossParseRow> {
@@ -70,41 +95,38 @@ pub fn load_character_boss_parses(
     if char_lower.is_empty() {
         return Vec::new();
     }
-    let mut raw: Vec<(i64, String, String, String, String, String, f64, f64, i64, String, i64)> =
-        Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT encounter_id, boss_name, zone_name, class_name, spec_name, role,
-                dps, hps, duration_ms, report_code, fight_id
-         FROM log_rankings
-         WHERE flavor = ?1 AND char_lower = ?2
-         ORDER BY encounter_id ASC, recorded_at DESC",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![flavor, char_lower], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-                r.get(10)?,
-            ))
-        }) {
-            raw.extend(rows.flatten());
-        }
-    }
+    let rows = client
+        .query(
+            "SELECT encounter_id, boss_name, zone_name, class_name, spec_name, role,
+                    dps, hps, duration_ms, report_code, fight_id
+             FROM log_rankings
+             WHERE flavor = $1 AND char_lower = $2
+             ORDER BY encounter_id ASC, recorded_at DESC",
+            &[&flavor, &char_lower],
+        )
+        .await
+        .unwrap_or_default();
 
-    use std::collections::BTreeMap;
     let mut by_boss: BTreeMap<i64, CharacterBossParseRow> = BTreeMap::new();
-    for (enc_id, boss, zone, cls, spec, role, dps, hps, dur, rep, fight_id) in raw {
+    for r in rows {
+        let enc_id_i32: i32 = r.get(0);
+        let enc_id = enc_id_i32 as i64;
+        let boss: String = r.get(1);
+        let zone: String = r.get(2);
+        let cls: String = r.get(3);
+        let spec: String = r.get(4);
+        let role: String = r.get(5);
+        let dps: f64 = r.get(6);
+        let hps: f64 = r.get(7);
+        let dur: i64 = r.get(8);
+        let rep: String = r.get(9);
+        let fight_id = r.get::<_, i32>(10) as i64;
+
         let use_hps = role == "healer" && hps > dps;
         let metric = if use_hps { hps } else { dps };
         let (total, below) =
-            logs_repo::ranking_percentile_counts(conn, flavor, enc_id, &cls, use_hps, metric - 0.01);
+            ranking_percentile_counts_pg(client, flavor, enc_id_i32, &cls, use_hps, metric - 0.01)
+                .await;
         let pct = if total <= 1 {
             100.0
         } else {
@@ -160,39 +182,42 @@ pub fn load_character_boss_parses(
     out
 }
 
-pub fn load_character_loot_awards(conn: &Connection, char_name: &str) -> Vec<CharacterLootAwardRow> {
+pub async fn load_character_loot_awards(
+    client: &Client,
+    char_name: &str,
+) -> Vec<CharacterLootAwardRow> {
     let clean = char_name.trim().to_ascii_lowercase();
     if clean.is_empty() {
         return Vec::new();
     }
-    conn.prepare(
-        "SELECT id, item_id, item_name, boss_name, note, awarded_by, awarded_at
-         FROM guild_loot_awards
-         WHERE LOWER(awarded_to) = ?1
-         ORDER BY awarded_at DESC
-         LIMIT 200",
-    )
-    .ok()
-    .and_then(|mut st| {
-        st.query_map(params![clean], |r| {
-            Ok(CharacterLootAwardRow {
-                id: r.get(0)?,
-                item_id: r.get(1)?,
-                item_name: r.get(2)?,
-                boss_name: r.get(3)?,
-                note: r.get(4)?,
-                awarded_by: r.get(5)?,
-                awarded_at: r.get(6)?,
-            })
+    client
+        .query(
+            "SELECT id, item_id, item_name, boss_name, note, awarded_by, awarded_at
+             FROM guild_loot_awards
+             WHERE LOWER(awarded_to) = $1
+             ORDER BY awarded_at DESC
+             LIMIT 200",
+            &[&clean],
+        )
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| CharacterLootAwardRow {
+                    id: r.get(0),
+                    item_id: r.get(1),
+                    item_name: r.get(2),
+                    boss_name: r.get(3),
+                    note: r.get(4),
+                    awarded_by: r.get(5),
+                    awarded_at: r.get(6),
+                })
+                .collect()
         })
-        .ok()
-        .map(|it| it.flatten().collect())
-    })
-    .unwrap_or_default()
+        .unwrap_or_default()
 }
 
-pub fn load_character_active_reserves(
-    conn: &Connection,
+pub async fn load_character_active_reserves(
+    client: &Client,
     char_name: &str,
     min_starts_at: i64,
 ) -> Vec<CharacterActiveReserveRow> {
@@ -200,32 +225,32 @@ pub fn load_character_active_reserves(
     if clean.is_empty() {
         return Vec::new();
     }
-    conn.prepare(
-        "SELECT e.id, e.title, e.starts_at, s.status, s.sr_item, COALESCE(s.sr_item_id, 0)
-         FROM guild_raid_signups s
-         JOIN guild_raid_events e ON e.id = s.event_id
-         WHERE LOWER(s.character_name) = ?1
-           AND e.starts_at >= ?2
-           AND TRIM(s.sr_item) != ''
-         ORDER BY e.starts_at ASC
-         LIMIT 50",
-    )
-    .ok()
-    .and_then(|mut st| {
-        st.query_map(params![clean, min_starts_at], |r| {
-            Ok(CharacterActiveReserveRow {
-                event_id: r.get(0)?,
-                event_title: r.get(1)?,
-                starts_at: r.get(2)?,
-                status: r.get(3)?,
-                sr_item: r.get(4)?,
-                sr_item_id: r.get(5)?,
-            })
+    client
+        .query(
+            "SELECT e.id, e.title, e.starts_at, s.status, s.sr_item, COALESCE(s.sr_item_id, 0)
+             FROM guild_raid_signups s
+             JOIN guild_raid_events e ON e.id = s.event_id
+             WHERE LOWER(s.character_name) = $1
+               AND e.starts_at >= $2
+               AND TRIM(s.sr_item) <> ''
+             ORDER BY e.starts_at ASC
+             LIMIT 50",
+            &[&clean, &min_starts_at],
+        )
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| CharacterActiveReserveRow {
+                    event_id: r.get(0),
+                    event_title: r.get(1),
+                    starts_at: r.get(2),
+                    status: r.get(3),
+                    sr_item: r.get(4),
+                    sr_item_id: r.get(5),
+                })
+                .collect()
         })
-        .ok()
-        .map(|it| it.flatten().collect())
-    })
-    .unwrap_or_default()
+        .unwrap_or_default()
 }
 
 pub struct NewUiString<'a> {
@@ -243,32 +268,39 @@ pub struct NewUiString<'a> {
     pub now: i64,
 }
 
-pub fn insert_ui_string(conn: &Connection, input: &NewUiString<'_>) -> rusqlite::Result<i64> {
-    conn.execute(
-        "INSERT INTO ui_strings (
-            author_user_id, author_name, flavor, class_name, spec_name, kind,
-            title, version, body_text, visibility, group_id, downloads, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?12)",
-        params![
-            input.author_user_id,
-            input.author_name,
-            input.flavor,
-            input.class_name,
-            input.spec_name,
-            input.kind,
-            input.title,
-            input.version,
-            input.body_text,
-            input.visibility,
-            input.group_id,
-            input.now
-        ],
-    )?;
-    Ok(conn.last_insert_rowid())
+pub async fn insert_ui_string(
+    client: &Client,
+    input: &NewUiString<'_>,
+) -> Result<i64, String> {
+    let row = client
+        .query_one(
+            "INSERT INTO ui_strings (
+                author_user_id, author_name, flavor, class_name, spec_name, kind,
+                title, version, body_text, visibility, group_id, downloads, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $12)
+             RETURNING id",
+            &[
+                &input.author_user_id,
+                &input.author_name,
+                &input.flavor,
+                &input.class_name,
+                &input.spec_name,
+                &input.kind,
+                &input.title,
+                &input.version,
+                &input.body_text,
+                &input.visibility,
+                &input.group_id,
+                &input.now,
+            ],
+        )
+        .await
+        .map_err(|e| fmt_pg_err(&e))?;
+    Ok(row.get(0))
 }
 
-pub fn list_ui_strings(
-    conn: &Connection,
+pub async fn list_ui_strings(
+    client: &Client,
     flavor: &str,
     class_filter: &str,
     kind_filter: &str,
@@ -279,53 +311,56 @@ pub fn list_ui_strings(
     let kind = kind_filter.trim().to_ascii_lowercase();
     let viewer = viewer_user_id.unwrap_or(-1);
 
-    conn.prepare(
-        "SELECT id, author_name, flavor, class_name, spec_name, kind,
-                title, version, body_text, visibility, group_id, downloads, updated_at
-         FROM ui_strings
-         WHERE (?1 = '' OR ?1 = 'all' OR flavor = ?1)
-           AND (?2 = '' OR LOWER(class_name) = ?2 OR class_name = '')
-           AND (?3 = '' OR LOWER(kind) = ?3)
-           AND (
-             visibility = 'public'
-             OR author_user_id = ?4
-             OR (
-               group_id IS NOT NULL
-               AND EXISTS(SELECT 1 FROM guild_members gm WHERE gm.guild_id = ui_strings.group_id AND gm.user_id = ?4)
-             )
-           )
-         ORDER BY downloads DESC, updated_at DESC
-         LIMIT 60",
-    )
-    .ok()
-    .and_then(|mut st| {
-        st.query_map(params![fl, cls, kind, viewer], |r| {
-            Ok(UiStringRow {
-                id: r.get(0)?,
-                author_name: r.get(1)?,
-                flavor: r.get(2)?,
-                class_name: r.get(3)?,
-                spec_name: r.get(4)?,
-                kind: r.get(5)?,
-                title: r.get(6)?,
-                version: r.get(7)?,
-                body_text: r.get(8)?,
-                visibility: r.get(9)?,
-                group_id: r.get(10)?,
-                downloads: r.get(11)?,
-                updated_at: r.get(12)?,
-            })
+    client
+        .query(
+            "SELECT id, author_name, flavor, class_name, spec_name, kind,
+                    title, version, body_text, visibility, group_id, downloads, updated_at
+             FROM ui_strings
+             WHERE ($1 = '' OR $1 = 'all' OR flavor = $1)
+               AND ($2 = '' OR LOWER(class_name) = $2 OR class_name = '')
+               AND ($3 = '' OR LOWER(kind) = $3)
+               AND (
+                 visibility = 'public'
+                 OR author_user_id = $4
+                 OR (
+                   group_id IS NOT NULL
+                   AND EXISTS(SELECT 1 FROM guild_members gm WHERE gm.guild_id = ui_strings.group_id AND gm.user_id = $4)
+                 )
+               )
+             ORDER BY downloads DESC, updated_at DESC
+             LIMIT 60",
+            &[&fl, &cls, &kind, &viewer],
+        )
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| UiStringRow {
+                    id: r.get(0),
+                    author_name: r.get(1),
+                    flavor: r.get(2),
+                    class_name: r.get(3),
+                    spec_name: r.get(4),
+                    kind: r.get(5),
+                    title: r.get(6),
+                    version: r.get(7),
+                    body_text: r.get(8),
+                    visibility: r.get(9),
+                    group_id: r.get(10),
+                    downloads: r.get(11),
+                    updated_at: r.get(12),
+                })
+                .collect()
         })
-        .ok()
-        .map(|it| it.flatten().collect())
-    })
-    .unwrap_or_default()
+        .unwrap_or_default()
 }
 
-pub fn increment_ui_string_downloads(conn: &Connection, id: i64) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE ui_strings SET downloads = downloads + 1 WHERE id = ?1",
-        params![id],
-    )?;
+pub async fn increment_ui_string_downloads(client: &Client, id: i64) -> Result<(), String> {
+    client
+        .execute(
+            "UPDATE ui_strings SET downloads = downloads + 1 WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .map_err(|e| fmt_pg_err(&e))?;
     Ok(())
 }

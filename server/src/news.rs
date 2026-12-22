@@ -511,6 +511,7 @@ struct DiscourseTopicStreamPost {
     avatar_template: String,
 }
 
+#[allow(dead_code)]
 fn upsert_news_post(
     conn: &Connection,
     post_id: i64,
@@ -631,63 +632,55 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
         }
         before_id = payload.posts.last().map(|p| p.id);
 
-        {
-            let db = state.db.lock().unwrap();
-            for (idx, p) in payload.posts.iter().enumerate() {
-                if p.title_or_empty().is_empty() {
-                    continue;
-                }
-                let excerpt = clean_excerpt_text(&p.excerpt);
-                let (flavor, cat_label) =
-                    classify_flavor_and_category(p.category_id, &p.topic_title, &excerpt);
-                let badge = classify_post_badge(p.category_id, &p.topic_title);
-                let pub_ts = parse_iso8601_to_unix(&p.created_at).unwrap_or_else(now_secs);
-                let src_url = if p.url.starts_with("http") {
-                    p.url.clone()
-                } else {
-                    format!("{}{}", BLIZZARD_FORUM_BASE, p.url)
-                };
-                let role = p
-                    .user_title
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Community Manager");
-                let avatar = normalize_avatar_url(&p.avatar_template);
+        for (idx, p) in payload.posts.iter().enumerate() {
+            if p.title_or_empty().is_empty() {
+                continue;
+            }
+            let excerpt = clean_excerpt_text(&p.excerpt);
+            let (flavor, cat_label) =
+                classify_flavor_and_category(p.category_id, &p.topic_title, &excerpt);
+            let badge = classify_post_badge(p.category_id, &p.topic_title);
+            let pub_ts = parse_iso8601_to_unix(&p.created_at).unwrap_or_else(now_secs);
+            let src_url = if p.url.starts_with("http") {
+                p.url.clone()
+            } else {
+                format!("{}{}", BLIZZARD_FORUM_BASE, p.url)
+            };
+            let role = p
+                .user_title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Community Manager");
+            let avatar = normalize_avatar_url(&p.avatar_template);
+            let slug = slugify_news(&p.topic_title, p.id);
+            let cooked = p.cooked.as_deref().map(sanitize_blue_post_html).unwrap_or_default();
 
-                upsert_news_post(
-                    &db,
-                    p.id,
-                    flavor,
-                    p.category_id,
-                    cat_label,
-                    badge,
-                    p.topic_id,
-                    p.post_number,
-                    &p.topic_title,
-                    &excerpt,
-                    p.cooked.as_deref(),
-                    &p.username,
-                    role,
-                    &avatar,
-                    &src_url,
-                    (p.posts_count - 1).max(0),
-                    false,
-                    pub_ts,
-                );
+            crate::pg_queries::upsert_news_post(
+                p.id,
+                &slug,
+                flavor,
+                p.category_id as i32,
+                cat_label,
+                badge,
+                p.topic_id,
+                p.post_number as i32,
+                &p.topic_title,
+                &excerpt,
+                &cooked,
+                &p.username,
+                role,
+                &avatar,
+                &src_url,
+                (p.posts_count - 1).max(0) as i32,
+                false,
+                pub_ts as i64,
+                now_secs() as i64,
+            )
+            .await;
 
-                // Pre-hydrate full article HTML for the top posts on page 0
-                if page == 0 && idx < 14 {
-                    let has_body: bool = db
-                        .query_row(
-                            "SELECT body_html != '' FROM news_posts WHERE post_id = ?1",
-                            params![p.id],
-                            |r| r.get(0),
-                        )
-                        .unwrap_or(false);
-                    if !has_body {
-                        to_hydrate_ids.push(p.id);
-                    }
-                }
+            // Pre-hydrate full article HTML for the top posts on page 0
+            if page == 0 && idx < 14 && !crate::pg_queries::has_news_body(p.id).await {
+                to_hydrate_ids.push(p.id);
             }
         }
     }
@@ -739,16 +732,7 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
             }
 
             // Fetch topic JSON once if not already stored by topic_id
-            let already_have_topic: bool = {
-                let db = state.db.lock().unwrap();
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM news_posts WHERE topic_id = ?1 AND body_html != '')",
-                    params![topic.id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(false)
-            };
-            if already_have_topic {
+            if crate::pg_queries::has_news_topic_body(topic.id).await {
                 continue;
             }
 
@@ -794,27 +778,30 @@ pub async fn sync_blizzard_blue_posts(state: &Arc<AppState>) {
                 .unwrap_or("Blizzard Entertainment");
             let avatar = normalize_avatar_url(&first_post.avatar_template);
 
-            let db = state.db.lock().unwrap();
-            upsert_news_post(
-                &db,
+            let slug = slugify_news(&topic.title, first_post.id);
+            let cooked = sanitize_blue_post_html(&first_post.cooked);
+            crate::pg_queries::upsert_news_post(
                 first_post.id,
+                &slug,
                 default_flavor,
-                topic.category_id.max(cat_id as i64),
+                topic.category_id.max(cat_id as i64) as i32,
                 cat_label,
                 badge,
                 topic.id,
                 1,
                 &topic.title,
                 &excerpt,
-                Some(&first_post.cooked),
+                &cooked,
                 &first_post.username,
                 role,
                 &avatar,
                 &src_url,
-                (topic.posts_count - 1).max(0),
+                (topic.posts_count - 1).max(0) as i32,
                 topic.pinned,
-                pub_ts,
-            );
+                pub_ts as i64,
+                now_secs() as i64,
+            )
+            .await;
         }
     }
 

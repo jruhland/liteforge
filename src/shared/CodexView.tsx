@@ -55,6 +55,7 @@ import {
   WowSpellTrigger,
 } from "./WowTooltip";
 import { CodexItemSourcesCard } from "./CodexItemSourcesCard";
+import { CodexGraphTabs } from "./CodexGraphTabs";
 import { CodexUpgradeCard } from "./CodexUpgradeCard";
 import { ZoneMinimap } from "./ZoneMinimap";
 
@@ -888,6 +889,15 @@ export function CodexView(props: CodexViewProps) {
                 </button>
               </div>
             </div>
+
+            {selected && !loadingDetail && !detailError && (
+              <CodexGraphTabs
+                flavor={flavor}
+                kind={selected.kind}
+                id={selected.id}
+                onSelectEntity={(ent) => selectEntity(ent)}
+              />
+            )}
 
             {loadingDetail ? (
               <div className="empty-state">

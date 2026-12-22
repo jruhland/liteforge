@@ -1,17 +1,13 @@
 //! Managed Postgres auth, session, and guild queries (`users`, `sessions`,
 //! `guilds`, `guild_members`) over `deadpool-postgres`.
 
+use axum::http::HeaderMap;
 use serde::Serialize;
 
+use crate::packs_auth::{extract_bearer_token, extract_cookie_token, sha256_hex, AuthUser};
 use crate::pg;
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PgAuthUser {
-    pub id: i64,
-    pub bnet_sub: String,
-    pub battletag: String,
-}
+const SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,32 +24,76 @@ pub struct PgGuildSummary {
     pub member_count: i64,
 }
 
-/// Resolves a session `token_hash` to an authenticated user if unexpired.
-#[allow(dead_code)]
-pub async fn find_user_by_session_hash(token_hash: &str, now_secs: i64) -> Option<PgAuthUser> {
+fn now_secs_i64() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Resolves a raw bearer or cookie session token to an `AuthUser` in Postgres.
+pub async fn authenticate_token_pg(raw_token: &str, now_secs: i64) -> Option<AuthUser> {
     let client = pg::get_client().await?;
+    let hash = sha256_hex(raw_token);
     let row = client
         .query_opt(
-            "SELECT u.id, u.bnet_sub, u.battletag
+            "SELECT u.id, u.bnet_sub, u.battletag, u.created_at,
+                    (u.bnet_access_token IS NOT NULL AND u.bnet_access_token <> ''
+                     AND (COALESCE(u.bnet_token_expires_at, 0) = 0 OR u.bnet_token_expires_at > $2)
+                     AND COALESCE(u.bnet_token_scope, '') LIKE '%wow.profile%')
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND s.expires_at > $2
              LIMIT 1",
-            &[&token_hash, &now_secs],
+            &[&hash, &now_secs],
         )
         .await
         .ok()??;
-    Some(PgAuthUser {
+    Some(AuthUser {
         id: row.get(0),
         bnet_sub: row.get(1),
         battletag: row.get(2),
+        created_at: row.get(3),
+        has_wow_profile_scope: row.get(4),
     })
 }
 
-/// Upserts a Battle.net user and returns their Postgres `id`.
+/// Authenticates an HTTP request's `Authorization: Bearer` or `lf_session` cookie against Postgres.
+pub async fn authenticate_headers_pg(headers: &HeaderMap) -> Option<AuthUser> {
+    let now = now_secs_i64();
+    if let Some(bearer) = extract_bearer_token(headers) {
+        if let Some(u) = authenticate_token_pg(&bearer, now).await {
+            return Some(u);
+        }
+    }
+    if let Some(cookie_tok) = extract_cookie_token(headers) {
+        if let Some(u) = authenticate_token_pg(&cookie_tok, now).await {
+            return Some(u);
+        }
+    }
+    None
+}
+
+/// Upserts a Battle.net user and returns `(AuthUser, raw_session_token)` in Postgres.
 #[allow(dead_code)]
-pub async fn upsert_user(bnet_sub: &str, battletag: &str, now_secs: i64) -> Option<i64> {
-    let client = pg::get_client().await?;
+pub async fn upsert_bnet_user_and_session_pg(
+    bnet_sub: &str,
+    battletag: &str,
+    now_secs: i64,
+) -> Result<(AuthUser, String), String> {
+    let clean_sub = bnet_sub.trim();
+    if clean_sub.is_empty() {
+        return Err("Missing Battle.net account subject".to_string());
+    }
+    let clean_tag = battletag.trim();
+    let display_tag: String = if clean_tag.is_empty() {
+        format!("Adventurer#{}", &clean_sub[..clean_sub.len().min(4)])
+    } else {
+        clean_tag.chars().take(48).collect()
+    };
+    let client = pg::get_client()
+        .await
+        .ok_or_else(|| "Database unavailable".to_string())?;
     let row = client
         .query_one(
             "INSERT INTO users (bnet_sub, battletag, created_at, last_login_at)
@@ -61,29 +101,46 @@ pub async fn upsert_user(bnet_sub: &str, battletag: &str, now_secs: i64) -> Opti
              ON CONFLICT (bnet_sub) DO UPDATE SET
                 battletag = EXCLUDED.battletag,
                 last_login_at = EXCLUDED.last_login_at
-             RETURNING id",
-            &[&bnet_sub, &battletag, &now_secs],
+             RETURNING id, bnet_sub, battletag, created_at",
+            &[&clean_sub, &display_tag, &now_secs],
         )
         .await
-        .ok()?;
-    Some(row.get(0))
+        .map_err(|e| format!("Failed upserting user: {}", pg::fmt_pg_err(&e)))?;
+    let user = AuthUser {
+        id: row.get(0),
+        bnet_sub: row.get(1),
+        battletag: row.get(2),
+        created_at: row.get(3),
+        has_wow_profile_scope: false,
+    };
+    let raw_token = create_session_for_user_pg(user.id, now_secs).await?;
+    Ok((user, raw_token))
 }
 
-/// Creates a session token row in Postgres (`sessions`).
+/// Creates a session token row in Postgres (`sessions`) and returns the raw token.
 #[allow(dead_code)]
-pub async fn create_session(token_hash: &str, user_id: i64, now_secs: i64, expires_at: i64) -> bool {
-    let Some(client) = pg::get_client().await else {
-        return false;
-    };
+pub async fn create_session_for_user_pg(user_id: i64, now_secs: i64) -> Result<String, String> {
+    let client = pg::get_client()
+        .await
+        .ok_or_else(|| "Database unavailable".to_string())?;
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("CSPRNG failed: {e}"))?;
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    let raw_token = format!("lf_{hex}");
+    let token_hash = sha256_hex(&raw_token);
+    let expires_at = now_secs + SESSION_TTL_SECS;
     client
         .execute(
             "INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (token_hash) DO NOTHING",
+             VALUES ($1, $2, $3, $4)",
             &[&token_hash, &user_id, &now_secs, &expires_at],
         )
         .await
-        .is_ok()
+        .map_err(|e| format!("Failed creating session: {}", pg::fmt_pg_err(&e)))?;
+    Ok(raw_token)
 }
 
 /// Deletes a session token row (logout) from Postgres.
@@ -98,8 +155,30 @@ pub async fn delete_session(token_hash: &str) -> bool {
         .is_ok()
 }
 
-/// Lists guilds a user belongs to directly from Postgres (`guilds JOIN guild_members`).
+/// Returns the user's role in a guild (`"owner"`, `"officer"`, `"member"`) if a member.
 #[allow(dead_code)]
+pub async fn guild_member_role_pg(guild_id: i64, user_id: i64) -> Option<String> {
+    let client = pg::get_client().await?;
+    client
+        .query_opt(
+            "SELECT role FROM guild_members WHERE guild_id = $1 AND user_id = $2 LIMIT 1",
+            &[&guild_id, &user_id],
+        )
+        .await
+        .ok()?
+        .map(|r| r.get(0))
+}
+
+/// Returns true if the user is an owner or officer of `guild_id`.
+#[allow(dead_code)]
+pub async fn is_guild_officer_pg(guild_id: i64, user_id: i64) -> bool {
+    matches!(
+        guild_member_role_pg(guild_id, user_id).await.as_deref(),
+        Some("owner") | Some("officer")
+    )
+}
+
+/// Lists guilds a user belongs to directly from Postgres (`guilds JOIN guild_members`).
 pub async fn list_user_guilds(user_id: i64) -> Option<Vec<PgGuildSummary>> {
     let client = pg::get_client().await?;
     let rows = client

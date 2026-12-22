@@ -602,6 +602,17 @@ async fn health(
             "status": "ok",
         }));
     }
+    if let Some((news_posts, users, _guilds, _armory, reports)) =
+        crate::pg_queries::load_pg_health_counts().await
+    {
+        return Json(serde_json::json!({
+            "ok": true,
+            "db": "postgres",
+            "newsPosts": news_posts,
+            "users": users,
+            "reports": reports,
+        }));
+    }
     let counts = {
         let db = state.db.lock().unwrap();
         db::market_repo::load_health_counts(&db)
@@ -1859,6 +1870,7 @@ async fn main() {
         .route("/api/v1/db/npc/{npc_id}", get(codex_db::get_codex_npc))
         .route("/api/v1/db/object/{object_id}", get(codex_db::get_codex_object))
         .route("/api/v1/db/spell/{spell_id}", get(codex_db::get_codex_spell))
+        .route("/api/v1/db/edges/{kind}/{id}", get(pg_codex::get_codex_edges))
         .route(
             "/api/v1/db/comments",
             get(codex_db::list_codex_comments).post(codex_db::post_codex_comment),
