@@ -139,11 +139,78 @@ function Core.getCharKey()
   if not name or name == "" or name == "Unknown" or (UNKNOWNOBJECT and name == UNKNOWNOBJECT) then
     return nil
   end
-  local realm = (GetRealmName and GetRealmName()) or "Unknown"
-  if realm == "" then
-    realm = "Unknown"
+  local realm = (GetRealmName and GetRealmName()) or ""
+  realm = string.gsub(realm, "^%s*(.-)%s*$", "%1")
+  if realm == "" or string.lower(realm) == "unknown" then
+    if Core.isForeverClient() then
+      realm = "Forever"
+    else
+      -- Realm not yet populated during early login; skip creating a bogus "Unknown - Name" record
+      return nil
+    end
   end
   return realm .. " - " .. name, name, realm
+end
+
+local KNOWN_PRIMARY_SECONDARY_PROFS = {
+  ["alchemy"] = true,
+  ["blacksmithing"] = true,
+  ["enchanting"] = true,
+  ["engineering"] = true,
+  ["herbalism"] = true,
+  ["inscription"] = true,
+  ["jewelcrafting"] = true,
+  ["leatherworking"] = true,
+  ["mining"] = true,
+  ["skinning"] = true,
+  ["tailoring"] = true,
+  ["cooking"] = true,
+  ["first aid"] = true,
+  ["fishing"] = true,
+  ["archaeology"] = true,
+}
+
+Core.KNOWN_PROFESSIONS_SET = KNOWN_PRIMARY_SECONDARY_PROFS
+
+--- Returns (learnedMap, isReliable) where learnedMap maps lowercased profession name -> skill rank.
+--- isReliable is true only when the WoW API returned a valid skill/profession table for the player.
+function Core.getPlayerLearnedProfessions()
+  local learned = {}
+  local sawAnySkillData = false
+
+  if GetNumSkillLines and GetSkillLineInfo then
+    local okN, numSkills = pcall(GetNumSkillLines)
+    if okN and type(numSkills) == "number" and numSkills > 0 then
+      sawAnySkillData = true
+      for si = 1, numSkills do
+        local okSk, skName, isHeader, _, skRank, _, skMod = pcall(GetSkillLineInfo, si)
+        if okSk and not isHeader and type(skName) == "string" and skName ~= "" then
+          local lowSk = string.lower(skName)
+          if KNOWN_PRIMARY_SECONDARY_PROFS[lowSk] then
+            learned[lowSk] = math.floor((tonumber(skRank) or 0) + (tonumber(skMod) or 0))
+          end
+        end
+      end
+    end
+  end
+
+  if (not sawAnySkillData) and GetProfessions and GetProfessionInfo then
+    local okPr, p1, p2, arch, fish, cook = pcall(GetProfessions)
+    if okPr then
+      sawAnySkillData = true
+      local idxs = { p1, p2, cook, fish, arch }
+      for _, idx in ipairs(idxs) do
+        if type(idx) == "number" then
+          local okPi, pName, _, pRank = pcall(GetProfessionInfo, idx)
+          if okPi and type(pName) == "string" and pName ~= "" then
+            learned[string.lower(pName)] = math.floor(tonumber(pRank) or 0)
+          end
+        end
+      end
+    end
+  end
+
+  return learned, sawAnySkillData
 end
 
 function Core.getPlayerMapCoords()
@@ -189,7 +256,12 @@ function Core.sanitizeAllSavedCooldowns(now)
     return
   end
   for charKey, charRec in pairs(LiteForgeCompanionDB.characters) do
-    if charKey == "Unknown - Unknown" or string.find(charKey, " %- Unknown$") ~= nil then
+    local isGhostKey = charKey == "Unknown - Unknown"
+      or string.find(charKey, " %- Unknown$") ~= nil
+      or string.find(charKey, "^Unknown %- ") ~= nil
+      or string.find(charKey, "^ %- ") ~= nil
+      or (type(charRec) == "table" and type(charRec.realm) == "string" and string.lower(charRec.realm) == "unknown")
+    if isGhostKey then
       LiteForgeCompanionDB.characters[charKey] = nil
     elseif type(charRec) == "table" and type(charRec.cooldowns) == "table" then
       local charRef = (type(charRec.lastSeen) == "number" and charRec.lastSeen > 0) and charRec.lastSeen or now
@@ -891,8 +963,27 @@ function Core.ensureCharacterRecord()
     rec = { cooldowns = {} }
     db.characters[key] = rec
   end
+  local guid = nil
+  if UnitGUID then
+    local okG, g = pcall(UnitGUID, "player")
+    if okG and Core.isSafeString(g) and g ~= "" then
+      guid = g
+    end
+  end
+  -- Clean up legacy duplicate keys for the same character (e.g. empty/Unknown realm or same GUID)
+  for otherKey, otherRec in pairs(db.characters) do
+    if otherKey ~= key and type(otherRec) == "table" then
+      local sameGuid = guid and type(otherRec.guid) == "string" and otherRec.guid == guid
+      local legacyGhost = otherRec.name == name
+        and (otherRec.realm == nil or otherRec.realm == "" or string.lower(tostring(otherRec.realm)) == "unknown")
+      if sameGuid or legacyGhost then
+        db.characters[otherKey] = nil
+      end
+    end
+  end
   rec.name = name
   rec.realm = realm
+  if guid then rec.guid = guid end
   rec.lastSeen = now
   if type(rec.cooldowns) ~= "table" then rec.cooldowns = {} end
   if type(rec.quests) ~= "table" then rec.quests = { completedCsv = "", active = {} } end
@@ -1386,6 +1477,17 @@ SlashCmdList["LITEFORGECOMPANION"] = function(msg)
       print("|cFFD4A853LiteForge Companion:|r Captured character Armory snapshot (gear, talents, stats & professions).")
     else
       print("|cFFD4A853LiteForge Companion:|r Unable to capture Armory snapshot during combat.")
+    end
+    return
+  elseif cmd == "clear" or cmd == "resetcd" then
+    local rec = Core.ensureCharacterRecord()
+    if rec then
+      rec.cooldowns = {}
+      local cdMod = Core.modules.cooldowns
+      if cdMod and cdMod.scanKnown and Core.isModuleActive("cooldowns") then
+        pcall(cdMod.scanKnown)
+      end
+      print("|cFFD4A853LiteForge Companion:|r Cleared and re-scanned tradeskill cooldowns for " .. tostring(rec.name or "player") .. ".")
     end
     return
   elseif cmd == "codex" or cmd == "scan" then

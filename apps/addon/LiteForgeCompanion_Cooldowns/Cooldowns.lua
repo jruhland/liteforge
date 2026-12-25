@@ -76,13 +76,66 @@ local KNOWN_COOLDOWNS = {
 }
 
 local KNOWN_SPELLS_BY_ID = {}
+local KNOWN_ITEM_NAMES = {}
 for _, entry in ipairs(KNOWN_COOLDOWNS) do
-  if not entry.isItem then
+  if entry.isItem then
+    KNOWN_ITEM_NAMES[string.lower(entry.name)] = true
+  else
     KNOWN_SPELLS_BY_ID[entry.id] = entry
   end
 end
 
 local sessionCastSpells = {}
+
+--- Returns true only if the currently open trade skill window belongs to the logged-in player
+--- (never another player's chat link, guild profession, or NPC crafting window).
+local function isOwnTradeSkillWindow()
+  if C_TradeSkillUI then
+    if C_TradeSkillUI.IsTradeSkillLinked then
+      local ok, isLinked = pcall(C_TradeSkillUI.IsTradeSkillLinked)
+      if ok and isLinked then return false end
+    end
+    if C_TradeSkillUI.IsTradeSkillGuild then
+      local ok, isGuild = pcall(C_TradeSkillUI.IsTradeSkillGuild)
+      if ok and isGuild then return false end
+    end
+    if C_TradeSkillUI.IsNPCCrafting then
+      local ok, isNpc = pcall(C_TradeSkillUI.IsNPCCrafting)
+      if ok and isNpc then return false end
+    end
+  end
+  if IsTradeSkillLinked then
+    local ok, isLinked = pcall(IsTradeSkillLinked)
+    if ok and isLinked then return false end
+  end
+  if IsTradeSkillGuild then
+    local ok, isGuild = pcall(IsTradeSkillGuild)
+    if ok and isGuild then return false end
+  end
+  return true
+end
+
+local function playerHasProfession(learnedProfs, profsReliable, professionName)
+  if not profsReliable then return true end
+  local low = string.lower(tostring(professionName or ""))
+  if low == "" or low == "trade skill" then return true end
+  if not LFC.KNOWN_PROFESSIONS_SET or not LFC.KNOWN_PROFESSIONS_SET[low] then
+    return true
+  end
+  return learnedProfs[low] ~= nil
+end
+
+--- Remove any tracked cooldowns belonging to professions the current character no longer has.
+local function pruneDroppedProfessionCooldowns(rec, learnedProfs, profsReliable)
+  if not profsReliable or type(rec.cooldowns) ~= "table" then return end
+  for k, cd in pairs(rec.cooldowns) do
+    if type(cd) == "table" and type(cd.profession) == "string" then
+      if not playerHasProfession(learnedProfs, true, cd.profession) then
+        rec.cooldowns[k] = nil
+      end
+    end
+  end
+end
 
 
 local function isEntryApplicableForClient(entry, toc)
@@ -237,6 +290,7 @@ local function resolveSpellLabel(spellId, fallback)
 end
 
 local function scanModernTradeSkill(rec, now)
+  if not isOwnTradeSkillWindow() then return false end
   if not (C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeCooldown) then return false end
   if C_TradeSkillUI.IsTradeSkillReady and not C_TradeSkillUI.IsTradeSkillReady() then return false end
   if C_TradeSkillUI.IsDataSourceChanging and C_TradeSkillUI.IsDataSourceChanging() then return false end
@@ -252,11 +306,21 @@ local function scanModernTradeSkill(rec, now)
     if lineName and lineName ~= "" then profName = lineName end
   end
 
+  local learnedProfs, profsReliable = LFC.getPlayerLearnedProfessions()
+  if not playerHasProfession(learnedProfs, profsReliable, profName) then
+    return false
+  end
+
+  local seenLearnedNames = {}
+  local learnedCount = 0
   for _, recipeID in ipairs(recipeIDs) do
     local rInfo = C_TradeSkillUI.GetRecipeInfo and C_TradeSkillUI.GetRecipeInfo(recipeID)
     if rInfo and rInfo.learned and type(rInfo.name) == "string" and rInfo.name ~= "" then
       local rName = rInfo.name
-      local normKey = "cd:" .. string.lower(rName)
+      local lowerName = string.lower(rName)
+      seenLearnedNames[lowerName] = true
+      learnedCount = learnedCount + 1
+      local normKey = "cd:" .. lowerName
       local alreadyTracked = rec.cooldowns[normKey] ~= nil
       local notable = isNotableCooldownRecipe(rName)
       local cd, isDayCooldown, charges, maxCharges = C_TradeSkillUI.GetRecipeCooldown(recipeID)
@@ -285,22 +349,46 @@ local function scanModernTradeSkill(rec, now)
       end
     end
   end
+
+  -- Authoritatively prune stale non-item cooldowns for this profession that are no longer learned
+  if learnedCount > 0 and profName ~= "Trade Skill" then
+    local lowProf = string.lower(profName)
+    for k, cd in pairs(rec.cooldowns) do
+      if type(cd) == "table" and string.lower(tostring(cd.profession or "")) == lowProf then
+        local lowCdName = string.lower(tostring(cd.name or ""))
+        if not KNOWN_ITEM_NAMES[lowCdName] and not seenLearnedNames[lowCdName] then
+          rec.cooldowns[k] = nil
+        end
+      end
+    end
+  end
   return true
 end
 
 local function scanClassicTradeSkill(rec, now)
+  if not isOwnTradeSkillWindow() then return false end
   if not (GetNumTradeSkills and GetTradeSkillCooldown and GetTradeSkillInfo) then return false end
   local num = GetNumTradeSkills()
   if not num or num <= 0 then return false end
   local profName = (GetTradeSkillLine and select(1, GetTradeSkillLine())) or "Trade Skill"
   if not profName or profName == "" or profName == "UNKNOWN" then return false end
 
+  local learnedProfs, profsReliable = LFC.getPlayerLearnedProfessions()
+  if not playerHasProfession(learnedProfs, profsReliable, profName) then
+    return false
+  end
+
+  local seenSkillNames = {}
+  local skillCount = 0
   for i = 1, num do
     local skillName, skillType = GetTradeSkillInfo(i)
     if skillName and skillName ~= "" and skillType ~= "header" and skillType ~= "subheader" then
+      local lowerName = string.lower(skillName)
+      seenSkillNames[lowerName] = true
+      skillCount = skillCount + 1
       local cd = GetTradeSkillCooldown(i)
       local key = "classic:" .. profName .. ":" .. skillName
-      local normKey = "cd:" .. string.lower(skillName)
+      local normKey = "cd:" .. lowerName
       local alreadyTracked = rec.cooldowns[normKey] ~= nil
       local notable = isNotableCooldownRecipe(skillName)
 
@@ -315,12 +403,34 @@ local function scanClassicTradeSkill(rec, now)
       end
     end
   end
+
+  -- Only prune if we saw an unfiltered recipe list (no active search/subclass filter)
+  local hasFilter = false
+  if GetTradeSkillItemNameFilter then
+    local f = GetTradeSkillItemNameFilter()
+    if type(f) == "string" and f ~= "" then hasFilter = true end
+  end
+  if (not hasFilter) and skillCount > 0 and profName ~= "Trade Skill" then
+    local lowProf = string.lower(profName)
+    for k, cd in pairs(rec.cooldowns) do
+      if type(cd) == "table" and string.lower(tostring(cd.profession or "")) == lowProf then
+        local lowCdName = string.lower(tostring(cd.name or ""))
+        if not KNOWN_ITEM_NAMES[lowCdName] and not seenSkillNames[lowCdName] then
+          rec.cooldowns[k] = nil
+        end
+      end
+    end
+  end
   return true
 end
 
 local function scanKnownCooldowns(rec, now)
   local uptime = GetTime and GetTime() or 0
   local toc = getClientTocVersion()
+  local learnedProfs, profsReliable = LFC.getPlayerLearnedProfessions()
+
+  -- First prune any cooldowns from professions this character no longer knows
+  pruneDroppedProfessionCooldowns(rec, learnedProfs, profsReliable)
 
   for _, entry in ipairs(KNOWN_COOLDOWNS) do
     local label = entry.isItem and entry.name or resolveSpellLabel(entry.id, entry.name)
@@ -328,15 +438,17 @@ local function scanKnownCooldowns(rec, now)
     local alreadyTracked = rec.cooldowns[normKey] ~= nil
 
     if isEntryApplicableForClient(entry, toc) then
+      local knowsProf = playerHasProfession(learnedProfs, profsReliable, entry.profession)
       local hasIt = false
       local start, duration, enabled
       local authoritativeReady = false
 
       if entry.isItem then
-        local count = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(entry.id, true))
-          or (GetItemCount and GetItemCount(entry.id, true))
+        -- Explicitly exclude Warband / Account Bank (5th arg = false) so other alts' items never leak
+        local count = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(entry.id, true, false, true, false))
+          or (GetItemCount and GetItemCount(entry.id, true, false, true, false))
           or 0
-        if count > 0 then
+        if count > 0 and knowsProf then
           hasIt = true
           if C_Container and C_Container.GetItemCooldown then
             start, duration, enabled = C_Container.GetItemCooldown(entry.id)
@@ -348,9 +460,12 @@ local function scanKnownCooldowns(rec, now)
           if start == 0 and duration == 0 and enabled ~= 0 and enabled ~= false then
             authoritativeReady = true
           end
+        elseif alreadyTracked then
+          -- Prune item cooldown if character no longer owns the item or dropped the profession
+          rec.cooldowns[normKey] = nil
         end
       else
-        if isSpellKnownByPlayer(entry.id) or alreadyTracked then
+        if knowsProf and isSpellKnownByPlayer(entry.id) then
           hasIt = true
           if C_Spell and C_Spell.GetSpellCooldown then
             local info = C_Spell.GetSpellCooldown(entry.id)
@@ -362,6 +477,9 @@ local function scanKnownCooldowns(rec, now)
           elseif GetSpellCooldown then
             start, duration, enabled = GetSpellCooldown(entry.id)
           end
+        elseif alreadyTracked and not knowsProf then
+          -- Character no longer has this profession: prune stale spell cooldown
+          rec.cooldowns[normKey] = nil
         end
       end
 
@@ -426,7 +544,7 @@ end
 
 local function scanBackgroundCooldownEvent()
   if not LFC.isModuleActive("cooldowns") then return end
-  if isTradeSkillWindowOpen() then
+  if isTradeSkillWindowOpen() and isOwnTradeSkillWindow() then
     scanOpenTradeSkill()
   else
     scanKnownOnly()
@@ -470,6 +588,7 @@ for _, ev in ipairs({
   "UNIT_SPELLCAST_SUCCEEDED",
   "SPELL_UPDATE_COOLDOWN",
   "BAG_UPDATE_COOLDOWN",
+  "SKILL_LINES_CHANGED",
 }) do
   pcall(function() cdFrame:RegisterEvent(ev) end)
 end
@@ -500,7 +619,7 @@ cdFrame:SetScript("OnEvent", function(_, event, arg1, _, arg3)
         end
       end)
     end
-  elseif event == "SPELL_UPDATE_COOLDOWN" or event == "BAG_UPDATE_COOLDOWN" then
+  elseif event == "SPELL_UPDATE_COOLDOWN" or event == "BAG_UPDATE_COOLDOWN" or event == "SKILL_LINES_CHANGED" then
     scheduleCooldownEventScan(0.5)
   else
     scheduleTradeSkillScan()

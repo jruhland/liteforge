@@ -429,6 +429,47 @@ pub fn read_tradeskill_cooldowns(client: &WowClient) -> TradeskillSnapshot {
         }
     }
 
+    // Deduplicate same-character records where one has an empty/Unknown realm or older sync
+    // (e.g. legacy " - Salve" alongside "Forever - Salve" on the same account).
+    let mut deduped: std::collections::HashMap<(String, String, String), CharacterTradeskills> =
+        std::collections::HashMap::new();
+    for ch in characters {
+        let realm_norm = ch.realm.trim().to_ascii_lowercase();
+        let realm_bucket = if realm_norm.is_empty() || realm_norm == "unknown" {
+            String::new()
+        } else {
+            realm_norm
+        };
+        let key = (
+            ch.account.to_ascii_lowercase(),
+            ch.name.trim().to_ascii_lowercase(),
+            realm_bucket,
+        );
+        deduped
+            .entry(key)
+            .and_modify(|existing| {
+                let ch_has_class = !ch.class_file.eq_ignore_ascii_case("unknown")
+                    && !ch.class_file.trim().is_empty();
+                let ex_has_class = !existing.class_file.eq_ignore_ascii_case("unknown")
+                    && !existing.class_file.trim().is_empty();
+                if (ch_has_class && !ex_has_class) || (ch_has_class == ex_has_class && ch.last_seen > existing.last_seen) {
+                    *existing = ch.clone();
+                }
+            })
+            .or_insert(ch);
+    }
+    // If an account+character has BOTH a real realm record AND an empty-realm record, drop the empty-realm ghost.
+    let named_realm_chars: HashSet<(String, String)> = deduped
+        .keys()
+        .filter(|(_, _, r)| !r.is_empty())
+        .map(|(a, n, _)| (a.clone(), n.clone()))
+        .collect();
+    characters = deduped
+        .into_iter()
+        .filter(|((a, n, r), _)| !r.is_empty() || !named_realm_chars.contains(&(a.clone(), n.clone())))
+        .map(|(_, ch)| ch)
+        .collect();
+
     // Deduplicate cooldowns per character by lowercased name (preferring active/highest readyAt),
     // then sort by soonest readyAt first
     for ch in &mut characters {
@@ -734,17 +775,20 @@ pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills
             .and_then(|v| v.as_str())
             .unwrap_or(char_key)
             .to_string();
-        if name.trim().is_empty()
-            || name.eq_ignore_ascii_case("unknown")
-            || char_key.ends_with(" - Unknown")
-        {
-            continue;
-        }
         let realm = c_tbl
             .get("realm")
             .and_then(|v| v.as_str())
             .unwrap_or_default()
+            .trim()
             .to_string();
+        if name.trim().is_empty()
+            || name.eq_ignore_ascii_case("unknown")
+            || char_key.ends_with(" - Unknown")
+            || char_key.starts_with("Unknown - ")
+            || realm.eq_ignore_ascii_case("unknown")
+        {
+            continue;
+        }
         let class_file = c_tbl
             .get("class")
             .and_then(|v| v.as_str())
@@ -758,6 +802,47 @@ pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills
             .get("lastSeen")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
+
+        // If armory.professions was captured for this character, cross-check each cooldown's
+        // profession against the character's actual learned professions so dropped or leaked
+        // professions are immediately filtered out even before the next in-game login.
+        let mut learned_profs: HashSet<String> = HashSet::new();
+        if let Some(prof_tbl) = c_tbl
+            .get("armory")
+            .and_then(|v| v.as_table())
+            .and_then(|a| a.get("professions"))
+            .and_then(|v| v.as_table())
+        {
+            for p_val in prof_tbl.values() {
+                if let Some(p_name) = p_val
+                    .as_table()
+                    .and_then(|t| t.get("name"))
+                    .and_then(|v| v.as_str())
+                {
+                    let low = p_name.trim().to_ascii_lowercase();
+                    if !low.is_empty() {
+                        learned_profs.insert(low);
+                    }
+                }
+            }
+        }
+        const KNOWN_PROFS: &[&str] = &[
+            "alchemy",
+            "blacksmithing",
+            "enchanting",
+            "engineering",
+            "herbalism",
+            "inscription",
+            "jewelcrafting",
+            "leatherworking",
+            "mining",
+            "skinning",
+            "tailoring",
+            "cooking",
+            "first aid",
+            "fishing",
+            "archaeology",
+        ];
 
         let mut cooldowns = Vec::new();
         if let Some(cds_tbl) = c_tbl.get("cooldowns").and_then(|v| v.as_table()) {
@@ -775,6 +860,13 @@ pub fn parse_companion_lua(raw: &str, account: &str) -> Vec<CharacterTradeskills
                     .and_then(|v| v.as_str())
                     .unwrap_or("Trade Skill")
                     .to_string();
+                let prof_low = profession.trim().to_ascii_lowercase();
+                if !learned_profs.is_empty()
+                    && KNOWN_PROFS.contains(&prof_low.as_str())
+                    && !learned_profs.contains(&prof_low)
+                {
+                    continue;
+                }
                 let raw_ready_at = t.get("readyAt").and_then(|v| v.as_u64()).unwrap_or(0);
                 let duration = t
                     .get("duration")
@@ -1183,6 +1275,53 @@ LiteForgeCompanionDB = {{
             .find(|c| c.name == "Mooncloth")
             .expect("Mooncloth present");
         assert_eq!(mooncloth.ready_at, last_seen);
+    }
+
+    #[test]
+    fn filters_unknown_realm_ghosts_and_dropped_profession_cooldowns() {
+        let sample = r#"
+LiteForgeCompanionDB = {
+  ["schemaVersion"] = 3,
+  ["characters"] = {
+    ["Unknown - Salve"] = {
+      ["name"] = "Salve",
+      ["realm"] = "Unknown",
+      ["class"] = "UNKNOWN",
+      ["level"] = 30,
+      ["lastSeen"] = 1797960000,
+      ["cooldowns"] = {
+        ["cd:salt shaker"] = { ["name"] = "Salt Shaker", ["profession"] = "Leatherworking", ["readyAt"] = 1797950000 },
+        ["cd:transmute: arcanite"] = { ["name"] = "Transmute: Arcanite", ["profession"] = "Alchemy", ["readyAt"] = 1797950000 },
+      },
+    },
+    ["Forever - Salve"] = {
+      ["name"] = "Salve",
+      ["realm"] = "Forever",
+      ["class"] = "DRUID",
+      ["level"] = 60,
+      ["lastSeen"] = 1797965000,
+      ["armory"] = {
+        ["professions"] = {
+          [1] = { ["name"] = "Herbalism", ["rank"] = 300, ["maxRank"] = 300 },
+          [2] = { ["name"] = "Alchemy", ["rank"] = 300, ["maxRank"] = 300 },
+        },
+      },
+      ["cooldowns"] = {
+        ["cd:salt shaker"] = { ["name"] = "Salt Shaker", ["profession"] = "Leatherworking", ["readyAt"] = 1797950000 },
+        ["cd:transmute: arcanite"] = { ["name"] = "Transmute: Arcanite", ["profession"] = "Alchemy", ["readyAt"] = 1797960000 },
+      },
+    },
+  },
+}
+"#;
+        let chars = parse_companion_lua(sample, "ACC1");
+        assert_eq!(chars.len(), 1);
+        assert_eq!(chars[0].name, "Salve");
+        assert_eq!(chars[0].realm, "Forever");
+        assert_eq!(chars[0].class_file, "DRUID");
+        // Salt Shaker (Leatherworking) was dropped and must be pruned; Alchemy stays
+        assert_eq!(chars[0].cooldowns.len(), 1);
+        assert_eq!(chars[0].cooldowns[0].name, "Transmute: Arcanite");
     }
 
     #[test]
