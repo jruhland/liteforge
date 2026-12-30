@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAccount } from "../contexts/account-context";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "../lib/client";
+import { resolveApiBase, webAuthHeaders } from "../lib/client";
 import { GAME_FLAVORS } from "../lib/flavors";
 import { WOW_CLASS_SPECS } from "./recruitment-pickers";
 
@@ -39,7 +39,7 @@ export function CreatorGroupsPanel({ flavor }: { flavor: string }) {
   async function loadGroups() {
     if (!isAuthed) return;
     try {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/groups`, {
+      const r = await fetch(`${resolveApiBase()}/api/v1/groups`, {
         headers: webAuthHeaders(),
         credentials: "include",
       });
@@ -61,7 +61,7 @@ export function CreatorGroupsPanel({ flavor }: { flavor: string }) {
   async function handleCreate() {
     setErr(null);
     setMsg(null);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/groups`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/groups`, {
       method: "POST",
       headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
       credentials: "include",
@@ -88,7 +88,7 @@ export function CreatorGroupsPanel({ flavor }: { flavor: string }) {
     setErr(null);
     setMsg(null);
     const group = groups.find((g) => g.id === groupId);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/strings`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/strings`, {
       method: "POST",
       headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
       credentials: "include",

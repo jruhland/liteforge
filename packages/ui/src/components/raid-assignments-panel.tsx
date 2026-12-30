@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { CharacterAvatar, CharacterPicker } from "./character-picker";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "../lib/client";
+import { resolveApiBase, webAuthHeaders } from "../lib/client";
 import { INSTANCE_GUIDES } from "./web-guides-view";
 
 interface RaidAssignment {
@@ -56,7 +56,7 @@ export function RaidAssignmentsPanel({
   async function loadAssignments() {
     try {
       const r = await fetch(
-        `${DEFAULT_SERVER_BASE}/api/v1/guilds/${guildId}/raid-events/${eventId}/assignments`,
+        `${resolveApiBase()}/api/v1/guilds/${guildId}/raid-events/${eventId}/assignments`,
       );
       if (r.ok) {
         const d = (await r.json()) as { assignments?: RaidAssignment[] };
@@ -75,7 +75,7 @@ export function RaidAssignmentsPanel({
     if (!assignedChar) return;
     const roleLabel = TASK_ROLES.find(([k]) => k === roleType)?.[1] ?? "Task";
     const r = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${guildId}/raid-events/${eventId}/assignments`,
+      `${resolveApiBase()}/api/v1/guilds/${guildId}/raid-events/${eventId}/assignments`,
       {
         method: "POST",
         headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
@@ -97,7 +97,7 @@ export function RaidAssignmentsPanel({
 
   async function handleDelete(id: number) {
     await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${guildId}/raid-events/${eventId}/assignments/${id}`,
+      `${resolveApiBase()}/api/v1/guilds/${guildId}/raid-events/${eventId}/assignments/${id}`,
       {
         method: "DELETE",
         headers: webAuthHeaders(),

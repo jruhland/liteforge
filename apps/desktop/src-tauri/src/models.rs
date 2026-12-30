@@ -274,9 +274,49 @@ fn default_preferred_provider() -> ProviderKind {
 }
 
 pub const DEFAULT_MARKET_SERVER_URL: &str = "https://lite-forge.app";
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
 
-fn default_market_server_url() -> Option<String> {
-    Some(DEFAULT_MARKET_SERVER_URL.to_string())
+const BUILTIN_AND_RETIRED_LITEFORGE_HOSTS: &[&str] = &[
+    "liteforge-market.fly.dev",
+    "liteforge.fly.dev",
+    "liteforge.gg",
+    "www.liteforge.gg",
+    "www.lite-forge.app",
+    "lite-forge.app",
+];
+
+/// Canonicalizes a persisted or user-supplied server URL override.
+/// Returns `None` ("follow the app's built-in `DEFAULT_MARKET_SERVER_URL`") whenever
+/// the value is empty, matches `DEFAULT_MARKET_SERVER_URL`, or points to any retired
+/// built-in LiteForge host (`liteforge-market.fly.dev`, `liteforge.fly.dev`,
+/// `liteforge.gg`, `www.liteforge.gg`, `www.lite-forge.app`, `lite-forge.app`).
+/// Genuine custom overrides (e.g. `http://127.0.0.1:8080` or a self-hosted domain)
+/// are preserved with trailing slashes trimmed.
+pub fn canonicalize_custom_server_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.unwrap_or("").trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{}", trimmed)
+    };
+    if let Ok(parsed) = reqwest::Url::parse(&candidate) {
+        if let Some(host) = parsed.host_str() {
+            let host_lower = host.to_ascii_lowercase();
+            if BUILTIN_AND_RETIRED_LITEFORGE_HOSTS.contains(&host_lower.as_str()) {
+                return None;
+            }
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+/// Resolves the active LiteForge server base URL from an optional custom override.
+pub fn resolve_market_server_url(custom: Option<&str>) -> String {
+    canonicalize_custom_server_url(custom)
+        .unwrap_or_else(|| DEFAULT_MARKET_SERVER_URL.to_string())
 }
 
 fn default_market_region() -> String {
@@ -294,6 +334,8 @@ fn default_cloud_sync_wtf_backups() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    #[serde(default)]
+    pub config_version: u32,
     pub curseforge_api_key: Option<String>,
     pub custom_paths: Vec<String>,
     pub selected_client_id: Option<String>,
@@ -322,7 +364,7 @@ pub struct AppConfig {
     pub hidden_staple_ids: Vec<u32>,
     #[serde(default)]
     pub extra_staple_items: Vec<MarketListItem>,
-    #[serde(default = "default_market_server_url")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_server_url: Option<String>,
     #[serde(default = "default_market_region")]
     pub market_region: String,
@@ -345,6 +387,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
             curseforge_api_key: None,
             custom_paths: Vec::new(),
             selected_client_id: None,
@@ -361,7 +404,7 @@ impl Default for AppConfig {
             custom_market_lists: Vec::new(),
             hidden_staple_ids: Vec::new(),
             extra_staple_items: Vec::new(),
-            market_server_url: default_market_server_url(),
+            market_server_url: None,
             market_region: default_market_region(),
             market_ruleset: default_market_ruleset(),
             market_selected_realms: HashMap::new(),

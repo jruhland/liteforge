@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "../contexts/account-context";
 import { CharacterPicker } from "./character-picker";
 import { ItemPicker } from "./item-picker";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "../lib/client";
+import { resolveApiBase, webAuthHeaders } from "../lib/client";
 
 interface PublicRaid {
   eventId: number;
@@ -93,7 +93,7 @@ export function PublicRaidFinderView({
       const qs = new URLSearchParams({ flavor });
       if (instFilter) qs.set("instance", instFilter);
       if (lootFilter && lootFilter !== "all") qs.set("loot_rule", lootFilter);
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/raids/public?${qs.toString()}`);
+      const r = await fetch(`${resolveApiBase()}/api/v1/raids/public?${qs.toString()}`);
       if (r.ok) {
         const d = (await r.json()) as { raids?: PublicRaid[] };
         setRaids(Array.isArray(d.raids) ? d.raids : []);
@@ -110,7 +110,7 @@ export function PublicRaidFinderView({
   }, [flavor, instFilter, lootFilter]);
 
   useEffect(() => {
-    void fetch(`${DEFAULT_SERVER_BASE}/api/v1/db/raid-instances?flavor=${encodeURIComponent(flavor)}`)
+    void fetch(`${resolveApiBase()}/api/v1/db/raid-instances?flavor=${encodeURIComponent(flavor)}`)
       .then((r) => (r.ok ? r.json() : { instances: [] }))
       .then((d: { instances?: Array<{ name: string; maxPlayers: number }> }) => {
         setInstances(Array.isArray(d.instances) ? d.instances : []);
@@ -138,7 +138,7 @@ export function PublicRaidFinderView({
       return;
     }
     const r = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${raid.guildId}/raid-events/${raid.eventId}/signups`,
+      `${resolveApiBase()}/api/v1/guilds/${raid.guildId}/raid-events/${raid.eventId}/signups`,
       {
         method: "POST",
         headers: { ...webAuthHeaders(), "Content-Type": "application/json" },

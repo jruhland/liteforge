@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useAccount } from "../contexts/account-context";
 import { CharacterAvatar, CharacterPicker, classColor } from "./character-picker";
 import { ItemPicker } from "./item-picker";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "../lib/client";
+import { resolveApiBase, webAuthHeaders } from "../lib/client";
 import { useGuildRaidEvents, useGuildTeams, useInvalidateGuildQueries } from "../hooks/use-guild-queries";
 import { WeeklyRaidCalendarPicker, WOW_CLASS_SPECS } from "./recruitment-pickers";
 import { RaidAssignmentsPanel } from "./raid-assignments-panel";
@@ -70,7 +70,7 @@ export function GuildRaidEventsPanel(props: {
 
   async function loadDiscord() {
     try {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/auth/discord/status`, {
+      const r = await fetch(`${resolveApiBase()}/api/v1/auth/discord/status`, {
         headers: authHeaders(),
       });
       if (r.ok) {
@@ -98,7 +98,7 @@ export function GuildRaidEventsPanel(props: {
 
   useEffect(() => {
     void loadDiscord();
-    void fetch(`${DEFAULT_SERVER_BASE}/api/v1/db/raid-instances?flavor=forever`)
+    void fetch(`${resolveApiBase()}/api/v1/db/raid-instances?flavor=forever`)
       .then((r) => (r.ok ? r.json() : { instances: [] }))
       .then((d: { instances?: Array<{ name: string; maxPlayers: number; kind: string }> }) => {
         const list = Array.isArray(d.instances) ? d.instances : [];
@@ -118,7 +118,7 @@ export function GuildRaidEventsPanel(props: {
   async function handleLinkDiscord() {
     setErr(null);
     const r = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/auth/discord/start?return_to=${encodeURIComponent(window.location.pathname)}`,
+      `${resolveApiBase()}/api/v1/auth/discord/start?return_to=${encodeURIComponent(window.location.pathname)}`,
       { headers: authHeaders() },
     );
     const d = (await r.json().catch(() => ({}))) as { url?: string; error?: string };
@@ -130,7 +130,7 @@ export function GuildRaidEventsPanel(props: {
   }
 
   async function handleUnlinkDiscord() {
-    await fetch(`${DEFAULT_SERVER_BASE}/api/v1/auth/discord`, {
+    await fetch(`${resolveApiBase()}/api/v1/auth/discord`, {
       method: "DELETE",
       headers: authHeaders(),
     });
@@ -140,7 +140,7 @@ export function GuildRaidEventsPanel(props: {
 
   async function handleCreateTeam() {
     setErr(null);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/teams`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/teams`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -164,7 +164,7 @@ export function GuildRaidEventsPanel(props: {
   async function handleCreateEvent() {
     setErr(null);
     const parsedTs = eWhen ? Math.floor(new Date(eWhen).getTime() / 1000) : Math.floor(Date.now() / 1000) + 86400;
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/raid-events`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -194,7 +194,7 @@ export function GuildRaidEventsPanel(props: {
   async function handleSubmitSignup(eventId: number) {
     setErr(null);
     const r = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events/${eventId}/signups`,
+      `${resolveApiBase()}/api/v1/guilds/${props.guildId}/raid-events/${eventId}/signups`,
       {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
@@ -225,7 +225,7 @@ export function GuildRaidEventsPanel(props: {
 
   async function handleRemoveSignup(eventId: number, signupId: number) {
     await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/raid-events/${eventId}/signups/${signupId}`,
+      `${resolveApiBase()}/api/v1/guilds/${props.guildId}/raid-events/${eventId}/signups/${signupId}`,
       { method: "DELETE", headers: authHeaders() },
     );
     await loadEvents(selectedTeamId);

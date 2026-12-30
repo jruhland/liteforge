@@ -1,4 +1,7 @@
-use crate::models::{ApiKeyStatus, AppConfig, PersistedState, TrackedAddon};
+use crate::models::{
+    canonicalize_custom_server_url, resolve_market_server_url, ApiKeyStatus, AppConfig,
+    PersistedState, TrackedAddon, CURRENT_CONFIG_VERSION,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -44,18 +47,62 @@ impl Store {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
+    /// Runs deterministic schema migrations and canonicalizes override fields so
+    /// built-in defaults (like `DEFAULT_MARKET_SERVER_URL`) are never frozen into `config.json`.
+    /// Returns `true` if `cfg` was modified and should be persisted back to disk.
+    fn migrate_config(cfg: &mut AppConfig) -> bool {
+        let mut changed = false;
+
+        if cfg.config_version < CURRENT_CONFIG_VERSION {
+            // v0/v1 -> v2: Previous versions materialized the default server URL
+            // (`https://liteforge-market.fly.dev` / `https://lite-forge.app`) into `config.json`.
+            // Clear any built-in or retired LiteForge host back to `None` so future default
+            // URL updates always apply consistently without pinning stale hosts.
+            let canonical_url = canonicalize_custom_server_url(cfg.market_server_url.as_deref());
+            if cfg.market_server_url != canonical_url {
+                cfg.market_server_url = canonical_url;
+            }
+            cfg.config_version = CURRENT_CONFIG_VERSION;
+            changed = true;
+        }
+
+        // Always enforce canonical override representation even on current schema versions.
+        let canonical_url = canonicalize_custom_server_url(cfg.market_server_url.as_deref());
+        if cfg.market_server_url != canonical_url {
+            cfg.market_server_url = canonical_url;
+            changed = true;
+        }
+
+        changed
+    }
+
     pub fn load_config(&self) -> AppConfig {
-        fs::read_to_string(&self.config_path)
-            .ok()
+        let raw = fs::read_to_string(&self.config_path).ok();
+        let existed = raw.is_some();
+        let mut cfg: AppConfig = raw
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if Self::migrate_config(&mut cfg) && existed {
+            let _ = self.save_config(&cfg);
+        }
+        cfg
     }
 
     pub fn save_config(&self, config: &AppConfig) -> Result<(), String> {
-        let data = serde_json::to_string_pretty(config)
+        let mut normalized_cfg = config.clone();
+        Self::migrate_config(&mut normalized_cfg);
+        let data = serde_json::to_string_pretty(&normalized_cfg)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
-        fs::write(&self.config_path, data)
-            .map_err(|e| format!("Failed to write config: {}", e))
+        let tmp = self.config_path.with_extension("json.tmp");
+        fs::write(&tmp, data).map_err(|e| format!("Failed to write config: {}", e))?;
+        fs::rename(&tmp, &self.config_path).map_err(|e| format!("Failed to write config: {}", e))
+    }
+
+    /// Single authoritative LiteForge server base URL for all Desktop backend requests
+    /// (Market, Combat Logs, Codex, Cloud Backups, Loot Council, Community Packs, OAuth).
+    pub fn effective_server_url(&self) -> String {
+        let cfg = self.load_config();
+        resolve_market_server_url(cfg.market_server_url.as_deref())
     }
 
     pub fn load_state(&self) -> PersistedState {
@@ -393,5 +440,65 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].provider, ProviderKind::CurseForge);
         assert_eq!(loaded[0].external_id, "2382");
+    }
+
+    #[test]
+    fn migrates_legacy_market_server_urls_and_omits_default_from_disk() {
+        let tmp = tempdir().unwrap();
+        let store = Store::with_dir(tmp.path().to_path_buf());
+        let cfg_path = tmp.path().join("config.json");
+
+        for legacy in [
+            "https://liteforge-market.fly.dev",
+            "https://liteforge-market.fly.dev/",
+            "https://liteforge.fly.dev",
+            "https://liteforge.gg",
+            "https://www.liteforge.gg/",
+            "http://lite-forge.app/",
+            "https://www.lite-forge.app",
+            "https://lite-forge.app",
+            "",
+        ] {
+            // Simulate an unversioned (v0) config.json with a frozen server URL
+            let mut raw = AppConfig::default();
+            raw.config_version = 0;
+            raw.market_server_url = Some(legacy.to_string());
+            fs::write(&cfg_path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+            let loaded = store.load_config();
+            assert_eq!(loaded.config_version, CURRENT_CONFIG_VERSION);
+            assert_eq!(
+                loaded.market_server_url, None,
+                "default/retired url should clear to None so future defaults apply automatically: {legacy}"
+            );
+            assert_eq!(store.effective_server_url(), "https://lite-forge.app");
+
+            // Verify config.json on disk was rewritten with configVersion=2 and no frozen marketServerUrl
+            let raw_disk = fs::read_to_string(&cfg_path).unwrap();
+            assert!(
+                !raw_disk.contains("marketServerUrl"),
+                "default server URL must not be materialized into config.json: {raw_disk}"
+            );
+            let persisted: AppConfig = serde_json::from_str(&raw_disk).unwrap();
+            assert_eq!(persisted.config_version, CURRENT_CONFIG_VERSION);
+            assert_eq!(persisted.market_server_url, None);
+        }
+
+        // Preserve genuine custom overrides (loopback / self-hosted) with trailing slash trimmed
+        let mut custom = AppConfig::default();
+        custom.market_server_url = Some("http://127.0.0.1:18080/".to_string());
+        store.save_config(&custom).unwrap();
+        assert_eq!(
+            store.load_config().market_server_url.as_deref(),
+            Some("http://127.0.0.1:18080")
+        );
+        assert_eq!(store.effective_server_url(), "http://127.0.0.1:18080");
+
+        // Saving the canonical default URL clears the override back to None
+        let mut reset = store.load_config();
+        reset.market_server_url = Some("https://lite-forge.app".to_string());
+        store.save_config(&reset).unwrap();
+        assert_eq!(store.load_config().market_server_url, None);
+        assert_eq!(store.effective_server_url(), "https://lite-forge.app");
     }
 }

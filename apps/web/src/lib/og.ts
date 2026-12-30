@@ -11,7 +11,7 @@ export interface OgMetaInput {
   lines?: string[];
 }
 
-const DEFAULT_ORIGIN = "https://liteforge.gg";
+const DEFAULT_ORIGIN = "https://lite-forge.app";
 
 export function buildGenericOgCardUrl(input: {
   title: string;

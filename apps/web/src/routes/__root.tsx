@@ -274,20 +274,20 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
       {
         "@type": "WebSite",
         name: "LiteForge",
-        url: "https://liteforge.gg",
+        url: "https://lite-forge.app",
         description:
           "World of Warcraft Blue Post tracker, crowdsourced Codex encyclopedia, Armory, Raid Logs, Class Builds & Rotations, Interactive Maps, and Addon Manager.",
         potentialAction: {
           "@type": "SearchAction",
-          target: "https://liteforge.gg/forever/codex?q={search_term_string}",
+          target: "https://lite-forge.app/forever/codex?q={search_term_string}",
           "query-input": "required name=search_term_string",
         },
       },
       {
         "@type": "Organization",
         name: "LiteForge",
-        url: "https://liteforge.gg",
-        logo: "https://liteforge.gg/icon.png",
+        url: "https://lite-forge.app",
+        logo: "https://lite-forge.app/icon.png",
       },
     ],
   });

@@ -1,6 +1,5 @@
 use crate::models::{
     CharacterTradeskills, TradeskillCooldown, TradeskillSnapshot, WowClient,
-    DEFAULT_MARKET_SERVER_URL,
 };
 use crate::ota_ui;
 use crate::store::Store;
@@ -1084,13 +1083,7 @@ pub async fn sync_loot_council_awards(
         return Ok(0);
     }
 
-    let server_url = cfg
-        .market_server_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_MARKET_SERVER_URL)
-        .trim_end_matches('/');
+    let server_url = store.effective_server_url();
 
     let guilds_resp = http
         .get(format!("{server_url}/api/v1/guilds"))

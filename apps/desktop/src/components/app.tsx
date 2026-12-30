@@ -71,7 +71,12 @@ const LazyGuideView = lazy(preloadGuideView);
 const LazyParsesView = lazy(preloadParsesView);
 const LazyCodexView = lazy(preloadCodexView);
 const LazyArmoryView = lazy(preloadArmoryView);
-import { setSharedServerBase, sharedClient } from "@liteforge/ui/lib/client";
+import {
+  DEFAULT_SERVER_BASE,
+  canonicalizeCustomServerBase,
+  setSharedServerBase,
+  sharedClient,
+} from "@liteforge/ui/lib/client";
 import { getFlavorInfo } from "@liteforge/ui/lib/flavors";
 import type { CodexSyncSummary } from "@liteforge/ui/lib/types";
 import type {
@@ -986,7 +991,7 @@ export function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [cfg, keyStat, found, ver, catalog, mach] = await Promise.all([
+        const [rawCfg, keyStat, found, ver, catalog, mach] = await Promise.all([
           api.getConfig(),
           api.getApiKeyStatus(),
           api.discoverClients(),
@@ -994,6 +999,16 @@ export function App() {
           api.getMarketCatalog().catch(() => [] as MarketListItem[]),
           api.getMachineInfo().catch(() => null),
         ]);
+        const customMarketUrl = canonicalizeCustomServerBase(
+          rawCfg.marketServerUrl,
+        );
+        const cfg: AppConfig =
+          (rawCfg.marketServerUrl ?? null) !== customMarketUrl
+            ? { ...rawCfg, marketServerUrl: customMarketUrl }
+            : rawCfg;
+        if (cfg !== rawCfg) {
+          await api.saveConfig(cfg).catch(() => {});
+        }
         if (mach) setMachineInfo(mach);
         setAppVersion(ver);
         setMarketCatalog(catalog);
@@ -3062,7 +3077,9 @@ export function App() {
     if (!base) return;
 
     const nextCfKey = textDraftsRef.current.cfKey.trim() || null;
-    const nextMarketUrl = textDraftsRef.current.marketServerUrl.trim() || null;
+    const nextMarketUrl = canonicalizeCustomServerBase(
+      textDraftsRef.current.marketServerUrl,
+    );
     const nextWclId = textDraftsRef.current.wclClientId.trim() || null;
     const nextWclSecret = textDraftsRef.current.wclClientSecret.trim() || null;
 
@@ -4280,19 +4297,39 @@ export function App() {
                       Battle.net BattleTag.
                     </div>
                     <div className="field">
-                      <label>Server URL</label>
-                      <input
-                        type="text"
-                        placeholder="https://lite-forge.app"
-                        value={marketServerUrlDraft}
-                        onChange={(e) =>
-                          updateTextSetting(
-                            "marketServerUrl",
-                            e.currentTarget.value,
-                          )
-                        }
-                        onBlur={flushPendingTextSettings}
-                      />
+                      <label>Custom Server URL (optional)</label>
+                      <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                        <input
+                          type="text"
+                          placeholder={`${DEFAULT_SERVER_BASE} (default)`}
+                          value={marketServerUrlDraft}
+                          onChange={(e) =>
+                            updateTextSetting(
+                              "marketServerUrl",
+                              e.currentTarget.value,
+                            )
+                          }
+                          onBlur={flushPendingTextSettings}
+                          style={{ flex: 1 }}
+                        />
+                        {marketServerUrlDraft.trim() ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              textDraftsRef.current.marketServerUrl = "";
+                              setMarketServerUrlDraft("");
+                              flushPendingTextSettings();
+                            }}
+                          >
+                            Reset
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="meta" style={{ marginTop: "4px" }}>
+                        Leave blank to always use the official LiteForge server (
+                        <code>{DEFAULT_SERVER_BASE}</code>). Only set a custom
+                        URL for self-hosting or local development.
+                      </div>
                     </div>
                     <div className="field">
                       <label>Region</label>

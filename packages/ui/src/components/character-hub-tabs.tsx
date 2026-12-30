@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { DEFAULT_SERVER_BASE } from "../lib/client";
+import { resolveApiBase } from "../lib/client";
 
 interface BossParseRow {
   encounterId: number;
@@ -93,7 +93,7 @@ export const CharacterHubTabs: React.FC<{
 
   const encodedRealm = encodeURIComponent(realmSlug);
   const encodedName = encodeURIComponent(characterName);
-  const baseUrl = DEFAULT_SERVER_BASE;
+  const baseUrl = resolveApiBase();
 
   useEffect(() => {
     let cancelled = false;

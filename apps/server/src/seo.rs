@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::AppState;
 
-const DEFAULT_PUBLIC_ORIGIN: &str = "https://liteforge.gg";
+const DEFAULT_PUBLIC_ORIGIN: &str = "https://lite-forge.app";
 
 fn resolve_public_origin(headers: &HeaderMap) -> String {
     if let Ok(v) = std::env::var("LITEFORGE_PUBLIC_ORIGIN") {
@@ -271,23 +271,23 @@ mod tests {
 
     #[test]
     fn generates_valid_robots_and_llms_manifests() {
-        let robots = build_robots_txt("https://liteforge.gg");
-        assert!(robots.contains("Sitemap: https://liteforge.gg/sitemap.xml"));
+        let robots = build_robots_txt("https://lite-forge.app");
+        assert!(robots.contains("Sitemap: https://lite-forge.app/sitemap.xml"));
         assert!(robots.contains("OAI-SearchBot"));
         assert!(robots.contains("ClaudeBot"));
         assert!(robots.contains("Disallow: /api/v1/auth/"));
 
-        let llms = build_llms_txt("https://liteforge.gg");
+        let llms = build_llms_txt("https://lite-forge.app");
         assert!(llms.starts_with("# LiteForge"));
-        assert!(llms.contains("https://liteforge.gg/forever/codex"));
-        assert!(llms.contains("https://liteforge.gg/sitemap.xml"));
+        assert!(llms.contains("https://lite-forge.app/forever/codex"));
+        assert!(llms.contains("https://lite-forge.app/sitemap.xml"));
     }
 
     #[test]
     fn escapes_xml_entities_safely() {
         assert_eq!(
-            xml_escape("https://liteforge.gg/?a=1&b=<2>"),
-            "https://liteforge.gg/?a=1&amp;b=&lt;2&gt;"
+            xml_escape("https://lite-forge.app/?a=1&b=<2>"),
+            "https://lite-forge.app/?a=1&amp;b=&lt;2&gt;"
         );
     }
 }

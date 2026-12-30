@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, type ReactNode } from "react";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "../lib/client";
+import { resolveApiBase, webAuthHeaders } from "../lib/client";
 
 export interface AccountArmoryCharacter {
   id: number;
@@ -43,7 +43,7 @@ async function fetchMyArmoryCharacters(): Promise<{
   characters: AccountArmoryCharacter[];
   bnetNeedsReauth: boolean;
 }> {
-  const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/armory/my-characters`, {
+  const r = await fetch(`${resolveApiBase()}/api/v1/armory/my-characters`, {
     headers: webAuthHeaders(),
     credentials: "include",
   });

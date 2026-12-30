@@ -2467,11 +2467,7 @@ async fn read_market_snapshot(
 ) -> Result<MarketSnapshot, String> {
     let extras = extra_items.unwrap_or_default();
     let cfg = state.store.load_config();
-    let server_url = cfg
-        .market_server_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or(Some(models::DEFAULT_MARKET_SERVER_URL));
+    let server_url = state.store.effective_server_url();
     let pref_realm = realm
         .as_deref()
         .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
@@ -2482,7 +2478,7 @@ async fn read_market_snapshot(
         &cache_dir,
         pref_realm,
         &extras,
-        server_url,
+        Some(server_url.as_str()),
         &cfg.market_region,
         &cfg.market_ruleset,
     )
@@ -2500,11 +2496,7 @@ async fn search_all_market_items(
     limit: Option<usize>,
 ) -> Result<models::AllMarketSearchResult, String> {
     let cfg = state.store.load_config();
-    let server_url = cfg
-        .market_server_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or(Some(models::DEFAULT_MARKET_SERVER_URL));
+    let server_url = state.store.effective_server_url();
     let pref_realm = realm
         .as_deref()
         .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
@@ -2518,7 +2510,7 @@ async fn search_all_market_items(
         signal_filter.as_deref(),
         sort_by.as_deref(),
         limit.unwrap_or(80),
-        server_url,
+        Some(server_url.as_str()),
         &cfg.market_region,
         &cfg.market_ruleset,
     )
@@ -2554,11 +2546,7 @@ async fn sync_market_to_server(
     realm: Option<String>,
 ) -> Result<models::MarketSyncResult, String> {
     let cfg = state.store.load_config();
-    let server_url = cfg
-        .market_server_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(models::DEFAULT_MARKET_SERVER_URL);
+    let server_url = state.store.effective_server_url();
     let pref_realm = realm
         .as_deref()
         .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
@@ -2568,7 +2556,7 @@ async fn sync_market_to_server(
         &client,
         &cache_dir,
         pref_realm,
-        server_url,
+        &server_url,
         &cfg.market_region,
         &cfg.market_ruleset,
         cfg.auth_session.as_ref(),
@@ -2584,11 +2572,7 @@ async fn check_market_auto_sync(
     realm: Option<String>,
 ) -> Result<models::MarketAutoSyncResult, String> {
     let cfg = state.store.load_config();
-    let server_url = cfg
-        .market_server_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(models::DEFAULT_MARKET_SERVER_URL);
+    let server_url = state.store.effective_server_url();
     let pref_realm = realm
         .as_deref()
         .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
@@ -2598,7 +2582,7 @@ async fn check_market_auto_sync(
         &client,
         &cache_dir,
         pref_realm,
-        server_url,
+        &server_url,
         &cfg.market_region,
         cfg.auth_session.as_ref(),
     )
@@ -2618,11 +2602,7 @@ async fn get_item_candles(
     days: Option<u32>,
 ) -> Result<models::ItemCandlesResponse, String> {
     let cfg = state.store.load_config();
-    let server_url = cfg
-        .market_server_url
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or(Some(models::DEFAULT_MARKET_SERVER_URL));
+    let server_url = state.store.effective_server_url();
     let pref_realm = realm
         .as_deref()
         .or_else(|| cfg.market_selected_realms.get(&client.id).map(String::as_str));
@@ -2634,7 +2614,7 @@ async fn get_item_candles(
         pref_realm,
         item_id,
         days.unwrap_or(30),
-        server_url,
+        Some(server_url.as_str()),
         &cfg.market_region,
         &cfg.market_ruleset,
     )
@@ -3808,13 +3788,7 @@ pub fn run() {
                             clients,
                         )
                     };
-                    let server_url = cfg
-                        .market_server_url
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(models::DEFAULT_MARKET_SERVER_URL)
-                        .to_string();
+                    let server_url = store.effective_server_url();
                     for client in clients {
                         let pref_realm = cfg.market_selected_realms.get(&client.id).map(String::as_str);
                         if let Ok(res) = market::check_and_auto_sync_client(

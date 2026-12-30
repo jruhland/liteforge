@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "../lib/client";
+import { resolveApiBase, webAuthHeaders } from "../lib/client";
 
 export interface GuildTeamSummary {
   id: number;
@@ -49,7 +49,7 @@ export function useGuildTeams(guildId: number) {
   return useQuery({
     queryKey: guildTeamsKey(guildId),
     queryFn: async (): Promise<GuildTeamSummary[]> => {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${guildId}/teams`, {
+      const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${guildId}/teams`, {
         headers: webAuthHeaders(),
         credentials: "include",
       });
@@ -70,7 +70,7 @@ export function useGuildRaidEvents(guildId: number, teamId: number | null = null
       events: GuildRaidEventSummary[];
       attendance: Array<{ characterName: string; confirmed: number; total: number; pct: number }>;
     }> => {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${guildId}/raid-events${qs}`, {
+      const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${guildId}/raid-events${qs}`, {
         headers: webAuthHeaders(),
         credentials: "include",
       });

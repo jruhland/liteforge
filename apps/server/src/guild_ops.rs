@@ -800,7 +800,7 @@ pub async fn get_raid_recap_png(
                 subtitle: format!("{zone} · {}", flavor.to_uppercase()),
                 badge: format!("{kills} Kills"),
                 footer: format!(
-                    "liteforge.gg · Report {code} · Uploaded by {}",
+                    "lite-forge.app · Report {code} · Uploaded by {}",
                     strip_battletag(&uploader)
                 ),
                 accent_rgb: [212, 168, 83],
@@ -824,7 +824,7 @@ pub async fn get_raid_recap_png(
             title: "LiteForge Raid Recap".into(),
             subtitle: format!("Report {code}"),
             badge: "Logs".into(),
-            footer: "liteforge.gg".into(),
+            footer: "lite-forge.app".into(),
             accent_rgb: [212, 168, 83],
             lines: vec![OgLine {
                 text: "Report not found or still processing.".into(),

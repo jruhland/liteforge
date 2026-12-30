@@ -953,7 +953,7 @@ mod tests {
 
     #[test]
     fn extracts_codex_backlinks_from_guide_markdown() {
-        let md = "Farm [Blackwood Blade](/forever/codex/item/12345) from codex:npc:999, then turn in https://liteforge.gg/forever/codex/quest/42!";
+        let md = "Farm [Blackwood Blade](/forever/codex/item/12345) from codex:npc:999, then turn in https://lite-forge.app/forever/codex/quest/42!";
         let refs = extract_codex_backlinks(md);
         assert!(refs.contains(&("item".to_string(), 12345)));
         assert!(refs.contains(&("npc".to_string(), 999)));

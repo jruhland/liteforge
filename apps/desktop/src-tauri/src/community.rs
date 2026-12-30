@@ -3,7 +3,7 @@ use crate::models::{
     BnetPollPayload, CommunityPackDetailPayload, CommunityPackListPayload, CommunityPackSummary,
     CustomAddonPack, ExportedAddonEntry, ExportedAddonPack, LevelingPackSummary,
     LiteForgeAuthSession, LiteForgeAuthStatus, LiteForgeAuthUser, StartBnetOAuthPayload,
-    WowClient, WowFlavor, DEFAULT_MARKET_SERVER_URL,
+    WowClient, WowFlavor,
 };
 use crate::store::Store;
 use reqwest::Client;
@@ -84,14 +84,7 @@ fn now_unix() -> u64 {
 }
 
 pub fn effective_server_url(store: &Store) -> String {
-    let cfg = store.load_config();
-    cfg.market_server_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_MARKET_SERVER_URL)
-        .trim_end_matches('/')
-        .to_string()
+    store.effective_server_url()
 }
 
 pub fn flavor_to_wire(flavor: WowFlavor) -> &'static str {

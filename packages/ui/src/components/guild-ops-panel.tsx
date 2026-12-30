@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "../contexts/account-context";
 import { CharacterAvatar, CharacterPicker } from "./character-picker";
 import { ItemPicker } from "./item-picker";
-import { DEFAULT_SERVER_BASE, webAuthHeaders } from "../lib/client";
+import { resolveApiBase, webAuthHeaders } from "../lib/client";
 import { ClassSpecNeedsPicker, WeeklyRaidCalendarPicker } from "./recruitment-pickers";
 
 interface RecruitmentPost {
@@ -131,7 +131,7 @@ export function GuildOpsPanel(props: {
 
   async function loadRecruitment() {
     try {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/recruitment`);
+      const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/recruitment`);
       if (r.ok) {
         const d = (await r.json()) as { post?: RecruitmentPost | null };
         setPost(d.post ?? null);
@@ -144,7 +144,7 @@ export function GuildOpsPanel(props: {
           setPOpen(Boolean(d.post.isOpen));
         }
       }
-      const ar = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/applications`, {
+      const ar = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/applications`, {
         headers: authHeaders(),
       });
       if (ar.ok) {
@@ -158,7 +158,7 @@ export function GuildOpsPanel(props: {
 
   async function loadWishlist() {
     try {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/wishlist`, {
+      const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/wishlist`, {
         headers: authHeaders(),
       });
       if (r.ok) {
@@ -174,7 +174,7 @@ export function GuildOpsPanel(props: {
   async function loadWebhook() {
     if (!props.isMember) return;
     try {
-      const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/webhook`, {
+      const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/webhook`, {
         headers: authHeaders(),
       });
       if (r.ok) {
@@ -212,7 +212,7 @@ export function GuildOpsPanel(props: {
   async function saveRecruitmentPost() {
     setErr(null);
     setMsg(null);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/recruitment`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/recruitment`, {
       method: "PUT",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -243,7 +243,7 @@ export function GuildOpsPanel(props: {
       setErr("Connect Battle.net and select an Armory character to apply.");
       return;
     }
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/applications`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/applications`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -268,7 +268,7 @@ export function GuildOpsPanel(props: {
   async function decideApp(appId: number, action: "accept" | "decline") {
     setErr(null);
     await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/applications/${appId}/decide`,
+      `${resolveApiBase()}/api/v1/guilds/${props.guildId}/applications/${appId}/decide`,
       {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
@@ -281,7 +281,7 @@ export function GuildOpsPanel(props: {
   async function addWishlistItem() {
     setErr(null);
     setMsg(null);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/wishlist`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/wishlist`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -303,7 +303,7 @@ export function GuildOpsPanel(props: {
   }
 
   async function removeWishlistItem(itemName: string) {
-    await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/wishlist`, {
+    await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/wishlist`, {
       method: "DELETE",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ itemName }),
@@ -314,7 +314,7 @@ export function GuildOpsPanel(props: {
   async function recordAward() {
     setErr(null);
     setMsg(null);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/loot-awards`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/loot-awards`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -340,7 +340,7 @@ export function GuildOpsPanel(props: {
   async function saveWebhook() {
     setErr(null);
     setMsg(null);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/webhook`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/webhook`, {
       method: "PUT",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -364,7 +364,7 @@ export function GuildOpsPanel(props: {
   async function sendWebhookTest() {
     setErr(null);
     setMsg(null);
-    const r = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/webhook/test`, {
+    const r = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/webhook/test`, {
       method: "POST",
       headers: authHeaders(),
     });
@@ -379,7 +379,7 @@ export function GuildOpsPanel(props: {
   async function loadLedger() {
     if (!props.isMember) return;
     try {
-      const res = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/ledger`, {
+      const res = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/ledger`, {
         headers: authHeaders(),
       });
       if (!res.ok) return;
@@ -405,7 +405,7 @@ export function GuildOpsPanel(props: {
   async function saveAttendanceOverride() {
     setErr(null);
     setMsg(null);
-    const res = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guilds/${props.guildId}/attendance`, {
+    const res = await fetch(`${resolveApiBase()}/api/v1/guilds/${props.guildId}/attendance`, {
       method: "PUT",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -436,7 +436,7 @@ export function GuildOpsPanel(props: {
   );
 
   const recapUrl = props.latestReportCode
-    ? `${DEFAULT_SERVER_BASE}/api/v1/og/raid-recap/${encodeURIComponent(props.latestReportCode)}.png`
+    ? `${resolveApiBase()}/api/v1/og/raid-recap/${encodeURIComponent(props.latestReportCode)}.png`
     : "";
 
   return (

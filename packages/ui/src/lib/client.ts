@@ -48,8 +48,13 @@ import type {
   WebRealmSummary,
 } from "./types";
 import { flavorToSlug } from "./flavors";
+import {
+  DEFAULT_SERVER_BASE,
+  canonicalizeCustomServerBase,
+  resolveServerBase,
+} from "./server-url";
 
-export const DEFAULT_SERVER_BASE = "https://lite-forge.app";
+export { DEFAULT_SERVER_BASE, canonicalizeCustomServerBase, resolveServerBase };
 
 export function isTauriDesktop(): boolean {
   return (
@@ -140,7 +145,7 @@ function openDesktopUrl(url: string): Promise<void> {
 }
 
 export function setSharedServerBase(baseUrl?: string | null) {
-  customServerBase = (baseUrl ?? "").trim().replace(/\/+$/, "");
+  customServerBase = canonicalizeCustomServerBase(baseUrl) ?? "";
 }
 
 export function resolveApiBase(): string {
@@ -1294,7 +1299,7 @@ export const sharedClient = {
     if (params?.q?.trim()) qs.set("q", params.q.trim());
     if (params?.scope) qs.set("scope", params.scope);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const resp = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guides${suffix}`, {
+    const resp = await fetch(`${resolveApiBase()}/api/v1/guides${suffix}`, {
       headers: webAuthHeaders(),
     });
     if (!resp.ok) throw new Error(`Failed (${resp.status})`);
@@ -1303,7 +1308,7 @@ export const sharedClient = {
 
   async getCommunityGuide(slug: string): Promise<CommunityGuideDetail> {
     const resp = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}`,
+      `${resolveApiBase()}/api/v1/guides/${encodeURIComponent(slug)}`,
       { headers: webAuthHeaders() },
     );
     if (!resp.ok) throw new Error(`Failed (${resp.status})`);
@@ -1320,7 +1325,7 @@ export const sharedClient = {
     visibility: "private" | "guild" | "public";
     guildId?: number | null;
   }): Promise<{ ok: boolean; slug: string; visibility: string; reviewStatus: string }> {
-    const resp = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guides`, {
+    const resp = await fetch(`${resolveApiBase()}/api/v1/guides`, {
       method: "POST",
       headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1346,7 +1351,7 @@ export const sharedClient = {
     },
   ): Promise<{ ok: boolean; slug: string; visibility: string; reviewStatus: string }> {
     const resp = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}`,
+      `${resolveApiBase()}/api/v1/guides/${encodeURIComponent(slug)}`,
       {
         method: "PUT",
         headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
@@ -1362,7 +1367,7 @@ export const sharedClient = {
 
   async deleteCommunityGuide(slug: string): Promise<void> {
     const resp = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}`,
+      `${resolveApiBase()}/api/v1/guides/${encodeURIComponent(slug)}`,
       {
         method: "DELETE",
         headers: webAuthHeaders(),
@@ -1375,7 +1380,7 @@ export const sharedClient = {
   },
 
   async listPendingGuides(): Promise<{ guides: CommunityGuideSummary[] }> {
-    const resp = await fetch(`${DEFAULT_SERVER_BASE}/api/v1/guides/pending`, {
+    const resp = await fetch(`${resolveApiBase()}/api/v1/guides/pending`, {
       headers: webAuthHeaders(),
     });
     if (!resp.ok) {
@@ -1391,7 +1396,7 @@ export const sharedClient = {
     note = "",
   ): Promise<void> {
     const resp = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/guides/${encodeURIComponent(slug)}/review`,
+      `${resolveApiBase()}/api/v1/guides/${encodeURIComponent(slug)}/review`,
       {
         method: "POST",
         headers: { ...webAuthHeaders(), "Content-Type": "application/json" },
@@ -1415,7 +1420,7 @@ export const sharedClient = {
       id: String(params.id),
     });
     const resp = await fetch(
-      `${DEFAULT_SERVER_BASE}/api/v1/db/guides-for?${qs.toString()}`,
+      `${resolveApiBase()}/api/v1/db/guides-for?${qs.toString()}`,
       { headers: webAuthHeaders() },
     );
     if (!resp.ok) return { guides: [] };

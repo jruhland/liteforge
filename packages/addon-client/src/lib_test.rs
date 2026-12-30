@@ -32,8 +32,8 @@ fn parses_curseforge_mod_and_slug_and_flavor_mapping() {
 #[test]
 fn builds_mirror_urls_and_enforces_https() {
     assert_eq!(
-        cf_mirror_download_url("https://liteforge-market.fly.dev/api/v1/cf/", 123, 456),
-        "https://liteforge-market.fly.dev/api/v1/cf/mods/123/files/456/download"
+        cf_mirror_download_url("https://lite-forge.app/api/v1/cf/", 123, 456),
+        "https://lite-forge.app/api/v1/cf/mods/123/files/456/download"
     );
     assert!(cf_search_url(DEFAULT_MIRROR_CF_BASE, "bags & bank", "forever", 0, 20)
         .contains("searchFilter=bags%20%26%20bank"));

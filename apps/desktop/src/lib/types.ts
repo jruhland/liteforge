@@ -112,6 +112,7 @@ export interface AddonDetails {
 }
 
 export interface AppConfig {
+  configVersion?: number;
   curseforgeApiKey: string | null;
   customPaths: string[];
   selectedClientId: string | null;
